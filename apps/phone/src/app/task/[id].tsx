@@ -21,6 +21,7 @@ import { Picture } from '@/parts/pictures'
 import { Press } from '@/parts/press'
 import { Say } from '@/parts/say'
 import { Stages } from '@/parts/stages'
+import { Title } from '@/parts/title'
 import { Square } from '@/parts/wordmark'
 import { feel } from '@/phone/feel'
 import { useWords } from '@/words'
@@ -182,9 +183,9 @@ export default function TaskPage() {
   const wrote = useRef(false)
   const writes = useRef(false)
   const question = useRef(0)
-  // Who stops something in a hurry may tap twice, and "Go on" comes where "Stop" was. Who taps twice on a task that is
-  // paused did not mean it either.
-  const isMeant = useMeant()
+  // "Go on" comes where "Stop" was, and the other way round: for who stops something in a hurry and taps twice, and also
+  // when the computer stops it in that moment. Who taps twice on a task that is paused did not mean "Go on" either.
+  const isMeant = useMeant(task?.state)
   const [isFirst] = useState(firstTaps)
   const { moves, toEnd, toPlace, fromTop } = useEnds(() => {
     if (wrote.current) toEnd()
@@ -204,13 +205,13 @@ export default function TaskPage() {
     source.goOn(task.id)
   }
   const stop = () => {
-    if (!isFirst()) return
+    if (!isMeant() || !isFirst()) return
     feel('stop')
     source.stopTask(task.id)
   }
   return (
     <>
-      <Stack.Title>{past ? task.name : NO_TITLE}</Stack.Title>
+      <Title>{past ? task.name : NO_TITLE}</Title>
       <Stack.Toolbar placement="right" tintColor={look.text} backgroundColor={look.card}>
         <Stack.Toolbar.Button
           icon={BAR.idea}

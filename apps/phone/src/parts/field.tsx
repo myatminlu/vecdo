@@ -1,8 +1,7 @@
 import { type ComponentRef, type Ref, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { TextInput, type TextInputProps, View, type ViewStyle } from 'react-native'
-import { inField, isTall } from '@/look/letters'
+import { fontOf, inField, isTall } from '@/look/letters'
 import { inkOf, useLetters, useLook } from '@/look/look'
-import { BURMESE } from './burmese'
 import { Say, SIZES } from './say'
 
 const IOS = process.env.EXPO_OS === 'ios'
@@ -83,7 +82,7 @@ export function Field({ text, onText, hint, input, size, room, from, style, ...r
           room,
           stands.field,
           IOS && !isBurmese ? { fontSize: letters.fontSize } : letters,
-          IOS && isBurmese && { fontFamily: BURMESE },
+          fontOf(text || hint),
           { color: look.text, textAlignVertical: from, marginVertical: edge, minHeight: anew ? least + 0.01 : least },
           IOS && empty && { height: least },
         ]}

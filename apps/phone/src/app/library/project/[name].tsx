@@ -1,4 +1,4 @@
-import { Stack, useLocalSearchParams } from 'expo-router'
+import { useLocalSearchParams } from 'expo-router'
 import { View } from 'react-native'
 import { useWorld } from '@/data/source'
 import { countsOf, inOrder } from '@/data/views'
@@ -8,6 +8,7 @@ import { Card, Line } from '@/parts/card'
 import { Page } from '@/parts/page'
 import { Say } from '@/parts/say'
 import { TaskRow } from '@/parts/task-row'
+import { Title } from '@/parts/title'
 import { Square } from '@/parts/wordmark'
 import { useWords } from '@/words'
 
@@ -27,7 +28,7 @@ export default function ProjectPage() {
   ]
   return (
     <View style={{ flex: 1 }} collapsable={false}>
-      <Stack.Title>{name}</Stack.Title>
+      <Title>{name}</Title>
       <Page>
         <View style={{ flexDirection: 'row' }}>
           {counts.map(({ n, name: words, colour }) => (

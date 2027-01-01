@@ -1,10 +1,11 @@
-import { Stack, useLocalSearchParams } from 'expo-router'
+import { useLocalSearchParams } from 'expo-router'
 import { useWindowDimensions, View } from 'react-native'
 import { useWorld } from '@/data/source'
 import { SIDE } from '@/look/look'
 import { NO_TITLE, Page } from '@/parts/page'
 import { File } from '@/parts/pictures'
 import { Say } from '@/parts/say'
+import { Title } from '@/parts/title'
 import { useWords } from '@/words'
 
 /** A picture or a file alone, as large as the phone is wide. */
@@ -15,7 +16,7 @@ export default function FilePage() {
   const file = useWorld().files.find((one) => one.id === id)
   return (
     <>
-      <Stack.Title>{file?.name ?? NO_TITLE}</Stack.Title>
+      <Title>{file?.name ?? NO_TITLE}</Title>
       <Page fills contentContainerStyle={{ justifyContent: 'center' }}>
         {file ? (
           <View style={{ gap: 10 }}>

@@ -6,7 +6,7 @@ import { useWorld } from '@/data/source'
 import { chosenIn, filtered, NO_FILTER } from '@/data/views'
 import { AGENTS, STATES } from '@/data/world'
 import { projectColour, SIDE, useLook } from '@/look/look'
-import { Form, row, Section, toggle } from '@/parts/form'
+import { Form, heading, row, Section, toggle } from '@/parts/form'
 import { Mark } from '@/parts/mark'
 import { useClose } from '@/parts/page'
 import { Press } from '@/parts/press'
@@ -34,7 +34,8 @@ export default function FilterPage() {
   return (
     <View style={{ flex: 1 }}>
       <Form style={{ marginBottom: height }}>
-        <Section title={t.board.state}>
+        <Section>
+          {heading(t.board.state, look)}
           {STATES.map((state) =>
             row(
               {
@@ -49,7 +50,8 @@ export default function FilterPage() {
             ),
           )}
         </Section>
-        <Section title={t.project}>
+        <Section>
+          {heading(t.project, look)}
           {projects.map(({ name }, place) =>
             row(
               {
@@ -65,7 +67,8 @@ export default function FilterPage() {
           )}
         </Section>
         {agents.length > 1 && (
-          <Section title={t.board.agent}>
+          <Section>
+            {heading(t.board.agent, look)}
             {agents.map((label) =>
               row(
                 {

@@ -1,6 +1,6 @@
 import { Alert, type AlertButton, AppState } from 'react-native'
 import { kept } from '@/data/kept'
-import { firstTaps, NEW, ticks } from '@/look/meant'
+import { AGAIN, firstTaps, NEW, ticks } from '@/look/meant'
 import { since } from './ask'
 import { isLocked } from './when'
 
@@ -33,13 +33,16 @@ export function ask({ title, why, cancel, yes, severe = true, act }: Question): 
     const since = ticks()
     // The second tap of a double one was for the button that asks. Here it would be an answer, or on Android, beside the
     // question, a no to it, before anybody has read that.
-    const read = (then?: () => void) => () => (ticks() - since < NEW ? show() : then?.())
+    const read =
+      (then?: () => void, after = NEW) =>
+      () =>
+        ticks() - since < after ? show() : then?.()
     const buttons: AlertButton[] = [
       { text: cancel, style: 'cancel', onPress: read() },
       { text: yes, style: severe ? 'destructive' : 'default', onPress: read(() => isClosed() || act()) },
     ]
     // On Android going back is a no to it, as everywhere.
-    Alert.alert(title, why, buttons, { cancelable: true, onDismiss: read() })
+    Alert.alert(title, why, buttons, { cancelable: true, onDismiss: read(undefined, AGAIN) })
   }
   show()
 }

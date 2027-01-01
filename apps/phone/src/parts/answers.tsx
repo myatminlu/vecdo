@@ -4,7 +4,7 @@ import { AccessibilityInfo, AppState, View } from 'react-native'
 import { useIsHere, useSource } from '@/data/source'
 import type { Ask } from '@/data/world'
 import { type Look, useLook } from '@/look/look'
-import { NEW, ticks, useMeant } from '@/look/meant'
+import { AGAIN, ticks, useMeant } from '@/look/meant'
 import { feel } from '@/phone/feel'
 import { useWords } from '@/words'
 import { OptionPicture, Picture } from './pictures'
@@ -53,7 +53,7 @@ function useHeld(give: (text: string) => void) {
     return () => clearTimeout(timer)
   }, [held, now])
   // The second tap on an answer neither takes it back nor sends it at once, whatever stands there by then.
-  const isSeen = () => ticks() - pickedAt.current >= NEW
+  const isSeen = () => ticks() - pickedAt.current >= AGAIN
   return {
     held,
     async pick(text: string) {

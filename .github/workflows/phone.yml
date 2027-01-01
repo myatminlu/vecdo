@@ -2,10 +2,9 @@ name: Phone
 
 # The app for the phone, which is installed, built and checked on its own: nobody else waits for it, and it runs only when
 # something of it changed. No key and no account is used, nothing is signed for a store, and nothing goes to one.
+# A merge does not start it: what goes in was checked in its pull request, and where a merge starts something that Vecdo
+# does not know as harmless, like these builds, it merges no task by itself (`apps/engine/src/goes-live.ts`).
 on:
-  push:
-    branches: [main]
-    paths: ["apps/phone/**", ".github/workflows/phone.yml"]
   pull_request:
     paths: ["apps/phone/**", ".github/workflows/phone.yml"]
   workflow_dispatch:
@@ -15,7 +14,7 @@ permissions:
 
 # As in ci.yml: a new commit of a pull request stops the run of the one before it.
 concurrency:
-  group: phone-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref) || github.run_id }}
+  group: phone-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:

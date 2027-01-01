@@ -1,5 +1,6 @@
 import { Button, FilledTonalButton, Text, TextButton } from '@expo/ui/jetpack-compose'
 import { fillMaxWidth, testID as named } from '@expo/ui/jetpack-compose/modifiers'
+import { fontOf } from '@/look/letters'
 import { useLook } from '@/look/look'
 import { Host } from './host'
 import type { PressProps } from './press'
@@ -24,7 +25,7 @@ export function Press({ label, onPress, kind = 'first', off = false, wide = fals
         contentPadding={kind === 'quiet' ? undefined : { start: 24, end: 24, top: 14, bottom: 14 }}
         modifiers={[...(wide ? [fillMaxWidth()] : []), ...(testID ? [named(testID)] : [])]}
       >
-        <Text style={{ typography: 'titleMedium' }}>{label}</Text>
+        <Text style={{ typography: 'titleMedium', ...fontOf(label, true) }}>{label}</Text>
       </Kind>
     </Host>
   )

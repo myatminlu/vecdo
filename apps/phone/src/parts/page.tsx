@@ -9,7 +9,10 @@ import { shield } from './shield'
 
 const ANDROID = process.env.EXPO_OS === 'android'
 
-/** For a bar without words. Android would write the name of the file of its page there, and an iPhone a space in quotes. */
+/**
+ * For a bar without words. Android would write the name of the file of its page there, or leave less room before a name that
+ * comes later than it leaves before all others. An iPhone would write a space in quotes.
+ */
 export const NO_TITLE = ANDROID ? ' ' : ''
 
 /**
@@ -20,7 +23,6 @@ export function useStackLook(large = true) {
   const look = useLook()
   return {
     headerTintColor: look.text,
-    headerTitleStyle: { color: look.text },
     headerShadowVisible: false,
     headerBackButtonDisplayMode: 'minimal',
     contentStyle: { backgroundColor: look.ground },

@@ -56,7 +56,7 @@ test('what the app says in Burmese is Burmese, but for the names that everybody 
       ".library.automations": "Automations",
       ".library.projects": "Projects",
       ".library.title": "Library",
-      ".lock.code": "passcode",
+      ".lock.code": "Passcode",
       ".lock.face": "Face ID",
       ".lock.touch": "Touch ID",
       ".mac.title": "Mac",

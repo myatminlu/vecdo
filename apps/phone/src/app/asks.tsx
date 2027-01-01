@@ -1,4 +1,4 @@
-import { Stack, useRouter } from 'expo-router'
+import { useRouter } from 'expo-router'
 import { type PropsWithChildren, useEffect, useRef, useState } from 'react'
 import { Animated, View } from 'react-native'
 import { useWorld } from '@/data/source'
@@ -15,6 +15,7 @@ import { Press } from '@/parts/press'
 import { Say } from '@/parts/say'
 import { Sign } from '@/parts/sign'
 import { Tap } from '@/parts/tap'
+import { Title } from '@/parts/title'
 import { Square } from '@/parts/wordmark'
 import { useWords } from '@/words'
 
@@ -59,7 +60,7 @@ export default function Asks() {
     const { working } = countsOf(tasks, Date.now())
     return (
       <>
-        <Stack.Title>{NO_TITLE}</Stack.Title>
+        <Title>{NO_TITLE}</Title>
         <Page fills contentContainerStyle={{ alignItems: 'center', justifyContent: 'center', gap: 12 }}>
           <Doll mood="done" size={170} alive />
           <Say size="title" centred accessibilityRole="header" testID="none-left">
@@ -75,7 +76,7 @@ export default function Asks() {
   }
   return (
     <>
-      <Stack.Title>{asks.length > 1 ? t.ask.of(at + 1, asks.length) : NO_TITLE}</Stack.Title>
+      <Title>{asks.length > 1 ? t.ask.of(at + 1, asks.length) : NO_TITLE}</Title>
       <Page>
         <Comes key={ask.id}>
           <View style={{ alignItems: 'center', marginBottom: -12, zIndex: 1 }} pointerEvents="none">

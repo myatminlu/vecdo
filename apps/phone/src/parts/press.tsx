@@ -10,9 +10,11 @@ import {
   tint,
 } from '@expo/ui/swift-ui/modifiers'
 import type { StyleProp, ViewStyle } from 'react-native'
+import { isTall } from '@/look/letters'
 import { useLook } from '@/look/look'
 import { HAS_GLASS } from './glass'
 import { Host } from './host'
+import { written } from './written'
 
 export interface PressProps {
   label: string
@@ -54,7 +56,7 @@ export function Press({ label, onPress, kind = 'first', off = false, wide = fals
       >
         <Text
           modifiers={[
-            font({ textStyle: 'headline', weight: 'semibold' }),
+            ...(isTall(label) ? written(label, 'headline') : [font({ textStyle: 'headline', weight: 'semibold' })]),
             foregroundStyle(first ? look.onMain : look.text),
             ...(wide ? [frame({ maxWidth: Number.POSITIVE_INFINITY })] : []),
           ]}

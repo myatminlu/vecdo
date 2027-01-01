@@ -58,6 +58,25 @@
         }
       ],
       [
+        "expo-font",
+        {
+          "ios": {
+            "fonts": ["./assets/fonts/VECTORMyanmarRound-Regular.ttf", "./assets/fonts/VECTORMyanmarRound-Bold.ttf"]
+          },
+          "android": {
+            "fonts": [
+              {
+                "fontFamily": "VECTOR Myanmar Round",
+                "fontDefinitions": [
+                  { "path": "./assets/fonts/VECTORMyanmarRound-Regular.ttf", "weight": 400 },
+                  { "path": "./assets/fonts/VECTORMyanmarRound-Bold.ttf", "weight": 700 }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      [
         "expo-local-authentication",
         {
           "faceIDPermission": "Vecdo opens with Face ID, so that nobody else reads your tasks."

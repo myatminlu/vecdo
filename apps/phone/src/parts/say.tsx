@@ -1,5 +1,5 @@
 import { Text, type TextProps, type TextStyle } from 'react-native'
-import { isTall, wordsIn } from '@/look/letters'
+import { fontOf, isTall, whole, wordsIn } from '@/look/letters'
 import { useLetters, useLook } from '@/look/look'
 import { inBurmese } from './burmese'
 
@@ -17,6 +17,8 @@ export const SIZES = {
   small: { fontSize: 12.5 },
 } as const satisfies Record<string, TextStyle>
 export type Size = keyof typeof SIZES
+/** What is large is read at a glance, so no line of it has only the end of a word. */
+const EVEN = { textBreakStrategy: 'balanced', lineBreakStrategyIOS: 'push-out' } as const
 
 interface Props extends Omit<TextProps, 'allowFontScaling' | 'maxFontSizeMultiplier'> {
   size?: Size
@@ -48,17 +50,20 @@ export function Say({
 }: Props) {
   const look = useLook()
   const { fontSize, ...drawn } = SIZES[size]
-  const words = wordsIn(children)
+  // What somebody may copy stays as it was written.
+  const said = typeof children === 'string' && !rest.selectable ? whole(children) : children
+  const words = wordsIn(said)
   const letters = useLetters()(fontSize, words, most)
   const set = natural
-    ? { children, lines: { fontSize: letters.fontSize } }
+    ? { children: said, lines: { fontSize: letters.fontSize } }
     : IOS && isTall(words)
-      ? inBurmese(children, letters, style, room)
-      : { children, lines: letters }
+      ? inBurmese(said, letters, style, room)
+      : { children: said, lines: { ...letters, ...fontOf(words) } }
   // Large letters get one line more before their words are cut off.
   const more = letters.fontSize > fontSize * 1.25 ? 1 : 0
   return (
     <Text
+      {...(fontSize >= SIZES.sentence.fontSize && EVEN)}
       {...rest}
       allowFontScaling={false}
       numberOfLines={numberOfLines && numberOfLines + more}

@@ -13,6 +13,7 @@ import { Floor } from '@/parts/floor'
 import { NO_TITLE, Page, useClose } from '@/parts/page'
 import { Press } from '@/parts/press'
 import { Say } from '@/parts/say'
+import { Title } from '@/parts/title'
 import { Along, InProject, Writing } from '@/parts/writing'
 import { showFirst } from '@/phone'
 import { feel } from '@/phone/feel'
@@ -91,7 +92,7 @@ function Open({ idea }: { idea: Idea }) {
   const why = here ? (isThere ? null : t.ideas.needs) : t.home.gone
   return (
     <>
-      <Stack.Title>{t.ideas.from(brief(idea.at, Date.now()))}</Stack.Title>
+      <Title>{t.ideas.from(brief(idea.at, Date.now()))}</Title>
       {IOS && (
         <Stack.Toolbar placement="left" tintColor={look.text}>
           <Stack.Toolbar.Button icon={BAR.close} accessibilityLabel={t.close} onPress={close} />
@@ -146,7 +147,7 @@ export default function IdeaPage() {
   if (idea) return <Open idea={idea} />
   return (
     <>
-      <Stack.Title>{NO_TITLE}</Stack.Title>
+      <Title>{NO_TITLE}</Title>
       <Page clear>
         <Say soft>{t.nothingHere}</Say>
       </Page>

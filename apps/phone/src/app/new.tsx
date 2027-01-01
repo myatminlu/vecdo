@@ -15,6 +15,7 @@ import { useClose } from '@/parts/page'
 import { Press } from '@/parts/press'
 import { Say } from '@/parts/say'
 import { Segments } from '@/parts/segments'
+import { Title } from '@/parts/title'
 import { Along, InProject, Writing } from '@/parts/writing'
 import { feel } from '@/phone/feel'
 import { useWords } from '@/words'
@@ -86,7 +87,7 @@ export default function New() {
   const why = kind === 'automation' ? t.add.codeMac : kind === 'project' ? t.add.folderMac : null
   return (
     <>
-      <Stack.Title>{only ? t.add.names[only] : t.add.title}</Stack.Title>
+      <Title>{only ? t.add.names[only] : t.add.title}</Title>
       {IOS && (
         <Stack.Toolbar placement="left" tintColor={look.text}>
           <Stack.Toolbar.Button icon={BAR.close} accessibilityLabel={t.close} onPress={close} />

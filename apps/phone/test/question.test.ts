@@ -33,7 +33,7 @@ function on(system: 'ios' | 'android') {
 }
 const titles = () => phone.told.map(({ title }) => title)
 /** Until the user can have read what stands there. */
-const read = () => vi.advanceTimersByTime(600)
+const read = () => vi.advanceTimersByTime(900)
 
 beforeEach(() => {
   vi.useFakeTimers()
@@ -129,10 +129,11 @@ test('the second tap neither answers a question nor takes it away before it was 
   const { ask } = await on('android')
   act.mockClear()
   ask(stop)
-  for (const tap of [() => phone.told.at(-1)?.dismiss(), () => phone.told.at(-1)?.press(1)]) {
-    vi.advanceTimersByTime(200)
-    tap()
-  }
+  // Beside it, by a slow finger, and then on it.
+  vi.advanceTimersByTime(530)
+  phone.told.at(-1)?.dismiss()
+  vi.advanceTimersByTime(200)
+  phone.told.at(-1)?.press(1)
   expect(act).not.toHaveBeenCalled()
   expect(titles()).toHaveLength(3)
   read()

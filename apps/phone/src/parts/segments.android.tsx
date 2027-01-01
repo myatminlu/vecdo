@@ -8,6 +8,7 @@ import {
   Text,
 } from '@expo/ui/jetpack-compose'
 import { height, testID as named } from '@expo/ui/jetpack-compose/modifiers'
+import { fontOf } from '@/look/letters'
 import { TOUCH, useLetters } from '@/look/look'
 import { Host } from './host'
 import type { SegmentsProps } from './segments'
@@ -21,9 +22,9 @@ const BESIDE = 3
  */
 export function Segments({ names, at, onPick, testID }: SegmentsProps) {
   const called = (n: number) => (testID ? [named(`${testID}-${n}`)] : [])
-  // Material makes a line of Burmese 2.2 times as high as its letters, and cuts off what does not fit between its edges.
+  // Material makes a line as high as the font for Burmese asks, and cuts off what does not fit between its edges.
   const { fontSize } = useLetters()(14, '')
-  const high = Math.max(TOUCH, Math.ceil(fontSize * 2.2) + 16)
+  const high = Math.max(TOUCH, Math.ceil(fontSize * 1.8) + 16)
   return (
     <Host matchContents={{ vertical: true }}>
       {names.length > BESIDE ? (
@@ -31,7 +32,9 @@ export function Segments({ names, at, onPick, testID }: SegmentsProps) {
           {names.map((name, n) => (
             <FilterChip key={name} selected={n === at} onClick={() => onPick(n)} modifiers={called(n)}>
               <FilterChip.Label>
-                <Text maxLines={1}>{name}</Text>
+                <Text maxLines={1} style={fontOf(name)}>
+                  {name}
+                </Text>
               </FilterChip.Label>
               {n === at && (
                 <FilterChip.LeadingIcon>
@@ -51,7 +54,9 @@ export function Segments({ names, at, onPick, testID }: SegmentsProps) {
               modifiers={[height(high), ...called(n)]}
             >
               <SegmentedButton.Label>
-                <Text maxLines={1}>{name}</Text>
+                <Text maxLines={1} style={fontOf(name)}>
+                  {name}
+                </Text>
               </SegmentedButton.Label>
             </SegmentedButton>
           ))}

@@ -13,6 +13,7 @@ import { useEffect, useState } from 'react'
 import { AppState, type ImageSourcePropType, Pressable } from 'react-native'
 import { isClosed } from '@/lock/question'
 import { BAR } from '@/look/bar-icons'
+import { fontOf } from '@/look/letters'
 import { useLook } from '@/look/look'
 import { Host } from './host'
 import type { MenuEntry, MenuProps } from './menu'
@@ -65,7 +66,7 @@ export function Menu({ entries, children }: MenuProps) {
                 return (
                   <DropdownMenuItem key={title} {...same} shape={shape} elementColors={colours}>
                     <DropdownMenuItem.Text>
-                      <Text>{title}</Text>
+                      <Text style={fontOf(title)}>{title}</Text>
                     </DropdownMenuItem.Text>
                     {icon && (
                       <DropdownMenuItem.LeadingIcon>
@@ -90,7 +91,7 @@ export function Menu({ entries, children }: MenuProps) {
                   }}
                 >
                   <SelectableDropdownMenuItem.Text>
-                    <Text>{title}</Text>
+                    <Text style={fontOf(title)}>{title}</Text>
                   </SelectableDropdownMenuItem.Text>
                   <SelectableDropdownMenuItem.SelectedLeadingIcon>
                     <Drawn icon={BAR.done} />
