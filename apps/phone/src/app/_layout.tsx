@@ -4,6 +4,7 @@ import { kept } from '@/data/kept'
 import { Sources, useMaybeSource } from '@/data/source'
 import { Closed, useLock } from '@/lock/lock'
 import { LookGiver } from '@/look/giver'
+import { useLook } from '@/look/look'
 import { Doll } from '@/parts/doll'
 import { NO_TITLE, useChatLook, useStackLook } from '@/parts/page'
 import { Press } from '@/parts/press'
@@ -16,11 +17,7 @@ import { WORDS } from '@/words/all'
 const IOS = process.env.EXPO_OS === 'ios'
 /** A sheet of the system on the iPhone, a page of its own on Android, as each of them asks for something new. */
 const SHEET = IOS
-  ? ({
-      presentation: 'formSheet',
-      sheetGrabberVisible: true,
-      contentStyle: { backgroundColor: 'transparent' },
-    } as const)
+  ? ({ presentation: 'formSheet', sheetGrabberVisible: true } as const)
   : ({ presentation: 'modal' } as const)
 
 /** Which pages there are. Before a computer is chosen there are only two, and no link opens another one either. */
@@ -28,6 +25,7 @@ function Pages() {
   const chosen = useMaybeSource() !== null
   const t = useWords()
   const look = useStackLook(false)
+  const { card } = useLook()
   const chat = useChatLook()
   const named = useNamed()
   const dark = useColorScheme() !== 'light'
@@ -38,6 +36,8 @@ function Pages() {
   const form = IOS && {
     ...{ headerTransparent: false, headerStyle: { backgroundColor: list }, contentStyle: { backgroundColor: list } },
   }
+  // The glass of a sheet lets a bright picture behind it through, and the words on it would not be read there.
+  const sheet = IOS ? { ...SHEET, contentStyle: { backgroundColor: `${card}99` } } : SHEET
   // A page with a list of things has the large title of the iPhone.
   const large = IOS && { headerLargeTitleEnabled: true }
   return (
@@ -57,9 +57,9 @@ function Pages() {
         <Stack.Screen name="library/files" options={{ ...large, ...named(t.library.files) }} />
         <Stack.Screen name="mac" options={{ ...form, ...named(t.mac.title) }} />
         <Stack.Screen name="settings" options={{ ...form, ...named(t.settings.title) }} />
-        <Stack.Screen name="filter" options={{ ...SHEET, ...named(t.board.filter), sheetAllowedDetents: [0.6, 1] }} />
-        <Stack.Screen name="new" options={{ ...SHEET, ...named(t.add.title), sheetAllowedDetents: [0.75, 1] }} />
-        <Stack.Screen name="idea/[id]" options={{ ...SHEET, title: NO_TITLE, sheetAllowedDetents: [0.75, 1] }} />
+        <Stack.Screen name="filter" options={{ ...sheet, ...named(t.board.filter), sheetAllowedDetents: [0.6, 1] }} />
+        <Stack.Screen name="new" options={{ ...sheet, ...named(t.add.title), sheetAllowedDetents: [0.75, 1] }} />
+        <Stack.Screen name="idea/[id]" options={{ ...sheet, title: NO_TITLE, sheetAllowedDetents: [0.75, 1] }} />
       </Stack.Protected>
       <Stack.Screen name="connect" options={{ ...named(t.connect.title) }} />
     </Stack>
