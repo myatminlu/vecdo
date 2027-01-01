@@ -1,11 +1,17 @@
 import type { MouseEvent } from 'react'
 import iconClose from '../assets/icon-close-12.svg'
 import { Dot, Icon } from './parts.tsx'
+import { isSecondHalf } from './useMeant.ts'
 import styles from './ViewTab.module.css'
+
+/** A finger is on nothing before it presses, so it never saw a Close that comes only with the pointer. */
+const isFinger = ({ nativeEvent }: MouseEvent) => 'pointerType' in nativeEvent && nativeEvent.pointerType === 'touch'
 
 /**
  * Review / View tab: a tab inside one task, like Chat and each file opened next to it, and the tabs of the tool panel.
- * The selected one has Close, when it can be closed; a middle click closes one too.
+ * One that can be closed has Close: the selected one always, and each of the others, as the owner asked on 2027-01-01,
+ * while the pointer or the keys are on it. That closes it where it is, without showing it first. A middle click closes one
+ * too. The second half of a double click does nothing, because after the first another tab may stand there.
  */
 export function ViewTab({
   icon,
@@ -43,7 +49,8 @@ export function ViewTab({
   /** Its menu, by a right click or the key of menus, like the tabs of a browser. */
   onMenu?: (event: MouseEvent<HTMLElement>) => void
 }) {
-  const classes = [selected ? styles.selected : styles.tab, arriving && styles.arriving, scrolls && styles.kept]
+  const kind = selected ? styles.selected : onClose ? styles.closes : styles.tab
+  const classes = [kind, arriving && styles.arriving, scrolls && styles.kept]
   return (
     <span className={[...classes, lit && styles.lit].filter(Boolean).join(' ')} data-tab>
       <button
@@ -53,7 +60,9 @@ export function ViewTab({
         data-shortcut={shortcut}
         className={styles.button}
         title={title ?? (onClose ? 'A middle click closes it' : undefined)}
-        onClick={onSelect}
+        onClick={(event) => {
+          if (!isSecondHalf(event)) onSelect()
+        }}
         onAuxClick={(event) => event.button === 1 && onClose?.()}
         onContextMenu={
           onMenu &&
@@ -64,11 +73,22 @@ export function ViewTab({
         }
       >
         <Icon src={icon} size={14} />
-        <span className={styles.name}>{name}</span>
-        {dot && <Dot colour="var(--status-running)" label={dot} />}
+        <span className={styles.label}>
+          <span className={styles.name}>{name}</span>
+          {dot && <Dot colour="var(--status-running)" label={dot} />}
+        </span>
       </button>
-      {selected && onClose && (
-        <button type="button" className={styles.close} aria-label={`Close ${name}`} onClick={onClose}>
+      {onClose && (
+        <button
+          type="button"
+          className={styles.close}
+          aria-label={`Close ${name}`}
+          onClick={(event) => {
+            if (isSecondHalf(event)) return
+            if (!selected && isFinger(event)) onSelect()
+            else onClose()
+          }}
+        >
           <Icon src={iconClose} size={12} />
         </button>
       )}

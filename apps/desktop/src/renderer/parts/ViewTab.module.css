@@ -19,6 +19,12 @@
   background: var(--bg-control);
 }
 
+/* Another one that can be closed: its Close lies over its end. */
+.closes {
+  composes: tab;
+  position: relative;
+}
+
 /* In a row that scrolls sideways, like the tabs of the panel: each keeps its name, like the tabs of the chat. */
 .kept {
   flex: none;
@@ -67,6 +73,14 @@
   border-radius: 4px;
 }
 
+/* Its name, with the dot after it. */
+.label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
 .name {
   composes: ui quiet cut from "../type.module.css";
 }
@@ -84,4 +98,38 @@
   border: none;
   border-radius: 4px;
   background: transparent;
+}
+
+/*
+ * On a tab that is not shown, only while the pointer or the keys are on it, and then at once. It takes no room, so that no
+ * tab gets wider or moves for it: it lies over the end, where the name fades out under it. Until it is seen it takes no
+ * press. Never over the icon: in a row of many it gets what is left beside that, and with less than 10px there it does not
+ * come, so that a press on such a tab always shows it.
+ */
+.closes .close {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: clamp(0px, (100% - 33px) * 99, min(24px, 100% - 24px));
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.closes:hover .close,
+.closes:has(:focus-visible) .close {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.closes:hover .label,
+.closes:has(:focus-visible) .label {
+  mask-image: linear-gradient(to left, transparent 10px, #000 20px);
+}
+
+/* The keys reach it in such a narrow one too, where it covers the icon. */
+.closes .close:focus-visible {
+  width: 24px;
+  background: var(--bg-panel);
+  outline: 2px solid var(--line-focus);
+  outline-offset: -2px;
 }

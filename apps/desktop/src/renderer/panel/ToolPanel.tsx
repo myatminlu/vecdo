@@ -40,6 +40,7 @@ import {
   shownToolOf,
   showTool,
   type Tool,
+  toolTabsOf,
   withBrowsed,
 } from './tools.ts'
 import { clashText, updateWords } from './update.ts'
@@ -222,14 +223,12 @@ export function ToolPanel({
   }
   /** Whether an agent used the browser of this task while the user did not see it: its tab has a quiet dot. */
   const browsed = useBrowsed(state, workspaceId)
-  // Tasks only in a main chat; in another task the panel shows the tool before it instead.
-  const shownTool = shownToolOf(panel, tasks !== undefined)
-  const tools = withBrowsed(
-    panel.tools.filter((tool) => tool !== 'tasks' || tasks),
-    browsed,
-  )
   /** A page shown instead of the tool. */
   const page = pages.list.find(({ name }) => name === pages.shown) ?? null
+  // Tasks only in a main chat; in another task the panel shows the tool before it instead.
+  const hasTasks = tasks !== undefined
+  const shownTool = shownToolOf(panel, hasTasks)
+  const tools = withBrowsed(toolTabsOf(panel, { pageShown: page !== null, hasTasks }), browsed)
 
   /** Shows a tool, also in place of a page. */
   const show = (tool: Tool) => {
