@@ -23,19 +23,26 @@ Read on 30 December 2026:
 
 | Agent | Goes to | What the company says | Telemetry of the program itself |
 |---|---|---|---|
-| Claude Code | Anthropic | [Data usage](https://code.claude.com/docs/en/data-usage), [privacy policy](https://www.anthropic.com/legal/privacy) | On by default, says Anthropic: usage metrics, without code, prompts or file paths, and error reports with a Pro, Max or Ultra account. Some of it goes to services of others that Anthropic uses. Vecdo does not turn it off, see below. |
+| Claude Code | Anthropic | [Data usage](https://code.claude.com/docs/en/data-usage), [privacy policy](https://www.anthropic.com/legal/privacy) | On by default, says Anthropic: usage metrics, without code, prompts or file paths, and error reports with a Pro, Max or Ultra account. Some of it goes to services of others that Anthropic uses. Releases after 0.1.11 have a switch for it, see below. |
 | Codex | OpenAI | [How your data is used](https://help.openai.com/en/articles/5722486-how-your-data-is-used-to-improve-model-performance), [privacy policy](https://openai.com/policies/privacy-policy/) | Vecdo starts it as `codex app-server`. There it is off by default, says the help of Codex 0.180.0, unless `[analytics]` in the `config.toml` of that account turns it on. |
 | Antigravity | Google | [Terms](https://antigravity.google/terms), [privacy](https://antigravity.google/privacy) | Google says that it records how you use it, and has a switch for telemetry. Vecdo gives it a settings folder of its own, and it was not checked whether your switch counts there. |
 
 **Training.** With a personal plan, each of the three says that it may use your data to improve its models, and each has a setting for that in your account or its program. Vecdo cannot see or change that setting. Plans for companies and API keys have other rules. Look at the pages above.
 
-**The telemetry of Claude Code.** Anthropic names `DISABLE_TELEMETRY=1` for the metrics and `DISABLE_ERROR_REPORTING=1` for the error reports. Vecdo has no switch for them, and what you set for Claude Code elsewhere may not count in a task:
+**The telemetry of Claude Code.** Releases after 0.1.11 have a switch for it. It is on at first, as in Claude Code itself. To turn it off: Settings › Accounts › Claude Code › **Usage metrics and error reports**, or `vecdo agents telemetry off` in a terminal, which asks for your yes in the app. 0.1.11 and older releases have no switch.
+
+- **What it does.** Vecdo then starts every Claude Code with the two variables that Anthropic names for this, `DISABLE_TELEMETRY` and `DISABLE_ERROR_REPORTING`. That is for all your Claude accounts, and also for checking limits, signing in and updating.
+- **From when.** At once for each Claude Code that starts after it. An agent that works at that moment follows it from its next turn.
+- **What you lose.** Claude Code then cannot ask Anthropic which newer features are on, so [some of them are missing](https://code.claude.com/docs/en/env-vars#features-that-need-feature-flag-fetching). With Claude Code 2.1.358 and one account, we saw 5 models in place of 15, without the older ones, and 7 commands fewer, like `/ultrareview`.
+- **What it does not do.** Your messages and the code that Claude Code reads still go to Anthropic. It changes nothing for Codex and Antigravity, or for a `claude` that you start yourself in a terminal.
+
+What you set for Claude Code elsewhere may not count in a task:
 
 - Vecdo starts Claude Code without your own `~/.claude/settings.json`, so that every account works the same. What you set there does not count.
 - Vecdo drops variables whose names begin with `CLAUDE`, so `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` does not count.
-- The two variables above are passed on when the engine of Vecdo was itself started with them. On a Mac, an app that you open from the Dock takes only the `PATH` from your shell.
+- `DISABLE_TELEMETRY`, `DISABLE_ERROR_REPORTING` and `DO_NOT_TRACK` are passed on when the engine of Vecdo was itself started with them. Vecdo does not turn on again what they turn off, and the switch says so. On a Mac, an app that you open from the Dock takes only the `PATH` from your shell.
 
-This was read in the code and not tried.
+On 1 January 2027 we tried the variables with Claude Code 2.1.358: with them, it says itself that its analytics are off. We did not look at what it sends over the network.
 
 ## When Vecdo starts a model by itself
 

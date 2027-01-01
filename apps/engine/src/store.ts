@@ -960,6 +960,8 @@ export class Store {
       reviewer: null,
       cliPaths: {},
       cliAutoUpdate: true,
+      // As Claude Code does by itself. Who turns it off reads first what goes with it.
+      claudeTelemetry: true,
       cliSetupDone: false,
       askBefore: ASK_BEFORE,
       fullAccess: FULL_ACCESS_DEFAULTS,
@@ -1569,8 +1571,9 @@ export class Store {
   #provenSettings(stored: Record<string, unknown>, defaults: Record<string, unknown>): Record<string, unknown> {
     const kept: Record<string, unknown> = {}
     for (const [key, value] of Object.entries(stored)) {
-      // Off grants nothing, so that it counts as it is, also from a terminal.
-      if (!isGoverning(key) || (key === 'fullPermission' && value === false)) {
+      // Off grants nothing, so that it counts as it is, also from a terminal, and when the app that said it is gone: what
+      // the user does not want to be sent never begins to be sent again by itself.
+      if (!isGoverning(key) || ((key === 'fullPermission' || key === 'claudeTelemetry') && value === false)) {
         kept[key] = value
         continue
       }

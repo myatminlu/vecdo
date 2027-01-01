@@ -496,9 +496,11 @@ export async function startEngine(
     store.moveAccount(account.id, folder)
     if (account.info) store.saveAccountInfo(account.id, { ...account.info, signedIn: false })
   }
-  // The programs the user has chosen for the agents, now and whenever they change.
-  const useClis = ({ cliPaths }: Settings) => {
+  // The programs the user has chosen for the agents, and whether Claude Code may send its telemetry, now and whenever they
+  // change. Before anything here starts a CLI.
+  const useClis = ({ cliPaths, claudeTelemetry }: Settings) => {
     for (const family of Family.options) adapters[family].useCli?.(cliPaths[family] ?? null)
+    adapters.claude.useTelemetry?.(claudeTelemetry !== false)
   }
   useClis(store.getSettings())
   store.onChange((change) => {
@@ -1437,6 +1439,18 @@ export async function startEngine(
     const on = store.getSettings().cleanUpFinished === true
     if (on && !cleansUp) cleanUp()
     cleansUp = on
+  })
+
+  // With its telemetry off, Claude Code has fewer models, so its accounts say anew which ones, as after an update of it:
+  // else the user would choose one that is not there any more.
+  let telemetry = store.getSettings().claudeTelemetry !== false
+  store.onChange((change) => {
+    if (change.kind !== 'settings') return
+    const on = store.getSettings().claudeTelemetry !== false
+    if (on === telemetry) return
+    telemetry = on
+    // One that cannot be asked now keeps what it said last, and is asked again with its limits.
+    for (const { id, family } of store.listAccounts()) if (family === 'claude') void runner.check(id).catch(() => {})
   })
 
   // Every agent gets the MCP servers that the user has set up in their CLIs, without a step of the user.

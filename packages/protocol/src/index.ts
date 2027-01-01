@@ -2961,6 +2961,13 @@ export const Settings = z.object({
   cliPaths: z.partialRecord(Family, z.string().min(1)),
   /** Whether Vecdo updates supported native CLIs while they are idle. */
   cliAutoUpdate: z.boolean().optional(),
+  /**
+   * Whether Claude Code may send Anthropic how it is used and its own errors, as it does by itself: on at first, as the
+   * owner decided on 2027-01-01. Off, every Claude Code that Vecdo starts from then on is told not to, for each account.
+   * Nothing else that goes to Anthropic changes by it, and no other agent. Older engines do not say it, and turn nothing
+   * off.
+   */
+  claudeTelemetry: z.boolean().optional(),
   /** The desktop setup was finished, with Start, which needs an account. Before 0.1.11 it ended without one too. */
   cliSetupDone: z.boolean().optional(),
   /**
@@ -4129,6 +4136,15 @@ export function pullSays({ number, is, at, asOf }: Omit<TaskPull, 'url' | 'title
   return [`#${number}`, PULL_NAMES[is], since, said].filter(Boolean).join(' · ')
 }
 
+/** What goes to Anthropic whatever is set here, so that nobody takes the switch for more than it is. */
+const EITHER_WAY = 'Your messages and the code that it reads go to Anthropic either way.'
+
+/** What goes with the telemetry of Claude Code, for whoever turns it off (`Settings.claudeTelemetry`), seen with 2.1.358. */
+export const WITHOUT_TELEMETRY = `Off, it also loses older models and some commands, like /ultrareview. ${EITHER_WAY}`
+
+/** The same where Vecdo was started with what turns off its metrics, which takes these models and commands already. */
+export const WITHOUT_METRICS = `So it has no older models and fewer commands already. ${EITHER_WAY}`
+
 /** A CLI on this computer, and the login it has without Vecdo. */
 export const Agent = z.object({
   family: Family,
@@ -4140,6 +4156,11 @@ export const Agent = z.object({
   installable: z.boolean().optional(),
   updateable: z.boolean().optional(),
   maintenance: z.enum(['install', 'update']).optional(),
+  /**
+   * The variables with which Vecdo itself was started and that turn off a part of the telemetry of Claude Code, whatever
+   * `Settings.claudeTelemetry` says: Vecdo leaves what somebody set there as it is. Missing: none does.
+   */
+  telemetryOff: z.object({ metrics: z.string().nullable(), errors: z.string().nullable() }).optional(),
   /**
    * An update of the CLI that was asked for, by the user or by Vecdo itself, as the owner chose on 2026-12-19: `waiting`
    * until nothing runs this CLI, which no other CLI holds up, then it runs (`maintenance`), and `done` or `failed` says
