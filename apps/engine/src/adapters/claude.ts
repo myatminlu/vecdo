@@ -55,7 +55,7 @@ import {
   runLogin,
   signInCode,
 } from '../agent-process.ts'
-import { PICTURES } from '../attachments.ts'
+import { isPicture } from '../attachments.ts'
 import { type Guard, inTemporary } from '../guard.ts'
 import { HUB_NAME, toolTitle } from '../hub.ts'
 import { BACKGROUND } from '../instructions.ts'
@@ -169,6 +169,7 @@ const TOOL_TIMEOUT_MS = 24 * 60 * 60_000
 export class ClaudeAdapter implements AgentAdapter {
   readonly keyPattern = /^sk-ant-(?!admin)[\w-]+$/
   readonly reaches = 'api.anthropic.com'
+  readonly showsPictures = true
   readonly #options: Options
   /** The program the user has chosen, `null` to look for it. */
   #chosen: string | null = null
@@ -887,12 +888,12 @@ function showSkills(linkDir: string, { builtin, user, project }: SkillFolders): 
   })
 }
 
-/** The largest picture that goes to the model itself. A larger one it reads from its file. */
-const PICTURE_BYTES = 5 * 1024 * 1024
-
-/** The words, and the pictures of the message for the model itself. Their files are named in the words as well. */
+/**
+ * The words, and the pictures of the message for the model itself. Their files are named in the words as well, from which
+ * it reads one that is too large for that.
+ */
 function withPictures(text: string, files: TurnInput['attachments']): string | object[] {
-  const pictures = files.filter(({ mediaType, size }) => PICTURES.has(mediaType) && size <= PICTURE_BYTES)
+  const pictures = files.filter(isPicture)
   if (pictures.length === 0) return text
   return [
     ...pictures.map(({ path, mediaType }) => ({

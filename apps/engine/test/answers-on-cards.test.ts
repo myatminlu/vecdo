@@ -120,10 +120,10 @@ test('what they pick or write in a card of the Decider lets exactly that go on, 
   // It is asked in words of the Decider, with the number there alone, and they write it themselves.
   const second = await asks([], [leaves('PR #12 ကို main ထဲ ထည့်ဖို့', { point: null })])
   expect(second.items).toMatchObject([{ what: 'PR #12 ကို main ထဲ ထည့်ဖို့', point: null }])
-  plan.checks = [agreed('အခု ထည့်လိုက်')]
-  await writeIn(world, own.id, sends(second, 'အခု ထည့်လိုက်'), [`run ${whole('squash')}`])
+  plan.checks = [agreed('ထည့်မယ်')]
+  await writeIn(world, own.id, sends(second, 'ထည့်မယ်'), [`run ${whole('squash')}`])
   expect(await byWords()).toEqual([whole(), whole('squash')])
-  expect(heard()).toContain('[to this, which an agent wrote: “PR #12 ကို main ထဲ ထည့်ဖို့”] အခု ထည့်လိုက်')
+  expect(heard()).toContain('[to this, which an agent wrote: “PR #12 ကို main ထဲ ထည့်ဖို့”] ထည့်မယ်')
 
   // One of two points, whose answer says the number itself.
   const third = await asks(

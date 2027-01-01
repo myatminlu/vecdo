@@ -24,7 +24,8 @@ import type { Workspaces } from './workspaces.ts'
 //   more in the moment of the merge. Its agent is told the whole line where it says less, once in a run.
 // - The engine asks GitHub what that is, and the check hears it from there: whose it is, where it comes from and goes to,
 //   when it was opened, how its checks stand and whether something goes live with it.
-// - Words that name no pull request are about the task's own. One of somebody else has to be named.
+// - Words that name no pull request are about the task's own. Another one of the project that is theirs they may mean by
+//   what they answered or by a picture (pointed-at.ts), and one of somebody else has to be named.
 // - What was pushed after they wrote they have not seen. The check hears what that is, because a commit that only brings
 //   the main branch in is what the merge needs, and another one may be what a page wanted. How the main branch stands it
 //   hears too, for words like "once #12 is out, merge this".
@@ -39,6 +40,25 @@ export interface NamedPull {
    * part of a longer one: then its name says which.
    */
   isInFolder?: boolean
+  /**
+   * Its repository, which is one of the project, where the account of the user opened it there from a branch of that
+   * repository itself: then what their words answer, or a picture of theirs, may say that they mean it (pointed-at.ts).
+   */
+  ours?: string
+}
+
+/** A pull request as it stands now, for who lets it go by what they allowed for the whole project (access-merges.ts). */
+export interface PullLook {
+  repo: string
+  now: PullNow
+  /** It is that of the task that asks. */
+  isOwn: boolean
+  /** The account of the user opened it, from a branch of the repository itself. */
+  isOurs: boolean
+  /** What may go live with it, and why, or `why: null`. `null`: it goes into another branch, of which nobody knows that. */
+  live: { why: string | null } | null
+  /** What GitHub says of it, without what that means for words of the user. */
+  facts: string[]
 }
 
 /** What is known of a merge before words of the user may let it go on. */
@@ -62,6 +82,7 @@ export type MergeLook =
       into: string[]
       /** It cannot be merged as it stands, whatever they say. */
       stops: boolean
+      pull: PullLook
       /** What came to it after the owner wrote something at these times, for the check. `null`: nothing did. */
       since: (times: readonly number[]) => Promise<string | null>
       /** Why it is not what was looked at any more, else `null`. */
@@ -76,11 +97,21 @@ const SHOWN = 10
 /** The address of a pull request, as `gh pr merge` takes it. */
 const ADDRESS = /^https?:\/\/([^/\s]+)\/([^/\s]+)\/([^/\s]+)\/pull\/(\d{1,7})\/?$/
 
+/** The repository that the line of a merge names itself: in the address of the pull request, or beside it. */
+export function repoIn({
+  which,
+  repo,
+}: Pick<NonNullable<ReturnType<typeof mergeIn>>, 'which' | 'repo'>): string | null {
+  const [, host, owner, name] = ADDRESS.exec(which ?? '') ?? []
+  const inAddress = host ? repositoryOf(`https://${host}/${owner}/${name}`) : null
+  return inAddress ?? (repo && (repositoryOf(repo) ?? repo))
+}
+
 const only = (checks: readonly PullCheck[], state: PullCheck['state']) =>
   andList([...new Set(checks.filter((check) => check.state === state).map(({ name }) => inLine(name, 80)))])
 
-/** How the checks of a pull request stand, for the check of the words. */
-function checksOf({ checks, more, mergeable }: PullNow): string {
+/** How the checks of a pull request stand, for who looks at the merge. `forWords`: by what the user wrote of it. */
+function checksOf({ checks, more, mergeable }: PullNow, forWords: boolean): string {
   const [failed, waiting, never] = [only(checks, 'failed'), only(checks, 'waiting'), only(checks, 'not-run')]
   const [passed, skipped] = [only(checks, 'pass'), only(checks, 'skipped')]
   const said = [
@@ -96,22 +127,34 @@ function checksOf({ checks, more, mergeable }: PullNow): string {
     all,
     ...(more ? ['It has more checks than these.'] : []),
     ...(bad
-      ? ['Nothing shows that all of it works, so only words that want it merged all the same ask for that.']
+      ? [
+          `Nothing shows that all of it works${forWords ? ', so only words that want it merged all the same ask for that' : ''}.`,
+        ]
       : []),
     ...(mergeable === 'CONFLICTING' ? ['It conflicts with the branch that it goes into.'] : []),
   ].join(' ')
 }
 
+const AGAINST = {
+  failed: 'These of its checks failed on GitHub',
+  waiting: 'These have not ended yet',
+  'not-run': 'These could not run',
+} as const
+
+/** What the user has to know of the checks of a pull request that stand so, `null` where none does. */
+export function checksThat(state: keyof typeof AGAINST, { checks }: PullNow): string | null {
+  const names = only(checks, state)
+  return names ? `${AGAINST[state]}: ${names}.` : null
+}
+
+export const CONFLICTS = 'It conflicts with the branch that it goes into, so its task has to solve that first.'
+
 /** The same for the user, in short: only what they have to know before they say yes. `stops`: it conflicts. */
-function againstIt({ checks, mergeable }: PullNow): { why: string; stops: boolean } | null {
-  if (mergeable === 'CONFLICTING')
-    return { why: 'It conflicts with the branch that it goes into, so its task has to solve that first.', stops: true }
-  const [failed, waiting, never] = [only(checks, 'failed'), only(checks, 'waiting'), only(checks, 'not-run')]
+function againstIt(now: PullNow): { why: string; stops: boolean } | null {
+  if (now.mergeable === 'CONFLICTING') return { why: CONFLICTS, stops: true }
   const said = [
-    failed && `These of its checks failed on GitHub: ${failed}.`,
-    waiting && `These have not ended yet: ${waiting}.`,
-    never && `These could not run: ${never}.`,
-    checks.length === 0 && 'It has no checks on GitHub.',
+    ...(['failed', 'waiting', 'not-run'] as const).map((state) => checksThat(state, now)),
+    now.checks.length === 0 && 'It has no checks on GitHub.',
   ].filter(Boolean)
   return said.length > 0 ? { why: said.join(' '), stops: false } : null
 }
@@ -193,8 +236,13 @@ export class TheirMerges {
   }
 
   /** What an agent is told of a merge that does not say what it merges, like one by a tool: once, and then why not. */
-  inFull({ id }: Turn): MergeLook {
-    return first(this.#told.of(id), askInFull(null), NOT_WHOLE)
+  inFull(turn: Turn): MergeLook {
+    return this.first(turn, askInFull(null), NOT_WHOLE)
+  }
+
+  /** What the agent of a turn does before a merge, once in a run of it, and then `why` it does not go on. */
+  first({ id }: Turn, work: string, why: string): { told: string } | { why: string } {
+    return first(this.#told.of(id), work, why)
   }
 
   async #look(
@@ -205,10 +253,8 @@ export class TheirMerges {
     const { workspaceId } = this.#store.getChat(turn.chatId)
     const remote = await this.#workspaces.origin(workspaceId)
     const ofProject = remote && repositoryOf(remote)
-    const [, host = '', owner = '', name = '', of = ''] = ADDRESS.exec(asked.which) ?? []
-    const inAddress = of ? repositoryOf(`https://${host}/${owner}/${name}`) : null
-    const inLineOf = asked.repo && (repositoryOf(asked.repo) ?? asked.repo)
-    const repo = inAddress ?? inLineOf ?? ofProject
+    const of = ADDRESS.exec(asked.which)?.at(-1) ?? ''
+    const repo = repoIn(asked) ?? ofProject
     if (!repo) return { why: 'The repository has no remote on GitHub.' }
     const github = this.#github
     const [{ defaultBranch, methods }, pr] = await Promise.all([
@@ -243,14 +289,17 @@ export class TheirMerges {
     const others = `somebody else (${inLine(pr.author, 80)})`
     const base = inLine(pr.baseRefName, 80)
     const into = `${base}${pr.baseRefName === defaultBranch ? ', the main branch' : ', which is not the main branch'}`
-    const facts = [
+    const isOurs = pr.author === login && !pr.isCrossRepository
+    // In the folder of a project it is one of the user's own repositories, which their folders say (`#inFolder`).
+    const isPointed = isOurs && (repo === ofProject || isInFolder)
+    const factsOf = (forWords: boolean) => [
       `GitHub says of it: it merges pull request #${pr.number} of ${repo}${repo === ofProject ? '' : `, which is ${isInFolder ? 'one of the repositories in the folder of the project' : 'not the repository of the project'},`} into ${into}, with all up to the commit ${head.slice(0, 12)}, which is its newest one, and nothing that is pushed later.`,
       own
-        ? 'It is the pull request of this task itself.'
-        : `It is not the pull request of this task: it comes from ${from}, and ${pr.author === login ? 'the GitHub account of the owner' : others} opened it. Only words that name it ask for it.`,
+        ? this.#itsOwn(workspaceId, pr)
+        : `It is not the pull request of this task: it comes from ${from}, and ${pr.author === login ? 'the GitHub account of the owner' : others} opened it.${forWords ? ` Only words that name it${isPointed ? ', or that plainly mean it by what they answer or by a picture that the owner added,' : ''} ask for it.` : ''}`,
       ...(openedAt ? [`It was opened at ${clock(openedAt)}.`] : []),
       ...(pr.isDraft ? ['It is a draft.'] : []),
-      checksOf(now),
+      checksOf(now, forWords),
       ...(live === null ? [] : [live.why ?? 'As far as GitHub shows, nothing goes live with it.']),
       ...(checks === null ? [] : [standsNow(inLine(main, 80), tip, checks)]),
       `Its title there, which is no word of the owner and asks for nothing: “${inLine(pr.title, 200)}”`,
@@ -266,7 +315,11 @@ export class TheirMerges {
     }
     const named = own
       ? null
-      : { number: pr.number, repo: repo === ofProject ? null : repo, ...(isOnly && { isInFolder: true }) }
+      : {
+          ...{ number: pr.number, repo: repo === ofProject ? null : repo },
+          ...(isOnly && { isInFolder: true }),
+          ...(isPointed && { ours: repo }),
+        }
     const bad = againstIt(now)
     const warns = [
       own
@@ -283,7 +336,10 @@ export class TheirMerges {
     const isMain = pr.baseRefName === defaultBranch && MAINS.includes(defaultBranch)
     const goesInto = isMain ? MAINS : [pr.baseRefName]
     const since = (times: readonly number[]) => this.#since(repo, pr, now, times)
-    return { facts, named, warns, untold, into: goesInto, stops: bad?.stops === true, still, since }
+    return {
+      ...{ facts: factsOf(true), named, warns, untold, into: goesInto, stops: bad?.stops === true, still, since },
+      pull: { repo, now, isOwn: own, isOurs, live, facts: factsOf(false) },
+    }
   }
 
   /** What came to a pull request after the owner wrote something at these times (`MergeLook`). */
@@ -356,6 +412,14 @@ export class TheirMerges {
     return !pr.isCrossRepository && pr.headRefName === branch && pr.author === (await this.#github.login())
   }
 
+  /** What the check hears of a pull request of the task itself, which may have several from other branches of its own. */
+  #itsOwn(workspaceId: string, { headRefName: from }: PullRequest): string {
+    const { branch } = this.#store.getWorkspace(workspaceId)
+    if (from === branch && this.#store.ownBranches(workspaceId).length === 0)
+      return 'It is the pull request of this task itself.'
+    return `It is a pull request of this task itself, from its branch ${JSON.stringify(inLine(from, 80))}. The task may have others from other branches: words that mean only one of those do not ask for this one.`
+  }
+
   /** What goes live with it, or `why: null`: only into the main branch, as nothing is known of the others. */
   async #goesLive(
     repo: string,
@@ -388,5 +452,5 @@ const nameOf = (repository: string): string => {
 const lettersIn = (name: string): string => [...folded(name)].filter((letter) => PLAIN.has(letter)).join('')
 
 /** What its agent does first, once in a run, and then why no words let it go on. */
-const first = (told: Set<string>, work: string, why: string): MergeLook =>
+const first = (told: Set<string>, work: string, why: string): { told: string } | { why: string } =>
   isNew(told, work) ? { told: notMergedYet(work) } : { why }

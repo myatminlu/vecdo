@@ -31,6 +31,11 @@ export type Kept = Attachment & { path: string }
 
 /** Pictures that the CLIs show to the model itself, instead of only naming the file. */
 export const PICTURES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
+/** The largest picture that goes to the model itself. */
+const PICTURE_BYTES = 5 * 1024 * 1024
+/** Whether a file of a message is a picture that a model is shown. */
+export const isPicture = ({ mediaType, size }: Pick<Attachment, 'mediaType' | 'size'>): boolean =>
+  PICTURES.has(mediaType) && size <= PICTURE_BYTES
 
 /**
  * The files that come with messages, each in a folder of its own outside every project. Agents read them where they

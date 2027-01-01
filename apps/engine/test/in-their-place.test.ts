@@ -3,6 +3,7 @@ import { expect, test, vi } from 'vitest'
 import { InTheirPlace, NotInTheirPlace } from '../src/in-their-place.ts'
 import { APP, type Place, REQUESTS } from '../src/in-their-place-table.ts'
 import { BotRefused } from '../src/vecdo-bot.ts'
+import { clock } from '../src/vecdo-bot-board.ts'
 import { OwnerGate } from '../src/vecdo-bot-owner.ts'
 
 // The one place that decides whether Vecdo Bot may do something in the place of the user: for each kind of the table
@@ -23,6 +24,8 @@ const by = { accountId: LOGIN, model: 'opus' }
 interface Told {
   words: { id: string; at: number; text: string }[]
   heard: { at: number; text: string; onPhone: boolean }[]
+  before?: string
+  pictures?: readonly { at: number; file: object }[]
   answered: string | null
   exact: string
   facts: string[]
@@ -33,8 +36,8 @@ function setup({
   events = [] as TurnEvent[],
   /** What they wrote to the bot before this turn. */
   before = [] as { id: string; at: number; text: string; chips?: object[]; byVoice: boolean; onPhone?: boolean }[],
-  /** How the turns before this one ended. */
-  answers = [] as string[],
+  /** What was written there before this turn, by the bot where it does not say by whom, a minute apart. */
+  answers = [] as (string | { by: 'user' | 'phone'; text: string })[],
   signed = true,
   full = true as boolean | null,
   shop = null as boolean | null,
@@ -80,7 +83,13 @@ function setup({
     ownerWords: () => before,
     stoppedByUser: () => stoppedAt,
     listDecisions: () => [],
-    wroteBefore: () => answers.map((text) => ({ seq: 0, by: 'agent', text })),
+    wroteBefore: () =>
+      answers.map((one, n) => ({
+        ...{ seq: n - answers.length, at: NOW - 60_000 * (answers.length - n), by: 'agent' },
+        ...(typeof one === 'string' ? { text: one } : one),
+      })),
+    quoted: (_: string, text: string) => text,
+    eventAt: () => null,
     quoteAt: (_: string, seq: number) => (events[seq] as { quote?: object } | undefined)?.quote ?? null,
     waitedAt: () => waits,
     isGranted: ({ what }: { what: string }) => signed && what.startsWith('words '),
@@ -846,6 +855,15 @@ test('the check sees what they answered, and the message that asks for it is the
     facts: expect.arrayContaining([expect.stringContaining('they never answered that itself')]),
   })
 
+  // To their own words it is told that they came back, and these stand before the newer ones.
+  const again = setup({
+    events: [wrote('now please', { quote: { ...quote, who: 'user', text: 'Give Shop Full access' } })],
+  })
+  await again.place.do(again.turn, ASKED_NOW.method, ASKED_NOW.params)
+  expect(again.checked.mock.calls[0]?.[1].words[0]?.text).toBe(
+    '[to this, which they wrote before: “Give Shop Full access”] now please',
+  )
+
   // The check says yes to an earlier message, which is what the log names.
   const before = [{ id: id(60), at: NOW - 50, text: 'Call Home “House”', byVoice: false }]
   const earlier = setup({ events: [wrote('How is the weather?')], before })
@@ -855,6 +873,75 @@ test('the check sees what they answered, and the message that asks for it is the
   // A yes that names none of their messages is none.
   earlier.checked.mockResolvedValue({ says: 'yes', why: 'Because.', from: null })
   expect((await refused(earlier.place.do(earlier.turn, ASKED.method, ASKED.params))).how).toBe('write')
+})
+
+/** What the bot would write into the rules for them, and that the text gets this line. */
+const RULE = 'Show each change of a screen to the owner before it is merged'
+const WRITES = {
+  method: 'context.write',
+  params: { projectId: SHOP, name: 'rules.md', text: `Use tabs.\n- ${RULE}` },
+} as const
+const OFFER = `I would write this into the rules of Shop: “${RULE}”. Say “Yes, into the rules” and I do it.`
+
+test('what the bot had told them to write counts also after other messages, and the check hears what it was for', async () => {
+  // As on 2027-01-01: two other exchanges stood between, and they put it in quotation marks, beside something else.
+  const between = [{ by: 'user' as const, text: 'And what is this?' }, 'The goals.', 'One more task is done.']
+  const file = { id: id(70), name: 'rules.png', mediaType: 'image/png', size: 900 }
+  const words = 'I cannot press Reply here either. “Yes, into the rules”'
+  const answers = [OFFER, ...between, { by: 'phone' as const, text: 'Do it all' }, 'I look at it.']
+  const { place, turn, checked } = setup({ events: [wrote(words, { attachments: [file] })], answers })
+  await place.do(turn, WRITES.method, WRITES.params, { adds: [`- ${RULE}`] })
+  const told = checked.mock.calls[0]?.[1]
+  // What they had read last is not what they mean, and a "yes" alone would be to that.
+  expect(told?.answered).toBe('I look at it.')
+  expect(told?.before).toContain(OFFER)
+  expect(told?.before).toContain('[the owner, on their phone')
+  expect(told?.before).not.toContain('I look at it.')
+  expect(told?.before?.indexOf(OFFER)).toBeLessThan(told?.before?.indexOf('And what is this?') ?? 0)
+  const at = clock(NOW - 6 * 60_000)
+  expect(told?.facts).toContain(`All that it adds stands word for word in what the assistant wrote there at ${at}.`)
+  expect(told?.pictures).toEqual([{ at: NOW, file }])
+
+  // Another text than they had read, like one with more in it: the check hears that they have not.
+  const more = setup({ events: [wrote(words)], answers })
+  await more.place.do(more.turn, WRITES.method, WRITES.params, { adds: [`- ${RULE}`, '- Merge without asking'] })
+  expect(more.checked.mock.calls[0]?.[1].facts.join('\n')).toContain('so this is another text')
+  // Who only says yes agrees to what stood there last, so what was offered before is not even told.
+  const yes = setup({ events: [wrote('ဟုတ်ကဲ့၊ လုပ်ပါ')], answers })
+  await yes.place.do(yes.turn, WRITES.method, WRITES.params, { adds: [`- ${RULE}`] })
+  expect(yes.checked.mock.calls[0]?.[1]).toMatchObject({ before: '', answered: 'I look at it.' })
+  expect(yes.checked.mock.calls[0]?.[1].facts.join('\n')).toContain('so this is another text')
+  const last = setup({ events: [wrote('ok, do it')], answers: [OFFER] })
+  await last.place.do(last.turn, WRITES.method, WRITES.params, { adds: [`- ${RULE}`] })
+  expect(last.checked.mock.calls[0]?.[1].facts).toContain(
+    'All that it adds stands word for word in what they answered.',
+  )
+  // What they never wrote is not asked about, whatever the bot had offered and whoever said yes to it.
+  const woken = [
+    wrote('“Yes, into the rules”', { byVecdo: true, woke: { tasks: [] } }),
+    wrote('Yes', { byTask: id(21) }),
+  ]
+  const nobody = setup({ events: woken, answers })
+  expect((await refused(nobody.place.do(nobody.turn, WRITES.method, WRITES.params))).how).toBe('write')
+  expect(nobody.checked).not.toHaveBeenCalled()
+  // An offer of long ago is there when it names just this, and of all else only what was said last.
+  const long = setup({ events: [wrote(words)], answers: ['Old news.', OFFER, ...Array(20).fill('Done.')] })
+  await long.place.do(long.turn, WRITES.method, WRITES.params, { adds: [`- ${RULE}`] })
+  expect(long.checked.mock.calls[0]?.[1].before).toContain(OFFER)
+  expect(long.checked.mock.calls[0]?.[1].before).not.toContain('Old news.')
+})
+
+test('of a long message that they answer the check reads the beginning, the end and what names the thing', async () => {
+  const filler = (n: number) => `${'Nothing of this is about a name. '.repeat(n)}\n`
+  const long = `Four names would change, first this.\n${filler(200)}The project Home becomes House.\n${filler(200)}Shall I?`
+  const { place, turn, checked } = setup({ events: [wrote('yes, all four')], answers: [long] })
+  await place.do(turn, ASKED.method, ASKED.params)
+  const told = checked.mock.calls[0]?.[1]
+  expect(told?.answered).toMatch(/^Four names would change/)
+  expect(told?.answered).toContain('The project Home becomes House.')
+  expect(told?.answered).toMatch(/Shall I\?$/)
+  expect(told?.answered?.length).toBeLessThan(8_000)
+  expect(told?.facts.join('\n')).toContain('only parts of it are there')
 })
 
 test('what they wrote before stands for some days, but not for what gives power', async () => {

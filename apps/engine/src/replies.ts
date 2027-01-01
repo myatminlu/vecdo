@@ -90,6 +90,26 @@ function shortened(text: string): { text: string; cut?: true } {
   return { text: `${begins}\n…\n${ends}`, cut: true }
 }
 
+/** What a chat may see of the words of another one: no secret that one of the two keeps, nor what looks like one. */
+const hiddenFor = (store: Pick<Store, 'quoted'>, chatId: string, from: string, text: string): string =>
+  withoutSecrets(store.quoted(chatId, store.quoted(from, text))).trim()
+
+/**
+ * All of the message that a reply in the chat `chatId` quotes, for who has to know what the user had read: of a long one
+ * the quote has only the beginning and the end. Where its agent went on with it after they replied, no more than that.
+ */
+export function wholeQuote(
+  store: Pick<Store, 'eventAt' | 'eventsOf' | 'quoted'>,
+  chatId: string,
+  { chatId: from, seq, text, cut, part }: Quote,
+): string {
+  const found = cut && !part ? store.eventAt(from, seq) : null
+  const message = found ? messageAt(store, found) : null
+  if (!message) return text
+  const whole = hiddenFor(store, chatId, from, message.text)
+  return shortened(whole).text === text ? whole : text
+}
+
 const GONE = 'The message that you reply to is not in this chat. Take the quote away, or choose another message.'
 
 /**
@@ -108,9 +128,7 @@ export function quoteFor(store: Store, chatId: string, { seq, chatId: from = cha
   const isOfSteps = found.event.type === 'notice'
   // A yes to one step never becomes one to all of them.
   if (isOfSteps && words !== undefined && !part) throw gone
-  // Neither a value that one of the two chats keeps as a secret, nor what clearly looks like one.
-  const hidden = store.quoted(chatId, store.quoted(from, part ? words : whole))
-  const said = shortened(withoutSecrets(hidden).trim())
+  const said = shortened(hiddenFor(store, chatId, from, part ? words : whole))
   if (!said.text) throw gone
   const task = from === chatId ? null : store.quoted(from, store.getChat(from).title)
   const steps = isOfSteps && from === chatId ? stepsMeant(found.event, part ? words : null) : null
@@ -147,7 +165,7 @@ function areFamily(store: Store, one: string, other: string): boolean {
 
 /** The message that an event is of, with who wrote it. `null`: it is of none. */
 function messageAt(
-  store: Store,
+  store: Pick<Store, 'eventsOf'>,
   { turnId, seq, at, event }: ChatEvent,
 ): Pick<Quote, 'seq' | 'at' | 'who' | 'text'> | null {
   if (event.type === 'turn.started') {

@@ -35,6 +35,8 @@ function setup({
   project = { name: 'Shop', path: '/home/me/Shop', access: 'guarded', computer: false },
   /** What the engine says of the pull request of the task, where that is not simply the one that it asks for. */
   found = null as object | null,
+  /** The branch that Vecdo made for the task, and those that the engine saw it make beside it. */
+  branches = ['vecdo/shop'] as [string, ...string[]],
 } = {}) {
   const now = { pr }
   const github = {
@@ -57,8 +59,9 @@ function setup({
   const merges = new TheirMerges({
     store: {
       getChat: () => ({ workspaceId: 'w' }),
-      getWorkspace: () => ({ branch: 'vecdo/other', path: '/work/shop', repositories: [], projectId: 'p' }),
+      getWorkspace: () => ({ branch: branches[0], path: '/work/shop', repositories: [], projectId: 'p' }),
       getProject: () => project,
+      ownBranches: () => branches.slice(1).map((branch) => ({ branch })),
     } as never,
     github: github as never,
     workspaces: { origin: async () => origin },
@@ -174,11 +177,45 @@ test('the main branch may be called by either of its two names, and every other 
 test('the pull request of a task stays its own while its folder has more, and that makes no other one its own', async () => {
   const named = async (number: number) => {
     const fix = { kind: 'fix', merge: null, why: 'Not everything is committed.', work: 'Commit it.', number }
-    const look = await setup({ found: fix }).look()
+    const look = await setup({ found: fix, branches: ['vecdo/other'] }).look()
     return 'facts' in look ? look.named : look
   }
   expect(await named(12)).toBeNull()
-  expect(await named(11)).toEqual({ number: 12, repo: null })
+  expect(await named(11)).toEqual({ number: 12, repo: null, ours: REPO })
+})
+
+test('of a task with several pull requests the check hears from which branch this one is, and that it is one of them', async () => {
+  const whose = async (...branches: [string, ...string[]]) => {
+    const look = await setup({ branches }).look()
+    return 'facts' in look ? look.facts[1] : look
+  }
+  const several =
+    'It is a pull request of this task itself, from its branch "vecdo/shop". The task may have others from other branches: words that mean only one of those do not ask for this one.'
+  expect(await whose('vecdo/shop')).toBe('It is the pull request of this task itself.')
+  expect(await whose('vecdo/shop', 'vecdo/cart')).toBe(several)
+  expect(await whose('vecdo/cart', 'vecdo/shop')).toBe(several)
+})
+
+test('who lets it go by what they allowed for the project gets the same of it, without what is meant for words', async () => {
+  const look = await setup({ pr: pull({ checks: [check('test', 'failed')] }) }).look()
+  if (!('pull' in look)) throw new Error('not looked at')
+  const { facts, now, ...of } = look.pull
+  const why = 'Vecdo could not find out whether something goes live with it.'
+  expect(of).toEqual({ repo: REPO, isOwn: true, isOurs: true, live: { why } })
+  expect(now.headRefOid).toBe(HEAD)
+  expect(facts.join(' ')).toContain('failed: test. Nothing shows that all of it works.')
+  expect(look.facts.join(' ')).toContain('failed: test. Nothing shows that all of it works, so only words')
+  const isOurs = async (pr: object) => {
+    const look = await setup({ own: false, pr: pull(pr) }).look()
+    return 'pull' in look ? [look.pull.isOwn, look.pull.isOurs, look.pull.facts[1]] : look
+  }
+  const notIts = 'It is not the pull request of this task: it comes from'
+  const branch = { headRefName: 'vecdo/cart' }
+  const its = `${notIts} the branch "vecdo/cart", and the GitHub account of the owner opened it.`
+  expect(await isOurs(branch)).toEqual([false, true, its])
+  // Somebody else, and the account of the user from a repository of its own.
+  for (const other of [{ author: 'bob' }, { isCrossRepository: true }])
+    expect(await isOurs({ ...branch, ...other })).toMatchObject([false, false, expect.stringContaining(notIts)])
 })
 
 test('what a task has to do before its merge names the pull request only where its folder has all of that', async () => {
@@ -301,7 +338,7 @@ test('one of a repository in the folder of the project is told as that, where no
     return { named: looked.named, isTold: looked.facts[0]?.includes('is one of the repositories in the folder of the') }
   }
   const [repo, theirs] = ['me/shop_backend', 'you/shop_backend'] as const
-  expect(await said(repo)).toEqual({ named: { number: 12, repo, isInFolder: true }, isTold: true })
+  expect(await said(repo)).toEqual({ named: { number: 12, repo, isInFolder: true, ours: repo }, isTold: true })
   expect(await said(theirs)).toEqual({ named: { number: 12, repo: theirs }, isTold: false })
   // An agent that nothing holds may have put it there, and then words have to name it as any other.
   const others = { named: { number: 12, repo }, isTold: false }
@@ -310,7 +347,8 @@ test('one of a repository in the folder of the project is told as that, where no
   expect(await said(repo, { project: { ...guarded, computer: true } })).toEqual(others)
   // Two that are called the same: the name alone says of neither that it is the one.
   addTo(path, 'copy', `https://github.com/${theirs}.git`)
-  for (const one of [repo, theirs]) expect(await said(one)).toEqual({ named: { number: 12, repo: one }, isTold: true })
+  for (const one of [repo, theirs])
+    expect(await said(one)).toEqual({ named: { number: 12, repo: one, ours: one }, isTold: true })
 })
 
 test('a name that is a part of another one there says by itself of no repository that this one is meant', async () => {
@@ -321,11 +359,12 @@ test('a name that is a part of another one there says by itself of no repository
     const look = await setup({ origin: null, own: false, project }).look()
     return 'facts' in look ? look.named : look
   }
-  expect(await named('Bakery')).toEqual({ number: 12, repo: REPO, isInFolder: true })
+  const shop = { number: 12, repo: REPO, ours: REPO }
+  expect(await named('Bakery')).toEqual({ ...shop, isInFolder: true })
   // "The shop" may be the project itself, or the shop backend.
-  expect(await named('My Shop')).toEqual({ number: 12, repo: REPO })
+  expect(await named('My Shop')).toEqual(shop)
   addTo(path, 'backend', 'git@github.com:me/shop_backend.git')
-  expect(await named('Bakery')).toEqual({ number: 12, repo: REPO })
+  expect(await named('Bakery')).toEqual(shop)
 })
 
 test('what is merged or closed, or what GitHub does not say, is never merged by words', async () => {

@@ -1,4 +1,5 @@
 import {
+  type Attachment,
   type BotCheck,
   type Chat,
   canonical,
@@ -12,8 +13,11 @@ import {
 import type { Authority } from './authority.ts'
 import type { Checker } from './checker.ts'
 import { APP, type AppThing, type Does, REQUESTS, type Row } from './in-their-place-table.ts'
+import { plainly } from './letters.ts'
 import { needOf } from './levels.ts'
 import { safeJson, withoutSecrets } from './masking.ts'
+import { plainYes } from './plain-yes.ts'
+import { answeredBy, type Names, picturesOf, readAlready, repliedTo, saidBefore, textBefore } from './pointed-at.ts'
 import { goesBy, loginName } from './references.ts'
 import type { KnownPull, Store } from './store.ts'
 import { lastNo } from './their-no.ts'
@@ -21,7 +25,7 @@ import { BotRefused, type VecdoBot } from './vecdo-bot.ts'
 import { clock } from './vecdo-bot-board.ts'
 import { inLine } from './vecdo-bot-lines.ts'
 import { type Asked, EVERYTHING, isOwners, mayAsk, type OwnerGate, type Target, typedBy } from './vecdo-bot-owner.ts'
-import { answeredFor, answersTo, ownWords, saidSo, type Whose, whoseWords } from './whose-words.ts'
+import { ownWords, saidSo, type Whose, whoseWords } from './whose-words.ts'
 
 // The one place that decides whether Vecdo Bot may do something in the place of the user, as the owner asked on
 // 2026-12-26. Every tool of the bot that does what is else a button of the app calls `do`, and every one that reads calls
@@ -47,8 +51,12 @@ import { answeredFor, answersTo, ownWords, saidSo, type Whose, whoseWords } from
 // - It goes on after Stop. Nothing here is done while the bot is stopped, but what ends that, by words after the stop.
 //   Looking at their words and waiting for the signature take a while, so all of it is looked at once more right before it
 //   is done: a Stop, a Pause, full permission that they turned off, or words that came meanwhile count more.
-// - Their "yes" to one thing counts for another that the bot asked before. The check gets only what these words answer,
-//   as for a step of a task (`answersTo` in whose-words.ts), and is told where nobody knows that.
+// - Their "yes" to one thing counts for another that the bot asked before. The check gets what these words answer, as for
+//   a step of a task (`answersTo` in whose-words.ts), and is told where nobody knows that. What was said before that it
+//   reads apart, and to that a "yes" alone is none: only words that say themselves that they mean it.
+// - It writes something else for them than what they said yes to. The check hears what the text gets and loses, and whether
+//   they had read just that (`readAlready`).
+// - A picture that they added has words on it, like of a page. It shows what their words are about, and asks for nothing.
 // - Words are used twice. The check is told what was done for them already, and what may not be done again counts only from
 //   the message of this turn.
 // - Somebody else has their phone. What is written there asks for nothing (`mayAsk`), but to stop something. The check
@@ -108,10 +116,14 @@ interface Thing {
  */
 export type RunRequest = (method: Method, params: unknown, because: Because, still?: () => void) => Promise<unknown>
 
-/** What the engine knows of it besides the request, for the check. `before`: how it is now. */
+/**
+ * What the engine knows of it besides the request, for the check. `before`: how it is now. `adds`: the lines that a text
+ * gets which it writes for them, so that the check hears whether they had read these.
+ */
 interface Told {
   before?: string | undefined
   known?: string[] | undefined
+  adds?: readonly string[] | undefined
 }
 
 /** How long what the user wrote before stands for what the bot does later, like when a task that they wanted is over. */
@@ -176,9 +188,9 @@ export class InTheirPlace {
    * Does something in the place of the user, or throws `NotInTheirPlace` with why not. It is written down first, with the
    * words that it is done for and how it is taken back. `work`: what does it, where a tool has more to do than the request
    * alone, like the brakes of a new task. `before`: how it is now, by the engine and never by the bot, for the log and for
-   * the check, which cannot judge “two more” without it. `known`: what else the engine knows, for the check alone. `more`:
-   * what else the log says, which the check does not see, because the bot may have written it. `hasCard`: the tool has a
-   * card for it, so where full permission is off the user presses that, also for what the bot leads.
+   * the check, which cannot judge “two more” without it. `known` and `adds`: what else the engine knows, for the check
+   * alone. `more`: what else the log says, which the check does not see, because the bot may have written it. `hasCard`: the
+   * tool has a card for it, so where full permission is off the user presses that, also for what the bot leads.
    */
   async do<D extends Does>(
     turn: Turn,
@@ -189,12 +201,11 @@ export class InTheirPlace {
       before,
       more,
       known,
+      adds,
       hasCard = false,
-    }: {
+    }: Told & {
       work?: (because: Because) => Promise<unknown> | unknown
-      before?: string
       more?: string
-      known?: string[]
       hasCard?: boolean
     } = {},
   ): Promise<{ result: D extends Method ? Result<D> : unknown; because: Because }> {
@@ -202,7 +213,7 @@ export class InTheirPlace {
     const row = rowOf(does)
     const wasOn = this.#isOn(this.#thingsIn(params))
     let written = this.#written(turn)
-    let may = await this.may(turn, does, params, { before, known })
+    let may = await this.may(turn, does, params, { before, known, adds })
     /** Whether they wrote something else since, which counts more. What comes from a phone holds up no stop of an app. */
     const wroteSince = (because: Because) => {
       const now = this.#written(turn)
@@ -212,7 +223,7 @@ export class InTheirPlace {
     // What was looked at took a while.
     if (may.how === 'now' && wroteSince(may.because)) {
       written = this.#written(turn)
-      may = await this.may(turn, does, params, { before, known })
+      may = await this.may(turn, does, params, { before, known, adds })
     }
     if (may.how !== 'now') throw new NotInTheirPlace(may)
     const { because } = may
@@ -276,7 +287,7 @@ export class InTheirPlace {
       things,
       isOn,
       onlyNow,
-      told: { before: was, known = [] },
+      told: { before: was, known = [], adds = [] },
     }: { row: Row<never>; things: Thing[]; isOn: boolean; onlyNow: boolean; told: Told },
   ): Promise<May> {
     // Only an app does it, so what came from a terminal does not count (levels.ts).
@@ -288,7 +299,7 @@ export class InTheirPlace {
           ? [
               this.#apart(turn.chatId, {
                 ...{ id: event.type === 'message.added' ? event.id : turn.id, seq, at },
-                ...{ text: event.text, chips: event.chips },
+                ...{ text: event.text, chips: event.chips, attachments: event.attachments },
                 ...{ byVoice: event.byVoice === true, onPhone: !mayAsk(event) },
               }),
             ]
@@ -311,15 +322,29 @@ export class InTheirPlace {
     const asks = (one: Written) => !one.byVoice && (!one.onPhone || (row.stops === true && now.includes(one)))
     const onPhone = now.some((one) => one.onPhone)
     if (!said.some(asks)) return { how: 'write', why: onPhone ? PHONE_ONLY : onlyNow ? NOT_NOW : NOTHING }
+    const names = namesThese(things, adds)
     /** The check, with these of their words. `from`: the one of them that asks for it. */
     const look = async (some: readonly Written[]) => {
       const written = some.filter(asks)
-      const answered = this.#answered(
-        turn,
-        now.findLast((one) => written.includes(one)),
-      )
+      const newest = now.findLast((one) => written.includes(one))
+      const answered = this.#answered(turn, newest, names)
+      const place = { chatId: turn.chatId, seq: (newest ?? written.at(-1))?.seq ?? 0 }
+      // A "yes" alone is only to what they had read last, so nothing older stands beside it.
+      const isYes = newest !== undefined && plainYes(ownWords(newest.text)) !== null
       const check = await this.#checker.asked(turn, {
-        words: written.map(({ id, at, shown, own }) => ({ id, at, text: shown, own })),
+        words: written.map((one) => {
+          const { id, at, shown, own, seq } = one
+          // What an agent wrote that the newest one answers stands under ANSWERED.
+          const to = one === newest && answered.text !== null ? '' : repliedTo(this.#store, { ...place, seq }, names)
+          return { id, at, text: `${to}${shown}`, own }
+        }),
+        before: isYes
+          ? ''
+          : saidBefore(this.#store, place, {
+              names,
+              elsewhere: [...written.map(({ seq }) => seq), ...(answered.seq === undefined ? [] : [answered.seq])],
+            }),
+        pictures: written.filter((one) => now.includes(one)).flatMap(picturesOf),
         heard: some
           .filter((one) => !asks(one))
           .map(({ at, text, shown, onPhone }) => ({ at, text: onPhone ? shown : text, onPhone })),
@@ -331,6 +356,7 @@ export class InTheirPlace {
           ...(row.takes ? [TO_ITSELF, ...this.#taken(row, params)] : this.#others(things)),
           ...timesIn(params),
           ...known,
+          ...readAlready(this.#store, place, { lines: adds, ...(isYes ? { answered: answered.text } : {}) }),
           ...answered.facts,
           ...this.#doneSince(Math.min(...some.map(({ at }) => at))),
         ],
@@ -400,17 +426,27 @@ export class InTheirPlace {
 
   /**
    * What the newest message of this turn answers, which may only be "yes": what they replied to, or else what the bot had
-   * written last before it, also in this turn. An older answer is not shown, although the bot is woken often: its question
-   * may be another one, and then their "yes" to a name would let something big go on.
+   * written last before it, also in this turn. An older answer stands apart (`saidBefore`), although the bot is woken often:
+   * its question may be another one, and then their "yes" to a name would let something big go on. `seq`: where that text
+   * stands.
    */
-  #answered({ chatId }: Turn, newest: Written | undefined): { text: string | null; facts: string[] } {
+  #answered(
+    { chatId }: Turn,
+    newest: Written | undefined,
+    names: Names,
+  ): { text: string | null; facts: string[]; seq?: number | undefined } {
     if (!newest) return { text: null, facts: [] }
-    // Words of their own, or of Vecdo, that they reply to are no offer of an agent.
+    // Words of their own, or of Vecdo, that they reply to are no offer of an agent: these stand before the message itself.
     const quote = this.#store.quoteAt(chatId, newest.seq)
     if (quote && quote.who !== 'agent') return { text: null, facts: [] }
-    const said = answersTo(this.#store, { chatId, seq: newest.seq, at: newest.at })
-    const { text, facts } = answeredFor(said, ownWords(newest.text))
-    return { text: text ? withoutSecrets(text).trim().slice(-ANSWER) : null, facts }
+    const said = textBefore(this.#store, { chatId, seq: newest.seq, at: newest.at })
+    const { text, facts } = answeredBy(said, ownWords(newest.text), names)
+    const wrote = quote || text === null ? [] : this.#store.wroteBefore(chatId, newest.seq)
+    return {
+      text,
+      facts,
+      seq: quote?.seq ?? wrote.findLast((one) => one.by === 'agent' && one.text === said?.text)?.seq,
+    }
   }
 
   /** Whether an app of theirs signed exactly these words, when they wrote them. */
@@ -649,8 +685,25 @@ interface Written extends Whose {
   at: number
   text: string
   chips?: TextChip[] | undefined
+  attachments?: Attachment[] | undefined
   byVoice: boolean
   onPhone: boolean
+}
+
+/** So much of a line has to stand in a text to tell that it speaks of it, and so much of a name. */
+const LINE = 40
+const SHORTEST = 3
+
+/** Whether a part of a text speaks of what a request is done to, by its name or its id, or has a line that it writes. */
+function namesThese(things: readonly Thing[], adds: readonly string[]): Names {
+  const these = [
+    ...things.flatMap(({ name, id, given }) => [name, id.slice(0, 8), given.slice(0, 8)].map(plainly)),
+    ...adds.map((line) => plainly(line).slice(0, LINE)),
+  ].filter((one) => one.length >= SHORTEST)
+  return (part) => {
+    const said = plainly(part)
+    return these.some((one) => said.includes(one))
+  }
 }
 
 const becauseOf = (one: Written): Because => ({
@@ -696,9 +749,6 @@ const targetOf = (
   ids: [workspace.id, ...chats.flatMap(({ id }) => [id, id.slice(0, 8)])],
   names: [...new Set([workspace.name, ...chats.map(({ title }) => title)])],
 })
-
-/** How many letters the check reads of what their words answer: its end, where an agent asks. */
-const ANSWER = 1_500
 
 /** What the check cannot know of "Vecdo Bot, resume all", where the comma is missing. */
 const TO_ITSELF =

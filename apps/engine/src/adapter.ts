@@ -313,6 +313,8 @@ export interface AgentAdapter {
   skillFolders?(account: Account): SkillSource[]
   /** What an API key for this CLI looks like, when it can use one. It then reports `cost` events. */
   readonly keyPattern?: RegExp
+  /** The CLI gives the pictures among the `attachments` of a message to the model itself, and not only their names. */
+  readonly showsPictures?: boolean
   /** The CLI keeps one login for the whole computer, so there can only be one account. */
   readonly hasOneLogin?: boolean
   /**

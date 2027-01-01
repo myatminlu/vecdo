@@ -335,6 +335,8 @@ export interface OwnerWords {
   at: number
   text: string
   chips?: TextChip[] | undefined
+  /** The files that they added to it. */
+  attachments?: Attachment[] | undefined
   byVoice: boolean
   onPhone: boolean
 }
@@ -5123,9 +5125,9 @@ export class Store {
       return rows.flatMap(({ event, at, seq, turnId }) => {
         if ((event.type !== 'turn.started' || event.woke) && event.type !== 'message.added') return []
         const id = event.type === 'message.added' ? event.id : turnId
-        const { text, chips, byVoice, fromPhone } = event
+        const { text, chips, attachments, byVoice, fromPhone } = event
         const heard = { byVoice: byVoice === true, onPhone: fromPhone !== undefined }
-        return event.byCorrection ? [] : [{ id, seq, at, text, chips, ...heard }]
+        return event.byCorrection ? [] : [{ id, seq, at, text, chips, attachments, ...heard }]
       })
     }
     const phone = sql`json_extract(${events.event}, '$.fromPhone')`
@@ -5148,9 +5150,9 @@ export class Store {
     if (!row || (row.event.type !== 'turn.started' && row.event.type !== 'message.added') || !isOwners(row.event))
       return null
     const { event, at, turnId } = row
-    const { text, chips, byVoice, fromPhone } = event
+    const { text, chips, attachments, byVoice, fromPhone } = event
     return {
-      ...{ id: event.type === 'message.added' ? event.id : turnId, seq, at, text, chips },
+      ...{ id: event.type === 'message.added' ? event.id : turnId, seq, at, text, chips, attachments },
       ...{ byVoice: byVoice === true, onPhone: fromPhone !== undefined },
     }
   }

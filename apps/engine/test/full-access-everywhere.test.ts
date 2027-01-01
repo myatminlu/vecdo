@@ -23,7 +23,7 @@ import {
   temporaryRepository,
   writeDatabase,
 } from './helpers.ts'
-import { agreed, says, setup, tool, uses, type World, windowOf, write } from './vecdo-bot-setup.ts'
+import { agreed, type Script, says, setup, tool, uses, type World, windowOf, write } from './vecdo-bot-setup.ts'
 
 // Full access for every project with one switch or one sentence, as the owner asked on 2026-12-29, also for those that
 // they add later, and what they left out of it.
@@ -295,6 +295,32 @@ test('one sentence to Vecdo Bot gives it, and the chat says how it was and what 
   expect(noticesOf(world).at(-1)).toMatch(
     /Before: Every project has it.*Now: No project has it: agents work in the data guard\. Still yours/s,
   )
+})
+
+test('a "yes" is enough to exactly that offer of Vecdo Bot, and one to another offer gives nothing', async () => {
+  const world = await setup({ settings: { fullPermission: true } })
+  const { client, plan, checks } = world
+  const cards = await windowOf(client())
+  const offer = 'Agents merge by themselves then. Shall I give every project Full access?'
+  const other = 'The shop needs Full access for that. Shall I give it to the shop?'
+  const all = async () => (await client().request('settings.get', {})).fullAccess?.all
+  /** The check says yes where that offer is what they answered. */
+  const check: Script = (input, stopped) => {
+    const [, answered = ''] = input.text.split('# ANSWERED')
+    const isIt = answered.split('# OWNER')[0]?.includes(offer)
+    return uses(isIt ? agreed('ဟုတ်ကဲ့') : says('no', 'They agreed to one project.'))(input, stopped)
+  }
+  plan.checks = [check, check]
+  await write(world, 'Give all of them more?', offer)
+  await write(world, 'And what does the shop need?', other)
+  expect(await write(world, 'ဟုတ်ကဲ့', asks({ all: true }))).toContain('They agreed to one project.')
+  expect(await all()).toBe(false)
+  await write(world, 'And all of them?', offer)
+  await write(world, 'ဟုတ်ကဲ့', asks({ all: true }))
+  expect(await all()).toBe(true)
+  // Their app signed it for that word, and an older offer never stands before one.
+  expect(cards.at(-1)).toMatchObject({ method: 'settings.set', asked: { words: 'ဟုတ်ကဲ့' } })
+  for (const { text } of checks()) expect(text).not.toContain('# BEFORE')
 })
 
 test('nobody else gives it: neither the bot by itself nor words that do not ask for it', async () => {

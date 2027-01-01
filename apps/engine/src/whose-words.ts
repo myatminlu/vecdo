@@ -10,6 +10,7 @@ import {
   type TextChip,
   type TurnEvent,
 } from '@vecdo/protocol'
+import { inOneForm } from './letters.ts'
 import { plainYes } from './plain-yes.ts'
 import type { Store } from './store.ts'
 
@@ -235,6 +236,8 @@ export interface Wrote {
 export interface SaidLast {
   /** What an agent had written last, which their "yes" may be about. */
   text: string | undefined
+  /** When the last of that was written, where they did not reply to it: what came so shortly before they had not read. */
+  at?: number | undefined
   /**
    * The steps that Vecdo had shown them last there and asked them about (left-steps.ts), however long before. `isNew`:
    * since the message that they wrote before this one. `isClear`: and since that message no agent wrote anything there, so
@@ -274,14 +277,15 @@ export function saidLast(all: readonly Wrote[]): SaidLast | null {
   // Of a card of the Decider they had the answer above it before them too, but not what the card asks in its place.
   const above = last?.left && since.findLast((one) => isAgents(one) && !one.left)
   const text = above ? `${asShown(above.text, { asksApart: true })}\n\n${last.text}` : last?.text
+  const written = { text, ...(last?.at === undefined ? {} : { at: last.at }) }
   const shown = before.findLast((one) => one.steps)
-  if (!shown?.steps) return { text }
+  if (!shown?.steps) return written
   // Whatever stands there besides, above the steps or below them, may be what a "yes" is to: an offer has no question mark,
   // like 'Say "yes" and I translate the page', and an "ok" may only take note of the next message of Vecdo. No list of
   // words tells that in every language, so then the check reads all of it, and what Vecdo tells them to write for the steps
   // is not a "yes" alone but one that names them (`yesTo`).
   const isNew = since.some(({ steps }) => steps)
-  return { text, shown: { steps: shown.steps, isNew, isClear: all.at(-1) === shown && !since.some(asksThem) } }
+  return { ...written, shown: { steps: shown.steps, isNew, isClear: all.at(-1) === shown && !since.some(asksThem) } }
 }
 
 /**
@@ -322,7 +326,7 @@ export function besides(all: readonly Wrote[], own: string): string[] {
   const at = all.findLastIndex(({ steps }) => steps?.length)
   const from = all.slice(0, Math.max(at, 0)).findLastIndex(({ by }) => by === 'user')
   const theirs = all.slice(from + 1).filter(asksThem)
-  return theirs.flatMap(({ text }) => partOf(asShown(text))).slice(-BESIDES)
+  return theirs.flatMap(({ text }) => partOf(inOneForm(asShown(text)))).slice(-BESIDES)
 }
 
 /**
@@ -564,13 +568,14 @@ function readOf(one: Wrote): { plain: string; points: Point[] } {
   return read
 }
 
-/** What an agent wrote, in one line and without the signs that would end the place where it stands. */
-export const quoted = (text: string): string =>
+/** What an agent wrote, in one line and without the signs that would end the place where it stands, so much of it. */
+export const quotedTo = (text: string, most: number): string =>
   text
     .replace(/\s+/g, ' ')
     .replace(/["“”[\]]/g, "'")
     .trim()
-    .slice(0, SHOWN)
+    .slice(0, most)
+export const quoted = (text: string): string => quotedTo(text, SHOWN)
 
 /** Something that can be picked, with what is said of it there. */
 export interface Offered {

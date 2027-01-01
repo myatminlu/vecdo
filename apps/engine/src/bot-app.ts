@@ -38,7 +38,7 @@ import { webProjects } from './stays-yours.ts'
 import type { Store } from './store.ts'
 import { BotRefused, type VecdoBot } from './vecdo-bot.ts'
 import { clock } from './vecdo-bot-board.ts'
-import { inLine } from './vecdo-bot-lines.ts'
+import { begin, inLine } from './vecdo-bot-lines.ts'
 import { alike, automationNamed, loginNamed, projectNamed } from './vecdo-bot-named.ts'
 import { mayAsk } from './vecdo-bot-owner.ts'
 import { ANSWER_TOOL, CARD_TOOL, COMPUTER_TOOL, untrusted } from './vecdo-bot-words.ts'
@@ -73,6 +73,10 @@ const GIVEN_BACK: ReadonlySet<Does> = new Set([
   ...(['context.write', 'automation.writeNotes', 'idea.save', 'idea.undoAppend', 'idea.remove'] as const),
 ])
 const WHOLE_LETTERS = 60_000
+/** What these write is a text of many lines, in which only some are new. */
+const WRITES: ReadonlySet<Does> = new Set(['context.write', 'automation.writeNotes', 'idea.save', 'idea.append'])
+/** So much of what such a text gets, and of what it loses, the check is told by itself. */
+const CHANGED_LETTERS = 3_000
 /** Of so many questions that go from the list of the user the check is told, and of the others that there are more. */
 const MOST_ASKS = 20
 
@@ -233,12 +237,14 @@ export class BotApp {
     const drops = does === 'bot.dropLeft' ? this.#drops(wanted as Params<'bot.dropLeft'>) : null
     const given = drops?.given ?? wanted
     const work = this.#works[does] as ((turn: Turn, params: unknown, because: Because) => unknown) | undefined
-    const before = await this.#before(turn, does, given)
+    const { before, was } = await this.#before(turn, does, given)
     const access = isAccess(does, given) ? await this.#access(given as Params<'settings.set'>) : null
-    const known = access?.known ?? drops?.known ?? this.#known(does, given)
+    const writes = WRITES.has(does) ? changes(given as Text, was as Text | undefined) : null
+    const known = access?.known ?? drops?.known ?? writes?.known ?? this.#known(does, given)
     const { result, because } = await this.#refusing(() =>
       this.#place.do(turn, does, given as never, {
         known,
+        ...(writes ? { adds: writes.adds } : {}),
         ...(work ? { work: (because) => work(turn, given, because) } : {}),
         ...(before ? { before } : {}),
       }),
@@ -421,10 +427,10 @@ export class BotApp {
   }
 
   /**
-   * What was there before, for the check, the log and the way back. Empty where nothing is written over. What cannot be
-   * read, or is too long for the log, could not be given back, so it is not written over either.
+   * What was there before (`was`), and that in words for the check, the log and the way back. Empty where nothing is
+   * written over. What cannot be read, or is too long for the log, could not be given back, so it is not written over either.
    */
-  async #before(turn: Turn, does: Does, given: unknown): Promise<string> {
+  async #before(turn: Turn, does: Does, given: unknown): Promise<{ before: string; was: unknown }> {
     const params = given as Args & { id: string; projectId: string }
     const store = this.#store
     const read = <M extends Method>(method: M, of: Params<M>) =>
@@ -487,7 +493,7 @@ export class BotApp {
       throw new BotRefused(
         `What stands there now is too long for the log (${said.length} letters), so it could not be given back. The owner changes it in the app: open the place for them.`,
       )
-    return inLine(said, GIVEN_BACK.has(does) ? WHOLE_LETTERS : BEFORE_LETTERS)
+    return { before: inLine(said, GIVEN_BACK.has(does) ? WHOLE_LETTERS : BEFORE_LETTERS), was }
   }
 
   /** What the check has to know besides, where neither the request nor how it was before says it. */
@@ -613,6 +619,45 @@ function heard(does: Does, result: unknown): unknown {
   if (does !== 'workspace.archiveMany') return result
   const { done, left } = result as Result<'workspace.archiveMany'>
   return { done, left: left.map(({ losses: _, ...one }) => one) }
+}
+
+/** A text that a request writes, or that stood there until then, also of notes. */
+interface Text {
+  text?: string | undefined
+  notes?: string | undefined
+}
+
+const linesOf = (text = ''): string[] =>
+  text
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+
+/** The lines of a text that stand there more often than in another one. */
+function moreIn(these: readonly string[], those: readonly string[]): string[] {
+  const left = new Map<string, number>()
+  for (const line of those) left.set(line, (left.get(line) ?? 0) + 1)
+  return these.filter((line) => {
+    const there = left.get(line) ?? 0
+    left.set(line, there - 1)
+    return there <= 0
+  })
+}
+
+/** What a text that is written anew gets and loses, line by line, for the check: nobody finds that in two long ones. */
+export function changes(given: Text, was: Text | undefined): { known: string[]; adds: string[] } {
+  const [now, before] = [linesOf(given.text), linesOf(was?.text ?? was?.notes)]
+  const [adds, takes] = [moreIn(now, before), moreIn(before, now)]
+  const shown = (lines: string[]) => {
+    const all = withoutSecrets(lines.join('\n'))
+    const more = all.length > CHANGED_LETTERS ? ', of which only the beginning is shown here' : ''
+    return lines.length === 0 ? 'nothing' : `${JSON.stringify(begin(all, CHANGED_LETTERS))}${more}`
+  }
+  const what =
+    adds.length + takes.length === 0
+      ? 'changes no line of it, at most gaps and the order'
+      : `adds ${shown(adds)} and takes away ${shown(takes)}`
+  return { known: [`It writes this text anew. Against what stands there now it ${what}.`], adds }
 }
 
 /** Whether it says how freely agents work in the projects, which Vecdo tells the user itself, before and after. */

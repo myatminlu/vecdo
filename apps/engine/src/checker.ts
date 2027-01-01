@@ -1,12 +1,23 @@
-import { mkdirSync } from 'node:fs'
-import { type Account, type BotCheck, type Decision, type Family, type Turn, writerOf } from '@vecdo/protocol'
+import { lstatSync, mkdirSync } from 'node:fs'
+import {
+  type Account,
+  type Attachment,
+  type BotCheck,
+  type Decision,
+  type Family,
+  type Turn,
+  writerOf,
+} from '@vecdo/protocol'
 import type { AgentAdapter, AgentRun, TurnInput } from './adapter.ts'
+import { type Attachments, isPicture } from './attachments.ts'
 import { filesText, type Script } from './bot-scripts.ts'
 import { run } from './decider.ts'
 import { ENOUGH_INSTRUCTIONS, type EnoughTold, enoughText } from './enough-words.ts'
 import { cliMaintenance } from './install.ts'
+import { plainly } from './letters.ts'
 import { withoutSecrets } from './masking.ts'
 import { outsideTold } from './outside-mark.ts'
+import { repliedTo } from './pointed-at.ts'
 import { taskGoesBy } from './references.ts'
 import type { OwnerWords, Store } from './store.ts'
 import { clock, cutTo } from './vecdo-bot-board.ts'
@@ -46,7 +57,11 @@ const LETTERS = 8_000
  * ask for a step, what may only take it back and what they said have so much each (`asked`).
  */
 const LETTERS_SINCE = 24_000
+/** Of so many of their messages in a chat, the newest, it reads as well to what they were a reply. */
+const REPLIES = 6
 export const TOO_MUCH = 'You wrote more since then than a check reads, so say once more what you want.'
+/** So many pictures of theirs it sees, the newest, and so many bytes of them together, as one message takes them. */
+const PICTURES = { most: 6, bytes: 12 * 1024 * 1024 }
 /** Who gives a task its work, for the check, and how many tokens of each message it reads. */
 const GAVE: Partial<Record<ReturnType<typeof writerOf>, string>> = {
   user: 'The owner',
@@ -64,7 +79,13 @@ const unsure = (why: string): BotCheck => ({ says: 'unsure', why })
 /** What is checked: a permission that was asked for, or what the engine would do itself for the user. */
 type ToCheck = Pick<Decision, 'chatId' | 'category' | 'title' | 'detail' | 'also' | 'backup'> &
   // The turn that asked, where one did: what it was given to do goes with a script.
-  Partial<Pick<Decision, 'turnId'>>
+  Partial<Pick<Decision, 'turnId'>> & {
+    /**
+     * Other chats in which the user may have said something about it, of which nothing pushes out what they wrote in
+     * another one. `as`: what the task is called whose pull request it is, `null` where it is none of that.
+     */
+    alsoIn?: readonly { chatId: string; as: string | null }[]
+  }
 
 type Works = Extract<ReturnType<typeof botWorker>, { model: string }>
 
@@ -72,10 +93,18 @@ type Works = Extract<ReturnType<typeof botWorker>, { model: string }>
 interface Written {
   at: number
   text: string
+  /** To what it was a reply, in brackets: it stands before their words, and takes none of their room. */
+  to?: string
 }
 
 /** What they said, or wrote on a phone, which it is told of each: it may say no, and proves nothing that they asked for. */
 export type Heard = Written & { onPhone: boolean }
+
+/** A picture that they added to a message in an app of theirs, and when that was. */
+export interface Pictured {
+  at: number
+  file: Attachment
+}
 
 /** What the check says of something that the user may have asked for, and which message of theirs asks for it. */
 export type AskedCheck = BotCheck & { from: string | null }
@@ -97,6 +126,7 @@ export class Checker {
   readonly #adapters: Record<Family, AgentAdapter>
   readonly #folder: string
   readonly #dataDir: string | null
+  readonly #attachments: Pick<Attachments, 'pathOf'> | null
   readonly #ms: number
   readonly #now: () => number
   readonly #jobs = new Map<Job, Promise<unknown>>()
@@ -108,6 +138,8 @@ export class Checker {
     /** An empty folder of Vecdo's own, in which it runs, so that nothing of a project reaches it. */
     folder: string
     dataDir?: string | null
+    /** Where the files of messages are, so that it sees the pictures of the user. */
+    attachments?: Pick<Attachments, 'pathOf'> | null
     checkMs?: number | undefined
     now?: (() => number) | undefined
   }) {
@@ -115,6 +147,7 @@ export class Checker {
     this.#adapters = parts.adapters
     this.#folder = parts.folder
     this.#dataDir = parts.dataDir ?? null
+    this.#attachments = parts.attachments ?? null
     this.#ms = parts.checkMs ?? CHECK_MS
     this.#now = parts.now ?? Date.now
   }
@@ -151,7 +184,7 @@ export class Checker {
     // Of a task that another chat split off, the user may have said there what they want.
     const main =
       (script || order) && this.#store.getWorkspace(this.#store.getChat(decision.chatId).workspaceId).leadChatId
-    const words = this.#words([turn.chatId, ...(main ? [main] : []), decision.chatId], decision.chatId, order)
+    const words = this.#words([turn.chatId, ...(main ? [main] : []), decision.chatId], decision, order)
     if (!words) return unsure(TOO_MUCH)
     if (!words.written) return unsure('You wrote nothing that it could be compared with.')
     return this.#ask(turn, worker, CHECKER_INSTRUCTIONS, this.#text(decision, words, rule, script), stop)
@@ -167,13 +200,15 @@ export class Checker {
    * it has to be newer than all that did not fit. `beside` of one: it stands apart from their words, because it may be no
    * word of theirs, or was for another task (`onlyBack` in their-words.ts). `from`: all that they wrote since then has to fit, as with an order of
    * theirs that is no more specific.
+   * `pictures`: what they added to these words, which shows what they are about.
    * `own`: the login of the task that wants it, for when Vecdo Bot has none. Never fails: what goes wrong is unsure.
    */
   async asked(
     turn: Turn,
-    told: Omit<AskedTold, 'words' | 'heard' | 'beside'> & {
+    told: Omit<AskedTold, 'words' | 'heard' | 'beside' | 'pictures'> & {
       words: (Written & { id: string; own?: string; mayAsk?: boolean; beside?: boolean })[]
       heard: Heard[]
+      pictures?: readonly Pictured[]
       from?: number | null
     },
     own: { accountId: string; model: string } | null = null,
@@ -203,8 +238,9 @@ export class Checker {
     if (told.words.length === 0) return { ...unsure('You wrote nothing that it could be compared with.'), from: null }
     if (unread >= (told.from ?? Number.POSITIVE_INFINITY) || !told.words.some(isAfter)) return tooMuch
     const heard = inOrder([...spoken.parts, ...onPhone.parts])
-    const given = askedText({ ...told, words: inOrder(words), beside: inOrder(besides), heard })
-    const check = await this.#names(turn, worker, ASKED_INSTRUCTIONS, given, told.words)
+    const { files, lines } = this.#seen(worker, told.pictures ?? [])
+    const given = askedText({ ...told, words: inOrder(words), beside: inOrder(besides), heard, pictures: lines })
+    const check = await this.#names(turn, worker, ASKED_INSTRUCTIONS, given, told.words, files)
     const asks = told.words.find(({ id }) => id === check.from)
     return asks && asks.at <= unread ? tooMuch : check
   }
@@ -227,6 +263,34 @@ export class Checker {
     return this.#names(turn, worker, ORDER_INSTRUCTIONS, given, told.words)
   }
 
+  /**
+   * The pictures of theirs that the model sees, in the order in which they came, and what it is told of each. One that it
+   * does not see it hears of as well, because their words may be about that one.
+   */
+  #seen({ account }: Works, pictures: readonly Pictured[]): { files: TurnInput['attachments']; lines: string[] } {
+    const shows = this.#adapters[account.family].showsPictures === true
+    const seen: (Pictured & { path: string })[] = []
+    let bytes = 0
+    for (const { at, file } of pictures.toSorted((a, b) => b.at - a.at)) {
+      const path = this.#attachments?.pathOf(file)
+      const fits = seen.length < PICTURES.most && bytes + file.size <= PICTURES.bytes
+      if (!shows || path === undefined || !fits || !isPicture(file) || !isItself(path, file.size)) continue
+      seen.push({ at, file, path })
+      bytes += file.size
+    }
+    const those = seen.toReversed()
+    const isMissing = (one: Pictured) => !seen.some(({ file }) => file.id === one.file.id)
+    return {
+      files: those.map(({ file: { name, mediaType, size }, path }) => ({ name, mediaType, size, path })),
+      lines: [
+        ...those.map(({ at }, index) => `Picture ${index + 1}: with the message of ${clock(at)}`),
+        ...pictures
+          .filter(isMissing)
+          .map(({ at }) => `A picture that you cannot see here: with the message of ${clock(at)}`),
+      ],
+    }
+  }
+
   /** Asks it, and which of the `words` it names for a yes, which has to stand in what the user wrote themselves. */
   async #names(
     turn: Turn,
@@ -234,10 +298,12 @@ export class Checker {
     instructions: string,
     given: string,
     words: readonly (Written & { id: string; own?: string; mayAsk?: boolean })[],
+    files: TurnInput['attachments'] = [],
   ): Promise<AskedCheck> {
     let said = ''
     const { signal } = new AbortController()
-    const check = await this.#ask(turn, worker, instructions, given, signal, (answer) => (said = answer))
+    const hears = (answer: string) => (said = answer)
+    const check = await this.#ask(turn, worker, instructions, given, signal, hears, files)
     if (check.says !== 'yes') return { ...check, from: null }
     const asks = plainly(wordsOf(said))
     const has = (one: Written & { own?: string }) => asks !== '' && plainly(one.own ?? one.text).includes(asks)
@@ -347,11 +413,12 @@ export class Checker {
     text: string,
     stop: AbortSignal,
     hears: (said: string) => void = () => {},
+    files: TurnInput['attachments'] = [],
   ): Promise<BotCheck> {
     const { account, model } = worker
     const { family } = account
     const job: Job = { family, run: null }
-    const input = this.#input(worker, instructions, text)
+    const input = { ...this.#input(worker, instructions, text), attachments: files }
     const running = run(this.#adapters[family], input, job, (used) =>
       this.#store.recordUsage({ turnId: turn.id, accountId: account.id, model, kind: 'check', ...used }),
     )
@@ -388,21 +455,35 @@ export class Checker {
    * What the user wrote themselves in these chats, to the bot and in the task, the oldest first, as much as fits, and
    * apart from it what they said to Talk, which a model wrote down, and what they wrote on a phone, which may be in other
    * hands: neither proves what they asked for. What is from a phone has a room of its own, and takes none of the rest.
-   * What they replied to another task than `ofTask` says so. With an `order` of theirs all since then, in each chat:
-   * `null` when that is more than it reads.
+   * What they replied to another task than that of `decision` says so. With an `order` of theirs all since then, in each
+   * chat: `null` when that is more than it reads.
    */
-  #words(chatIds: string[], ofTask: string, order: { at: number } | null): { written: string; heard: string } | null {
-    const said = [...new Set(chatIds)].flatMap((id) =>
-      this.#store.ownerWords(id, WORDS, order?.at).map((word) => {
+  #words(
+    chatIds: string[],
+    { chatId: ofTask, alsoIn }: Pick<ToCheck, 'chatId' | 'alsoIn'>,
+    order: { at: number } | null,
+  ): { written: string; heard: string } | null {
+    const others = new Map(alsoIn?.map(({ chatId, as }) => [chatId, as]))
+    const said = [...new Set([...chatIds, ...others.keys()])].map((id) =>
+      this.#store.ownerWords(id, WORDS, order?.at).map((word, n, all) => {
+        const place = { chatId: id, seq: word.seq }
         const { shown } = whoseWords(typedBy(word), this.#store.wroteBefore(id, word.seq))
-        const to = isToAnother(this.#store, { chatId: id, seq: word.seq }, ofTask) ? TO_ANOTHER : ''
-        return { ...word, text: to + this.#store.quoted(id, shown) }
+        const as = others.get(id)
+        const isOfOther = isToAnother(this.#store, place, ofTask)
+        const where = as
+          ? `[in the chat of “${inLine(as, 80)}”, the task whose pull request this is] `
+          : isOfOther
+            ? TO_ANOTHER
+            : ''
+        // "Wait with the second one" says which only together with what it is a reply to.
+        const to = isOfOther || n < all.length - REPLIES ? '' : repliedTo(this.#store, place)
+        return { ...word, text: where + this.#store.quoted(id, shown), to }
       }),
     )
-    const parts = apart(said, order?.at ?? null)
-    return (
-      parts && { written: inOrder(parts.filter(isWritten)), heard: inOrder(parts.filter((one) => !isWritten(one))) }
-    )
+    const rooms = (alsoIn ? said : [said.flat()]).map((words) => apart(words, order?.at ?? null))
+    if (rooms.includes(null)) return null
+    const parts = rooms.flatMap((words) => words ?? [])
+    return { written: inOrder(parts.filter(isWritten)), heard: inOrder(parts.filter((one) => !isWritten(one))) }
   }
 
   /**
@@ -490,15 +571,16 @@ export function fitting<T extends Written>(words: readonly T[], from: number | n
   const letters = { since: 0, before: 0 }
   for (const one of words.toSorted((a, b) => b.at - a.at)) {
     const part = partOf(one)
+    const to = one.to?.length ?? 0
     if (from !== null && one.at >= from) {
-      letters.since += part.length
+      letters.since += part.length - to
       if (letters.since > LETTERS_SINCE) return null
       parts.push({ ...one, part })
       continue
     }
-    letters.before += part.length
+    letters.before += part.length - to
     if (letters.before > LETTERS && parts.length > 0) break
-    parts.push({ ...one, part: part.slice(0, LETTERS) })
+    parts.push({ ...one, part: part.slice(0, LETTERS + to) })
   }
   return parts
 }
@@ -517,13 +599,19 @@ function apart<T extends Heard>(words: readonly T[], from: number | null): (T & 
   return onPhone && rest ? [...onPhone, ...rest] : null
 }
 
+/** Whether a kept file is there as it was kept, and no link or anything else in its place. */
+function isItself(path: string, size: number): boolean {
+  const found = lstatSync(path, { throwIfNoEntry: false })
+  return found?.isFile() === true && found.size === size
+}
+
 /** Whether they wrote it in an app of theirs, where they may ask for something. */
 const isWritten = ({ byVoice, onPhone }: Pick<OwnerWords, 'byVoice' | 'onPhone'>) => !byVoice && !onPhone
 
 /** One message as a check reads it. */
-const partOf = ({ at, text, onPhone = false }: Written & { onPhone?: boolean }): string => {
+const partOf = ({ at, text, to = '', onPhone = false }: Written & { onPhone?: boolean }): string => {
   const said = withoutSecrets(text).trim()
-  return `(${clock(at)}) ${onPhone ? asOnPhone(said) : said}`
+  return `(${clock(at)}) ${to}${onPhone ? asOnPhone(said) : said}`
 }
 
 /** The newest messages that fit, each whole, and when they wrote the newest of those that do not. */
@@ -557,9 +645,6 @@ const heardIn = (words: readonly Heard[], from: number | null): string | null =>
   const parts = apart(words, from)
   return parts && inOrder(parts)
 }
-
-/** Letters and digits alone, so that a quote is found also with other spaces, quotation marks or capitals. */
-const plainly = (text: string) => text.toLowerCase().replaceAll(/[^\p{L}\p{M}\p{N}]+/gu, '')
 
 /** The words of the user that a check names, or none. */
 function wordsOf(said: string): string {
