@@ -204,7 +204,7 @@ export default function TaskPage() {
     source.goOn(task.id)
   }
   const stop = () => {
-    if (!isMeant()) return
+    if (!isMeant('stops')) return
     feel('stop')
     source.stopTask(task.id)
   }

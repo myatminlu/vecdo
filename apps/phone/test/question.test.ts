@@ -21,7 +21,7 @@ vi.mock('@/data/kept', () => ({ kept: () => ({ lock: phone.lock }) }))
 vi.mock('@/lock/ask', () => ({ since: phone.since }))
 
 interface Telling {
-  ask(question: { title: string; why: string; cancel: string; yes: string; act: () => void }): void
+  ask(question: { title: string; why: string; cancel: string; yes: string; stops?: boolean; act: () => void }): void
   tell(title: string, why: string): void
   tellUnread(): void
   wereClosed(): void
@@ -122,6 +122,19 @@ test('a question stands there once for a double tap, and again for the next pres
   expect(titles()).toEqual(['Stop everything'])
   read()
   ask(stop)
+  expect(titles()).toHaveLength(2)
+})
+
+test('who is in a hurry to stop everything is heard as soon as they can have read the question', async () => {
+  const { ask } = await on('ios')
+  act.mockClear()
+  ask({ ...stop, stops: true })
+  vi.advanceTimersByTime(500)
+  phone.told.at(-1)?.press(1)
+  expect(act).not.toHaveBeenCalled()
+  vi.advanceTimersByTime(500)
+  phone.told.at(-1)?.press(1)
+  expect(act).toHaveBeenCalledTimes(1)
   expect(titles()).toHaveLength(2)
 })
 

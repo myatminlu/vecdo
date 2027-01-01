@@ -26,7 +26,7 @@ test.each([150, 300, 450, 530, 700])('who taps "Stop" every %i ms does not let t
   const button = place()
   button.came('working')
   wait(5000)
-  expect(button.isMeant('working')).toBe(true)
+  expect(button.isMeant('working', 'stops')).toBe(true)
   // "Go on" comes there a moment later.
   wait(40)
   button.came('paused')
@@ -37,6 +37,39 @@ test.each([150, 300, 450, 530, 700])('who taps "Stop" every %i ms does not let t
   }
   wait(SOON)
   expect(button.isMeant('paused')).toBe(true)
+})
+
+test.each([150, 300, 450, 530, 700])('who let it go on by mistake and taps "Stop" every %i ms is heard', (gap) => {
+  const button = place()
+  button.came('paused')
+  wait(5000)
+  expect(button.isMeant('paused')).toBe(true)
+  wait(40)
+  button.came('working')
+  let after = 0
+  do {
+    wait(gap)
+    after += gap
+  } while (!button.isMeant('working', 'stops') && after < 10_000)
+  expect(after).toBeLessThanOrEqual(2 * SOON + gap)
+  // "Go on" comes there again, and who goes on tapping means no more than that it stops.
+  button.came('paused')
+  for (let n = 0; n < 8; n += 1) {
+    wait(gap)
+    expect(button.isMeant('paused')).toBe(false)
+  }
+})
+
+test('a few quick taps on "Go on" do not stop it again', () => {
+  const button = place()
+  button.came('paused')
+  wait(5000)
+  expect(button.isMeant('paused')).toBe(true)
+  button.came('working')
+  for (let n = 0; n < 4; n += 1) {
+    wait(300)
+    expect(button.isMeant('working', 'stops')).toBe(false)
+  }
 })
 
 test('who taps it before they can have seen it is heard as soon as they can', () => {

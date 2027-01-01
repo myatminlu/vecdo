@@ -23,8 +23,6 @@ const ground = (look: Look) => (look.dark ? '#ffffff17' : '#ffffff')
 /** What the user answers, held back for a moment. Whoever goes away meanwhile has answered, so it goes at once then. */
 function useHeld(give: (text: string) => void) {
   const [held, setHeld] = useState<{ text: string; ms: number } | null>(null)
-  // The second tap on an answer neither takes it back nor sends it at once, whatever stands there by then.
-  const isMeant = useMeant()
   const navigation = useNavigation()
   const waits = useRef<string | null>(null)
   const last = useRef(give)
@@ -54,8 +52,10 @@ function useHeld(give: (text: string) => void) {
   }, [held, now])
   return {
     held,
+    /** Sends it without waiting any longer. */
+    now,
     async pick(text: string) {
-      if (!isMeant() || waits.current !== null) return
+      if (waits.current !== null) return
       feel('pick')
       waits.current = text
       setHeld({ text, ms: HOLD })
@@ -64,18 +64,9 @@ function useHeld(give: (text: string) => void) {
         setHeld((before) => before && { ...before, ms: 3 * HOLD })
       }
     },
-    undo() {
-      if (!isMeant()) return
-      // What stood below comes back to where this was, and a second tap would answer with that.
-      shield()
+    takeBack() {
       waits.current = null
       setHeld(null)
-    },
-    send() {
-      if (!isMeant()) return
-      // The next question comes, and a second tap would answer that one.
-      shield()
-      now()
     },
   }
 }
@@ -95,11 +86,13 @@ function Option({
 }) {
   const look = useLook()
   const chosen = held !== null
+  // Pressed once more it is taken back, but not by a second tap, nor by who goes on tapping.
+  const isMeant = useMeant()
   return (
     <Tap
       testID="option"
       disabled={off}
-      onPress={onPress}
+      onPress={() => isMeant() && onPress()}
       accessibilityState={{ selected: chosen, disabled: off }}
       style={{
         ...{ flexDirection: 'row', alignItems: 'center', gap: 14, minHeight: 58, borderRadius: 18 },
@@ -116,20 +109,27 @@ function Option({
   )
 }
 
-/**
- * Where a question is answered, on its own page and in its task. `key` it by the question, so that a new one begins anew.
- * `children`: what stands below while nothing is chosen.
- */
-export function Answers({ ask, onAnswered, children }: { ask: Ask; onAnswered?: () => void; children?: ReactNode }) {
+interface AnswersProps {
+  ask: Ask
+  onAnswered?: () => void
+  /** What stands below while nothing is chosen. A press there counts only when it `isMeant`. */
+  children?: (isMeant: () => boolean) => ReactNode
+}
+
+/** Where a question is answered, on its own page and in its task. `key` it by the question, so that a new one begins anew. */
+export function Answers({ ask, onAnswered, children }: AnswersProps) {
   const look = useLook()
   const t = useWords()
   const source = useSource()
   const here = useIsHere()
-  const { held, pick, undo, send } = useHeld((text) => {
+  const { held, pick, takeBack, now } = useHeld((text) => {
     feel('done')
     onAnswered?.()
     source.answer(ask.id, text)
   })
+  // "Undo" and "Send now" take the place of what stands below the answers, and give it back. A second tap on one of them
+  // does nothing to what comes there, but who picked the wrong answer and taps "Undo" in a hurry is heard.
+  const isMeant = useMeant(held?.text)
   const dont = t.ask.dont
   useEffect(() => {
     if (held) AccessibilityInfo.announceForAccessibility(t.ask.goes(held.ms / 1000))
@@ -150,16 +150,34 @@ export function Answers({ ask, onAnswered, children }: { ask: Ask; onAnswered?: 
           {...{ label, picture }}
           held={held?.text === label ? held.ms : null}
           off={!here || (held !== null && held.text !== label)}
-          onPress={() => (held ? undo() : pick(label))}
+          onPress={() => (held ? takeBack() : pick(label))}
         />
       ))}
       {ask.onMac && <Fact sign="lock" words={t.ask.onMac} />}
-      {ask.onMac && held && <Option label={held.text} picture={null} held={held.ms} off={false} onPress={undo} />}
+      {ask.onMac && held && (
+        <Option
+          label={held.text}
+          picture={null}
+          held={held.ms}
+          off={false}
+          onPress={() => isMeant('stops') && takeBack()}
+        />
+      )}
       {held ? (
         <View style={{ flexDirection: 'row', gap: 10, paddingTop: 4 }}>
-          <Press kind="other" label={t.undo} onPress={undo} testID="undo" />
+          <Press kind="other" label={t.undo} onPress={() => isMeant('stops') && takeBack()} testID="undo" />
           <View style={{ flex: 1 }}>
-            <Press wide label={t.sendNow} onPress={send} testID="send-now" />
+            <Press
+              wide
+              label={t.sendNow}
+              onPress={() => {
+                if (!isMeant()) return
+                // The next question comes, and a second tap would answer that one.
+                shield()
+                now()
+              }}
+              testID="send-now"
+            />
           </View>
         </View>
       ) : (
@@ -173,17 +191,14 @@ export function Answers({ ask, onAnswered, children }: { ask: Ask; onAnswered?: 
                   wide
                   off={!here}
                   label={t.ask.putFirst}
-                  onPress={() => {
-                    shield()
-                    source.putFirst(ask.id)
-                  }}
+                  onPress={() => isMeant() && source.putFirst(ask.id)}
                   testID="put-first"
                 />
               )}
-              <Press wide kind="other" off={!here} label={dont} onPress={() => pick(dont)} testID="dont" />
+              <Press wide kind="other" off={!here} label={dont} onPress={() => isMeant() && pick(dont)} testID="dont" />
             </View>
           )}
-          {children}
+          {children?.(isMeant)}
         </>
       )}
     </View>

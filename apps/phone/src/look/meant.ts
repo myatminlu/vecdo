@@ -28,7 +28,9 @@ export function firstTaps(): () => boolean {
 /**
  * For a place where one button takes that of another, like "Go on" that of "Stop", or where something comes by itself. A
  * press there is meant when it is a new one and the user can have seen what it is on. One that came too early for that holds
- * up none after it: whoever taps and taps to stop something is heard.
+ * up none after it: whoever taps and taps to stop something is heard. So is who pressed "Go on" by mistake and then taps
+ * "Stop" as fast as they can: what only `stops` something counts in such a row of taps too, but later, so that a few taps
+ * too many on "Go on" do not stop it again.
  */
 export function place() {
   let last = Number.NEGATIVE_INFINITY
@@ -37,19 +39,20 @@ export function place() {
     came(what?: string): void {
       now = { what, at: ticks() }
     },
-    isMeant(what?: string): boolean {
+    isMeant(what?: string, kind?: 'stops'): boolean {
       const at = ticks()
       const again = at - last < SOON
-      if (!again && (now === null || now.what !== what || at - now.at < SOON)) return false
+      const stood = now !== null && now.what === what ? at - now.at : 0
+      if (!again && stood < SOON) return false
       last = at
-      return !again
+      return !again || (kind === 'stops' && stood >= 2 * SOON)
     },
   }
 }
 
 /** The same in a page. `what`: what stands there now, where that changes while the page is there. */
-export function useMeant(what?: string): () => boolean {
+export function useMeant(what?: string): (kind?: 'stops') => boolean {
   const [here] = useState(place)
   useEffect(() => here.came(what), [here, what])
-  return useCallback(() => here.isMeant(what), [here, what])
+  return useCallback((kind) => here.isMeant(what, kind), [here, what])
 }
