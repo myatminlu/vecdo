@@ -705,6 +705,22 @@ export function concernsOf(
   }
 }
 
+/** Whether a push of the task's own branch says where it goes too, see `pushesIn`. */
+let ownToo = false
+
+/**
+ * Each push of a line of the task in `folder` that takes nothing away, also of its own branch: where it goes and what it
+ * writes there, for who looks later at what the task did (own-branches.ts). Nobody is asked by it.
+ */
+export function pushesIn(line: string, folder: string): Push[] {
+  ownToo = true
+  try {
+    return concernsOf(line, folder).flatMap(({ pushes }) => pushes ?? [])
+  } finally {
+    ownToo = false
+  }
+}
+
 /**
  * The longest line that Vecdo reads, and how long it reads one, before it asks instead: `BUDGET_MS` of the work of the
  * engine's own thread, which a busy computer does not stretch, as the re-review of 65dbce5 found of the clock (L-2), and
@@ -8193,8 +8209,10 @@ function gitSources(command: string, rest: string[]): GitSource[] | null {
  * of their own.
  */
 function gitKeeps(call: Call, args: string[], at: Place, path: string): boolean | undefined {
-  const { command, rest } = gitIn(args, at)
+  const { at: place, command, rest } = gitIn(args, at)
   if (!changesFiles('git', [command])) return undefined
+  const leaves = gitLeaves(command, rest, place, path)
+  if (leaves !== undefined) return leaves
   if (!READ_BY_GIT_KEEPS.has(command)) return false
   const context = judgedNow()
   if (!context || at.unsure || context.home) return false
@@ -8211,6 +8229,52 @@ function gitKeeps(call: Call, args: string[], at: Place, path: string): boolean 
   if (outsideRepositories(at.folder)) return true
   const script = scriptInRepository(at.folder, path)
   return script !== null && sameInSources(script, sources)
+}
+
+/** The git commands that change files and commits of a work tree, and leave it on the branch on which it stands. */
+const STAYS_ON_BRANCH = new Set(['restore', 'reset', 'pull', 'merge', 'cherry-pick', 'revert', 'rm', 'mv', 'clean'])
+/** All that only do that, or go onto another branch or commit. */
+const CHANGES_WORK_TREE = new Set([...READ_BY_GIT_KEEPS, ...STAYS_ON_BRANCH])
+
+/**
+ * Whether a file of git's own still says what it says now, once one of these commands ran in `place`: where the
+ * repository of a worktree is, which servers it knows and which of their branches is the main one, and which names are
+ * there. Git takes no file called .git out of a commit nor counts one as its own, and of the names these commands only
+ * add some. On which branch the work tree stands it says only where the command leaves it there. `undefined` for any
+ * other file or command, and where git mv may put one of its files there.
+ */
+function gitLeaves(command: string, rest: string[], place: Place, path: string): boolean | undefined {
+  if (!CHANGES_WORK_TREE.has(command)) return undefined
+  if (command === 'mv') {
+    const into = rest.filter((word) => !word.startsWith('-')).at(-1) ?? '.'
+    const isOfGit = into.split(/[\\/]/).some((name) => name.toLowerCase() === '.git')
+    if (isOfGit || mayName(into, path, place, true)) return undefined
+  }
+  const own = once('own files of git', place.folder, () => {
+    const found = foldersOfGit(place.folder, (name, folder) => diskText(join(folder, name)))
+    return (
+      found && { file: realOf(join(found.top, '.git')), gitDir: realOf(found.gitDir), common: realOf(found.common) }
+    )
+  })
+  if (!own) return undefined
+  const there = realOf(path)
+  if (there === own.file) return true
+  const ofWorktree = relative(own.gitDir, there)
+  if (ofWorktree === 'HEAD') return staysOnBranch(command, rest)
+  const [first, kind, ...name] = relative(own.common, there).split(sep)
+  const isName = first === 'refs' && (kind === 'heads' || kind === 'tags' || name.at(-1) === 'HEAD')
+  const isOne = ofWorktree === 'commondir' || (kind === undefined && (first === 'config' || first === 'packed-refs'))
+  return isOne || isName || undefined
+}
+
+/** Whether one of `CHANGES_WORK_TREE` leaves the work tree on its branch: only where its words say so. */
+function staysOnBranch(command: string, rest: string[]): boolean {
+  if (STAYS_ON_BRANCH.has(command)) return true
+  // With nothing behind it, -- only says that the word before it is a branch.
+  if (command === 'checkout') return rest.includes('--') && rest.indexOf('--') < rest.length - 1
+  if (command !== 'rebase' && command !== 'stash') return false
+  // git rebase goes elsewhere and comes back, but for one that names the branch to go onto first, as git stash branch does.
+  return gitSources(command, rest)?.every((source) => !('branch' in source)) === true
 }
 
 /** Whether no folder from `folder` up has a .git, which git would take as its repository. */
@@ -11553,7 +11617,8 @@ const ofGit: Rule = (all, start) => {
       // and "Always" allows only this very command, not one to the same branch of another server.
       if (!targets || !toKnownRemote(named, options, settings, at))
         return { ...push(PUSH_ELSEWHERE), pushes: pushOf(rest, options, settings, at) }
-      if (current && targets.every((target) => target === current)) return { ...PUSHES_OWN }
+      if (current && targets.every((target) => target === current))
+        return ownToo ? { ...PUSHES_OWN, pushes: pushOf(rest, options, settings, at) } : { ...PUSHES_OWN }
       return {
         ...push(PUSH_ELSEWHERE),
         rule: `git push to ${targets.join(' ')}`,
@@ -12154,15 +12219,21 @@ function replacesFolders(call: Call): boolean {
 }
 
 /** The git folder of the checkout or worktree that a folder is in, the folder with its settings, and its top folder. */
-export function gitFolders(folder: string): (GitFolders & { top: string }) | null {
+export const gitFolders = (folder: string) => foldersOfGit(folder, read)
+
+/** The same, with what the files say that lead there, like the .git of a worktree: `textOf` a name in a folder. */
+function foldersOfGit(
+  folder: string,
+  textOf: (name: string, folder: string) => string | null,
+): (GitFolders & { top: string }) | null {
   const found = dotGitOf(folder)
   if (found === null) return null
   const { place, dotGit } = found
   if (found.folder) return { gitDir: dotGit, common: dotGit, top: place }
-  const pointer = /^gitdir: (.+)$/m.exec(read('.git', place) ?? '')?.[1]?.trim()
+  const pointer = /^gitdir: (.+)$/m.exec(textOf('.git', place) ?? '')?.[1]?.trim()
   if (!pointer) return null
   const gitDir = resolve(place, pointer)
-  return { gitDir, common: resolve(gitDir, read('commondir', gitDir)?.trim() ?? '.'), top: place }
+  return { gitDir, common: resolve(gitDir, textOf('commondir', gitDir)?.trim() ?? '.'), top: place }
 }
 
 /**

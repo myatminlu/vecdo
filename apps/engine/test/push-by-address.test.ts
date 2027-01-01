@@ -1,38 +1,8 @@
-import { execFileSync } from 'node:child_process'
-import { join } from 'node:path'
 import { expect, test } from 'vitest'
-import { fateOfLine } from '../src/full-permission.ts'
-import { moreIn } from '../src/full-permission-lines.ts'
-import { concernsOf, takingDatabases } from '../src/policy.ts'
-import { temporaryFolder, temporaryRepository } from './helpers.ts'
+import { taskOfShop } from './push-setup.ts'
 
 // A push that names the address of the server that the repository calls origin goes where git push origin goes. With
 // full permission such a push of a task's own work was left out as one that may reach the main branch of any server.
-
-/** A task on its own branch `task/one` of a repository that knows one server, `origin`, whose main branch is `main`. */
-function taskOfShop(address = 'https://github.com/shop/app.git') {
-  const repository = temporaryRepository()
-  const git = (...args: string[]) => execFileSync('git', ['-C', repository, ...args], { stdio: 'pipe' })
-  git('remote', 'add', 'origin', address)
-  git('update-ref', 'refs/remotes/origin/main', 'HEAD')
-  git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main')
-  const task = join(temporaryFolder(), 'task')
-  git('worktree', 'add', '--quiet', '-b', 'task/one', task)
-  const fateIn = (line: string) => {
-    const { judged, starts } = takingDatabases(() => concernsOf(line, task, task, 0, false, 'sh'))
-    const all = [
-      ...judged.filter(({ told }) => !told),
-      ...moreIn(line, { folders: task, folder: task, held: true, starts }),
-    ]
-    const fate = fateOfLine(all, true)
-    return fate.does === 'critical' ? fate.kind : fate.does
-  }
-  const own = (line: string) => {
-    const concerns = concernsOf(line, task, task)
-    return concerns.length > 0 && concerns.every((concern) => concern.own === true)
-  }
-  return { task, git, own, fateIn }
-}
 
 test('the address of the server of a repository is that server', () => {
   const { own, fateIn } = taskOfShop()
