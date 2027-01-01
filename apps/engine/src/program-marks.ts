@@ -108,9 +108,9 @@ const quick = { ms: 8_000 }
 const orNull = <T>(ask: Promise<T>): Promise<T | null> => ask.catch(() => null)
 
 /** What a program of the system says. Each of these always has something to tell, so nothing at all is no answer. */
-async function told(name: string, args: string[]): Promise<string> {
-  const out = await said(systemProgram(name), args, quick)
-  if (out.trim() === '') throw new Error(`${name} said nothing`)
+async function told(file: string, args: string[]): Promise<string> {
+  const out = await said(file, args, quick)
+  if (out.trim() === '') throw new Error(`${file} said nothing`)
   return out
 }
 
@@ -288,12 +288,12 @@ const mac: MarkEyes = {
   // Nothing of the environment of the engine changes what the script does.
   marks: () => orNull(said(systemProgram('perl'), ['-e', MARKS], { ...quick, env: {} }).then(marksIn)),
   async around() {
-    const lsof = (args: string[]) => told('lsof', ['-nP', '-a', '-u', String(uid), ...args])
+    const lsof = (args: string[]) => told(systemProgram('lsof'), ['-nP', '-a', '-u', String(uid), ...args])
     const all = await orNull(
       Promise.all([
         lsof(['-iTCP', '-sTCP:LISTEN,ESTABLISHED', '-Fpn']).then(macTcpIn),
         lsof(['-U', '-Fpdn']).then(macSocketsIn),
-        told('lsappinfo', ['list']).then(macWindowsIn),
+        told(systemProgram('lsappinfo'), ['list']).then(macWindowsIn),
       ]),
     )
     // Something always listens, and an app always has a window: where there is none, it was not said.
@@ -302,7 +302,7 @@ const mac: MarkEyes = {
     const { uses, ...joined } = joinedTcp(tcp)
     return { ...joined, uses: [...uses, ...sockets], windows }
   },
-  ended: () => orNull(told('netstat', ['-anp', 'tcp']).then(macEndedIn)),
+  ended: () => orNull(told(systemProgram('netstat'), ['-anp', 'tcp']).then(macEndedIn)),
   async simulators() {
     const simctl = (args: string[]) => said(systemProgram('xcrun'), ['simctl', ...args], quick)
     const found = await orNull(simctl(['list', 'devices', 'booted', '--json']).then(simulatorIdsIn))
@@ -423,7 +423,7 @@ const linux: MarkEyes = {
   signal,
   marks: () => orNull(linuxMarks()),
   async around() {
-    const ss = (args: string) => told('ss', [args])
+    const ss = (args: string) => told(systemProgram('ss'), [args])
     const all = await orNull(Promise.all([ss('-tanpH').then(linuxTcpIn), ss('-xanpH').then(linuxSocketsIn)]))
     if (!all || all[0].length === 0) return null
     const { uses, ...joined } = joinedTcp(all[0])
