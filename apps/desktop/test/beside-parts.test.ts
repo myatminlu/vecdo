@@ -106,12 +106,18 @@ test('What is done with its tools is a button, and where there is no room the fi
   // The dot goes where the tools are then.
   expect(named('More', holder)?.querySelector('[role="img"]')?.getAttribute('aria-label')).toBe(tools.dot)
   press('More')
-  press('Changes, files, terminal and browser')
+  const row = () =>
+    [...document.querySelectorAll<HTMLElement>('[role^="menuitem"]')].find((one) =>
+      one.textContent?.includes('Tool panel'),
+    )
+  // With what these are in full below it: nothing of that is cut.
+  expect(row()?.textContent).toBe('Tool panelChanges, files, terminal and browser')
+  act(() => row()?.click())
   expect(onToggle).toHaveBeenCalledTimes(2)
   // An archived task has no folder to look into.
   draw({ tools: null })
   press('More')
-  expect(named('Changes, files, terminal and browser')).toBeUndefined()
+  expect([named('Rename') !== undefined, row()]).toEqual([true, undefined])
 })
 
 test('A task gets another name in the head, and Esc there closes only the field', async () => {

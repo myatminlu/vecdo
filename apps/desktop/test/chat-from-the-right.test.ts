@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
 import type { Chat, Decision } from '@vecdo/protocol'
 import { act } from 'react'
-import { afterEach, beforeAll, expect, onTestFinished, test } from 'vitest'
+import { afterEach, beforeAll, expect, onTestFinished, test, vi } from 'vitest'
 import { longChat } from '../../engine/test/long-chat.ts'
 import { DEFAULT_BOARD } from '../src/renderer/board/plan.ts'
 import { setBoardView } from '../src/renderer/board/view.ts'
-import type { Task } from '../src/renderer/shell/plan.ts'
+import type { Route, Task } from '../src/renderer/shell/plan.ts'
 import {
   account,
   botTask,
@@ -28,6 +28,14 @@ import { asking, stands } from './states.ts'
 // to another task, and that the user loses the place where they were.
 
 const NOW = Date.now()
+
+/** Where a press on a notification of the system leads, which there are none of here. */
+const notes = vi.hoisted(() => ({ opens: (_: Route) => {} }))
+vi.mock('../src/renderer/notify/useNotifications.ts', () => ({
+  useNotifications: (_state: unknown, _data: unknown, opens: (route: Route) => void) => {
+    notes.opens = opens
+  },
+}))
 
 beforeAll(async () => {
   fillPage()
@@ -210,6 +218,25 @@ const entrances: [string, string, (window: Opened) => Promise<void>][] = [
     },
   ],
   ['Search', 'New conversation', ({ searches }) => searches('Footer')],
+  [
+    'a notification',
+    'New conversation',
+    async () => {
+      act(() => notes.opens({ kind: 'task', workspaceId: 'w-footer' }))
+      await settle()
+    },
+  ],
+  [
+    'a line in the chat of Vecdo Bot that the user asked for',
+    'Vecdo Bot',
+    async ({ open: opens, click, engine, all, page }) => {
+      await opens('Vecdo Bot')
+      const ask = { do: 'open', place: { kind: 'task', workspaceId: 'w-footer' }, asked: false } as const
+      engine.comes('bot', 'turn-bot', { type: 'app.asked', id: 'ask', ask, text: 'The chat of Footer' })
+      await settle()
+      await click(all('[data-copy="skip"] button', page()).find(({ textContent }) => textContent === 'Open'))
+    },
+  ],
 ]
 
 test.each(entrances)('From %s the chat comes in beside the page, which stays', async (_, where, enter) => {
@@ -253,7 +280,7 @@ test('Only the list of tasks in the sidebar and the tabs give a chat the whole p
 
 test('A double click, a hasty press and a key that is held down answer nothing in the chat that came in', async () => {
   const passes = stopsClock()
-  const { press, card, button, methods, panel } = await open([waits('colours', 'Colours')])
+  const { press, card, button, methods, panel, title, beside } = await open([waits('colours', 'Colours')])
   const answers = () => methods().filter((method) => method === 'decision.answer').length
   /** One press of the mouse, the how manieth in a row it is for the system. */
   const presses = async (on: HTMLElement | undefined, detail: number) => {
@@ -264,44 +291,59 @@ test('A double click, a hasty press and a key that is held down answer nothing i
     })
     await settle()
   }
-  const allow = () => button('Allow once', panel() ?? undefined)
+  /** What could stand under the pointer there: what the chat asks, and what its head does. */
+  const UNDER = ['Allow once', 'Open task', 'Close']
+  const under = (name: string) => button(name, panel() ?? undefined)
+  const stayed = () => expect([answers(), beside(), title()]).toEqual([0, 'Colours', 'Board'])
   passes(1000)
   await press('Board')
   passes(1000)
   await presses(card('Colours'), 1)
-  // The chat stands under the pointer now.
   passes(120)
-  await presses(allow(), 2)
+  for (const name of UNDER) await presses(under(name), 2)
   passes(200)
-  await presses(allow(), 1)
+  for (const name of UNDER) await presses(under(name), 1)
+  stayed()
   // A slow double click is one for the system for longer than that.
-  passes(600)
-  await presses(allow(), 2)
+  for (const name of UNDER) {
+    passes(1000)
+    await presses(card('Colours'), 1)
+    passes(600)
+    await presses(under(name), 2)
+    stayed()
+  }
   const held = new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true })
-  act(() => void allow().dispatchEvent(held))
-  expect([answers(), held.defaultPrevented]).toEqual([0, true])
+  act(() => void under('Allow once').dispatchEvent(held))
+  expect(held.defaultPrevented).toBe(true)
+  stayed()
   passes(600)
-  await presses(allow(), 1)
+  await presses(under('Allow once'), 1)
   expect(answers()).toBe(1)
 })
 
 test('Another card pressed in haste after the first one is no press in the chat, which only becomes the other one', async () => {
   const passes = stopsClock()
-  const { press, card, click, beside, methods, button, panel } = await open([
+  const { press, card, click, beside, methods, button, panel, title } = await open([
     waits('colours', 'Colours'),
     waits('letters', 'Letters'),
   ])
   await press('Board')
   await click(card('Colours'))
   const frame = panel()
+  // They have read the first one, so nothing of it is held back any more when the next one comes.
+  passes(2000)
   await click(card('Letters'))
   // The same panel, so that nothing slides or flickers.
   expect([beside(), panel() === frame]).toEqual(['Letters', true])
-  // Its question came into the place of the one before.
+  // It came into the place of the one before, with its question and its buttons.
   passes(100)
-  act(() => button('Allow once', panel() ?? undefined).click())
+  for (const name of ['Allow once', 'Open task', 'Close']) act(() => button(name, panel() ?? undefined).click())
   await settle()
-  expect(methods()).not.toContain('decision.answer')
+  expect([methods().includes('decision.answer'), beside(), title()]).toEqual([false, 'Letters', 'Board'])
+  passes(600)
+  act(() => button('Open task').click())
+  await settle()
+  expect([beside(), title()]).toEqual([null, 'Letters'])
 })
 
 test('Esc closes the chat and stops no agent, from the page as from its message box, and the keys are where they were', async () => {
@@ -627,6 +669,61 @@ test('What comes into a chat under another one is not read by that, and is once 
   expect([readOf('prices').length, readOf('footer').at(-1)?.params]).toEqual([before, { id: 'footer', seq: 800 }])
   await press('Close')
   expect(readOf('prices').at(-1)?.params).toEqual({ id: 'prices', seq: 900 })
+})
+
+test('An answer that did not go is told over all pages while its chat lies under another one, and not in that one', async () => {
+  const going = Promise.withResolvers<never>()
+  const { press, card, click, panel, beside, all, holder } = await open(
+    [waits('rooms', 'The page of the rooms'), done('photos', 'Photos of the rooms', 'rooms')],
+    { answers: { 'decision.answer': () => going.promise } },
+  )
+  await press('Board')
+  await click(card('The page of the rooms'))
+  await press('Allow once', panel())
+  const row = all('button[title="Open this task by itself"]', panel())
+  await click(row.find(({ textContent }) => textContent?.includes('Photos of the rooms')))
+  expect(beside()).toBe('Photos of the rooms')
+  going.reject(new Error('The connection to the engine closed'))
+  await settle()
+  const told = () => all('[role="status"]').map(({ textContent }) => textContent)
+  expect(told()).toContainEqual(
+    expect.stringContaining('Your answer in “The page of the rooms” did not go. The connection to the engine closed'),
+  )
+  expect(holder.querySelector('[role="alert"]')).toBeNull()
+})
+
+test('Under a chat that has the whole page nothing looks any more: how this computer is, is asked for who sees it', async () => {
+  // There is room for the tasks beside the chat of the bot, also with another chat in the panel.
+  const was = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth') ?? {}
+  Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 1100 })
+  onTestFinished(() => void Object.defineProperty(HTMLElement.prototype, 'clientWidth', was))
+  const {
+    open: opens,
+    press,
+    card,
+    click,
+    engine,
+    title,
+    beside,
+  } = await open([ends('footer', 'Footer', 'Merge #12?')])
+  const asked = () => engine.asked.filter(({ method }) => method === 'computer.now').length
+  /** The user comes back to the window, which looks at once then. */
+  const comesBack = async () => {
+    const before = asked()
+    act(() => void document.dispatchEvent(new Event('visibilitychange')))
+    await settle()
+    return asked() - before
+  }
+  await opens('Vecdo Bot')
+  expect(await comesBack()).toBe(1)
+  await click(card('Footer'))
+  // Beside the chat the user still sees it.
+  expect([title(), beside(), await comesBack()]).toEqual(['Vecdo Bot', 'Footer', 1])
+  await press('Open task')
+  expect([title(), await comesBack()]).toEqual(['Footer', 0])
+  const before = asked()
+  await press('Back to “Vecdo Bot”')
+  expect([title(), asked() - before]).toEqual(['Vecdo Bot', 1])
 })
 
 test('Both chats beside each other are read', async () => {

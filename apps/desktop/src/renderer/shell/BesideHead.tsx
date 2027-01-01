@@ -59,7 +59,9 @@ export function BesideHead({
   const [menuOpen, setMenuOpen] = useState(false)
   const [renaming, setRenaming] = useState(false)
   const rows: MenuRow[] = [
-    ...(narrow && tools ? [{ key: 'tools', icon: iconTools, name: TOOLS, onPick: tools.onToggle }] : []),
+    ...(narrow && tools
+      ? [{ key: 'tools', icon: iconTools, name: 'Tool panel', note: TOOLS, onPick: tools.onToggle }]
+      : []),
     { key: 'rename', icon: iconRename, name: 'Rename', onPick: () => setRenaming(true) },
     ...more,
   ]
