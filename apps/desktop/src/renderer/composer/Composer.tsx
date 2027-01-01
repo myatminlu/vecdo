@@ -10,6 +10,7 @@ import {
 import {
   Fragment,
   type KeyboardEvent,
+  type MouseEvent,
   type ReactNode,
   useContext,
   useEffect,
@@ -38,6 +39,7 @@ import { isOfShell } from '../panel/terminal-keys.ts'
 import { Menu, type MenuRow } from '../parts/Menu.tsx'
 import { AccountTile, Icon, KeyMark, PauseMark, Tile } from '../parts/parts.tsx'
 import { QuoteLine } from '../parts/QuoteLine.tsx'
+import { isSecondHalf } from '../parts/useMeant.ts'
 import { Viewer } from '../parts/Viewer.tsx'
 import { keysOf, shortcutOf } from '../shell/shortcuts.ts'
 import { OpenPreview } from '../task/file-preview.ts'
@@ -302,11 +304,23 @@ export interface ComposerProps {
   enough?: ReactNode
 }
 
-/** The row of buttons under the message. How wide it is decides what it says, and `paid` that an API key pays. */
+/**
+ * The row of buttons under the message. How wide it is decides what it says, and `paid` that an API key pays. One of them
+ * can go with the press on it, like `enough`, and where the row is narrow another one comes into its place: the second half
+ * of a double click is only for the button that the first was on.
+ */
 function Controls({ paid, children }: { paid: boolean; children: ReactNode }) {
+  const pressed = useRef<Element | null>(null)
+  const onClickCapture = (event: MouseEvent) => {
+    const button = event.target instanceof Element ? event.target.closest('button') : null
+    if (!isSecondHalf(event) || button === pressed.current) pressed.current = button
+    else event.stopPropagation()
+  }
   return (
     <div className={`${styles.controls} ${paid ? styles.paid : ''}`}>
-      <div className={styles.row}>{children}</div>
+      <div className={styles.row} onClickCapture={onClickCapture}>
+        {children}
+      </div>
     </div>
   )
 }
@@ -1206,7 +1220,7 @@ export function Composer({
         )}
         {permission}
         <span className={styles.space} />
-        {/* It goes with the press on it. Only the space before it moves then, so a second press reaches no microphone. */}
+        {/* It goes with the press on it, and what stands at the right of it stays where it is, like the microphone. */}
         {enough}
         {dictate?.button}
         {talk?.button}

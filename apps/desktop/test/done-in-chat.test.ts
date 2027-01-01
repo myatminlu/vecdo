@@ -217,6 +217,29 @@ test('the second half of a double click on the button, under which Undo came, do
   expect(sent('chat.enough')).toEqual([{ id: 'shop', on: false }])
 })
 
+test('the second half of a double click on the small one opens nothing of its row, where another one came into its place', async () => {
+  const asked = eventsOf(started(), status({ ...LEFT, decide: [ASKS] }), FINISHED)
+  const { engine, card, sent } = await shown({ state: asking('Which green?') }, asked)
+  const clicks = async (name: string, detail: number) => {
+    const all = [...(card('Message')?.querySelectorAll('button') ?? [])]
+    const one = all.find((each) => each.getAttribute('aria-label') === name)
+    await act(async () => void one?.dispatchEvent(new MouseEvent('click', { bubbles: true, detail })))
+  }
+  const menu = () => document.querySelector('[role="menu"]')
+  const other = 'Add files or a folder'
+  await clicks(MARK_DONE, 1)
+  expect(sent('chat.done')).toEqual([{ chatIds: ['shop'] }])
+  act(() => engine.chat('shop', over))
+  await settle()
+  await clicks(other, 2)
+  expect(menu()).toBeNull()
+  // What is meant for that one it hears, and the second half of it too.
+  await clicks(other, 1)
+  expect(menu()).not.toBeNull()
+  await clicks(other, 2)
+  expect(menu()).toBeNull()
+})
+
 test('Return pressed twice on it, or on Undo, sends nothing of what the user had begun to write', async () => {
   const asked = eventsOf(started(), status({ ...LEFT, decide: [ASKS] }), FINISHED)
   const window = await shown({ state: asking('Which green?') }, asked)
