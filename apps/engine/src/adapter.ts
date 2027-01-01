@@ -81,6 +81,8 @@ export interface TurnInput {
    * one, so that what the bot starts cannot reach what Vecdo keeps to itself.
    */
   led?: boolean
+  /** What it has in its environment so that Vecdo knows what its task started, also once it has ended (program-marks.ts). */
+  marks?: Record<string, string>
   /** The folders with skills. Each adapter shows them to its CLI in its own way. */
   skills: SkillFolders
   /**

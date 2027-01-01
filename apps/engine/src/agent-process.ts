@@ -5,6 +5,7 @@ import { delimiter, isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { stripVTControlCharacters } from 'node:util'
 import { RequestError, type SignInState } from '@vecdo/protocol'
+import type { TurnInput } from './adapter.ts'
 import { giveWay, givingWay } from './give-way.ts'
 import { type NotStarted, notStarted } from './not-started.ts'
 import {
@@ -460,12 +461,13 @@ export function cleanEnv(extra: Record<string, string>, windows = isWindows): Re
 }
 
 /**
- * What an agent gets beside: its git asks nobody for a sign-in. That of a reviewer also shows every commit as it is, never
- * what `git replace` puts in its place.
+ * What an agent gets beside: its git asks nobody for a sign-in, and what it starts has the mark of its task. The git of a
+ * reviewer also shows every commit as it is, never what `git replace` puts in its place.
  */
-export const envOf = ({ readOnly }: { readOnly: boolean }): Record<string, string> => ({
+export const envOf = ({ readOnly, marks }: Pick<TurnInput, 'readOnly' | 'marks'>): Record<string, string> => ({
   ...gitAsksNobody(),
   ...(readOnly ? { GIT_NO_REPLACE_OBJECTS: '1' } : {}),
+  ...marks,
 })
 
 /** Why a program does not start now although it may a moment later: something holds its file, or the computer is full. */
