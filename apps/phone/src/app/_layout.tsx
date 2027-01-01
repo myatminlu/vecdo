@@ -9,6 +9,7 @@ import { NO_TITLE, useChatLook, useStackLook } from '@/parts/page'
 import { Press } from '@/parts/press'
 import { Say } from '@/parts/say'
 import { Shield } from '@/parts/shield'
+import { useNamed } from '@/parts/title'
 import { Speaks, useWords } from '@/words'
 import { WORDS } from '@/words/all'
 
@@ -28,6 +29,7 @@ function Pages() {
   const t = useWords()
   const look = useStackLook(false)
   const chat = useChatLook()
+  const named = useNamed()
   const dark = useColorScheme() !== 'light'
   // What the app begins with, and where every page leads that is closed now, also when it was opened by a link.
   const instead = { name: chosen ? '(tabs)' : 'welcome' }
@@ -45,21 +47,21 @@ function Pages() {
       </Stack.Protected>
       <Stack.Protected guard={chosen} redirectTo={instead}>
         <Stack.Screen name="(tabs)" options={{ headerShown: false, title: t.back }} />
-        <Stack.Screen name="task/[id]" options={{ title: '' }} />
-        <Stack.Screen name="file/[id]" options={{ title: '' }} />
-        <Stack.Screen name="asks" options={{ title: '' }} />
+        <Stack.Screen name="task/[id]" options={{ title: NO_TITLE }} />
+        <Stack.Screen name="file/[id]" options={{ title: NO_TITLE }} />
+        <Stack.Screen name="asks" options={{ title: NO_TITLE }} />
         <Stack.Screen name="ask-bot" options={chat} />
-        <Stack.Screen name="library/projects" options={{ ...large, title: t.library.projects }} />
-        <Stack.Screen name="library/project/[name]" options={{ ...large, title: '' }} />
-        <Stack.Screen name="library/automations" options={{ ...large, title: t.library.automations }} />
-        <Stack.Screen name="library/files" options={{ ...large, title: t.library.files }} />
-        <Stack.Screen name="mac" options={{ ...form, title: t.mac.title }} />
-        <Stack.Screen name="settings" options={{ ...form, title: t.settings.title }} />
-        <Stack.Screen name="filter" options={{ ...SHEET, title: t.board.filter, sheetAllowedDetents: [0.6, 1] }} />
-        <Stack.Screen name="new" options={{ ...SHEET, title: t.add.title, sheetAllowedDetents: [0.75, 1] }} />
+        <Stack.Screen name="library/projects" options={{ ...large, ...named(t.library.projects) }} />
+        <Stack.Screen name="library/project/[name]" options={{ ...large, title: NO_TITLE }} />
+        <Stack.Screen name="library/automations" options={{ ...large, ...named(t.library.automations) }} />
+        <Stack.Screen name="library/files" options={{ ...large, ...named(t.library.files) }} />
+        <Stack.Screen name="mac" options={{ ...form, ...named(t.mac.title) }} />
+        <Stack.Screen name="settings" options={{ ...form, ...named(t.settings.title) }} />
+        <Stack.Screen name="filter" options={{ ...SHEET, ...named(t.board.filter), sheetAllowedDetents: [0.6, 1] }} />
+        <Stack.Screen name="new" options={{ ...SHEET, ...named(t.add.title), sheetAllowedDetents: [0.75, 1] }} />
         <Stack.Screen name="idea/[id]" options={{ ...SHEET, title: NO_TITLE, sheetAllowedDetents: [0.75, 1] }} />
       </Stack.Protected>
-      <Stack.Screen name="connect" options={{ title: t.connect.title }} />
+      <Stack.Screen name="connect" options={{ ...named(t.connect.title) }} />
     </Stack>
   )
 }

@@ -4,14 +4,15 @@ import { type ComponentRef, type ReactNode, type Ref, useState } from 'react'
 import { ScrollView, type ScrollViewProps } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { SIDE, useLook } from '@/look/look'
-import { useLanguage } from '@/words'
 import { FIRST, useBars } from './ends'
 import { shield } from './shield'
-import { useBarLetters } from './title'
 
 const ANDROID = process.env.EXPO_OS === 'android'
 
-/** For a bar without words. Android would write the name of the file of its page there, and an iPhone a space in quotes. */
+/**
+ * For a bar without words. Android would write the name of the file of its page there, or leave less room before a name that
+ * comes later than it leaves before all others. An iPhone would write a space in quotes.
+ */
 export const NO_TITLE = ANDROID ? ' ' : ''
 
 /**
@@ -20,12 +21,8 @@ export const NO_TITLE = ANDROID ? ' ' : ''
  */
 export function useStackLook(large = true) {
   const look = useLook()
-  const [language] = useLanguage()
-  const letters = useBarLetters(language === 'my')
   return {
     headerTintColor: look.text,
-    headerTitleStyle: { color: look.text, ...letters.style },
-    headerLargeTitleStyle: letters.largeStyle,
     headerShadowVisible: false,
     headerBackButtonDisplayMode: 'minimal',
     contentStyle: { backgroundColor: look.ground },

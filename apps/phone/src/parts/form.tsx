@@ -3,7 +3,7 @@ import type { ReactElement, ReactNode } from 'react'
 import type { StyleProp, ViewStyle } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { BAR, type BarIcon } from '@/look/bar-icons'
-import { fontOf, isTall, lineOf } from '@/look/letters'
+import { fontOf, isTall, lineOf, whole } from '@/look/letters'
 import { type Look, useLook } from '@/look/look'
 import { Host } from './host'
 import { named, picked } from './named'
@@ -121,12 +121,13 @@ export function heading(text: string, look: Look): ReactElement {
 
 /** What stands below a section, in small letters. */
 export function note(text: string, look: Look): ReactElement {
+  const said = whole(text)
   return (
     <FieldGroup.SectionFooter key="note">
       {ANDROID ? (
-        words(text, look, { size: 13, colour: look.soft })
+        words(said, look, { size: 13, colour: look.soft })
       ) : (
-        <Text modifiers={written(text, 'footnote')}>{text}</Text>
+        <Text modifiers={written(said, 'footnote')}>{said}</Text>
       )}
     </FieldGroup.SectionFooter>
   )

@@ -1,7 +1,7 @@
 import { createElement } from 'react'
 import { afterEach, describe, expect, test } from 'vitest'
 import { isLocked, LONGEST } from '@/lock/when'
-import { grown, inField, isTall, lineOf, longestIn, OVER, partsOf, wordsIn } from '@/look/letters'
+import { grown, inField, isTall, lineOf, longestIn, OVER, partsOf, whole, wordsIn } from '@/look/letters'
 import { placeOf } from '@/phone/links'
 import { brief, clock, dayOf, daysAgo, moment } from '@/words/time'
 
@@ -167,6 +167,20 @@ describe('lines', () => {
         expect(line === '' && words !== '').toBe(false)
       }
     }
+  })
+  test('of Burmese stay whole where a line ends', () => {
+    const shown = (words: string) => whole(words).replaceAll('\u2060', '_')
+    expect(shown('မအောင်မြင်ရင် ဘာပြမလဲ')).toBe('မ_အောင်မြင်ရင် ဘာပြမ_လဲ')
+    expect(shown('Mac မှာ မဆောက်ရသေးဘူး။ ဘာမှ မလိုဘူး')).toBe('Mac မှာ မ_ဆောက်ရသေး_ဘူး။ ဘာ_မှ မ_လို_ဘူး')
+    expect(shown('ပြီးပါပြီ၊ main ထဲ ပေါင်းမလား')).toBe('ပြီးပါ_ပြီ၊ main ထဲ ပေါင်းမ_လား')
+    // None of these letters is such a word, and nothing comes between those of one syllable.
+    for (const words of ['မင်း', 'မြန်မာ', 'ပင်မ', 'သမဂ္ဂ', 'ဓမ္မ', 'အမည်', 'ပါဝင်', 'Mac', ''])
+      expect(shown(words)).toBe(words)
+    // It is no letter of another font.
+    expect(partsOf(whole('3 ခု ရမယ်'), true)).toEqual([
+      { text: '3', other: true },
+      { text: ' ခု ရ\u2060မယ်', other: false },
+    ])
   })
   test('that nothing could break are found', () => {
     expect(longestIn('')).toBe(0)

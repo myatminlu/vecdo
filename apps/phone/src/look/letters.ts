@@ -69,10 +69,23 @@ export function inField(
 export const grown = (size: number, scale: number): number =>
   scale <= 1 ? size * scale : size * (1 + (scale - 1) * Math.min(1, Math.max(0, (36 - size) / 22)))
 
+/** Nobody sees it, and no line ends where it is. The font for Burmese has it too. */
+const JOINER = '\u2060'
+/** What makes a "no" of the word behind it, or asks with the one before it, and not the start of a syllable like "မင်း". */
+const NO = /မ(?=[က-အ](?!့?[်္]))/g
+/** What a sentence ends with. Alone it is no word. */
+const END = new RegExp(`([${LETTERS}])(လဲ|လား|မယ်|တယ်|ဘူး|ပြီ|ပါ|မှ)(?![^\\s။၊])`, 'g')
+
+/**
+ * Words of Burmese with no line between what is read as one. Both systems break a line between any two syllables that are
+ * words by themselves, also behind a "no", which then stands far from what it is about.
+ */
+export const whole = (words: string): string => words.replace(NO, `$&${JOINER}`).replace(END, `$1${JOINER}$2`)
+
 /** Letters, numbers and signs of other scripts, one after the other. */
-const OTHERS = new RegExp(`([^\\s${LETTERS}]+)`)
-const BEFORE_BREAK = new RegExp(`([^\\s${LETTERS}])(?=\\n)`, 'g')
-const AT_END = new RegExp(`[^\\s${LETTERS}]$`)
+const OTHERS = new RegExp(`([^\\s${JOINER}${LETTERS}]+)`)
+const BEFORE_BREAK = new RegExp(`([^\\s${JOINER}${LETTERS}])(?=\\n)`, 'g')
+const AT_END = new RegExp(`[^\\s${JOINER}${LETTERS}]$`)
 
 /**
  * A text in parts of which each is of one font: Burmese with the spaces around it, and all else (`other`). Each line has

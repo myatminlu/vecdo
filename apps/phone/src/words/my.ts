@@ -245,7 +245,7 @@ export const my: Words = {
     face: 'Face ID',
     touch: 'Touch ID',
     body: 'လက်ဗွေ ဒါမှမဟုတ် မျက်နှာ',
-    code: 'passcode',
+    code: 'Passcode',
   },
 
   welcome: {

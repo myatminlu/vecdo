@@ -6,14 +6,14 @@ import { useWorld } from '@/data/source'
 import { type Column, columnOf, countsOf, ideaOfDay, inOrder, isAllStopped, NO_FILTER } from '@/data/views'
 import type { Automation, Idea, Task, World } from '@/data/world'
 import { BAR } from '@/look/bar-icons'
-import { inBar, projectColour, SIDE, useLook } from '@/look/look'
+import { inBar, projectColour, SIDE, useLetters, useLook } from '@/look/look'
 import { Card, Line } from '@/parts/card'
 import { DemoTag } from '@/parts/chips'
 import { Doll, type Mood } from '@/parts/doll'
 import { Floor } from '@/parts/floor'
 import { NO_TITLE } from '@/parts/page'
 import { Picture } from '@/parts/pictures'
-import { Say } from '@/parts/say'
+import { Say, SIZES } from '@/parts/say'
 import { Sign } from '@/parts/sign'
 import { Tap } from '@/parts/tap'
 import { heard, TaskName, TaskRow } from '@/parts/task-row'
@@ -128,7 +128,10 @@ function DoneToday({ tasks }: { tasks: Task[] }) {
   const look = useLook()
   const t = useWords()
   const router = useRouter()
+  const letters = useLetters()
   if (tasks.length === 0) return null
+  // A name in Burmese is higher than others, and the times below all of them stand in one line.
+  const { lineHeight } = letters(SIZES.side.fontSize, tasks.map(({ name }) => name).join(' '))
   return (
     <View style={{ gap: 10, marginTop: 8 }}>
       <Say size="strong" accessibilityRole="header">
@@ -159,7 +162,7 @@ function DoneToday({ tasks }: { tasks: Task[] }) {
                 <V size={44} />
               </View>
             )}
-            <View style={{ paddingHorizontal: 2 }}>
+            <View style={{ paddingHorizontal: 2, minHeight: lineHeight, justifyContent: 'center' }}>
               <TaskName task={task} size="side" />
             </View>
             <Say size="small" soft style={{ paddingHorizontal: 2, paddingBottom: 3 }}>
