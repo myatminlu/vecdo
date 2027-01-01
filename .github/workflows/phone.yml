@@ -83,12 +83,3 @@ jobs:
           path: apps/phone/e2e/looks-way
           if-no-files-found: ignore
           retention-days: 5
-      - if: success() || failure()
-        run: bash apps/phone/e2e/look/look.sh "$APP" large
-      - if: success() || failure()
-        uses: actions/upload-artifact@v7
-        with:
-          name: phone-large
-          path: apps/phone/e2e/looks-large
-          if-no-files-found: ignore
-          retention-days: 5

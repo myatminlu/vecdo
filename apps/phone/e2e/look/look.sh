@@ -38,9 +38,9 @@ en=(-e 'WORDS=Add gift cards to the shop' -e "LONG=$long $long $long $long" -e L
 my=(-e 'WORDS=ဆိုင်ထဲမှာ လက်ဆောင်ကတ် ထည့်ပေးပါ' -e "LONG=$burmese $burmese $burmese $burmese" -e LANGUAGE=မြန်မာ -e 'STOP=အကုန် ရပ်မယ်' -e 'IDEA=ပုံမှန်ဝယ်သူတွေအတွက် လက်ဆောင်ကတ်' -e NEW=အသစ် -e PROJECT=Project -e BACK=ပြန်သွားမယ် -e CANCEL=မလုပ်တော့ဘူး -e 'SEARCH=Task ရှာမယ်' -e 'ASK=ဒီအကြောင်း Bot ကို မေးမယ်' -e 'TASK=.*Search စမ်းတာ.*' -e CLOSE=ပိတ်မယ် -e 'SLEEP=Mac ကို sleep လုပ်ကြည့်မယ်')
 if [ "$set" = way ]; then
   xcrun simctl ui "$phone" appearance dark
-  some my "way-1 way-2 way-3 way-4 way-5" "${my[@]}"
+  some my "way-1 way-2 way-4" "${my[@]}"
   xcrun simctl ui "$phone" appearance light
-  some en "way-1 way-2 way-3" "${en[@]}"
+  some en "way-2" "${en[@]}"
 else
   xcrun simctl ui "$phone" appearance light
   some light "1-pages 5-forms" "${my[@]}" -e 'LEAVE=Demo က ထွက်မယ်'

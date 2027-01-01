@@ -41,13 +41,13 @@ name: Way 2, the board and the ideas
     id: send
 - waitForAnimationToEnd:
     timeout: 1500
-# Maestro writes Burmese on Android without the keyboard of the phone, so there it is down already.
+# Maestro writes Burmese on Android without the keyboard of the phone, so there it is down already. A tap on the list would
+# open the idea that is there.
 - runFlow:
     when:
       platform: iOS
     commands:
-      - tapOn:
-          point: 50%, 30%
+      - hideKeyboard
 - waitForAnimationToEnd:
     timeout: 1500
 - takeScreenshot: ${NAME}-15-ideas-list
