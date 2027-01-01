@@ -17,7 +17,8 @@
 // version Settings › Accounts has to install again what was cut off.
 //
 // The server gives a cookie with a number with each answer, as GitHub does, and writes down what comes with each request:
-// a version that is built here, and the new one, may send nothing by which it would know this installation again. What an
+// a version that is built here, and the new one, may send nothing by which it would know this installation again. What
+// Vecdo asks itself goes to GitHub also in this test, so there the cookies that the app keeps are looked at. What an
 // earlier release kept of such numbers is gone in the new version.
 //
 //   node apps/desktop/scripts/win-update-test.mjs <folder of Vecdo-Setup-<earlier>.exe> <folder of the new release>
@@ -159,6 +160,12 @@ async function windowOf() {
     async shot(file) {
       const picture = await send('Page.captureScreenshot', { format: 'png' })
       if (picture?.data) writeFileSync(file, Buffer.from(picture.data, 'base64'))
+    },
+    /** The names of the cookies of GitHub that the app keeps, and would send with what it asks there next. */
+    async cookies() {
+      const kept = (await send('Network.getCookies', { urls: ['https://github.com/'] }))?.cookies
+      if (!kept) throw new Error('The window does not say which cookies the app keeps')
+      return kept.map(({ name }) => `the cookie ${name} of GitHub`)
     },
     close: () => socket.close(),
   }
@@ -425,13 +432,14 @@ const OF_ANYBODY = [
   ...['accept', 'accept-encoding', 'accept-language', 'cache-control', 'connection', 'host', 'range', 'user-agent'],
   ...['sec-fetch-dest', 'sec-fetch-mode', 'sec-fetch-site'],
 ]
-/** What else came with the requests from this one on, by which the server could know this installation again. */
-const knownBy = (from) =>
-  [...new Set(heard.slice(from).flatMap((headers) => Object.keys(headers)))].filter(
-    (name) => !OF_ANYBODY.includes(name),
-  )
 /** Where electron-updater keeps the random number that it sends, unless patches/ takes that out. */
 const numberFile = join(userData, '.updaterId')
+/** By what GitHub could know this installation again: in the requests from this one on, and in what the app keeps. */
+async function knownBy(from) {
+  const names = new Set(heard.slice(from).flatMap((headers) => Object.keys(headers)))
+  const sent = [...names].filter((name) => !OF_ANYBODY.includes(name))
+  return [...sent, ...(existsSync(numberFile) ? [numberFile] : []), ...(await window.cookies())]
+}
 const server = createServer((request, response) => {
   const name = basename(decodeURIComponent(new URL(request.url ?? '/', 'http://localhost').pathname))
   const file = join(releaseFolder, name)
@@ -594,17 +602,18 @@ try {
   if (digest !== wanted) throw new Error('The download is not the installer of the release')
 
   step(`What ${BEFORE} says of this installation when it asks`)
-  // While a version is ready, Vecdo looks at the feed itself. Twice: the first answer brings the number for the second.
-  for (let look = 0; look < 2; look++) {
-    const before = heard.length
-    await window.run(lookNow)
-    await until('Vecdo to look at the feed itself', () => heard.length > before, 30)
-    await sleep(1000)
-  }
+  // While a version is ready, Vecdo looks at the feed of GitHub itself, whose answer brings a cookie with a number.
+  const { checkedAt } = await window.run(updateStatus)
+  await window.run(lookNow)
+  await until(
+    'Vecdo to look at the feed itself',
+    async () => (await window.run(updateStatus))?.checkedAt > checkedAt,
+    60,
+  )
   for (const name of ['user-agent', 'accept-language'])
     console.log(`  ${name}: ${[...new Set(heard.map((headers) => headers[name]))].join(' | ')}`)
-  const told = [...knownBy(0), ...(existsSync(numberFile) ? [numberFile] : [])]
-  console.log(`  In ${heard.length} requests, what is only of this installation: ${told.join(', ') || 'nothing'}`)
+  const told = await knownBy(0)
+  console.log(`  After ${heard.length} requests, what is only of this installation: ${told.join(', ') || 'nothing'}`)
   // Releases until 0.1.11 do that.
   if (told.length > 0 && !isRelease) throw new Error(`GitHub could know this installation by ${told.join(', ')}`)
 
@@ -755,9 +764,9 @@ try {
   if (opened !== AFTER) throw new Error(`The window is of ${opened}`)
   // It looked for a newer version at both starts.
   await until('the new version to look at the feed', () => heard.length >= sinceQuit + 2, 60)
-  const still = [...knownBy(sinceQuit), ...(existsSync(numberFile) ? [numberFile] : [])]
+  const still = await knownBy(sinceQuit)
   console.log(
-    `  In its ${heard.length - sinceQuit} requests, what is only of this installation: ${still.join(', ') || 'nothing'}`,
+    `  After its ${heard.length - sinceQuit} requests, what is only of this installation: ${still.join(', ') || 'nothing'}`,
   )
   if (still.length > 0) throw new Error(`GitHub could know ${AFTER} by ${still.join(', ')}`)
   await openAccounts()
