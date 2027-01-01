@@ -144,7 +144,7 @@ const PLAN_MS = 60 * 60_000
 /** How often the branch that tasks merge into is fetched, at most, so that the changes of a task leave out what is merged. */
 const FETCH_EVERY_MS = 2 * 60_000
 /** How long a new task waits for the server for the newest commit of its branch, before it starts from what is here. */
-const START_FETCH_MS = 10_000
+export const START_FETCH_MS = 10_000
 /** A background prefetch of a branch stays fresh this long for the next `workspace.create` before it is consumed. */
 const PREFETCH_FRESH_MS = 15_000
 /** Minimum gap between repeated explicit prefetches of the same branch (e.g. mount + immediate window focus). */
