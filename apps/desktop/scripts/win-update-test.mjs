@@ -6,14 +6,15 @@
 // earlier one: a version built here with VECDO_UPDATE_URL, a setting only for this test, so that electron-updater reads
 // its versions from a server of this computer, or a real release of Vecdo, in whose app-update.yml this test writes that
 // server. The test serves the new release there and installs the earlier one as a user does. That one is quit while it
-// is still in its setup, opened again, and "Start using Vecdo" ends the setup, so that the window shows the sidebar. Then
-// Vecdo has to find the new version and to download it, and the sha512 has to match. The card in the sidebar must say
-// that it is ready. Its Restart stops the engine and runs the installer, of which nothing may show, and the new version
-// starts by itself, with the data kept and exactly the files of the release in its folder.
+// is still in its setup, opened again, and the test leaves the setup as somebody does who has no account, so that the
+// window shows the sidebar. Then Vecdo has to find the new version and to download it, and the sha512 has to match. The
+// card in the sidebar must say that it is ready. Its Restart stops the engine and runs the installer, of which nothing
+// may show, and the new version starts by itself, with the data kept and exactly the files of the release in its folder.
 //
-// On a new computer the agents are still being installed then, and Vecdo asks before the restart that stops them. "Not
-// now" has to let them go on. After "Restart now" nothing of them may run any more or have held the folder of Vecdo, and
-// in the new version Settings › Accounts has to install again what was cut off.
+// The agents are still being installed then: the setup until 0.1.10 begins that by itself, and since then the test
+// presses Install for each in Settings › Accounts. Vecdo asks before the restart that stops them. "Not now" has to let
+// them go on. After "Restart now" nothing of them may run any more or have held the folder of Vecdo, and in the new
+// version Settings › Accounts has to install again what was cut off.
 //
 //   node apps/desktop/scripts/win-update-test.mjs <folder of Vecdo-Setup-<earlier>.exe> <folder of the new release>
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
@@ -353,15 +354,10 @@ function filesOfRelease() {
 // What runs in the window.
 const updateStatus = () => window.vecdo.updates.status()
 const sidebarShown = () => document.querySelector('nav[aria-label="Sidebar"]') !== null
-const setupShown = () =>
-  [...document.querySelectorAll('button')].some((one) => one.textContent.trim() === 'Start using Vecdo')
-/** Presses "Start using Vecdo" in the setup, once it can be pressed. */
-function startUsing() {
-  const button = [...document.querySelectorAll('button')].find((one) => one.textContent.trim() === 'Start using Vecdo')
-  if (!button || button.disabled) return false
-  button.click()
-  return true
-}
+/** The one of these buttons that is there, or null. */
+const buttonShown = (words) =>
+  [...document.querySelectorAll('button')].map((one) => one.textContent.trim()).find((one) => words.includes(one)) ??
+  null
 const shown = () => `${location.href}\n${document.body.textContent.slice(0, 1500)}`
 function readyCard() {
   const card = [...document.querySelectorAll('[role=status]')].find((card) => card.textContent.includes('is ready'))
@@ -386,10 +382,17 @@ function beforeRestart(answer) {
   buttons.find((one) => one.textContent.trim() === answer)?.click()
   return buttons[0].closest('[role=alertdialog]').textContent
 }
-/** Presses the button with exactly these words, in the part of the window that `where` names. */
-function pressWords(where, words) {
-  const button = [...document.querySelectorAll(`${where} button`)].find((one) => one.textContent.trim() === words)
-  if (!button || button.disabled) return false
+/**
+ * Presses the button with exactly these words, in the part of the window that `where` names, once it has stood there for
+ * a moment: Vecdo hears no press that came so soon that it was meant for what had stood there before.
+ */
+async function pressWords(where, words) {
+  const find = () =>
+    [...document.querySelectorAll(`${where} button`)].find((one) => one.textContent.trim() === words && !one.disabled)
+  const button = find()
+  if (!button) return false
+  await new Promise((resolve) => setTimeout(resolve, 700))
+  if (find() !== button) return false
   button.click()
   return true
 }
@@ -427,6 +430,53 @@ let window = null
 let programs = null
 
 const ended = () => app.exitCode !== null || app.signalCode !== null
+
+/** The button that ends the setup until 0.1.10, and those that lead out of it since then for who has no account. */
+const START = 'Start using Vecdo'
+const WITHOUT = ['I have none of these', 'Look around without one']
+const inSetup = () => window.run(buttonShown, [START, ...WITHOUT])
+/** Leaves the setup as somebody does who has no account, until the window shows the sidebar. */
+const leaveSetup = () =>
+  until(
+    'the sidebar after the setup',
+    async () => {
+      if (await window.run(sidebarShown)) return true
+      const words = await inSetup()
+      if (words) await window.run(pressWords, 'body', words)
+      return false
+    },
+    180,
+  )
+
+/** Opens Settings › Accounts from the tasks. */
+async function openAccounts() {
+  await until('Settings', () => window.run(pressWords, 'nav[aria-label="Sidebar"]', 'Settings'), 30)
+  await until('Accounts in Settings', () => window.run(pressWords, 'nav[aria-label="Settings"]', 'Accounts'), 30)
+}
+/** The row of an agent there once `check` holds, which is looked for in its tab. */
+async function rowOnce(agent, what, check, seconds) {
+  let said = 'nothing'
+  const look = async () => {
+    const row = await window.run(programRow, agent)
+    if (!row) await window.run(pressWords, '[role=tablist]', agent)
+    if (row) said = `"${row.words}" [${row.buttons.join('] [')}]`
+    if (row?.words.startsWith('Install failed')) throw new Error(`${agent} was not installed`)
+    return row && check(row) ? said : null
+  }
+  return until(`${agent} ${what}`, look, seconds).catch((error) => {
+    throw new Error(`${error.message}. Settings say of ${agent}: ${said}`)
+  })
+}
+// Only a program that runs says its version, behind its path or, while Vecdo updates it by itself and for ten minutes
+// after that, in front of what became of the update. One that an installer left broken has a path, and no Install.
+const runs = (row) => /\bversion \d/i.test(row.words)
+const canInstall = (row) => row.buttons.includes('Install')
+/** Presses Install of an agent there, which has to begin. `false`: there is no Install. */
+async function install(agent) {
+  if (!(await window.run(pressWords, 'body', 'Install'))) return false
+  console.log(`  ${at()} Install: ${await rowOnce(agent, 'to begin', (row) => !canInstall(row), 30)}`)
+  return true
+}
 
 /** What Vecdo asks before the restart, or null when it quits without a question. */
 async function question() {
@@ -466,13 +516,15 @@ try {
   mkdirSync(data, { recursive: true })
   writeFileSync(marker, 'kept')
 
-  // What a user is told who is stuck in the setup of an old version: quit Vecdo, open it again, "Start using Vecdo", and
+  // What a user is told who is stuck in the setup of an old version: quit Vecdo, open it again, leave the setup, and
   // then Restart in the card. The server is not there yet, so this start finds nothing to download.
   step('The first start: Ctrl+Q while the setup is still there')
   programs = await watchPrograms()
   app = start()
   window = await windowOf()
-  await until('the setup', () => window.run(setupShown), 180)
+  /** Until 0.1.10 the setup installs the agents by itself, and who left it does not see it again. */
+  const isOldSetup = (await until('the setup', inSetup, 180)) === START
+  console.log(`  The setup ${isOldSetup ? 'installs the agents by itself' : 'asks for an account first'}.`)
   await until('the engine', () => existsSync(join(data, 'engine.json')), 60)
   window.close()
   window = null
@@ -482,14 +534,13 @@ try {
   console.log(`  Vecdo ended by itself with ${app.exitCode}`)
   whoListens(app.pid)
 
-  step(`The release of ${AFTER} on the server, and Vecdo opened again, where "Start using Vecdo" ends the setup`)
+  step(`The release of ${AFTER} on the server, and Vecdo opened again, out of its setup without an account`)
   await new Promise((resolve) => server.listen(Number(url[2]), '127.0.0.1', resolve))
   console.log(`  served at ${url[1]}`)
   app = start()
   window = await windowOf()
   // Only the app itself may do this: the engine takes it from nobody who has just the key in engine.json.
-  await until('"Start using Vecdo"', () => window.run(startUsing), 180)
-  await until('the sidebar after the setup', () => window.run(sidebarShown), 90)
+  await leaveSetup()
   console.log('  The window shows the sidebar.')
 
   step(`It finds ${AFTER}, downloads it and checks its sha512`)
@@ -526,6 +577,17 @@ try {
   console.log(`  The card: "${card}"`)
   if (!card.includes(`Vecdo ${AFTER} is ready`) || !card.includes('Restart'))
     throw new Error('Not the card of the update')
+
+  if (!isOldSetup) {
+    step('Install in Settings › Accounts, so that the restart finds the agents being installed')
+    await openAccounts()
+    for (const agent of Object.values(AGENTS)) {
+      await rowOnce(agent, 'to have Install', canInstall, 60)
+      if (!(await install(agent))) throw new Error(`${agent} has no Install any more`)
+    }
+    await until('the tasks', () => window.run(pressWords, 'nav[aria-label="Settings"]', 'Back to tasks'), 30)
+    await until('the card of the update, still in the sidebar', () => window.run(readyCard), 30)
+  }
 
   step('Restart in the card: the engine stops, the installer runs, and Vecdo starts again')
   const watching = await watch()
@@ -645,39 +707,26 @@ try {
   await until('the new version to end by itself', () => vecdos() === 0, 60)
   app = start()
   window = await windowOf()
-  await until('the sidebar of the new version, without the setup', () => window.run(sidebarShown), 90)
-  const opened = (await window.run(updateStatus))?.version
-  console.log(`  ${at()} the window of ${opened} shows the sidebar, without the setup`)
-  if (opened !== AFTER) throw new Error(`The window is of ${opened}`)
-  await until('Settings', () => window.run(pressWords, 'nav[aria-label="Sidebar"]', 'Settings'), 30)
-  await until('Accounts in Settings', () => window.run(pressWords, 'nav[aria-label="Settings"]', 'Accounts'), 30)
-  /** The row of an agent once `check` holds, which is looked for in its tab. */
-  const rowOnce = async (agent, what, check, seconds) => {
-    let said = 'nothing'
-    const look = async () => {
-      await window.run(pressWords, '[role=tablist]', agent)
-      const row = await window.run(programRow, agent)
-      if (row) said = `"${row.words}" [${row.buttons.join('] [')}]`
-      if (row?.words.startsWith('Install failed')) throw new Error(`${agent} was not installed`)
-      return row && check(row) ? said : null
-    }
-    return until(`${agent} ${what}`, look, seconds).catch((error) => {
-      throw new Error(`${error.message}. Settings say of ${agent}: ${said}`)
-    })
+  // Who was through the setup before the update never sees the new one. Who only looked around without an account does.
+  if (isOldSetup) await until('the sidebar of the new version, without the setup', () => window.run(sidebarShown), 90)
+  else {
+    await until('the setup, which comes again for who has no account', inSetup, 90)
+    await leaveSetup()
   }
-  // Only a program that runs says its version, behind its path or, while Vecdo updates it by itself and for ten minutes
-  // after that, in front of what became of the update. One that an installer left broken has a path, and no Install.
-  const runs = (row) => /\bversion \d/i.test(row.words)
+  const opened = (await window.run(updateStatus))?.version
+  console.log(`  ${at()} the window of ${opened} shows the sidebar, ${isOldSetup ? 'without' : 'after'} the setup`)
+  if (opened !== AFTER) throw new Error(`The window is of ${opened}`)
+  await openAccounts()
   const again = []
   for (const agent of cut) {
     const here = await rowOnce(
       agent,
       'to say its version, or to have Install',
-      (row) => runs(row) || row.buttons.includes('Install'),
+      (row) => runs(row) || canInstall(row),
       60,
     )
     console.log(`  ${agent}: ${here}`)
-    if (await window.run(pressWords, 'body', 'Install')) again.push(agent)
+    if (await install(agent)) again.push(agent)
     else console.log(`  ${agent} runs: its installer had done all before the restart stopped it.`)
   }
   await window.shot(join(dist, 'update-test-again.png'))

@@ -45,12 +45,16 @@ export const packages = join(app, 'resources', 'app', 'apps', 'desktop', 'node_m
 export const data = join(home, 'vecdo')
 export const system = process.env.SystemRoot ?? 'C:\\Windows'
 export const powershell = join(system, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
-/** `login`: the name of its account. `pick`: what a user looks for in the menu of the models to get it. */
+/**
+ * `login`: the name of its account. `account`: what the setup calls that. `pick`: what a user looks for in the menu of the
+ * models to get it.
+ */
 export const AGENTS = [
   {
     family: 'claude',
     name: 'Claude Code',
     login: 'Claude',
+    account: 'Claude',
     pick: 'Claude',
     program: join(home, '.local', 'bin', 'claude.exe'),
     page: /^https:\/\/([a-z]+\.)?(claude|anthropic)\.(ai|com)\//,
@@ -59,6 +63,7 @@ export const AGENTS = [
     family: 'codex',
     name: 'Codex',
     login: 'Codex',
+    account: 'ChatGPT',
     pick: 'Codex',
     program: join(local, 'Programs', 'OpenAI', 'Codex', 'bin', 'codex.exe'),
     page: /^https:\/\/auth\.openai\.com\//,
@@ -67,6 +72,7 @@ export const AGENTS = [
     family: 'antigravity',
     name: 'Antigravity',
     login: 'Antigravity',
+    account: 'Google',
     // Its fake has nothing left for its models of Claude, and Vecdo then sends nothing.
     pick: 'Gemini',
     program: join(local, 'agy', 'bin', 'agy.exe'),
@@ -78,10 +84,7 @@ export const GIT = 'Git for Windows'
 export const isOwnGit = (path) => path.toLowerCase().startsWith(`${data.toLowerCase()}\\`)
 /** How long Vecdo may take to get it: the runner with an ARM processor unpacks it slowly. */
 const GIT_SECONDS = 15 * 60
-/** What a row of the setup says while its sign-in waits for the browser or a code, and while its program is installed. */
-export const WAITS = /Signing in|Waiting/i
-export const INSTALLS = /Installing…|installer runs/i
-export const others = (name) => AGENTS.map((agent) => agent.name).filter((other) => other !== name)
+const others = (name) => AGENTS.map((agent) => agent.name).filter((other) => other !== name)
 
 // What is written down.
 const steps = []
@@ -269,8 +272,10 @@ export async function open({ seconds = 120 } = {}) {
   started.unref()
   view = await windowOf(port, seconds, () => {
     const [window] = windows().filter(({ name, title }) => name === 'Vecdo' && title)
-    if (window) desk('front', String(window.handle))
-    log('  Another window covers Vecdo, so the user brings it forward')
+    const { front } = window ? desk('front', String(window.handle)) : {}
+    log(
+      `  Another window covers Vecdo, so the user brings it forward${front ? '' : ', but Windows leaves the other in use'}`,
+    )
   })
   if (!view) throw new Error(`No window of Vecdo came within ${seconds} s`)
   return Date.now() - began
@@ -325,14 +330,71 @@ export async function reading(fn) {
   }
 }
 
-// The setup.
-export const START = '^Start using Vecdo$'
-export const inSetup = async () => (await view.text()).includes('Set up Vecdo')
+// The setup, which asks one thing on each screen.
+/** What its screen asks, and all the words that show. `null`: there is no setup. */
+export const screenNow = () =>
+  view.run(() => {
+    const title = document.querySelector('form h1')
+    if (!title || document.querySelector('nav[aria-label="Sidebar"]')) return null
+    // biome-ignore lint/performance/useDomNodeTextContent: only the words that show
+    return { title: title.textContent.trim(), says: document.body.innerText.replace(/\s+/g, ' ').trim() }
+  })
+export const inSetup = async () => (await screenNow()) !== null || (await inOldSetup())
 export const setupShows = () => until('The setup', inSetup, 90, 200)
 export const inVecdo = () => view.run(() => document.querySelector('nav[aria-label="Sidebar"]') !== null)
 export const vecdoShows = () => until('The sidebar', inVecdo, 90)
-/** What stands at each agent and at Git in the setup, and whether the button that starts Vecdo can be pressed. */
-export const setUp = () =>
+/** Waits until the setup asks `question`, which is a pattern, and gives its screen. */
+export const asked = (question, seconds = 30) =>
+  until(
+    `"${question}" in the setup`,
+    async () => {
+      const now = await screenNow()
+      return now && new RegExp(question).test(now.title) ? now : null
+    },
+    seconds,
+    300,
+  )
+/** Follows the setup until `done`, and writes down each change of what it says. `null`: that did not come. */
+export async function follow(see, seconds, done) {
+  let before = ''
+  for (const last = Date.now() + seconds * 1_000; ; await sleep(500)) {
+    const now = await screenNow()
+    const words = now ? `${now.title} | ${now.says}` : 'No setup'
+    // The time and the part of a download that it counts are no change.
+    const still = words.replace(/\d+/g, '')
+    if (still !== before) see(words.slice(0, 700))
+    before = still
+    if (now && done(now)) return now
+    if (Date.now() > last) return null
+  }
+}
+/** What the setup says while the program of an account is looked for or installed, on each of its screens. */
+export const comes = ({ says }) => /installing what|looking at what/i.test(says)
+/** From the accounts that are connected into Vecdo: with a folder that the user has, and agents that ask first. */
+export async function throughSetup(see, shot, { name, path }) {
+  await view.click({ text: 'Go on' })
+  await asked('^How do you want to start')
+  await view.click({ like: '^Just a folder' })
+  await asked('^Which folder')
+  await view.click({ like: '^A folder that I have' })
+  await pickFolder(path)
+  const { title } = await asked('^How much may ')
+  see(`${name} is taken, and it asks: ${title}`)
+  const first = await view.find({ like: '^(Start|Choose one of the two)$' })
+  if (!first?.disabled) throw new Error(`Nothing is chosen yet, but "${first?.words}" can be pressed`)
+  await view.click({ selector: 'label', like: '^Ask me first' })
+  await shot('how-much')
+  await view.click({ text: 'Start' })
+  await vecdoShows()
+}
+
+// The setup until 0.1.10, with all of it on one page.
+export const OLD_START = '^Start using Vecdo$'
+/** What a row says while its sign-in waits for the browser or a code. */
+export const WAITS = /Signing in|Waiting/i
+export const inOldSetup = async () => (await view.text()).includes('Set up Vecdo')
+/** What stands at each agent and at Git, and whether the button that starts Vecdo can be pressed. */
+export const oldSetup = () =>
   view.run(
     (agents, git, start) => {
       const [gitRow, ...rows] = [git, ...agents].map(({ name, apart }) => {
@@ -348,15 +410,14 @@ export const setUp = () =>
     },
     AGENTS.map(({ name }) => ({ name, apart: [GIT, ...others(name)] })),
     { name: GIT, apart: AGENTS.map(({ name }) => name) },
-    START,
+    OLD_START,
   )
-/** Follows the setup until `done`, and writes down each change of what it says. */
-export async function follow(see, seconds, done) {
+/** As `follow`, in the old one. */
+export async function followOld(see, seconds, done) {
   let before = ''
   for (const last = Date.now() + seconds * 1_000; ; await sleep(1_000)) {
-    const now = await setUp()
+    const now = await oldSetup()
     const words = `${now.rows.map(({ says }) => says).join(' | ')} | ${now.git} | Start: ${now.start}`
-    // The time that a row counts is no change.
     const still = words.replace(/\d+/g, '')
     if (still !== before) see(words)
     before = still
@@ -541,9 +602,12 @@ export const PROJECTS = [
   { name: 'မြန်မာ စာ project', git: true, path: join(home, 'Documents', 'မြန်မာ စာ project') },
 ]
 
-/** Adds the folder of `project` in the setup. */
+/** Adds the folder of `project`: in the sidebar, or on the page of the old setup. */
 export async function addFolder(see, { name, path }) {
-  await view.click({ text: 'Add a folder' })
+  if (await inVecdo()) {
+    await view.click({ text: 'Add a project' })
+    await view.click({ selector: '[role="menu"] button', like: '^Open a folder' })
+  } else await view.click({ text: 'Add a folder' })
   await pickFolder(path)
   await until(`${name} in the list`, async () => (await view.text()).includes(name), 20)
   see(`${name} is there`)
@@ -733,18 +797,22 @@ export const inGuard = (id, title, { browser = false } = {}) =>
     if (failed.length > 0) throw new Error(`Not in the guard: ${failed.join(', ')}`)
   })
 
-/** What a click on "Sign in" of an agent opens, after how long. */
-export async function signIn(see, agent, known) {
-  const { name } = agent
+/** A press that connects the account of an agent: its card, its row below those that are connected, or "Try again". */
+export async function connect(see, { name, account }) {
   // A button that has just come takes no click yet, because that one was meant for what stood there before.
   await sleep(1_000)
+  const now = await screenNow()
+  const again = now?.title === `${account} is not connected`
+  const row = { like: '^(Sign in|Try again|Retry)$', near: name, apart: others(name) }
+  await view.click(again ? { text: 'Try again' } : now ? { like: `^(Continue with )?${account}` } : row)
+  see(`Pressed "${again ? 'Try again' : now ? `Continue with ${account}` : 'Sign in'}" for ${name}`)
+}
+
+/** What a press that connects an agent opens, after how long. Its program is there already. */
+export async function signIn(see, agent, known) {
   const began = Date.now()
-  await view.click({ like: '^(Sign in|Try again|Retry)$', near: name, apart: others(name) })
-  see(`Pressed "Sign in" of ${name}`)
-  const page = await pageOf(see, agent, known, began)
-  seePriority(see, `The browser that the sign-in of ${name} opened`, [page], false)
-  seePriority(see, `The sign-in of ${name}`, agentPrograms(agent, /\blogin\b/), false)
-  return page
+  await connect(see, agent)
+  return await pageOf(see, agent, known, began)
 }
 
 /**
@@ -752,38 +820,46 @@ export async function signIn(see, agent, known) {
  * pastes what the next one shows. `shot` takes a picture before that.
  */
 export async function giveCode(see, shot, agent, known, code) {
-  const { name } = agent
-  const here = { near: name, apart: others(name) }
   closeBrowsers()
   const began = Date.now()
-  await view.click({ text: 'Use a code instead', ...here })
+  await view.click({ text: 'Use a code instead' })
   see('Pressed "Use a code instead"')
   const page = await pageOf(see, agent, known, began)
   const back = new URL(page.url).searchParams.get('redirect_uri')
   if (back?.startsWith('http://')) throw new Error(`The page shows no code, but comes back to ${back}`)
-  await view.click({ selector: 'input', like: '^Code of the sign-in page', ...here })
+  await view.click({ selector: 'input', like: '^Code of the sign-in page' })
   await view.type(code)
   await shot('code')
-  await view.click({ text: 'Continue', ...here })
+  await view.click({ text: 'Continue' })
   see('Pasted the code and pressed "Continue"')
 }
 
+/** Why nothing goes on for an agent before its page opened, or `null` while it does. */
+async function stopped({ name, account }) {
+  const now = await screenNow()
+  if (now) return now.says.includes(`${account} is not connected`) ? now.says : null
+  const { says } = (await oldSetup()).rows.find((row) => row.name === name)
+  return WAITS.test(says) ? null : says
+}
+
 /** The page that opens in the browser after a press of the user at `began`. */
-async function pageOf(see, { name }, known, began) {
+export async function pageOf(see, agent, known, began) {
+  const { name } = agent
   const page = await until(
     `The page of ${name} in the browser`,
     async () => {
       const found = pagesSince(known)[0]
       if (found) return found
-      const row = (await setUp()).rows.find((row) => row.name === name)
-      if (Date.now() - began > 3_000 && !WAITS.test(row.says))
-        throw new Error(`It stopped before any page: ${row.says}`)
+      const why = Date.now() - began > 3_000 ? await stopped(agent) : null
+      if (why) throw new Error(`It stopped before any page: ${why}`)
       return null
     },
     90,
   )
   known.add(page.pid)
   see(`${page.name} opened after ${((Date.now() - began) / 1_000).toFixed(1)} s with ${page.url}`)
+  seePriority(see, `The browser that the sign-in of ${name} opened`, [page], false)
+  seePriority(see, `The sign-in of ${name}`, agentPrograms(agent, /\blogin\b/), false)
   return page
 }
 

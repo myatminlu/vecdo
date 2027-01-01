@@ -596,7 +596,7 @@ test('a "yes" lets the bot do only what it asked last, in the turn before and in
   expect(await write(world, 'yes', gives)).toContain('because the owner asked for it')
   expect(await access()).toBe('full')
   expect(checks()).toHaveLength(3)
-}, 120_000)
+})
 
 test('six tasks of the user get another name after one sentence of theirs, whatever they do, and Undo gives it back', async () => {
   const world = await setup({ settings: { fullPermission: true } })
