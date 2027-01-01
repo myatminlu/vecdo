@@ -41,8 +41,8 @@ export interface BrowserBridge {
   place(tab: string | null, bounds: Bounds | null): void
   /** What the page of `tab` shows now, `null` when it has none yet. */
   state(tab: string): Promise<BrowserState | null>
-  /** A picture of the page of `tab` as a data address, to stand in for it while a menu covers it. */
-  still(tab: string): Promise<string | null>
+  /** A picture of the page of `tab`, the bytes of a JPEG, to stand in for it while a menu covers it. */
+  still(tab: string): Promise<Uint8Array<ArrayBuffer> | null>
   /** Opens what the page of `tab` shows in the browser of the user. */
   openOutside(tab: string): void
   close(tab: string): void

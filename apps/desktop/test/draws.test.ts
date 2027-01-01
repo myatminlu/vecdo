@@ -14,10 +14,12 @@ class Animation {
   iterations = Number.POSITIVE_INFINITY
   readonly #from = performance.now()
   #stands = 0
-  constructor(
-    readonly animationName: string,
-    readonly passed = 0,
-  ) {}
+  readonly animationName: string
+  readonly passed: number
+  constructor(animationName: string, passed = 0) {
+    this.animationName = animationName
+    this.passed = passed
+  }
   readonly effect = { getTiming: () => ({ iterations: this.iterations }) }
   get currentTime() {
     return this.playState === 'running' ? this.passed + performance.now() - this.#from : this.#stands

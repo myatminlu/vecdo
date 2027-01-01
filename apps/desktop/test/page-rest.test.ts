@@ -61,7 +61,8 @@ const fake = await vi.hoisted(async () => {
     close() {
       programs.delete(this.program)
     }
-    async executeJavaScriptInIsolatedWorld(_world: number, [{ code }]: { code: string }[] = [{ code: '' }]) {
+    async executeJavaScriptInIsolatedWorld(_world: number, scripts: { code: string }[] = []) {
+      const code = scripts[0]?.code ?? ''
       if (this.program === 0) throw new Error('No program runs this page')
       this.scripts.push(code)
       if (code.includes('hasBeenActive')) return typeof this.says === 'function' ? this.says() : this.says

@@ -586,12 +586,12 @@ export class Browsers {
     }
   }
 
-  /** A picture of the page, to stand in for it while a menu covers it. Also of a page that is hidden. */
-  async still(tab: string): Promise<string | null> {
+  /** A picture of the page, a JPEG, to stand in for it while a menu covers it. Also of a page that is hidden. */
+  async still(tab: string): Promise<Buffer | null> {
     const view = this.#pages.get(tab)
     if (!view) return null
     const picture = await pictureOf(view)
-    return picture ? `data:image/jpeg;base64,${picture.toJPEG(85).toString('base64')}` : null
+    return picture?.toJPEG(85) ?? null
   }
 
   /** Opens what the page of a task shows in the browser of the user. */

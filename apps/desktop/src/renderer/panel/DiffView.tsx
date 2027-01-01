@@ -4,7 +4,8 @@ import { lastName } from '../../shared/paths.ts'
 import iconFile from '../assets/icon-file-14.svg'
 import iconFolderOpen from '../assets/icon-folder-open.svg'
 import { Button, Icon } from '../parts/parts.tsx'
-import { isPreviewableFile, pictureType } from '../parts/viewer.ts'
+import { type Picture, pictureOfFile } from '../parts/picture.ts'
+import { isPreviewableFile } from '../parts/viewer.ts'
 import type { EngineState } from '../state/engine-state.ts'
 import { diskPathOf, REVEAL_LABEL, TaskPlaces, useOnDisk, useWhereOf } from '../task/places.tsx'
 import { ChangedLines } from './ChangesTool.tsx'
@@ -22,7 +23,7 @@ interface Shown {
   isText: boolean
   isCut: boolean
   /** A picture, like a render or a screenshot the agent made, shown as it is. */
-  picture?: { mediaType: string; data: string } | null
+  picture?: Picture
 }
 
 /** Files that are shown as pictures, by the end of their names. */
@@ -62,12 +63,16 @@ export function DiffView({
   // biome-ignore lint/correctness/useExhaustiveDependencies: `version` is what makes it read the diff again
   useEffect(() => {
     let gone = false
+    let picture: Picture | undefined
     const { client } = state
     const where = { id: workspaceId, path, ...(repository ? { repository } : {}) }
     const read = async (): Promise<Shown> => {
       if (PICTURE.test(path)) {
         const file = await client.request('workspace.read', where)
-        if (file.picture) return { lines: [], plain: true, isText: false, isCut: false, picture: file.picture }
+        if (file.picture) {
+          const made = await pictureOfFile(file.picture, lastName(path))
+          return { lines: [], plain: true, isText: false, isCut: false, picture: made }
+        }
       }
       const { patch, isCut } = await client.request('workspace.diff', where)
       if (patch !== '') return { lines: diffLines(patch), plain: false, isText: true, isCut }
@@ -77,7 +82,8 @@ export function DiffView({
     }
     read().then(
       (next) => {
-        if (gone) return
+        if (gone) return next.picture?.drop()
+        picture = next.picture
         setShown(next)
         setProblem(null)
       },
@@ -85,6 +91,8 @@ export function DiffView({
     )
     return () => {
       gone = true
+      // What shows it goes on showing it until the next one is read.
+      picture?.drop()
     }
   }, [state, workspaceId, repository, path, version])
 
@@ -125,13 +133,7 @@ export function DiffView({
         {shown && !plain && lines?.length === 0 && (
           <p className={styles.note}>Nothing changed in this file, or it is not text.</p>
         )}
-        {shown?.picture && (
-          <img
-            className={styles.picture}
-            src={`data:${pictureType(shown.picture.mediaType, lastName(path))};base64,${shown.picture.data}`}
-            alt={lastName(path)}
-          />
-        )}
+        {shown?.picture && <img className={styles.picture} src={shown.picture.address} alt={lastName(path)} />}
         {shown && !shown.isText && !shown.picture && (
           // A file that Vecdo does not show, like a .zip: where it is, and the way to it in Finder.
           <div className={styles.other}>

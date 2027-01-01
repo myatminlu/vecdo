@@ -1,6 +1,6 @@
 import type { EngineClient } from '@vecdo/client'
 import type { Account, Project } from '@vecdo/protocol'
-import { type ReactNode, useEffect, useEffectEvent, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useEffectEvent, useState } from 'react'
 import { keptFile, type Outgoing } from '../composer/chips.ts'
 import type { Choice } from '../composer/choice.ts'
 import { bridge } from '../engine.ts'
@@ -92,11 +92,15 @@ export function StartingTaskView({
     ...shownWith(outgoing),
   }
 
-  const readAttachment = async (id: string) => {
-    const file = outgoing.files.find((other) => other.id === id) ?? keptFile(id)
-    if (!file) throw new Error('File is no longer in memory.')
-    return { mediaType: file.mediaType, data: file.data }
-  }
+  // The same from one drawing to the next, or its pictures would be made anew each time.
+  const readAttachment = useCallback(
+    async (id: string) => {
+      const file = outgoing.files.find((other) => other.id === id) ?? keptFile(id)
+      if (!file) throw new Error('File is no longer in memory.')
+      return { mediaType: file.mediaType, data: file.data }
+    },
+    [outgoing],
+  )
 
   const nameOf = (id: string) => {
     const account = allAccounts.find((other) => other.id === id) ?? null
