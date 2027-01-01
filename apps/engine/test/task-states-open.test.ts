@@ -277,3 +277,43 @@ test('what it waits for in the background is named, with how many there are and 
   store.append(works, { type: 'jobs', jobs: many, waiting: true })
   expect(line(world, chatId)).toBe('watches: 9 commands still run (Part 1; Part 2; Part 3; Part 4; Part 5)')
 })
+
+test('a main chat that cannot hear yet how its tasks went says why, and never for days that it hears of them soon', () => {
+  const world = setup()
+  const { store, accountId, clock, did, task, turn } = world
+  const account = (more: object = {}) =>
+    store.saveAccountInfo(accountId, {
+      ...{ signedIn: true, email: null, plan: 'max', models: [{ id: 'opus', name: 'Opus' }], limits: [] },
+      ...{ limitsAt: clock.now, ...more },
+    } as never)
+  account()
+  const main = did('Shop', FINISHED)
+  const part = task('Part', { leadChatId: main.chatId })
+  const ended = turn(part.chatId, FINISHED)
+  const about = { chatId: part.chatId, turnId: ended.id } as never
+  store.addWake({ id: 'end', chatId: main.chatId, kind: 'task.finished', dueAt: clock.now, about })
+  const to = '(It has to hear how its tasks went)'
+  expect(line(world, main.chatId)).toBe('watches: Hears soon how its tasks went')
+  // Only the user lets it hear of them then, so it waits for nothing that comes by itself.
+  store.pauseAccount(accountId, { from: clock.now, until: null })
+  expect(line(world, main.chatId)).toBe(`paused: You paused “Saya” ${to}`)
+  store.pauseAccount(accountId, null)
+  account({ signedIn: false })
+  expect(line(world, main.chatId)).toBe(`needs: “Saya” is not signed in ${to}`)
+  // These are over by themselves, at a time that Vecdo knows.
+  account()
+  store.pauseAccount(accountId, { from: clock.now, until: clock.now + 5 * HOUR })
+  expect(world.stands(main.chatId)).toMatchObject({
+    ...{ is: 'watches', waitsFor: 'limit', what: 'The pause of “Saya” ends', until: clock.now + 5 * HOUR },
+  })
+  store.pauseAccount(accountId, null)
+  const resetsAt = clock.now + 3 * DAY
+  account({ limits: [{ period: 'week', model: null, usedPercent: 100, resetsAt, minutes: 10_080 }] })
+  expect(world.stands(main.chatId)).toMatchObject({
+    ...{ is: 'watches', waitsFor: 'limit', what: 'The limit of “Saya” resets', until: resetsAt },
+  })
+  clock.now = resetsAt + MINUTE
+  expect(line(world, main.chatId)).toBe('watches: Hears soon how its tasks went')
+  store.setPause({ all: clock.now, pausing: {} })
+  expect(line(world, main.chatId)).toBe(`paused: You paused everything, until you resume it ${to}`)
+})

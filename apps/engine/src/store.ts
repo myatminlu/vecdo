@@ -39,6 +39,7 @@ import {
   type CiCommand,
   CONTINUE,
   canonical,
+  cutOffMerge,
   DECIDER_DEFAULTS,
   type DeciderLesson,
   type DeciderRun,
@@ -897,6 +898,26 @@ export class Store {
       else this.append(turn, { type: 'turn.stopped', by: how === 'stop' ? 'user' : 'engine' })
     }
     if (Object.keys(pausing).length > 0) this.setPause({ all, pausing: {} })
+    this.#endDeciding()
+  }
+
+  /**
+   * Nor does the Decider think yet, or merge anything: what an engine that died had begun of that is over. Else its task
+   * would wait for good for somebody who looks at it, and the chat would show a merge that is still being verified.
+   */
+  #endDeciding(): void {
+    const now = Date.now()
+    const isChecking = sql`json_extract(${deciderRuns.merge}, '$.state') = 'checking'`
+    const begun = or(eq(deciderRuns.status, 'thinking'), isChecking)
+    for (const { id, turnId, status, merge } of this.#db.select().from(deciderRuns).where(begun).all()) {
+      if (status === 'thinking')
+        this.changeDeciderRun(id, { status: 'failed', leftToUser: 'Vecdo ended before it was done.', decidedAt: now })
+      if (merge?.state !== 'checking') continue
+      const cut = cutOffMerge(merge, 'Vecdo ended before it had merged it.', now)
+      this.changeDeciderRun(id, { merge: cut })
+      const turn = this.findTurn(turnId)
+      if (turn) this.append(turn, { type: 'merge', runId: id, merge: cut })
+    }
   }
 
   close(): void {

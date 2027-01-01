@@ -21,12 +21,14 @@ import {
   type Workspace,
 } from '@vecdo/protocol'
 import { asksLeft, isLooked, isLookedAt, LOOKS_MS, type Standing, standing, withoutChoices } from './asks.ts'
+import { TO_HEAR, unheard } from './closed-now.ts'
 import type { EndedPulls } from './ended-pulls.ts'
 import type { Late } from './late-asks.ts'
 import { firstOfMoves, type Moves, PullMoves, pullWords } from './pull-moves.ts'
 import type { KnownPull, Store, Wake } from './store.ts'
 import { count, inLine, lowerFirst, upperFirst, withoutUnseen } from './vecdo-bot-lines.ts'
 import { type BotPulls, endOf, isOver, nameOf, pullWake } from './vecdo-bot-pulls.ts'
+import { botRules } from './vecdo-bot-rules.ts'
 import { against, endedAs, GOES_ON_CHOSEN, overWith, readBy, STILL_MS, WAITS_AT_LIMIT } from './while-away.ts'
 import { isAllIn, type Left, leftWords, type WorkLeft } from './work-left.ts'
 
@@ -392,6 +394,7 @@ class Look {
   readonly #steps = once(() => byChat<Decision>(this.#store.listAside(1_000)))
   readonly #plans = once(() => byChat<FollowUp>(this.#store.listFollowUps()))
   readonly #wakes = once(() => byChat<Wake>(this.#store.listWakes({ status: ['waiting'] })))
+  readonly #botsRules = once(() => botRules(this.#store, this.#facts.now))
   readonly #log = once((): Map<string, Standing> => {
     const [chat, ...more] = this.#facts.chats
     return standing(this.#store, this.#facts.now, more.length === 0 ? chat?.id : undefined)
@@ -695,7 +698,8 @@ class Look {
   }
 
   /** What it planned for later, or could not do then. */
-  #planned({ id }: Chat, turn: Turn, more: Partial<TaskState>): TaskState | null {
+  #planned(chat: Chat, turn: Turn, more: Partial<TaskState>): TaskState | null {
+    const { id } = chat
     const { now, awakeSince } = this.#facts
     const plans = this.#plans().get(id) ?? []
     const lost = plans.findLast(
@@ -718,7 +722,19 @@ class Look {
       return this.#said(id, this.#is('problem', dueAt, 'Should have looked again by now', late))
     }
     const wake = this.#wakes().get(id)?.[0]
-    return wake ? this.#is('watches', wake.createdAt, 'Hears soon how its tasks went', { waitsFor: 'tasks' }) : null
+    return wake ? this.#hears(chat, wake, more) : null
+  }
+
+  /** A main chat for which news of its tasks waits: it hears that soon, or only once its account can be used again. */
+  #hears(chat: Chat, { createdAt }: Wake, more: Partial<TaskState>): TaskState {
+    const rules = { botsRules: this.#botsRules, held: () => this.#whyHeld(), now: this.#facts.now }
+    const lacks = unheard(this.#store, chat, rules)
+    if (!lacks) return this.#is('watches', createdAt, 'Hears soon how its tasks went', { waitsFor: 'tasks', ...more })
+    const { is, what, until } = lacks
+    const how = { detail: TO_HEAR, ...more }
+    if (is === 'paused') return this.#is('paused', createdAt, what, how)
+    if (is === 'needs') return this.#is('needs', createdAt, what, { waitsFor: 'you', ...how })
+    return this.#is('watches', createdAt, what, { waitsFor: 'limit', ...how, ...(until === null ? {} : { until }) })
   }
 
   /**

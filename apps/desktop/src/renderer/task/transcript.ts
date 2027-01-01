@@ -5,6 +5,7 @@ import {
   askingPart,
   type ChatEvent,
   checksWaitFor,
+  cutOffMerge,
   type DeciderMerge,
   type DidStep,
   type Effort,
@@ -1365,17 +1366,7 @@ export function fromFolder(command: string, folder: string): string {
 const inQuotes = (path: string, end = '') => `(?:(?<!\\\\)"${path}${end}"|(?<!\\\\)'${path}${end}'|${path}${end})`
 
 /** A merge that its task asked for, and whose turn ended before it did. */
-const cutOff = (merge: DeciderMerge): DeciderMerge => ({
-  ...merge,
-  state: 'left',
-  // GitHub was told to merge it, and Vecdo ended before it heard the answer, like when the computer went off.
-  why: merge.steps.some(({ kind, state, text }) => kind === 'merge' && state === 'running' && text.startsWith('merges'))
-    ? 'Vecdo ended while GitHub merged it. Look there whether it is merged.'
-    : 'Its turn ended before Vecdo had merged it.',
-  steps: merge.steps.map((step) =>
-    step.state === 'running' ? { ...step, state: 'failed', text: 'did not end' } : step,
-  ),
-})
+const cutOff = (merge: DeciderMerge): DeciderMerge => cutOffMerge(merge, 'Its turn ended before Vecdo had merged it.')
 
 /** An answer of the user to a question or a permission. */
 export type AnswerBlock = Extract<Block, { type: 'answer' }>

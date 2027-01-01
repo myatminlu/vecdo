@@ -1,8 +1,6 @@
 import {
-  type Account,
   type Chat,
   type GoalStands,
-  isPaused,
   isStepOver,
   NOT_BEGUN,
   type StandsIs,
@@ -13,24 +11,12 @@ import {
 } from '@vecdo/protocol'
 import type { GoalsKnown } from './bot-goals.ts'
 import { LONGEST_MS, type Wait, type WaitFor } from './bot-waits.ts'
+import { closedNow, labelOf, TO_HEAR, unheard } from './closed-now.ts'
 import { PullMoves, pullWords } from './pull-moves.ts'
 import type { KnownPull, KnownStep, Store } from './store.ts'
-import { inLine, lowerFirst, upperFirst } from './vecdo-bot-lines.ts'
+import { inLine, lowerFirst } from './vecdo-bot-lines.ts'
 import { nameOf } from './vecdo-bot-pulls.ts'
-import {
-  botRules,
-  closedFor,
-  couldWork,
-  isAtLimit,
-  type LoginRules,
-  mayTakeOver,
-  ofBot,
-  opensAgainAt,
-  opusOf,
-  PAUSED,
-  taskModelOf,
-  untickedKey,
-} from './vecdo-bot-rules.ts'
+import { botRules, couldWork, type LoginRules, opusOf, taskModelOf } from './vecdo-bot-rules.ts'
 import { WITH_ACCOUNT } from './while-away.ts'
 
 // The line of each goal of Vecdo Bot, and who has to do something next in each of its steps, as the owner asked on
@@ -48,8 +34,8 @@ import { WITH_ACCOUNT } from './while-away.ts'
 // - It waits for a pull request, or for a task that it split off, and that is what failed. Then this needs a look too, with
 //   what is wrong there (`#after`), or its line says that something in it does. Two that wait for each other wait for the
 //   user: the one that goes into the branch of the other goes in first.
-// - It waits for an account that the user paused, or that nobody signs in to any more. Then it says that (`#closed`), and
-//   nothing that only waits for its next word counts as work (`#unheard`).
+// - It waits for an account that the user paused, or that nobody signs in to any more. Then it says that (closed-now.ts),
+//   and nothing that only waits for its next word counts as work (`#unheard`).
 // - The words of a step or of an agent look like a button or a link. A button opens only an id of the engine or an address
 //   that GitHub gave, and these words are never read for it.
 
@@ -58,7 +44,6 @@ const WAITS_FOR_THEM = 'Waits for you'
 const TIME_HAS_COME = 'Its time has come'
 const NO_ACCOUNT = 'Give Vecdo Bot an account to work on'
 const BOT_SETTINGS = { kind: 'settings' as const }
-const ACCOUNTS = { kind: 'accounts' as const }
 const NOBODY_BEGAN = 'Not begun yet, and Vecdo Bot has not said why'
 const NO_REASON = 'Nothing goes on here now, and Vecdo Bot has not said why'
 /** Names and questions are cut where they stand in a sentence, which stays short. The list of the steps has all of them. */
@@ -124,8 +109,10 @@ export class StandsLook {
     if (isDone && state.is === 'done') return own
     // That it still has to hear how its tasks went is work, or something that comes by itself, only where it can hear that.
     // What went wrong in it, or what it asks, it says itself.
-    const isOfTasks = state.waitsFor === 'tasks'
-    const isWoken = (own.is === 'works' || isOfTasks) && state.is !== 'problem' && state.is !== 'needs'
+    const lacksNews = state.detail === TO_HEAR
+    const isOfTasks = state.waitsFor === 'tasks' || lacksNews
+    const isCalled = state.is === 'problem' || (state.is === 'needs' && !lacksNews)
+    const isWoken = (own.is === 'works' || isOfTasks) && !isCalled
     const rests = chat.status === 'finished' && !chat.lined && !parts.some(isMoving)
     const lacks = isWoken && rests ? this.#unheard(chat) : null
     // What went wrong in itself counts more than that it cannot hear of its tasks yet, but not than what they have to do.
@@ -172,8 +159,10 @@ export class StandsLook {
       const still = this.#stillSince(chat, state)
       return as('works', what ?? (wrong ? 'Works on it' : own.what), still === null ? {} : { at: still, still: true })
     }
-    // At a limit it goes on by itself, also while nobody knows yet when that resets, and once the user lets it.
-    const isLimit = waitsFor === 'limit' || (is === 'paused' && chat.lastTurn?.failure?.reason === 'limit')
+    // At a limit it goes on by itself, also while nobody knows yet when that resets, and once the user lets it. A limit for
+    // which it only cannot hear of its tasks yet does not say what went wrong in itself.
+    const isAtIts = waitsFor === 'limit' || (is === 'paused' && chat.lastTurn?.failure?.reason === 'limit')
+    const isLimit = isAtIts && detail !== TO_HEAR
     if (wrong && !isLimit) return as('look', own.what, { at: own.at, detail: is === 'problem' ? detail : null })
     if (is === 'stopped') return as('paused', own.what)
     if (is === 'paused') return as('paused', what ?? own.what)
@@ -201,39 +190,8 @@ export class StandsLook {
    * there last, and only once that can be used (wakes.ts). `null`: there is no news, or it hears it in a moment.
    */
   #unheard(chat: Chat): StepStands | null {
-    const [wake] = this.#store.listWakes({ chatId: chat.id, status: ['waiting'] })
-    const last = chat.lastTurn && this.#store.goesOnAs(chat.lastTurn)
-    if (!wake || !last) return null
-    const as = (is: StandsIs, what: string, opens: StepStands['opens']): StepStands => {
-      return { is, what, detail: null, at: wake.createdAt, until: null, opens }
-    }
-    if (this.#store.held(chat.id))
-      return as('paused', this.#known.held?.what ?? 'Paused by you, until you resume it', opensTask(chat))
-    const account = this.#store.getAccount(last.accountId)
-    const isHeld = isPaused(account, this.#now)
-    const isTaken = this.#store.keyCame(chat.id, account.id) === 'itself' && !isHeld
-    const others = isTaken ? this.#inPlaceOf(account, chat, last.model) : []
-    const unticked = untickedKey(this.#store, chat.id, account)
-    const keys = unticked ? [] : [account.id]
-    // What is kept for the user holds back such a login, and not the account with which it hears of its own tasks.
-    const isKept = others.length > 0 && ofBot(this.#store, chat.id)
-    const rules = isKept
-      ? { ...this.#rules(), keys }
-      : { logins: [account, ...others].map((one) => one.id), keys, keep: 0 }
-    const closed = this.#closed([account, ...others], () => last.model, rules)
-    if (closed?.is !== 'needs' || !unticked) return closed && { ...closed, at: wake.createdAt }
-    if (isHeld) return as('paused', `You paused ${labelOf(account)}`, ACCOUNTS)
-    const why = unticked.why.replace(`"${account.label}"`, () => labelOf(account))
-    return as('needs', upperFirst(inLine(why, QUESTION)), BOT_SETTINGS)
-  }
-
-  /**
-   * The logins that go on in a chat in the place of a key that Vecdo took by itself, once the first of them has something
-   * left again or the user has not paused it any more.
-   */
-  #inPlaceOf(key: Account, { id }: Chat, model: string): Account[] {
-    const all = this.#store.listAccounts().map((account) => ({ ...account, pause: null }))
-    return mayTakeOver(this.#store, id, key, model, all).map((account) => this.#store.getAccount(account.id))
+    const held = () => this.#known.held?.what ?? 'Paused by you, until you resume it'
+    return unheard(this.#store, chat, { botsRules: () => this.#rules(), held, now: this.#now })
   }
 
   /** Whether a task has called the user itself with what it asks. While nobody asks them, that has called nobody. */
@@ -349,7 +307,7 @@ export class StandsLook {
       if (this.#now - at > LONGEST_MS) return as('look', `Has waited a month for ${who}`)
       return as('waits', `Waits for ${who}`, { by: 'bot' })
     }
-    const closed = this.#closed(accounts, (account) => taskModelOf(this.#store, account), rules)
+    const closed = closedNow(accounts, (account) => taskModelOf(this.#store, account), rules, this.#now)
     if (closed) return written({ ...closed, at })
     const [first] = accounts
     const what = `${name === null || !first ? 'An account' : labelOf({ label: name })} can be used again`
@@ -362,51 +320,13 @@ export class StandsLook {
     return this.#logins
   }
 
-  /** How it stands until one of some accounts can be used, by these rules. `null`: one of them can be now. */
-  #closed(
-    accounts: readonly Account[],
-    modelOf: (account: Account) => string | null,
-    rules: LoginRules,
-  ): StepStands | null {
-    const now = this.#now
-    const as = (is: StandsIs, what: string, more: Partial<StepStands> = {}): StepStands => ({
-      ...{ is, what, detail: null, at: null, until: null, opens: null },
-      ...more,
-    })
-    const closed = accounts.flatMap((account) => {
-      const why = closedFor(account, modelOf(account), rules, now)
-      return why === null ? [] : [{ account, why }]
-    })
-    if (closed.length < accounts.length) return null
-    // They paused it, or it has a limit, which resets by itself. All else the user has to do something about.
-    const ends = closed.flatMap(({ account }) => {
-      const until = opensAgainAt(account, modelOf(account), rules, now)
-      const isPause = until === account.pause?.until
-      const it = isPause ? `The pause of ${labelOf(account)} ends` : `The limit of ${labelOf(account)} resets`
-      return until === null ? [] : [{ until, what: it }]
-    })
-    const [first] = ends.toSorted((a, b) => a.until - b.until)
-    if (first) return as('later', first.what, { until: first.until })
-    const limited = closed.find(({ account }) => isAtLimit(account, rules, now))
-    if (limited)
-      return as('waits', `${labelOf(limited.account)} ${limited.why.replace('kept for the owner', 'kept for you')}`)
-    const broken = closed.find(({ why }) => why !== PAUSED)
-    if (!broken) {
-      const names = closed.map(({ account }) => labelOf(account)).join(' and ')
-      return as('paused', `You paused ${names}`, { opens: ACCOUNTS })
-    }
-    const { account, why } = broken
-    const ticked = account.kind === 'key' ? (rules.keys ?? []) : rules.logins
-    return as('needs', `${labelOf(account)} ${why}`, { opens: ticked.includes(account.id) ? ACCOUNTS : BOT_SETTINGS })
-  }
-
   /** What Vecdo Bot itself waits for, while it has no account to work on. `null`: it has one. */
   #ofBot(): StepStands | null {
     if (this.#known.problem === null) return null
     if (this.#own) return this.#own.stands
     const rules = this.#rules()
     const accounts = couldWork(this.#store, rules)
-    const closed = accounts.length > 0 ? this.#closed(accounts, opusOf, rules) : null
+    const closed = accounts.length > 0 ? closedNow(accounts, opusOf, rules, this.#now) : null
     const none = { is: 'needs' as const, what: NO_ACCOUNT, detail: null, at: null, until: null, opens: BOT_SETTINGS }
     this.#own = { stands: closed ?? none }
     return this.#own.stands
@@ -651,7 +571,6 @@ const isMerge = (stands: StepStands | undefined) => stands?.is === 'needs' && st
 /** What counts more than what the bot wrote of a step. */
 const COUNTS: readonly StandsIs[] = ['needs', 'look', 'works']
 
-const labelOf = ({ label }: Pick<Account, 'label'>) => `“${inLine(label, NAME)}”`
 const opensTask = ({ workspaceId }: Pick<Chat, 'workspaceId'>) => ({ kind: 'task' as const, workspaceId })
 
 /** Its page, by the address that GitHub gave. */

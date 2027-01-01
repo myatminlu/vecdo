@@ -509,6 +509,22 @@ export const DeciderMerge = z.object({
 export type DeciderMerge = z.infer<typeof DeciderMerge>
 
 /**
+ * A merge that nobody verifies any more, because its turn or the engine ended in the middle of it, as `why` says. Where
+ * GitHub had been told to merge it by then, only GitHub knows whether it did.
+ */
+export const cutOffMerge = (merge: DeciderMerge, why: string, at: number | null = null): DeciderMerge => ({
+  ...merge,
+  state: 'left',
+  why: merge.steps.some(({ kind, state, text }) => kind === 'merge' && state === 'running' && text.startsWith('merges'))
+    ? 'Vecdo ended while GitHub merged it. Look there whether it is merged.'
+    : why,
+  steps: merge.steps.map((step) =>
+    step.state === 'running' ? { ...step, state: 'failed', text: 'did not end' } : step,
+  ),
+  at,
+})
+
+/**
  * One thing that an agent handed over at the end of an answer, as the engine found it on this computer: nothing of it
  * is taken from the words of the agent alone.
  */
