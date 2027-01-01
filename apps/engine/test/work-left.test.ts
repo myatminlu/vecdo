@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { appendFileSync } from 'node:fs'
+import { appendFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { CONTINUE, type TurnEvent } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
@@ -62,7 +62,9 @@ test('a folder that cannot be read is never taken for one with nothing in it', a
   const { workspace } = await make((await addProject()).id, 'Shop')
   git(workspace.path, 'checkout', '--quiet', '--detach')
   expect(await workspaces.workLeft(workspace.id, { merged: [], closed: [] })).toMatchObject({ read: true })
-  write(join(workspace.path, '.git', '..', '.git'), 'gitdir: /nowhere\n')
+  // Git on Windows hides this file, and nobody writes over a hidden one there.
+  rmSync(join(workspace.path, '.git'))
+  write(join(workspace.path, '.git'), 'gitdir: /nowhere\n')
   expect(await workspaces.workLeft(workspace.id, { merged: [], closed: [] })).toMatchObject({ read: false })
 })
 
