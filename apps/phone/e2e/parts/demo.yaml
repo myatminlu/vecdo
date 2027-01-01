@@ -3,10 +3,10 @@ appId: dev.vecdo.phone
 ---
 - launchApp:
     clearState: true
-- extendedWaitUntil:
-    visible:
-      id: try
-    timeout: 90000
+- runFlow:
+    file: opened.yaml
+    env:
+      SHOWS: try
 - tapOn:
     id: try
 - extendedWaitUntil:

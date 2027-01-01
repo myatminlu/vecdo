@@ -29,22 +29,10 @@ xcrun simctl spawn "$phone" defaults write com.apple.Accessibility ReduceMotionE
 xcrun simctl install "$phone" "$app"
 
 # This phone knows a face. It sees it for some seconds each time that a flow asks for that (parts/it-is-me.yaml), or the one
-# of somebody else (parts/not-me.yaml), only twice, because after five in a row it looks at none any more.
+# of somebody else (parts/not-me.yaml). What the phone says itself is asked there too.
 xcrun simctl spawn "$phone" notifyutil -s com.apple.BiometricKit.enrollmentChanged 1
 xcrun simctl spawn "$phone" notifyutil -p com.apple.BiometricKit.enrollmentChanged
-node -e '
-  const { execFileSync } = require("node:child_process")
-  const { setTimeout } = require("node:timers/promises")
-  const sees = { "/them": ["match", 4], "/somebody-else": ["nomatch", 2] }
-  require("node:http").createServer(async ({ url }, answer) => {
-    const [face, times] = sees[url]
-    for (let n = 0; n < times; n += 1) {
-      await setTimeout(1000)
-      execFileSync("xcrun", ["simctl", "spawn", process.argv[1], "notifyutil", "-p", `com.apple.BiometricKit_Sim.pearl.${face}`])
-    }
-    answer.end()
-  }).listen(8931, "localhost")
-' "$phone" &
+node iphone.mts "$phone" &
 trap "kill $!" EXIT
 
 cd shots

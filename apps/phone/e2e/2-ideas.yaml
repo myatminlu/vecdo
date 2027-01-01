@@ -34,10 +34,10 @@ name: An idea is written down at once, is changed in its place, and outlives the
 - stopApp
 - launchApp:
     stopApp: false
-- extendedWaitUntil:
-    visible:
-      id: sentence
-    timeout: 90000
+- runFlow:
+    file: parts/opened.yaml
+    env:
+      SHOWS: sentence
 - tapOn:
     id: tab-ideas
 - extendedWaitUntil:

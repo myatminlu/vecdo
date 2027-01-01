@@ -1,6 +1,6 @@
 {
-  // The tests, and the script that looks at the app of Android. They run on a computer, so what they need beside the app
-  // comes from what the root installed.
+  // The tests, the script that looks at the app of Android, and what stands beside the flows. They run on a computer, so
+  // what they need beside the app comes from what the root installed.
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "module": "preserve",
@@ -11,5 +11,5 @@
     "typeRoots": ["../engine/node_modules/@types"],
     "paths": { "@/*": ["./src/*"] }
   },
-  "include": ["scripts", "test", "vitest.config.mts"]
+  "include": ["e2e", "scripts", "test", "vitest.config.mts"]
 }

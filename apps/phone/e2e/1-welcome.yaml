@@ -3,9 +3,11 @@ name: The first page speaks both languages, and says what cannot be done yet
 ---
 - launchApp:
     clearState: true
-- extendedWaitUntil:
-    visible: Connect my Mac
-    timeout: 90000
+- runFlow:
+    file: parts/opened.yaml
+    env:
+      SHOWS: try
+- assertVisible: Connect my Mac
 - takeScreenshot: 1-welcome
 - tapOn:
     id: language
