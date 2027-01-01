@@ -687,6 +687,39 @@ test('a password that is a plain word is only an old one where it stands as a pa
   expect(heard).toEqual([GOES, REFUSED])
 })
 
+test('words of the text hold no push up, and what only may be a password does until its agent has looked at it', async () => {
+  const about = 'The webhook secret = HMAC of its id, and a password (`410 SET_UP_AGAIN`) opens a password manager.'
+  const shows = `# Shop\n\n${about}\n\nDemo accounts have the password: sunshine\n`
+  const waits = () => new Promise((resolve) => setTimeout(resolve, 1_100))
+  const { heard, told } = await writing(async ({ cwd, permit }, hears) => {
+    commits(cwd, `# Shop\n\n${about}\n`)
+    hears(await permit(pushOf(cwd)))
+    commits(cwd, shows)
+    // Two in one answer: nobody has read yet what the first one was told.
+    for (const _ of [1, 2]) hears(await permit(pushOf(cwd)))
+    await waits()
+    hears(await permit(pushOf(cwd)))
+    // It is one for each text: another one is told anew, and what has the shape of one never goes.
+    commits(cwd, `${shows}\nThe staging password: daylight\n`)
+    hears(await permit(pushOf(cwd)))
+    await waits()
+    hears(await permit(pushOf(cwd)))
+    commits(cwd, `${shows}\nThe staging password: Daylight2026\n`)
+    hears(await permit(pushOf(cwd)))
+    await waits()
+    hears(await permit(pushOf(cwd)))
+    git(cwd, 'reset', '--quiet', '--hard', 'HEAD~1')
+  })
+  expect(heard).toEqual([GOES, REFUSED, REFUSED, GOES, REFUSED, GOES, REFUSED, REFUSED])
+  const said = heard.map((one) => JSON.stringify(one))
+  expect(said[1]).toMatch(/README\.md.{1,40}line 5 \(may be one\).{1,20}Demo accounts have the password: \[hidden\]/)
+  expect(said[1]).toContain('change nothing there and run this push once more: then it goes')
+  expect(said[6]).toContain('The staging password: [hidden]')
+  for (const one of said) expect(one).not.toMatch(/sunshine|daylight/i)
+  // Its agent has looked at each, so nothing goes back to it at the end.
+  expect(told).toHaveLength(2)
+})
+
 test('a branch that its agent puts on such a commit, or merges it from, makes it no older one', async () => {
   const { heard } = await writing(async ({ cwd, permit }, hears) => {
     const own = git(cwd, 'branch', '--show-current')

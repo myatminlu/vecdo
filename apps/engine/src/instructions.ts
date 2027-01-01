@@ -22,6 +22,7 @@ import type {
 import { ageText, answeredItself, LEAVE_IT, type ProjectAccess, STATUS_FENCE } from '@vecdo/protocol'
 import type { FigmaApp } from './mcp-servers.ts'
 import { THROWN } from './policy.ts'
+import { filesOf, type InDocs } from './secrets-in-text.ts'
 import { bytesInWords } from './trash.ts'
 
 // What the engine says to agents. It is together in one file, because these texts refer to each other.
@@ -1594,16 +1595,35 @@ export const docsWords = (files: readonly string[], what: string): string =>
 export const docsAreWork = (files: readonly string[], what: string, why: 'always' | 'unasked' | 'led'): string =>
   `This is from Vecdo, the app, not from the user. You named documents of the project that your work leaves behind: ${quotedFiles(files)}.${wouldGoIn(what)} Nobody is asked about that here, because ${DOCS_ARE_WORK[why]}: bring them up to date now, ${WRITE_DOCS}. ${COMMIT_DOCS} Then end your answer again with where the task stands, with all that is in it.`
 
-const NO_SECRET =
-  'No document may have one. Take it out of the file, and out of each commit that has it and is not pushed yet, like with git commit --amend, because another commit after it leaves it in the history. Write in its place what nobody takes for a real one, like <your key>.'
+const TAKE_IT_OUT =
+  'take it out of the file, and out of each commit that has it and is not pushed yet, like with git commit --amend, because another commit after it leaves it in the history, and write in its place what nobody takes for a real one, like <your key>.'
+
+/** So many places an agent reads one by one. */
+const MOST_PLACES = 12
+
+/**
+ * Where something in a document looks like a password or a key, so that its agent does not have to guess, and what it does
+ * about it. What only may be one it judges itself, because it wrote the text. `once`: what it does where it is none.
+ */
+function whereInDocs(found: readonly InDocs[], once: string): string {
+  const places = found.slice(0, MOST_PLACES).map(({ file, commit, line, shown, isSure }) => {
+    const at = commit === null ? `line ${line}` : `what the commit ${commit} wrote`
+    return `- ${JSON.stringify(file)}, ${at}${isSure ? '' : ' (may be one)'}: ${JSON.stringify(shown)}`
+  })
+  const more = found.length - places.length
+  const may = found.filter(({ isSure }) => !isSure).length
+  const sure = `No document may have one: ${TAKE_IT_OUT}`
+  const maybe = `Look at each one that only may be one. Where it opens nothing, like a word of the text, the name of something in code or a made-up example, change nothing there${once}. ${may === found.length ? 'Else no' : 'No'} document may have it: ${TAKE_IT_OUT}`
+  return [...places, more > 0 && `- and ${more} more`, may > 0 ? maybe : sure].filter(Boolean).join('\n')
+}
 
 /** For an agent whose text has something in it that looks like a password or a key. Nobody else has looked at it. */
-export const docsHaveSecret = (files: readonly string[]): string =>
-  `This is from Vecdo, the app, not from the user. What you wrote into ${quotedFiles(files)} has something in it that looks like a password, a key or a token. ${NO_SECRET} Then say in one sentence what you took out, without the value, and whether a server has it already: then the user has to make it invalid.`
+export const docsHaveSecret = (found: readonly InDocs[]): string =>
+  `This is from Vecdo, the app, not from the user. What you wrote into ${quotedFiles(filesOf(found))} has something in it that looks like a password, a key or a token:\n${whereInDocs(found, '')} When you took something out, say in one sentence what it was, without the value, and whether a server has it already: then the user has to make it invalid.`
 
 /** For an agent that wants to push such a text: once a server has it, taking it out helps nobody any more. */
-export const docsBeforePush = (files: readonly string[]): string =>
-  `This is from Vecdo, the app, not from the user. This did not run, because a push would take what you wrote into ${quotedFiles(files)} to a server, and that has something in it, or a commit of it has, that looks like a password, a key or a token. ${NO_SECRET} Do that in a command of its own and push after it: Vecdo looks before a line runs, so one that does both does not run either.`
+export const docsBeforePush = (found: readonly InDocs[]): string =>
+  `This is from Vecdo, the app, not from the user. This did not run, because a push would take what you wrote into ${quotedFiles(filesOf(found))} to a server, and that has something in it, or a commit of it has, that looks like a password, a key or a token:\n${whereInDocs(found, ' and run this push once more: then it goes')} Do that in a command of its own and push after it: Vecdo looks before a line runs, so one that does both does not run either.`
 
 /** The same in the chat. */
 export const docsHadSecret = (names: string): string =>

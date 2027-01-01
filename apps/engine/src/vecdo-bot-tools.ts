@@ -42,6 +42,7 @@ import type { ProjectServices } from './project-services.ts'
 import { loginName } from './references.ts'
 import type { Runner } from './runner.ts'
 import { numbersOther, sameWork, type Work } from './same-work.ts'
+import { HeardOf, markOf, seenIn } from './secrets-in-text.ts'
 import type { Skills } from './skills.ts'
 import type { StandingOrder } from './standing-order.ts'
 import type { Found, KeyCame, KnownPull, OwnerWords, Store } from './store.ts'
@@ -127,16 +128,8 @@ interface Caller {
   projectId: string
 }
 
-/**
- * What the bot writes to a task has names of its secrets, never a password, a key or a token itself: the bot has none, and
- * the words would be in the chat of the task as they are. Refused with the way there, because a task needs the value.
- */
-function hasNoKeys(...texts: string[]): void {
-  if (texts.every((text) => withoutSecrets(text) === text)) return
-  throw new BotRefused(
-    'This has what looks like a password, a key or a token, which you never write to a task. Write it without: the owner gives it to the task in its own chat, with "Add a secret…".',
-  )
-}
+/** So many places the bot reads one by one. */
+const MOST_PLACES = 5
 
 /** For how long everything is handed over when the user said no time. */
 const EVERYTHING_MS = 24 * 60 * 60_000
@@ -165,6 +158,8 @@ export class BotTools {
   readonly #enough: EnoughTools
   readonly #now: () => number
   readonly #making = new Set<Making>()
+  /** By its chat, what the bot has heard of that only may be a password. */
+  readonly #heard = new HeardOf()
 
   constructor(parts: {
     bot: VecdoBot
@@ -273,7 +268,7 @@ export class BotTools {
       case 'put_away':
         return this.#putAway(listed(args.ids), text('why'))
       case 'wake_me_when':
-        return this.#wakeWhen(args, text)
+        return this.#wakeWhen(caller.turn, args, text)
       case 'new_task':
         return this.#newTask(caller.turn, {
           ...{ project: text('project'), name: text('name'), task: text('task'), login: text('login') },
@@ -282,7 +277,7 @@ export class BotTools {
           ...gives,
         })
       case 'manage_tasks':
-        return this.#manage(this.#own(text('task')), text('by'), text('why'))
+        return this.#manage(caller.turn, this.#own(text('task')), text('by'), text('why'))
       case 'ask_to_lead':
         return args.everything === true
           ? this.#askForEverything(caller.turn, text('until'))
@@ -431,7 +426,7 @@ export class BotTools {
     } & Gives,
   ): Promise<string> {
     if (!asked.task) throw new BotRefused('Say what the new task should do.')
-    hasNoKeys(asked.task, asked.name)
+    this.#hasNoKeys(turn, asked.task, asked.name)
     if (asked.task.length > MESSAGE_LETTERS) throw new BotRefused(`At most ${MESSAGE_LETTERS} letters.`)
     const project = projectNamed(this.#store, asked.project)
     const task = this.#withSkills(asked.task, asked.skills, project.path)
@@ -669,8 +664,28 @@ export class BotTools {
     )
   }
 
+  /**
+   * What the bot writes to a task has names of its secrets, never a password, a key or a token itself: the bot has none, and
+   * the words would be in the chat of the task as they are. It hears where that stands, and the way there, because a task
+   * needs the value. What only may be one goes once the bot has looked at it: it knows what its own text means.
+   */
+  #hasNoKeys({ chatId }: Turn, ...texts: string[]): void {
+    const seen = texts.flatMap(seenIn).map((one) => ({ ...one, mark: markOf('', one.value) }))
+    const found = this.#heard.unheard(chatId, seen)
+    if (found.length === 0) return
+    this.#heard.tells(chatId, found)
+    const places = found.slice(0, MOST_PLACES).map(({ shown }) => JSON.stringify(shown))
+    const where = `a password, a key or a token, which you never write to a task, at ${places.join(' and ')}`
+    const without = 'rite it without: the owner gives it to the task in its own chat, with "Add a secret…".'
+    throw new BotRefused(
+      found.some(({ isSure }) => isSure)
+        ? `This has what looks like ${where}. W${without}`
+        : `This may have ${where}. Where it is one, w${without} Where it is only a word of the text, send the same again.`,
+    )
+  }
+
   /** Puts something off until it happens, or takes that back (bot-waits.ts). */
-  async #wakeWhen(args: Record<string, unknown>, text: (key: string) => string): Promise<string> {
+  async #wakeWhen(turn: Turn, args: Record<string, unknown>, text: (key: string) => string): Promise<string> {
     this.#bot.mayAct()
     const { waits } = this.#bot
     const drop = text('drop').replace(/^\[|\]$/g, '')
@@ -683,7 +698,7 @@ export class BotTools {
     }
     const why = inLine(text('why'), WHY_LETTERS)
     if (!why) throw new BotRefused('Say in why what you want to do then.')
-    hasNoKeys(why)
+    this.#hasNoKeys(turn, why)
     const words = text('step')
     const step = words ? this.#bot.stepOf(words) : null
     if (words && !step)
@@ -1071,10 +1086,10 @@ export class BotTools {
   }
 
   /** Takes the tasks of a main chat over, or gives them back. */
-  #manage(task: Task, by: string, why: string): string {
+  #manage(turn: Turn, task: Task, by: string, why: string): string {
     if (by !== 'you' && by !== 'main chat') throw new BotRefused('Say in by who manages them: "you" or "main chat".')
     if (!why) throw new BotRefused('Say why, for the owner and for the main chat.')
-    hasNoKeys(why)
+    this.#hasNoKeys(turn, why)
     const main = mainOf(this.#store, task.workspace) ?? task
     // The words of the bot stand in the main chat then.
     this.#tells(main.chat.id)
@@ -1202,7 +1217,7 @@ export class BotTools {
     const { skills, files } = gives
     const told = words && this.#withSkills(words, skills, workspace.path)
     if (!told) throw new BotRefused('Say what to tell the task.')
-    hasNoKeys(told)
+    this.#hasNoKeys(turn, told)
     if (told.length > MESSAGE_LETTERS) throw new BotRefused(`At most ${MESSAGE_LETTERS} letters.`)
     this.#bot.mayAct()
     if (workspace.archivedAt !== null) throw new BotRefused(`"${workspace.name}" is archived.`)

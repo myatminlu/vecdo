@@ -200,6 +200,7 @@ import type { Brought, Lack, ProjectServices } from './project-services.ts'
 import { quoteFor } from './replies.ts'
 import { soFar } from './reports.ts'
 import type { Secrets } from './secrets.ts'
+import { filesOf, type InDocs } from './secrets-in-text.ts'
 import { sharedWith } from './shared-folders.ts'
 import { type Dialect, withoutShell } from './shell.ts'
 import { type Asker, SignIns } from './sign-ins.ts'
@@ -355,7 +356,7 @@ type Gate = Pick<SaidEnough, 'hears' | 'weighs' | 'read' | 'closes' | 'holds' | 
 /** What becomes of the documents of a project that the work of a turn leaves behind (docs-offer.ts). */
 type Docs = Pick<
   DocsOffers,
-  'due' | 'isDoing' | 'isWriting' | 'began' | 'isText' | 'secretsIn' | 'finds' | 'ends' | 'stops'
+  'due' | 'isDoing' | 'isWriting' | 'began' | 'isText' | 'secretsIn' | 'unheard' | 'tells' | 'finds' | 'ends' | 'stops'
 >
 
 /** The agent that writes the title of a chat. */
@@ -2810,14 +2811,16 @@ export class Runner {
    * have looked at. It takes out what the engine finds, and what is there after that is told.
    */
   async #withoutSecretsInDocs(turn: Turn, running: Running, input: TurnInput): Promise<End> {
-    const found = await this.#secretsInDocs(turn)
+    const all = await this.#secretsInDocs(turn)
+    const found = this.#docs?.unheard(turn.chatId, all) ?? []
     let end: End = { type: 'turn.finished' }
     if (found.length > 0 && !running.stoppedBy) {
       this.#inRound(turn, running)
-      this.#notice(turn, docsHadSecret(docsNames(found)))
+      this.#notice(turn, docsHadSecret(docsNames(filesOf(found))))
+      this.#docs?.tells(turn.chatId, found)
       end = await this.#goesOnWith(turn, running, input, docsHaveSecret(found))
       this.#saySecretsInDocs(turn, await this.#secretsInDocs(turn))
-    } else this.#saySecretsInDocs(turn, found)
+    } else this.#saySecretsInDocs(turn, all)
     return running.stoppedBy ?? end
   }
 
@@ -2825,7 +2828,7 @@ export class Runner {
    * The documents in which the agent of a turn wrote something like a password or a key for the user, as it is now. Also
    * where it did that before a limit, a failure or a restart cut it off: it goes on with that here.
    */
-  async #secretsInDocs(turn: Turn): Promise<string[]> {
+  async #secretsInDocs(turn: Turn): Promise<InDocs[]> {
     if (!this.#docs?.isWriting(turn.chatId)) return []
     const { workspaceId } = this.#store.getChat(turn.chatId)
     const first = this.#cutOffBefore(turn) ?? turn
@@ -2843,13 +2846,13 @@ export class Runner {
     return first
   }
 
-  #saySecretsInDocs(turn: Turn, found: readonly string[]): void {
-    if (found.length > 0) this.#notice(turn, docsKeepSecret(docsNames(found)), true)
+  #saySecretsInDocs(turn: Turn, found: readonly InDocs[]): void {
+    if (found.length > 0) this.#notice(turn, docsKeepSecret(docsNames(filesOf(found))), true)
   }
 
   /**
    * What an agent hears in place of a push with which a password or a key in such a document would reach a server, also of
-   * one that it wants to run outside the guard. `null`: there is none.
+   * one that it wants to run outside the guard. `null`: there is none, or none that its agent has not looked at already.
    */
   async leaksInPush(
     turn: Turn,
@@ -2860,8 +2863,10 @@ export class Runner {
   ): Promise<string | null> {
     if (!this.#docs?.isWriting(turn.chatId)) return null
     if (!concernsOf(command, folders, folder, 0, false, shell).some(isPush)) return null
-    const found = await this.#secretsInDocs(turn)
-    return found.length > 0 ? docsBeforePush(found) : null
+    const found = this.#docs.unheard(turn.chatId, await this.#secretsInDocs(turn))
+    if (found.length === 0) return null
+    this.#docs.tells(turn.chatId, found)
+    return docsBeforePush(found)
   }
 
   /**

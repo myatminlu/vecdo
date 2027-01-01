@@ -2809,34 +2809,42 @@ export class Workspaces {
   }
 
   /**
-   * What the commits since `head` that no server has yet wrote into the files that `paths` name, by file: the lines that a
-   * push takes along, also those that a later one of them took out again.
+   * What the commits since `head` that no server has yet wrote into the files that `paths` name, by commit and file: the
+   * lines that a push takes along, also those that a later one of them took out again.
    */
   async committedSince(
     workspaceId: string,
     head: string,
     paths: readonly string[],
     repository?: string | null,
-  ): Promise<Map<string, string[]>> {
+  ): Promise<Committed[]> {
     const { path } = this.#part(workspaceId, repository)
-    const plain = ['--no-show-signature', '--no-merges', '--format=', '--no-renames', '--no-ext-diff', '--no-textconv']
+    const plain = [
+      '--no-show-signature',
+      '--no-merges',
+      '--format=%x00%h',
+      '--no-renames',
+      '--no-ext-diff',
+      '--no-textconv',
+    ]
     const lines = ['--patch', '--unified=0', '--text', '--no-color', '--src-prefix=a/', '--dst-prefix=b/']
     const range = [`${head}..HEAD`, '--not', '--remotes', '--', ...paths]
     const patch = await git(path, '-c', 'core.quotePath=false', 'log', ...plain, ...lines, ...range)
-    const added = new Map<string, string[]>()
-    let file: string[] = []
+    const added: Committed[] = []
+    let commit = ''
+    let wrote: string[] = []
     // So many added lines of the part that is read still come, which may look like the name of a file themselves.
     let rest = 0
     for (const line of patch.split('\n')) {
       const part = rest === 0 ? /^@@ -\S+ \+\d+(?:,(\d+))? @@/.exec(line) : null
       if (part) rest = Number(part[1] ?? 1)
       else if (rest > 0 && line.startsWith('+')) {
-        file.push(line.slice(1))
+        wrote.push(line.slice(1))
         rest--
-      } else if (rest === 0 && line.startsWith('+++ ')) {
-        const name = namedIn(line.slice('+++ '.length)).slice('b/'.length)
-        file = added.get(name) ?? []
-        added.set(name, file)
+      } else if (rest === 0 && line.startsWith('\0')) commit = line.slice(1)
+      else if (rest === 0 && line.startsWith('+++ ')) {
+        wrote = []
+        added.push({ commit, file: namedIn(line.slice('+++ '.length)).slice('b/'.length), lines: wrote })
       }
     }
     return added
@@ -3472,6 +3480,14 @@ export class Workspaces {
     await run(['update-ref', `refs/heads/${FOLDER}`, commit, ...(last ? [last] : [])])
     return commit
   }
+}
+
+/** What one commit wrote into a file. */
+export interface Committed {
+  /** Its short name. */
+  commit: string
+  file: string
+  lines: readonly string[]
 }
 
 /** What `leftIn` found in the folders of a task. */

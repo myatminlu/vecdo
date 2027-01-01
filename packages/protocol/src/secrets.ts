@@ -198,6 +198,9 @@ const NOT_SECRET: RegExp[] = [
   /^!/,
 ]
 
+/** Whether a value is none whatever names it, like <your token>, YOUR_API_KEY, a version or a path. */
+export const isNoSecret = (value: string): boolean => NOT_SECRET.some((pattern) => pattern.test(value))
+
 /** A variable, a property or a call, like apiKey, config.token or process.env.TOKEN. */
 const VARIABLE = /^[A-Za-z_$][\w$]*(?:(?:\?\.|\.|::|->)[A-Za-z_$][\w$]*)*[;!]?$/
 const PROPERTY = /^[A-Za-z_$][\w$]*(?:(?:\?\.|\.|::|->)[A-Za-z_$][\w$]*)+[;!]?$/
@@ -292,7 +295,7 @@ function isSecretValue(
 ): boolean {
   if (value.length < 4 || value.length > 1_000) return false
   if (/^\d+$/.test(value)) return /pass|စကားဝှက်/i.test(name) && value.length >= 6
-  if (NOT_SECRET.some((pattern) => pattern.test(value))) return false
+  if (isNoSecret(value)) return false
   if (value.toLowerCase() === name.toLowerCase()) return false
   if (quoted) return true
   if (PROPERTY.test(value)) return false
@@ -619,7 +622,7 @@ function findIn(text: string, place: WordsPlace, known: KnownValues | null = nul
     const [, scheme = '', user = '', password = ''] = match
     const lowered = password.toLowerCase()
     if (password.length < 4 || lowered === user.toLowerCase() || lowered === scheme.toLowerCase()) continue
-    if (NOT_SECRET.some((pattern) => pattern.test(password))) continue
+    if (isNoSecret(password)) continue
     const start = match.index + scheme.length + 3 + user.length + 1
     add(start, start + password.length, secretNameOf(`${scheme}-password`))
   }

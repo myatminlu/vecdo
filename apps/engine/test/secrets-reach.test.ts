@@ -305,6 +305,37 @@ test('Vecdo Bot gets no secret, keeps none, reads names of its tasks and writes 
   for (const value of [PASSWORD, token]) expect(said).not.toContain(value)
 })
 
+test('what Vecdo Bot writes to a task goes with its words about passwords, and with what only may be one once it has looked', async () => {
+  const { tell, project, has, woken } = await botSetup()
+  await tell(
+    'Go',
+    tool('new_task', { project: project.name, name: 'Login', task: 'Build the page for the password/key' }),
+  )
+  await has('Login', 'finished')
+  await woken(1)
+  const sends = (message: string) => tell('Send', tool('message_task', { task: 'Login', message }))
+  // Two names beside each other, and what a password is made of: nobody has to look at that.
+  const plain =
+    'Money, sign-in, password/key and deleting without a backup stay as they are. The token: string stays too.'
+  expect(await sends(plain)).not.toContain('a password, a key or a token')
+  await woken(2)
+  const words = 'The demo account has the password: sunshine'
+  const first = await sends(words)
+  expect(first).toContain('This may have a password, a key or a token, which you never write to a task')
+  expect(first).toContain('The demo account has the password: [hidden]')
+  expect(first).toContain('Where it is only a word of the text, send the same again.')
+  expect(first).not.toContain('sunshine')
+  await new Promise((resolve) => setTimeout(resolve, 1_100))
+  expect(await sends(words)).not.toContain('a password, a key or a token')
+  // What has the shape of one never goes, however often it is sent.
+  for (const _ of [1, 2]) {
+    const said = await sends(`The demo account has the password: ${PASSWORD}`)
+    expect(said).toContain('This has what looks like a password, a key or a token, which you never write to a task')
+    expect(said).not.toContain(PASSWORD)
+    await new Promise((resolve) => setTimeout(resolve, 1_100))
+  }
+})
+
 test('every row of the database about a chat has the name of a secret where an agent, the Decider or a bot wrote its value', () => {
   const file = join(temporaryFolder(), 'data.db')
   const store = new Store(file)

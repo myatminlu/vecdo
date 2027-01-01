@@ -17,6 +17,7 @@ import { secretsOf } from './masking.ts'
 import { isInside, realPath } from './platform.ts'
 import type { Runner } from './runner.ts'
 import { isSecretPath } from './secret-paths.ts'
+import { HeardOf, type InDocs, markOf, type Seen, seenIn } from './secrets-in-text.ts'
 import { type DocsKept, lastWords, type Store } from './store.ts'
 import { inLine, withoutUnseen } from './vecdo-bot-lines.ts'
 import { fileIn, type TaskFolder, type Workspaces } from './workspaces.ts'
@@ -116,6 +117,8 @@ export class DocsOffers {
   readonly #store: Store
   readonly #workspaces: Folders
   readonly #runner: Pick<Runner, 'start'>
+  /** By its chat, what its agent has heard of that only may be a password. After a restart it hears of it again. */
+  readonly #heard = new HeardOf()
 
   constructor(parts: { store: Store; workspaces: Folders; runner: Pick<Runner, 'start'> }) {
     this.#store = parts.store
@@ -189,48 +192,62 @@ export class DocsOffers {
   }
 
   /**
-   * The documents in which a turn wrote something that looks like a password or a key, as the user reads their names, for
-   * a chat that writes them without asking what (`isWriting`). Also in a commit since `head`, the one with which its own
-   * folder began then, because a push takes along what a later commit took out again.
+   * Where a turn wrote something into documents that looks like a password or a key, for a chat that writes them without
+   * asking what (`isWriting`). Also in a commit since `head`, the one with which its own folder began then, because a push
+   * takes along what a later commit took out again.
    *
    * What stood there before is no new one: in the document itself, in the repository, like an example that only moved to
    * another document, or in what was merged in. Else nobody could push there any more because of one that all have already.
    */
-  async secretsIn({ chatId, createdAt }: Turn, changed: Changed, head: string | null): Promise<string[]> {
+  async secretsIn({ chatId, createdAt }: Turn, changed: Changed, head: string | null): Promise<InDocs[]> {
     const { workspaceId } = this.#store.getChat(chatId)
     const git = this.#workspaces
     const changes = (await changed()) ?? []
-    const found = new Set<string>()
+    const found: InDocs[] = []
     for (const folder of git.folders(workspaceId)) {
       const { repository } = folder
       const change = changes.find((one) => sameFolder(one.folder, folder))
       // Where git cannot tell, like in a folder without commits, only the files count.
       const before = repository === null ? head : await git.headAt(workspaceId, createdAt, repository)
       const read = (tree: string, file: string) => git.fileAt(workspaceId, tree, file, repository)
-      const commits = async () => {
+      const commits = async (): Promise<string[]> => {
         if (!before) return []
         return [before, ...(await git.mergedSince(workspaceId, before, createdAt, repository).catch(() => []))]
       }
-      let known: Promise<string[]> | null = null
-      const hasNew = async (text: string | null, was: string | null = null) => {
-        const values = [...new Set(secretsOf(text ?? ''))].filter((value) => !hasSecret(was ?? '', value))
-        if (values.length === 0) return false
-        known ??= commits()
-        // Git looks for each line by itself, so of a key with several lines the longest stands for all.
-        const parts = values.map(longestLine)
-        const lines = await git.linesWith(workspaceId, await known, parts, repository)
-        const isRead = lines.filter(({ length }) => length <= LONGEST_LINE)
-        return parts.some((part) => !isRead.some((line) => hasSecret(line, part)))
-      }
+      const seen: (Seen & { file: string; commit: string | null })[] = []
       for (const file of change?.files.filter(isDocument) ?? []) {
         const [was, now] = await Promise.all([read(change?.from ?? '', file), read(change?.to ?? '', file)])
-        if (await hasNew(now, was)) found.add(fileIn(folder, file))
+        for (const one of seenIn(now ?? ''))
+          if (!hasSecret(was ?? '', one.value)) seen.push({ ...one, file, commit: null })
       }
-      if (!before) continue
-      const committed = await git.committedSince(workspaceId, before, DOCUMENTS, repository).catch(() => [])
-      for (const [file, lines] of committed) if (await hasNew(lines.join('\n'))) found.add(fileIn(folder, file))
+      const committed = before
+        ? await git.committedSince(workspaceId, before, DOCUMENTS, repository).catch(() => [])
+        : []
+      for (const { file, commit, lines } of committed)
+        for (const one of seenIn(lines.join('\n'))) seen.push({ ...one, file, commit })
+      if (seen.length === 0) continue
+      // Git looks for each line by itself, so of a key with several lines the longest stands for all.
+      const parts = [...new Set(seen.map(({ value }) => longestLine(value)))]
+      const lines = await git.linesWith(workspaceId, await commits(), parts, repository)
+      const known = lines.filter(({ length }) => length <= LONGEST_LINE)
+      const old = new Set(parts.filter((part) => known.some((line) => hasSecret(line, part))))
+      for (const { file, commit, value, isSure, line, shown } of seen) {
+        if (old.has(longestLine(value))) continue
+        const name = fileIn(folder, file)
+        found.push({ file: name, commit, line, shown, isSure, mark: markOf(name, value) })
+      }
     }
-    return [...found]
+    return found
+  }
+
+  /** Of these what the agent of a chat has not looked at yet, or what is one whatever it says. */
+  unheard(chatId: string, found: readonly InDocs[]): InDocs[] {
+    return this.#heard.unheard(chatId, found)
+  }
+
+  /** The agent of a chat hears of these now. */
+  tells(chatId: string, found: readonly InDocs[]): void {
+    this.#heard.tells(chatId, found)
   }
 
   // ---- Where the work ends ----
