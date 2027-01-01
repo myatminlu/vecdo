@@ -626,14 +626,14 @@ test('/stop and esc also end the waiting of a task that goes on after others', a
     const chats = (await client.request('chat.list', {})).filter((chat) => chat.lined)
     return chats.map(({ workspaceId }) => new Map(names).get(workspaceId)).sort()
   }
-  // The newest went on at once.
-  await vi.waitFor(async () => expect(await lined()).toEqual(['ask alpha | Monday', 'ask beta | Monday']))
+  // The newest went on at once. The engine tells a name in plain words, in which no "|" begins a part of a table.
+  await vi.waitFor(async () => expect(await lined()).toEqual(['ask alpha / Monday', 'ask beta / Monday']))
   const { terminal, sees, send } = await open()
   await send('/tasks ask-alpha')
   await sees(/── ask-alpha-monday ─/)
   await send('/stop')
   await sees('Stopped. It does not go on by itself.')
-  expect(await lined()).toEqual(['ask beta | Monday'])
+  expect(await lined()).toEqual(['ask beta / Monday'])
   await send('/stop')
   await sees('Nothing is running.')
   await send('/tasks ask-beta')
