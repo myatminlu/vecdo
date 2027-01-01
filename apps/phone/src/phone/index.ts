@@ -20,6 +20,7 @@ interface ThisPhone {
   /** Only on the iPhone. */
   closeQuestions?(): Promise<void>
   showCursor?(): Promise<void>
+  showFirst?(field: string): Promise<void>
   watchSearch?(): Promise<void>
   addListener(event: 'searchEnds', listener: () => void): { remove(): void }
 }
@@ -61,6 +62,9 @@ export const closeQuestions = (): void => void phone?.closeQuestions?.().catch(n
 
 /** Moves the page of an iPhone to where the user writes in it. */
 export const showCursor = (): void => void phone?.showCursor?.().catch(nothing)
+
+/** Has the field with this `testID` begin with its first words. That of an iPhone does so with its last. */
+export const showFirst = (field: string): void => void phone?.showFirst?.(field).catch(nothing)
 
 /** Has an iPhone say when the user closes the search that is open in a bar now. */
 export const watchSearch = (): void => void phone?.watchSearch?.().catch(nothing)

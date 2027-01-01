@@ -30,7 +30,7 @@ export function Form({ children, style }: { children: ReactNode; style?: StylePr
   )
 }
 
-/** Words in a form. The iPhone gives them the room that they need by itself; Android does not do so for Burmese. */
+/** Words in a form. Those of Burmese need more room than both systems give them: on the iPhone `Host` sees to that. */
 function words(
   text: string,
   look: Look,

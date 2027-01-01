@@ -62,6 +62,8 @@ public class ThisPhoneModule: Module {
 
     // The system moves a page to the cursor only as somebody writes, and not when the keyboard or a button comes over it.
     AsyncFunction("showCursor") { self.showCursor() }.runOnQueue(.main)
+    // A field begins with the end of a long text, where its cursor is.
+    AsyncFunction("showFirst") { (field: String) in self.showFirst(field) }.runOnQueue(.main)
 
     // Since iOS 27 the search in a bar is not told any more that the user closed it, only who shows it.
     Events("searchEnds")
@@ -104,6 +106,22 @@ public class ThisPhoneModule: Module {
     while let view = around, !(view is UIScrollView) { around = view.superview }
     guard let page = around as? UIScrollView else { return }
     page.scrollRectToVisible(page.convert(field.bounds, from: field).insetBy(dx: 0, dy: -12), animated: true)
+  }
+
+  /// To the top of the field and not to its cursor, which is only as high as a line: marks of Burmese stand above that.
+  private func showFirst(_ name: String) {
+    guard let field = windows.lazy.compactMap({ self.field(name, in: $0) }).first, !field.isFirstResponder else { return }
+    field.selectedRange = NSRange(location: 0, length: 0)
+    field.contentOffset = CGPoint(x: 0, y: -field.adjustedContentInset.top)
+  }
+
+  /// The field that the app calls so. React Native gives the name to the field or to what is around it.
+  private func field(_ name: String, in view: UIView) -> UITextView? {
+    if view.accessibilityIdentifier == name { return field(in: view) }
+    return view.subviews.lazy.compactMap { self.field(name, in: $0) }.first
+  }
+  private func field(in view: UIView) -> UITextView? {
+    view as? UITextView ?? view.subviews.lazy.compactMap { self.field(in: $0) }.first
   }
 
   /// Where the user writes now.

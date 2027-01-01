@@ -1,7 +1,7 @@
 import { randomUUID } from 'expo-crypto'
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router'
-import { type ComponentRef, useEffect, useRef, useState } from 'react'
-import { AppState, type TextInput, View } from 'react-native'
+import { useEffect, useRef, useState } from 'react'
+import { AppState, View } from 'react-native'
 import { useIsHere, useSource, useWorld } from '@/data/source'
 import type { Idea } from '@/data/world'
 import { ask } from '@/lock/question'
@@ -14,11 +14,13 @@ import { NO_TITLE, Page, useClose } from '@/parts/page'
 import { Press } from '@/parts/press'
 import { Say } from '@/parts/say'
 import { Along, InProject, Writing } from '@/parts/writing'
+import { showFirst } from '@/phone'
 import { feel } from '@/phone/feel'
 import { useWords } from '@/words'
 import { brief } from '@/words/time'
 
 const IOS = process.env.EXPO_OS === 'ios'
+const FIELD = 'idea-words'
 
 /** Does this when the page closes, and each time that the app goes out of sight, because it may not come back. */
 function useOnLeaving(act: () => void) {
@@ -65,12 +67,8 @@ function Open({ idea }: { idea: Idea }) {
   }
   useOnLeaving(keep)
 
-  // An iPhone has its cursor after the last word and goes there, but what is opened to be read again begins with its first.
-  const field = useRef<ComponentRef<typeof TextInput>>(null)
-  const isRead = useRef(IOS)
-  const toFirst = () => {
-    if (isRead.current) field.current?.setSelection(0, 0)
-  }
+  // What is opened is to be read again first, until the user writes in it.
+  const isRead = useRef(true)
 
   const start = () => {
     if (project === null) return
@@ -121,12 +119,11 @@ function Open({ idea }: { idea: Idea }) {
         }
       >
         <Writing
-          testID="idea-words"
+          testID={FIELD}
           text={now.text}
           onText={(words) => change({ text: words })}
           hint={t.add.idea}
-          input={field}
-          onLayout={toFirst}
+          onLayout={() => isRead.current && showFirst(FIELD)}
           onFocus={() => {
             isRead.current = false
           }}
