@@ -1,4 +1,13 @@
-import type { Account, AccountInfo, AgentEvent, Decision, DeviceCode, Effort, SignInState } from '@vecdo/protocol'
+import type {
+  Account,
+  AccountInfo,
+  Agent,
+  AgentEvent,
+  Decision,
+  DeviceCode,
+  Effort,
+  SignInState,
+} from '@vecdo/protocol'
 import { fullAccessGuard, type Guard, throughProxy, withDocker, withReadable } from './guard.ts'
 import type { Dialect } from './shell.ts'
 import type { SkillFolders } from './skills.ts'
@@ -227,6 +236,18 @@ export interface AgentAdapter {
   updatesBesideRunning?(): boolean
   /** Uses this program as the CLI from now on. `null` looks for it again. */
   useCli?(path: string | null): void
+  /**
+   * Whether the CLI may tell its maker how it is used and what went wrong in it. Every program of it that starts from now
+   * on goes by it, and one that runs already as it began.
+   */
+  useTelemetry?(on: boolean): void
+  /**
+   * What every program of the CLI gets, whoever starts it: also its installer and its updater, which the engine runs itself
+   * (install.ts), and what asks it for its version.
+   */
+  ownEnv?(): Record<string, string>
+  /** Which variables of the engine itself turn its telemetry off already, `null` when none does (`Agent.telemetryOff`). */
+  telemetryOff?(): NonNullable<Agent['telemetryOff']> | null
   /**
    * What in the CLI's own folder of the user, that of its first login, would start programs or give it instructions later,
    * outside the guard, like its settings with their hooks and servers. Nothing in a turn of any account may make or change

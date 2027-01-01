@@ -15,6 +15,7 @@ import {
   STAYS,
   STILL_GUARDED,
   type Stays,
+  WITHOUT_TELEMETRY,
 } from '@vecdo/protocol'
 import type { Store } from './store.ts'
 import { clock } from './vecdo-bot-board.ts'
@@ -178,6 +179,10 @@ const SWITCHES: Record<string, [on: string, off: string]> = {
   learnPreferences: ['learn how you like to work', 'stop learning how you like to work'],
   wakeLeads: ['tell a chat about the tasks it started', 'stop telling a chat about the tasks it started'],
   cleanUpFinished: ['archive finished tasks by itself', 'stop archiving finished tasks by itself'],
+  claudeTelemetry: [
+    'let Claude Code send Anthropic its usage metrics and error reports',
+    'stop Claude Code from sending Anthropic its usage metrics and error reports',
+  ],
   'askBefore.push': ['ask before a push to other branches', 'stop asking before a push to other branches'],
   'askBefore.publish': ['ask before publishing', 'stop asking before publishing'],
   'askBefore.branch': ['ask before agents push their own branch', 'stop asking before agents push their own branch'],
@@ -316,6 +321,7 @@ export function describe(store: Store, method: string, params: unknown): { title
     const risks = given.fullPermission === true && now.fullPermission !== true ? [riskOf(store)] : []
     if ((given.fullAccess as Partial<FullAccess> | undefined)?.all && !store.fullAccess().all)
       risks.push(getsFullAccess(store.listProjects()), FULL_ACCESS_MEANS, FULL_ACCESS_KEEPS)
+    if (given.claudeTelemetry === false && now.claudeTelemetry !== false) risks.push(WITHOUT_TELEMETRY)
     return {
       title: words.join(', ') || 'keep the settings as they are',
       detail: [...risks, detail].join('\n'),

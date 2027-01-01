@@ -8,7 +8,7 @@ import {
   isUsedUp,
   type Settings,
 } from '@vecdo/protocol'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { AddAccount, type Kind } from '../accounts/AddAccount.tsx'
 import { BudgetField } from '../accounts/BudgetField.tsx'
 import { CliProgramAction, CliUpdateNote } from '../accounts/CliProgramAction.tsx'
@@ -53,6 +53,7 @@ import {
   startsHere,
   statusOf,
   tabName,
+  telemetryRow,
   withoutDefault,
 } from './plan.ts'
 import { Choice, FixedValue, SettingsHeading, SettingsList, SettingsRow } from './rows.tsx'
@@ -607,6 +608,8 @@ function AgentSettings({
   }
 
   const program = custom ?? agent?.path ?? null
+  const telemetry = family === 'claude' ? telemetryRow(settings, agent) : null
+  const aboutTelemetry = useId()
   // The same words as on the page of the accounts, in the place of where the program is.
   const updating = updateNote(agent, maintenance, cliProblem)
   return (
@@ -694,6 +697,22 @@ function AgentSettings({
                 on={settings.cliAutoUpdate !== false}
                 label="Automatic CLI updates"
                 onChange={(cliAutoUpdate) => onChange({ cliAutoUpdate })}
+              />
+            }
+          />
+        )}
+        {telemetry && (
+          <SettingsRow
+            name="Usage metrics and error reports"
+            detail={<span id={aboutTelemetry}>{telemetry.detail}</span>}
+            wrap
+            control={
+              <Toggle
+                on={telemetry.on}
+                label="Let Claude Code send usage metrics and error reports"
+                about={aboutTelemetry}
+                disabled={telemetry.fixed}
+                onChange={(claudeTelemetry) => onChange({ claudeTelemetry })}
               />
             }
           />

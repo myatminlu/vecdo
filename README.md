@@ -306,6 +306,7 @@ You can also choose another account, model or effort yourself, while an agent wo
 - What each account has left is asked again by itself, also after a sleep or without the internet for a while, and Vecdo shows a number only while it is known. **Refresh** on the page Accounts asks at once.
 - An account can be paused on the same page, now, 15 minutes before its week starts again, or at a date and time, like to use up what is left of this week and nothing of the next. A paused account is one that Vecdo never chooses by itself: no switch at a limit, follow-up or automation, and no agent. What is left on it still shows, and you can still choose it yourself.
 - What works on an account finishes when you pause it now, unless you ask to stop it. At a time to come its agents stop once the step that runs has ended, and their tasks go on with another account of the same agent and the same model when going on with another account is on; else they wait for **Continue** and say why. If Vecdo or the Mac was off at that time, this happens when it is back.
+- Claude Code sends Anthropic usage metrics and error reports. In releases after 0.1.11 you can turn that off for all Claude accounts: Settings › Accounts › Claude Code › **Usage metrics and error reports**, or `vecdo agents telemetry off`. Claude Code then also loses older models and some commands. Your messages and your code still go to Anthropic, see [the telemetry of Claude Code](docs/privacy.md#what-the-agents-send).
 
 ## What is done, and what is left
 

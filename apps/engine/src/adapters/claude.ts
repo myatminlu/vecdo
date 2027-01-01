@@ -172,6 +172,8 @@ export class ClaudeAdapter implements AgentAdapter {
   readonly #options: Options
   /** The program the user has chosen, `null` to look for it. */
   #chosen: string | null = null
+  /** Whether it may send Anthropic its telemetry (`Settings.claudeTelemetry`). */
+  #telemetry = true
   /** The sign-ins that run now, by account, for the user who goes on with a code. */
   readonly #signingIn = new Map<string, LoginCode>()
   /** The accounts whose user asked for a code and is not signed in yet: Try again asks for one at once. */
@@ -290,7 +292,7 @@ export class ClaudeAdapter implements AgentAdapter {
           // The agents that this one starts work with the model of the chat, unless it or their own file names another.
           // The built-in Explore keeps the model that Claude Code gives it, which this setting does not reach.
           env: {
-            ...env(input.account),
+            ...this.#env(input.account),
             ...envOf(input),
             // Claude Code puts a cmd.exe around each command of PowerShell, which writes what it says into a file. In
             // the guard that cmd.exe breaks off when it is done with a `>`, so every command came back as failed, with
@@ -363,7 +365,7 @@ export class ClaudeAdapter implements AgentAdapter {
       ...['--no-session-persistence', '--setting-sources', 'project', '--strict-mcp-config'],
       ...['--settings', JSON.stringify({ ...SAFE, ...CHECKING, ...keySetting(keyCommand) })],
     ]
-    const process = new AgentProcess(command, { cwd: this.#checkFolder(), env: env(account) })
+    const process = new AgentProcess(command, { cwd: this.#checkFolder(), env: this.#env(account) })
     const timer = setTimeout(() => process.kill(), CHECK_TIMEOUT_MS)
     // biome-ignore lint/suspicious/noExplicitAny: the format belongs to the CLI and changes between versions
     const answers = new Map<string, any>()
@@ -391,7 +393,7 @@ export class ClaudeAdapter implements AgentAdapter {
     const asked = this.#codeAsked.has(account.id)
     const byCode = new LoginCode({ name: AGENT_NAMES.claude, pageIn: codePageIn, open, asked })
     // Its own page did not work for this user: a browser that does nothing leaves them with the one that shows a code.
-    const own = env(account, asked ? { BROWSER: systemProgram('true') } : {})
+    const own = this.#env(account, asked ? { BROWSER: systemProgram('true') } : {})
     this.#signingIn.set(account.id, byCode)
     try {
       const end = await runLogin([...this.#command(), 'auth', 'login'], own, signal, loginTimeoutMs, byCode)
@@ -424,7 +426,7 @@ export class ClaudeAdapter implements AgentAdapter {
   }
 
   async signOut(account: Account): Promise<void> {
-    await runLogin([...this.#command(), 'auth', 'logout'], env(account), undefined, SIGN_OUT_MS)
+    await runLogin([...this.#command(), 'auth', 'logout'], this.#env(account), undefined, SIGN_OUT_MS)
   }
 
   /**
@@ -521,7 +523,7 @@ export class ClaudeAdapter implements AgentAdapter {
       ...['--no-session-persistence', '--setting-sources', 'project', '--strict-mcp-config'],
       ...['--settings', JSON.stringify({ ...SAFE, ...CHECKING }), '--mcp-config', JSON.stringify(config)],
     ]
-    return new AgentProcess(command, { cwd: this.#checkFolder(), env: env(account) })
+    return new AgentProcess(command, { cwd: this.#checkFolder(), env: this.#env(account) })
   }
 
   /**
@@ -587,11 +589,44 @@ export class ClaudeAdapter implements AgentAdapter {
   }
 
   detect() {
-    return detectCli('claude', this.#chosen, WINDOWS_PLACES)
+    return detectCli('claude', this.#chosen, WINDOWS_PLACES, undefined, this.ownEnv())
   }
 
   useCli(path: string | null): void {
     this.#chosen = path
+  }
+
+  useTelemetry(on: boolean): void {
+    this.#telemetry = on
+  }
+
+  ownEnv(): Record<string, string> {
+    return this.#telemetry ? {} : NO_TELEMETRY
+  }
+
+  telemetryOff() {
+    const metrics = process.env.DISABLE_TELEMETRY
+      ? 'DISABLE_TELEMETRY'
+      : IS_ON.test(process.env.DO_NOT_TRACK ?? '')
+        ? 'DO_NOT_TRACK'
+        : null
+    const errors = process.env.DISABLE_ERROR_REPORTING ? 'DISABLE_ERROR_REPORTING' : null
+    return metrics || errors ? { metrics, errors } : null
+  }
+
+  /** The environment of every Claude Code of a login that Vecdo starts, whatever for: nothing here starts one without it. */
+  #env(account: Account, more: Record<string, string> = {}): Record<string, string | undefined> {
+    return cleanEnv({
+      // On Windows commands may also go through PowerShell, which needs no Git Bash.
+      ...(ON_WINDOWS ? { CLAUDE_CODE_USE_POWERSHELL_TOOL: '1' } : {}),
+      // Naming the default folder would make the CLI look for a different login.
+      ...(account.home ? { CLAUDE_CONFIG_DIR: account.home } : {}),
+      // Each account would remember other things about the same project.
+      CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
+      DISABLE_AUTOUPDATER: '1',
+      ...this.ownEnv(),
+      ...more,
+    })
   }
 
   /** The settings, instructions and servers of a project that Claude Code follows in its folder (`keepUnmade`). */
@@ -1940,18 +1975,14 @@ function claudeSettings(account: Pick<Account, 'home'>): string[] {
   ]
 }
 
-function env(account: Account, more: Record<string, string> = {}): Record<string, string | undefined> {
-  return cleanEnv({
-    // On Windows commands may also go through PowerShell, which needs no Git Bash.
-    ...(ON_WINDOWS ? { CLAUDE_CODE_USE_POWERSHELL_TOOL: '1' } : {}),
-    // Naming the default folder would make the CLI look for a different login.
-    ...(account.home ? { CLAUDE_CONFIG_DIR: account.home } : {}),
-    // Each account would remember other things about the same project.
-    CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
-    DISABLE_AUTOUPDATER: '1',
-    ...more,
-  })
-}
+/**
+ * What turns off the metrics and the error reports of Claude Code. Any value but an empty one does, also `0`, so they are
+ * left out while telemetry is on. Not CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, which turns off more than that.
+ */
+const NO_TELEMETRY = { DISABLE_TELEMETRY: '1', DISABLE_ERROR_REPORTING: '1' }
+
+/** When DO_NOT_TRACK counts for Claude Code, which reads it as yes or no, unlike the two above (tried with 2.1.358). */
+const IS_ON = /^(1|true|yes|on)$/i
 
 /** What Claude Code asks with once it takes a code (2.1.358). An older one does not, and then only the browser counts. */
 const ASKS_FOR_CODE = /paste code here/i
