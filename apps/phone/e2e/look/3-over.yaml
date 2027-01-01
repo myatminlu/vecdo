@@ -68,6 +68,11 @@ name: The chat over a task, a question, and the sheet for something new
 - waitForAnimationToEnd:
     timeout: 1200
 - takeScreenshot: ${NAME}-3-new-long
+- extendedWaitUntil:
+    visible: Nothing says this
+    timeout: 5000
+    optional: true
+- takeScreenshot: ${NAME}-3-new-long-rest
 - tapOn:
     text: "${PROJECT}"
 - waitForAnimationToEnd:

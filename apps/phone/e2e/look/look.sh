@@ -27,20 +27,21 @@ look() {
   shift 2
   (mkdir -p "../looks/$name" && cd "../looks/$name" && maestro --device "$phone" test --format junit --output report.xml --debug-output debug --flatten-debug-output -e "NAME=$name" "$@" "../../look/$what") || true
 }
-all() {
-  for one in 1-pages 2-strip 3-over 4-ideas; do look "$1" "$one.yaml" "${@:2}"; mv "../looks/$1/report.xml" "../looks/$1/report-$one.xml"; done
+# <name> "<flows>" <values>: what changed since the last look.
+some() {
+  for one in $2; do look "$1" "$one.yaml" "${@:3}"; mv "../looks/$1/report.xml" "../looks/$1/report-$one.xml"; done
 }
 long='The box needs a label with the number of the order and the name of the person who packed it.'
 burmese='ဘူးပေါ်မှာ အော်ဒါနံပါတ်နဲ့ ထုပ်ပိုးတဲ့သူရဲ့ နာမည်ကို label ကပ်ပေးပါ။'
 en=(-e 'WORDS=Add gift cards to the shop' -e "LONG=$long $long $long $long" -e LANGUAGE=English -e NEW=New -e PROJECT=Project -e BACK=Back -e CANCEL=Cancel -e 'SEARCH=Search tasks' -e 'ASK=Ask Vecdo Bot about this' -e 'TASK=.*Test the search.*' -e CLOSE=Close)
 my=(-e 'WORDS=ဆိုင်ထဲမှာ လက်ဆောင်ကတ် ထည့်ပေးပါ' -e "LONG=$burmese $burmese $burmese $burmese" -e LANGUAGE=မြန်မာ -e NEW=အသစ် -e PROJECT=Project -e BACK=ပြန်သွားမယ် -e CANCEL=မလုပ်တော့ဘူး -e 'SEARCH=Task ရှာမယ်' -e 'ASK=ဒီအကြောင်း Bot ကို မေးမယ်' -e 'TASK=.*ရှာတဲ့ကွက် စမ်းတာ.*' -e CLOSE=ပိတ်မယ်)
 xcrun simctl ui "$phone" appearance light
-all light "${en[@]}"
+some light "2-strip" "${en[@]}"
 xcrun simctl ui "$phone" appearance dark
-all dark "${my[@]}"
+some dark "2-strip 3-over" "${my[@]}"
 xcrun simctl ui "$phone" appearance light
 xcrun simctl ui "$phone" content_size accessibility-large
-all large "${my[@]}"
+some large "4-ideas" "${my[@]}"
 xcrun simctl ui "$phone" appearance dark
 xcrun simctl ui "$phone" content_size large
 xcrun simctl uninstall "$phone" dev.vecdo.phone
