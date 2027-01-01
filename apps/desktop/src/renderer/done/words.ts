@@ -39,11 +39,14 @@ export function answersOf({ chosen, runs, below }: Told): { all: string; less: s
   return { all: all === 1 ? MARK_DONE : `Mark all ${all} as done`, less: below.length > 0 ? only : quiet }
 }
 
-/** What the other answer leaves as it is. */
-export function lessMeans(told: Told): string {
+/** What the two answers do with the tasks that stand last: what ends there too, and that the other one leaves them alone. */
+export function answersMean(told: Told): string {
   const { below, runs } = told
+  const { all, less } = answersOf(told)
   const one = (below.length > 0 ? below : runs).length === 1
-  return `${answersOf(told).less}: ${one ? 'that one goes' : 'those go'} on.`
+  const leaves = `“${less}” leaves ${one ? 'that one as it is' : 'those as they are'}.`
+  const ends = below.some((task) => task.ends.length > 0)
+  return ends ? `“${all}” ends what runs there, and Undo does not start it again. ${leaves}` : leaves
 }
 
 const isOpen = ({ is }: TaskPull): boolean => is !== 'merged' && is !== 'closed'

@@ -84,7 +84,7 @@ import { DecisionCard } from './DecisionCard.tsx'
 import type { SaysOfDocs } from './Docs.tsx'
 import { Earlier, KeepsPlace, nearsStart } from './Earlier.tsx'
 import { GoOnCard } from './Enough.tsx'
-import { canEnd, goesOnHow, inRounds } from './enough.ts'
+import { canEnd, goesOnHow, inRounds, markedNow } from './enough.ts'
 import { familyLines, readSince, splitsOf, withFamily } from './family.ts'
 import { type ChatPreview, OpenPreview } from './file-preview.ts'
 import { foldsNow, isFolded, setFolds, settled, useFolds, withFold } from './fold.ts'
@@ -230,7 +230,8 @@ export function TaskView({
   const read = useChat(state, chat.id)
   const { start, before, events, problem: readProblem } = read
   const known = useMemo(() => knownOf({ before, events }), [before, events])
-  const told = useMemo(() => transcript(known), [known])
+  const marked = useMemo(() => markedNow(events, chat), [events, chat])
+  const told = useMemo(() => transcript(marked ? [...known, marked] : known), [known, marked])
   const blocks = useMemo(() => blocksAfter(told, start), [told, start])
   const jobs = useMemo(() => jobsOf(known), [known])
   /** How long the last turn has really worked, from its events, so that a reload shows the same. */
@@ -298,8 +299,9 @@ export function TaskView({
   )
   const shownBlocks = useMemo(() => {
     if (!isThere) return NO_BLOCKS
-    return members.length > 0 ? withFamily(blocks, events, lines, splitsOf(members), since) : blocks
-  }, [isThere, members, blocks, events, lines, since])
+    if (members.length === 0) return blocks
+    return withFamily(blocks, marked ? [...events, marked] : events, lines, splitsOf(members), since)
+  }, [isThere, members, blocks, events, marked, lines, since])
   // What the user sent and the engine does not have yet stands at the end already.
   const { sending, problem: notSent } = useSending(draftKey, (message) => {
     if (message.to !== null && !memberReads.has(message.to)) return false
@@ -427,6 +429,8 @@ export function TaskView({
   const waitsForUser = ownDecisions.length > 0
   const waitsForBot = waitsForUser && ownDecisions.every(botLooks)
   const hasTodo = todoOf(chat) !== null
+  // They marked it as done while it ran, and what ran for it ends now.
+  const ends = chat.enough?.untold === true
   /** The turn that runs now, for the line at the end of the chat. */
   const turn = useMemo(
     () =>
@@ -440,8 +444,9 @@ export function TaskView({
             ...(waitsForBot ? { waitsFor: BOT_LOOKS } : {}),
             colour: workingColour,
             todo: hasTodo,
+            ...(ends ? { waiting: false, label: 'Ending what still runs' } : {}),
           },
-    [turnRunning, runsSince, worked, waitsForUser, waitsForBot, workingColour, hasTodo],
+    [turnRunning, runsSince, worked, waitsForUser, waitsForBot, workingColour, hasTodo, ends],
   )
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: another task starts at its end
@@ -908,7 +913,10 @@ export function TaskView({
     say(CONTINUE).catch((error: unknown) => setProblem(messageOf(error)))
   })
   // The user takes back that the work here is over, or marks it as done: that goes, and the keys stay where they write.
-  const undoEnough = useSteady(() => client.request('chat.enough', { id: chat.id, on: false }).then(() => undefined))
+  const undoEnough = useSteady(async () => {
+    await client.request('chat.enough', { id: chat.id, on: false })
+    focusComposer(false)
+  })
   const rounds = useMemo(() => running && inRounds(blocks), [running, blocks])
   const markable = task.workspace.archivedAt === null && canEnd(chat, { rounds, led: onOpenBot !== undefined })
   const onMarked = useSteady(() => {

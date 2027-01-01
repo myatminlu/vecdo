@@ -3791,6 +3791,8 @@ export class Store {
     const kept = this.stopOf(chatId)
     if (!kept) return {}
     const { at, left, files, how, asks, answered } = kept
+    // Not where a line of before stands there again, nor where they want one more thing first: it comes after that.
+    const isComing = kept.untold && kept.pressed && !kept.said && !kept.more
     // Of one that they stopped or paused while it worked its last turn says so.
     const isSaid =
       how !== undefined && (status === 'paused' || status === 'running' || (how === 'stop' && status === 'stopped'))
@@ -3798,7 +3800,15 @@ export class Store {
     // Not while its agent still ends its step: only what rests can go on, and a "Go on" of before that would be lost.
     const isAsked = asks && !settled && status !== 'running' && status !== 'waiting'
     return {
-      ...(isSaid ? {} : { enough: { at, left, ...(files ? { files } : {}), ...(how ? { now: true as const } : {}) } }),
+      ...(isSaid
+        ? {}
+        : {
+            enough: {
+              ...{ at, left, files },
+              ...(how ? { now: true as const } : {}),
+              ...(isComing ? { untold: true as const } : {}),
+            },
+          }),
       ...(isAsked ? { goOn: goOn as GoOn } : {}),
       ...(status === 'paused' && answered !== undefined && answered === turnId ? { answered: true } : {}),
     }

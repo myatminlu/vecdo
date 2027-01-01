@@ -20,6 +20,7 @@ import {
   type Quote,
   type Reference,
   type SharedFolder,
+  type StatusKind,
   stoppedBy,
   type TextChip,
   type WaitsYours,
@@ -113,7 +114,7 @@ import { DocsLine, type SaysOfDocs } from './Docs.tsx'
 import { DoneLine } from './DoneLine.tsx'
 import { type HandedOver, markdownOfHandedOver } from './delivered.ts'
 import { EnoughLine } from './Enough.tsx'
-import { lastEnough, whatIsLeft } from './enough.ts'
+import { ENDS_WITH_IT, lastEnough, STAYS_ENDED, whatIsLeft } from './enough.ts'
 import { FollowUpCard } from './FollowUpCard.tsx'
 import type { FamilyLine } from './family.ts'
 import { useFileViewer } from './file-preview.ts'
@@ -184,7 +185,10 @@ const NOTHING_OPENED: ReadonlySet<string> = new Set()
 /** The name of an account, also of one that was removed. */
 export type NameOf = (accountId: string) => { name: string; account: Account | null }
 
-/** The turn that runs now, see `Conversation`. `id`: whose checks may wait for their turn. */
+/**
+ * The turn that runs now, see `Conversation`. `id`: whose checks may wait for their turn. `label`: what goes on there, in
+ * place of what its agent does.
+ */
 type RunningTurn = {
   id?: string
   worked: Worked
@@ -400,6 +404,8 @@ export const Conversation = memo(function Conversation({
     !card.superseded && !card.left?.decisionId && !(limitCard && card.atLimit && card.open)
   const leaves = whatIsLeft(blocks, isDrawn)
   const footOf = (card: string) => (leaves.card === card ? markDone : null)
+  const overOf = ({ key, cutOff }: Extract<Block, { type: 'text' }>) =>
+    leaves.ended === key ? ENDS_WITH_IT : cutOff && STAYS_ENDED
   // A page shown again under the same name replaces it: only the last one is live, the earlier ones say so.
   const lastOfPage = new Map(
     blocks.flatMap((block) => (block.type === 'artifact' ? [[block.name, block.key] as const] : [])),
@@ -586,7 +592,7 @@ export const Conversation = memo(function Conversation({
                       links={links}
                       handedOver={block.handedOver ?? null}
                       foot={footOf(block.key)}
-                      ended={leaves.ended === block.key}
+                      over={overOf(block)}
                     />
                   ) : (
                     <Markdown
@@ -597,7 +603,7 @@ export const Conversation = memo(function Conversation({
                       links={links}
                       handedOver={block.handedOver ?? null}
                       foot={footOf(block.key)}
-                      ended={leaves.ended === block.key}
+                      over={overOf(block)}
                     />
                   )}
                 </div>
@@ -1109,7 +1115,7 @@ function Working({
   useDrawnAt(retry?.at ?? null)
   // While the turn waits for jobs in the background, the clock is theirs: since the first of them started. The turn
   // counts that time as work.
-  const waitsForJobs = jobs?.waiting === true && jobs.jobs.length > 0 && !turn.waiting
+  const waitsForJobs = jobs?.waiting === true && jobs.jobs.length > 0 && !turn.waiting && !turn.label
   const jobsSince = waitsForJobs ? Math.min(...(jobs?.jobs ?? []).map((job) => job.since)) : null
   const { ms, since } = turn.worked
   useEffect(() => {
@@ -1828,7 +1834,7 @@ function Report({
   links,
   handedOver,
   foot,
-  ended,
+  over,
 }: {
   text: string
   lead: AnswerLead | null | undefined
@@ -1841,9 +1847,9 @@ function Report({
   links: ChatLinks | null
   /** What the agent handed over with this answer, which stays in the report. */
   handedOver: HandedOver | null
-  /** What can be done with what the report leaves, and whether the user ended the work after it. */
+  /** What can be done with what the report leaves, and what of it is over. */
   foot: ReactNode
-  ended: boolean
+  over: readonly StatusKind[] | undefined
 }) {
   const kept = useKept(card)
   return (
@@ -1855,7 +1861,7 @@ function Report({
       links={links}
       handedOver={handedOver}
       foot={foot}
-      ended={ended}
+      over={over}
       decideApart={decidesApart(apart, replyId, kept)}
     />
   )
@@ -2643,7 +2649,7 @@ function MemberLine({
           <TaskNumber member={line.member} tone="quiet" />
           <div className={styles.memberBody}>
             {who}
-            <MemberSaid text={line.text} />
+            <MemberSaid text={line.text} over={line.over} />
           </div>
         </div>
       )
@@ -2654,7 +2660,7 @@ function MemberLine({
 const SAID_WHOLE_PX = 210
 
 /** What a task said, in its main chat: whole when it is short, else its first lines, and all of it with Show all. */
-function MemberSaid({ text }: { text: string }) {
+function MemberSaid({ text, over }: { text: string; over: readonly StatusKind[] | undefined }) {
   const words = useRef<HTMLDivElement>(null)
   const [long, setLong] = useState(false)
   const [open, setOpen] = useState(false)
@@ -2672,7 +2678,7 @@ function MemberSaid({ text }: { text: string }) {
     <>
       <div className={long && !open ? styles.memberSaidCut : undefined}>
         <div ref={words} className={styles.memberSaid} data-words>
-          <Markdown text={text} />
+          <Markdown text={text} over={over} />
         </div>
       </div>
       {long && (

@@ -1,4 +1,4 @@
-import type { EnoughNote } from '@vecdo/protocol'
+import { type EnoughNote, MARKED_LINE } from '@vecdo/protocol'
 import { withoutSecrets } from './masking.ts'
 import type { EnoughKept } from './store.ts'
 import { clock } from './vecdo-bot-board.ts'
@@ -133,8 +133,9 @@ export function endedLine({ on, left, now, pressed }: EnoughNote): string {
     return pressed
       ? 'You took back that this is done. What was open is open again, and nothing started by that.'
       : 'You opened the work here again. What was cut off does not start by itself: write here what you want.'
-  const as = left.length > 0 ? `Left as it is: ${left.join('; ')}.` : 'Nothing was left open.'
-  return `${pressed ? 'You marked this as done.' : 'You ended the work here.'} ${as} It goes on only when you write here what you want.`
+  // Where nothing was found it says nothing of it: what the last answer names as left may still stand right above it.
+  const as = left.length > 0 ? ` Left as it is: ${left.join('; ')}.` : ''
+  return `${pressed ? MARKED_LINE : 'You ended the work here.'}${as} It goes on only when you write here what you want.`
 }
 
 // ---- What the user reads before they mark a task as done, and why one stays as it is (marked-done.ts) ----

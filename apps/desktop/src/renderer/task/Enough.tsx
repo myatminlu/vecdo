@@ -33,7 +33,7 @@ export function EnoughLine({
       <span className={line.icon}>
         <Icon src={on ? (now ? iconPause : iconMarked) : iconResume} size={14} />
       </span>
-      <span className={line.words}>{problem ?? text}</span>
+      <span className={`${line.words} ${styles.words}`}>{problem ?? text}</span>
       {onUndo && (
         <span className={line.buttons} data-copy="skip">
           <Button look="ghost" onClick={() => void onUndo().catch((error: unknown) => setProblem(messageOf(error)))}>

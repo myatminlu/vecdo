@@ -1,5 +1,4 @@
 import type { StatusKind, StatusSection } from '@vecdo/protocol'
-import { ENDS_WITH_IT } from './enough.ts'
 import styles from './StatusCard.module.css'
 
 /** One icon each, so that a kind is never told by its colour alone. */
@@ -54,13 +53,14 @@ export const DecideMark = () => ICONS.decide
 /**
  * Where the task stands, at the end of an answer, as a checklist: a section for each kind that has points, in their
  * order, each point with the icon and the colour of its kind. What only the user decides has Reply, which starts an
- * answer to it in the composer. Once the user ended the work, what was left is there to read, and nothing of it asks.
+ * answer to it in the composer. Once the user ended the work, what was left is there to read, and nothing of it asks
+ * (`over`).
  */
 export function StatusCard({
   status,
   onReply,
   words = (point) => point,
-  ended = false,
+  over = [],
   foot,
   children,
 }: {
@@ -69,18 +69,18 @@ export function StatusCard({
   onReply?: (point: string) => void
   /** Draws the words of a point, with what can be opened in them, like the address of a pull request. */
   words?: (point: string) => React.ReactNode
-  /** The user ended the work after it: nobody waits for what is left, and nothing goes on. */
-  ended?: boolean
+  /** The kinds of points for which nobody waits and with which nothing goes on, because the user ended the work after it. */
+  over?: readonly StatusKind[] | undefined
   /** What can be done with all of it, at the end of the card. */
   foot?: React.ReactNode
   /** The last group of the card, which has no points: what the agent handed over with the answer. */
   children?: React.ReactNode
 }) {
-  const isOver = (kind: StatusKind) => ended && ENDS_WITH_IT.includes(kind)
+  const isOver = (kind: StatusKind) => over.includes(kind)
   return (
     <section
       className={styles.card}
-      aria-label={ended ? 'Where the task stood when you ended it' : 'Where the task stands'}
+      aria-label={isOver('decide') ? 'Where the task stood when you ended it' : 'Where the task stands'}
     >
       {status.map(({ kind, title, items }) => (
         <div key={kind} className={styles.section} data-kind={kind} data-over={isOver(kind) || undefined}>

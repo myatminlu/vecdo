@@ -22,8 +22,16 @@ export const Enough = z.object({
   files: z.int().positive().optional().catch(undefined),
   /** Only for now, as they wrote about work that had ended already: nothing goes on there until they go on with it. */
   now: z.literal(true).optional().catch(undefined),
+  /**
+   * They marked it as done a moment ago, and the chat does not say so yet: its line comes once all that stays as it is was
+   * looked at. A client shows `MARKED_LINE` in its place, so that they can take it back at once.
+   */
+  untold: z.literal(true).optional().catch(undefined),
 })
 export type Enough = z.infer<typeof Enough>
+
+/** With what the line of the chat begins when they marked it as done. */
+export const MARKED_LINE = 'You marked this as done.'
 
 /**
  * The same in the history of the chat. `on`: false where the user took it back, and it goes on as before. `pressed`: they

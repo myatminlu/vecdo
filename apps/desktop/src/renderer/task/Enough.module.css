@@ -1,3 +1,8 @@
+/* Undo keeps its place at the end of the line, also when this says more a moment later. */
+.words {
+  flex: 1;
+}
+
 /* The one question whether work goes on that the user stopped: one line where it fits, with its answers under it else. */
 .card {
   display: flex;

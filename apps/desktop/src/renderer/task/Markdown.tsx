@@ -1,4 +1,12 @@
-import { askingPart, type Located, lastStatusJson, readStatus, STATUS_FENCE, type StatusSection } from '@vecdo/protocol'
+import {
+  askingPart,
+  type Located,
+  lastStatusJson,
+  readStatus,
+  STATUS_FENCE,
+  type StatusKind,
+  type StatusSection,
+} from '@vecdo/protocol'
 import { createContext, isValidElement, memo, type ReactNode, useContext, useMemo, useState } from 'react'
 import ReactMarkdown, { type Components, defaultUrlTransform } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -300,14 +308,14 @@ const words = (text: string) => <Words text={text} />
 
 /**
  * What belongs to the last status of the answer that is drawn, which is found by its JSON: an answer has one, and when an
- * agent wrote more, only the last one counts. What the agent handed over, what can be done with what is left, and whether
- * the user ended the work after it.
+ * agent wrote more, only the last one counts. What the agent handed over, what can be done with what is left, and what of
+ * it is over.
  */
 interface WithStatus {
   json: string
   handedOver: HandedOver | null
   foot: ReactNode
-  ended: boolean
+  over: readonly StatusKind[] | undefined
 }
 const WithLastStatus = createContext<WithStatus | null>(null)
 
@@ -326,10 +334,10 @@ function Status({
   onReply?: ((point: string) => void) | undefined
 }) {
   const last = useContext(WithLastStatus)
-  const { handedOver = null, foot, ended } = last?.json.trim() === json.trim() ? last : {}
+  const { handedOver = null, foot, over } = last?.json.trim() === json.trim() ? last : {}
   if (status.length === 0 && !handedOver) return null
   return (
-    <StatusCard status={status} onReply={onReply} words={words} foot={foot} ended={ended}>
+    <StatusCard status={status} onReply={onReply} words={words} foot={foot} over={over}>
       {handedOver && <HandedOverInCard handedOver={handedOver} />}
     </StatusCard>
   )
@@ -488,7 +496,7 @@ export const Markdown = memo(function Markdown({
   links = null,
   handedOver = null,
   foot = null,
-  ended = false,
+  over,
   decideApart = false,
   lead,
 }: {
@@ -503,8 +511,8 @@ export const Markdown = memo(function Markdown({
   handedOver?: HandedOver | null
   /** What can be done with what its status leaves, under all of that. The same element as long as it is the same. */
   foot?: ReactNode
-  /** The user ended the work after this answer, so that what its status leaves waits for nobody. */
-  ended?: boolean
+  /** What of its status is over, because the user ended the work after this answer. The same list as long as it is the same. */
+  over?: readonly StatusKind[] | undefined
   /** What the user decides in its status shows in the card of what is left to them instead. */
   decideApart?: boolean | undefined
 }) {
@@ -526,9 +534,9 @@ export const Markdown = memo(function Markdown({
   )
   // The same while the answer and what belongs to it stay the same, so that the card is not drawn again.
   const withStatus = useMemo<WithStatus | null>(() => {
-    const json = handedOver || foot || ended ? lastStatusJson(text) : null
-    return json === null ? null : { json, handedOver, foot, ended }
-  }, [text, handedOver, foot, ended])
+    const json = handedOver || foot || over ? lastStatusJson(text) : null
+    return json === null ? null : { json, handedOver, foot, over }
+  }, [text, handedOver, foot, over])
   return (
     <div className={styles.text}>
       <Links.Provider value={links}>

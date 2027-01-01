@@ -2,12 +2,12 @@ import { type Chat, type DoneAsk, MARK_DONE, type TaskIs, type TaskState } from 
 import { expect, test } from 'vitest'
 import { askingOf, canMark, isMarked, toldOf, withAll, withLess } from '../src/renderer/done/plan.ts'
 import {
+  answersMean,
   answersOf,
   belowWords,
   dialogTitle,
   doneWords,
   endsWords,
-  lessMeans,
   undoneWords,
 } from '../src/renderer/done/words.ts'
 import type { Task } from '../src/renderer/shell/plan.ts'
@@ -79,12 +79,13 @@ test('the tasks that a main chat split off are done too, or go on, and never sil
   const told = toldOf(asking, tasks)
   const titles = (all: readonly { task: Task }[]) => all.map(({ task: { chat } }) => chat.title)
   expect([titles(told.runs), titles(told.below)]).toEqual([['Main'], ['One', 'Two']])
-  expect([dialogTitle(told), endsWords(told), belowWords(told), answersOf(told), lessMeans(told)]).toEqual([
+  expect([dialogTitle(told), endsWords(told), belowWords(told), answersOf(told), answersMean(told)]).toEqual([
     'Mark “Main” as done?',
     'This ends now, and Undo does not start it again:',
     '2 tasks that it split off are not done yet:',
     { all: 'Mark all 3 as done', less: 'Only this one' },
-    'Only this one: those go on.',
+    // Something runs in the second of them.
+    '“Mark all 3 as done” ends what runs there, and Undo does not start it again. “Only this one” leaves those as they are.',
   ])
 })
 
@@ -95,11 +96,11 @@ test('the dialog says for how many it is, and what its two answers do', () => {
   const single = told(['A'], 'A')
   expect([dialogTitle(single), answersOf(single).all]).toEqual(['Mark “A” as done?', MARK_DONE])
   const some = told(['A', 'B', 'C'], 'A', 'B')
-  expect([dialogTitle(some), endsWords(some), answersOf(some), lessMeans(some)]).toEqual([
+  expect([dialogTitle(some), endsWords(some), answersOf(some), answersMean(some)]).toEqual([
     'Mark 3 tasks as done?',
     'Something runs in 2 of them. It ends now, and Undo does not start it again:',
     { all: 'Mark all 3 as done', less: 'Only the other one' },
-    'Only the other one: those go on.',
+    '“Only the other one” leaves those as they are.',
   ])
   expect(endsWords(told(['A', 'B'], 'A', 'B'))).toMatch(/^Something runs in all of them\./)
 })

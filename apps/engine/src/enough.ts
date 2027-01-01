@@ -909,7 +909,7 @@ export class SaidEnough {
       goingOn.paused([chatId])
       decider.ended(chatId, 'pause')
       const now = this.#store.getChat(chatId)
-      if (!before && now.enough && now.lastTurn) this.#says(now.lastTurn, { on: true, left: [], now: true })
+      if (!before && now.enough && now.lastTurn) this.#says(now.lastTurn, { on: true, left: [], now: true }, now.enough)
     }
   }
 
@@ -1023,22 +1023,25 @@ export class SaidEnough {
     const serious = found.serious && now.pressed ? [seriousThere(found.serious)] : []
     const all = new Set([...found.left, ...serious, ...now.left, ...(below ? [goOn] : [])])
     const left = isSaid && said ? said : [...all]
+    // The line first, so that there is always one in the window, which has its own until this one comes (`untold`).
+    if (!isSaid) this.#says(chat.lastTurn, { on: true, left, ...pressedOf(now) }, now)
     this.#store.setEnough(chatId, { ...rest, left, ...(found.files > 0 ? { files: found.files } : {}) })
     if (more) this.#passesOn(chatId)
-    if (isSaid) return
-    this.#says(chat.lastTurn, { on: true, left, ...pressedOf(now) })
-    if (found.serious && !now.pressed) this.wants(chatId, seriousLeft(found.serious))
+    if (!isSaid && found.serious && !now.pressed) this.wants(chatId, seriousLeft(found.serious))
   }
 
   /**
    * Who marks a task as done is through with it, so there is nothing to read in it any more, also not that line. When they
-   * take it back, it is read or not as it was before (`unread`).
+   * take it back, it is read or not as it was before (`unread`). But what answered them there since is theirs to read, as in
+   * any chat, and only the line itself is nothing new.
    */
-  #says(turn: Turn, note: EnoughNote, unread = false): void {
+  #says(turn: Turn, note: EnoughNote, { at, unread }: Pick<EnoughKept, 'at' | 'unread'>): void {
+    const { lastSeq, readSeq = 0 } = this.#store.getChat(turn.chatId)
     this.#store.append(turn, { type: 'notice', text: endedLine(note), enough: note })
     if (!note.pressed) return
-    if (unread) this.#store.unreadChat(turn.chatId)
-    else this.#store.readChat(turn.chatId, Number.MAX_SAFE_INTEGER)
+    const isSince = turn.createdAt > at
+    if (unread && !note.on && !isSince) this.#store.unreadChat(turn.chatId)
+    else if (!isSince || readSeq >= lastSeq) this.#store.readChat(turn.chatId, Number.MAX_SAFE_INTEGER)
   }
 
   // ---- What the user is asked ----
@@ -1092,7 +1095,7 @@ export class SaidEnough {
 
   /** All stands as it did before, and nothing begins by that: what could go on by now waits for them. */
   #undo({ id, lastTurn }: Chat, kept: EnoughKept): void {
-    const { how, was, before, no, followUps, steps = [], held = [], waits = [], untold, said, unread } = kept
+    const { how, was, before, no, followUps, steps = [], held = [], waits = [], untold, said } = kept
     // They had stopped it before they ended it, and so it is again.
     if (before) this.#store.setEnough(id, before)
     else if (was) this.#store.setEnough(id, { ...{ is: 'stands', how: was, at: kept.at, left: [], followUps: [] }, no })
@@ -1116,7 +1119,7 @@ export class SaidEnough {
     this.#parts.lateAsks.again(id)
     // One that the chat had not said yet is taken back without a word.
     if ((!untold || said) && lastTurn)
-      this.#says(lastTurn, { on: false, left: [], ...(how ? { now: true } : {}), ...pressedOf(kept) }, unread)
+      this.#says(lastTurn, { on: false, left: [], ...(how ? { now: true } : {}), ...pressedOf(kept) }, kept)
     // What the chat says of why it does not go on by itself stands below that.
     if (!was) this.#parts.goingOn.ended(id, false)
   }
@@ -1292,6 +1295,8 @@ export class SaidEnough {
     this.#reads(turn, async () => {
       await this.#weighs(turn, true)
       const found = (await this.#isMissed(turn)) ? await this.#takes(turn, 'end', upTo) : null
+      // The line of a press comes after the end of the turn (`#settles`), where an app has its own until then (`untold`).
+      if (this.#store.enoughOf(turn.chatId)?.pressed) return
       // They wrote meanwhile that they want something first, which its agent begins only now: the line comes after that.
       if (!found?.more || this.#newestAt(turn) <= upTo) await this.#tells(turn.chatId)
     })

@@ -250,7 +250,7 @@ test('a main chat says which of its tasks are not done, and these go on where th
   const window = await windowOf(family())
   await window.press('Shop')
   expect(window.asks()).toContain('2 tasks that it split off are not done yet:')
-  expect(window.asks()).toContain('Only this one: those go on.')
+  expect(window.asks()).toContain('“Only this one” leaves those as they are.')
   await window.answer('Only this one')
   const only = { chatIds: ['c-Shop'], ends: [], goOnChatIds: ['c-Filter', 'c-Search'] }
   expect(window.sent('chat.done').at(-1)).toEqual(only)

@@ -75,6 +75,10 @@ test('once the user ended the work, what was left is only there to read, until t
   expect(where(...asked, marked())).toEqual({ ended: 'The filter is built.' })
   expect(where(...asked, marked(), marked(false))).toBe('left')
   expect(where(...asked, marked(), marked(false), marked())).toEqual({ ended: 'The filter is built.' })
+  // Said while the turn still ran, which ended by that: the line stands before its end, with which the card comes.
+  const runs = asked.slice(0, -1)
+  expect(where(...runs, marked(), FINISHED)).toEqual({ ended: 'The filter is built.' })
+  expect(where(...runs, marked(), FINISHED, marked(false))).toBe('left')
   expect(where(...asked, marked(), started('And by price?'))).toBeNull()
   // What only rests goes on with an answer, so it still asks.
   expect(where(...asked, marked(true, true))).toBe('left')
@@ -104,6 +108,8 @@ async function shown(chat: Partial<Chat>, events: ChatEvent[], answer: () => Pro
 }
 const DONE = (): MarkedDone => ({ done: [{ id: 'shop', at: 9 }], left: [], asks: [] })
 const over = { enough: { at: 9, left: ['It asked you something'] }, state: stands('done', { byUser: true }) }
+/** The same right after the press, before the engine has written the line of it. */
+const before = { ...over, enough: { ...over.enough, untold: true as const } }
 
 test('a press on it ends what was asked there, no agent starts, and Undo asks it again', async () => {
   const asked = eventsOf(started(), status({ ...LEFT, decide: [ASKS] }), FINISHED)
@@ -115,12 +121,32 @@ test('a press on it ends what was asked there, no agent starts, and Undo asks it
   expect(window.stands()?.textContent).not.toContain('Which green?')
   await press(MARK_DONE, asks() ?? undefined)
   expect(window.sent('chat.done')).toEqual([{ chatIds: ['shop'] }])
-  act(() => {
-    engine.comes('shop', 't1', marked())
-    engine.chat('shop', over)
-  })
-  await settle()
+  const comes = async (chat: Partial<Chat>, ...events: TurnEvent[]) => {
+    act(() => {
+      for (const event of events) engine.comes('shop', 't1', event)
+      engine.chat('shop', chat)
+    })
+    await settle()
+  }
+  const lines = () => window.holder.textContent?.split('You marked this as done.').slice(1) ?? []
 
+  // What stays as it is the engine has not found out yet, but the way back is there at once, and nothing asks any more.
+  await comes(before)
+  expect(lines()).toEqual([expect.stringMatching(/^Undo/)])
+  expect([asks(), window.stands()]).toEqual([null, null])
+  await press('Undo')
+  expect(window.sent('chat.enough')).toEqual([{ id: 'shop', on: false }])
+  await comes({ enough: undefined, state: asking('Which green?') })
+  expect(lines()).toEqual([])
+  expect(names(asks()).at(-1)).toBe(MARK_DONE)
+
+  await comes(before)
+  // The line of the engine comes before the window hears that it is there, and takes the place of the other one.
+  await comes({}, marked())
+  const line = [expect.stringMatching(/^ Left as it is: It asked you something\./)]
+  expect(lines()).toEqual(line)
+  await comes(over)
+  expect(lines()).toEqual(line)
   // The question is in the answer again, to read, and nothing of it can be pressed.
   expect([asks(), window.stands()]).toEqual([null, null])
   const report = window.stood()
@@ -132,13 +158,14 @@ test('a press on it ends what was asked there, no agent starts, and Undo asks it
   expect(engine.turns()).toEqual([])
 
   await press('Undo')
-  act(() => {
-    engine.comes('shop', 't1', marked(false))
-    engine.chat('shop', { enough: undefined, state: asking('Which green?') })
-  })
-  await settle()
+  // The button is gone with the press, and the keys are where the user writes.
+  expect(window.holder.ownerDocument.activeElement?.getAttribute('role')).toBe('textbox')
+  await comes({ enough: undefined, state: asking('Which green?') }, marked(false))
   expect(names(asks()).at(-1)).toBe(MARK_DONE)
   expect(window.stands()).not.toBeNull()
+  // Only that they took it back is still so.
+  expect(lines()).toEqual([])
+  expect(window.holder.textContent).toContain('You took back that this is done.')
   expect(engine.turns()).toEqual([])
 })
 
@@ -152,7 +179,8 @@ test('who has answered all of it finds Send there, and nothing under it', async 
 })
 
 test('while a job of it still runs the answer has the button, and says what ends before anything does', async () => {
-  const events = eventsOf(started(), status({ decide: [ASKS], running: ['The render'] }))
+  const jobs: TurnEvent = { type: 'jobs', jobs: [{ id: 'j1', title: 'Render the slides', since: 1 }], waiting: true }
+  const events = eventsOf(started(), status({ decide: [ASKS], running: ['The render'] }), jobs)
   const lastTurn = { ...taskOf('shop', 'Shop').chat.lastTurn, id: 't1', status: 'running' } as Chat['lastTurn']
   const rests = { since: 1, seq: 2 } as Chat['rests']
   const asks = { id: 'shop', ends: ['“Render the slides”, for which its agent waits'], turnId: 't1' }
@@ -167,8 +195,52 @@ test('while a job of it still runs the answer has the button, and says what ends
   await press(MARK_DONE, card() ?? undefined)
   const dialog = window.holder.ownerDocument.querySelector<HTMLElement>('[role="alertdialog"]')
   expect(dialog?.textContent).toContain('“Render the slides”, for which its agent waits')
+  const shows = (words: string) => window.holder.textContent?.includes(words)
+  expect([shows('Render the slides'), shows('Ending what still runs')]).toEqual([true, false])
   await press(MARK_DONE, dialog ?? undefined)
   expect(window.sent('chat.done')).toEqual([{ chatIds: ['shop'] }, { chatIds: ['shop'], ends: ['t1'] }])
+
+  // Until the job has ended, nothing says that it waits for them, and nothing of the answer asks.
+  const comes = async (chat: Partial<Chat>, ...all: TurnEvent[]) => {
+    act(() => {
+      for (const event of all) window.engine.comes('shop', 't1', event)
+      window.engine.chat('shop', chat)
+    })
+    await settle()
+  }
+  await comes(before)
+  expect([shows('Render the slides'), shows('Ending what still runs')]).toEqual([false, true])
+  expect(names(window.holder)).toContain('Undo')
+  // With the end of its turn no card comes that asks them again.
+  const finished = { ...lastTurn, status: 'finished' } as Chat['lastTurn']
+  const end: TurnEvent = { ...FINISHED, cut: 'rests' }
+  await comes({ ...over, status: 'finished', lastTurn: finished, rests: undefined }, end, marked())
+  expect([window.asks(), card(), shows('Ending what still runs')]).toEqual([null, null, false])
+  expect(window.stood()?.textContent).toContain('Which green?')
+  expect(names(window.holder)).toContain('Undo')
+  const grey = (within: HTMLElement | null) =>
+    [...(within?.querySelectorAll('[data-over]') ?? [])].map((one) => one.getAttribute('data-kind'))
+  expect(grey(window.stood())).toEqual(['running', 'decide'])
+  // Taken back, it asks again, but the job does not run again, and the answer does not look as if it did.
+  await comes({ enough: undefined, state: asking('Which green?') }, marked(false))
+  expect(names(window.asks()).at(-1)).toBe(MARK_DONE)
+  expect(card()?.textContent).toContain('The render')
+  expect(grey(card())).toEqual(['running'])
+})
+
+test('of the lines that it is done and is not, only the newest stands, until somebody writes between them', () => {
+  const answered = [started(), status(LEFT), FINISHED]
+  const lines = (...all: TurnEvent[]) =>
+    transcript(eventsOf(...all)).flatMap((block) => (block.type === 'enough' ? [block.on ? 'done' : 'not done'] : []))
+  expect(lines(...answered, marked(), marked(false))).toEqual(['not done'])
+  expect(lines(...answered, marked(), marked(false), marked())).toEqual(['done'])
+  // The end of the turn that it ended comes between them.
+  expect(lines(started(), status(LEFT), marked(), FINISHED, marked(false))).toEqual(['not done'])
+  // They wrote after it, so what it was before is part of what happened.
+  const again = [started('And by price?'), says('By price too.'), FINISHED]
+  expect(lines(...answered, marked(), ...again, marked())).toEqual(['done', 'done'])
+  // That it only rests is another thing than that it is done.
+  expect(lines(...answered, marked(), marked(true, true), marked(false, true))).toEqual(['done', 'not done'])
 })
 
 test('while its agent works there is Stop and no such button', async () => {

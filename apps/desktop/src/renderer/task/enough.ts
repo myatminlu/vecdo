@@ -1,9 +1,11 @@
 import {
   type Chat,
+  type ChatEvent,
   type GoesOnBy,
   type GoOn,
   goesOnBy,
   lastStatusJson,
+  MARKED_LINE,
   readStatus,
   type StatusKind,
 } from '@vecdo/protocol'
@@ -39,8 +41,24 @@ export function canEnd(chat: Markable, { rounds, led }: { rounds: boolean; led: 
   return canMarkChat(chat) || (led && !isMarked(chat))
 }
 
+/**
+ * The line that the user marked the task as done, until the chat has the one of the engine: that one comes once all that
+ * stays as it is was looked at, which takes a while, and this one has what counts at once, Undo. It stands after the last
+ * event, so that the other one comes into its place. `null`: nothing of that is to come, or it is there.
+ */
+export function markedNow(events: readonly ChatEvent[], { enough }: Pick<Chat, 'enough'>): ChatEvent | null {
+  const last = events.at(-1)
+  if (!last || !enough?.untold) return null
+  const isThere = events.some(({ at, event }) => at >= enough.at && event.type === 'notice' && event.enough?.on)
+  if (isThere) return null
+  const event = { type: 'notice' as const, text: MARKED_LINE, enough: { on: true, left: [], pressed: true as const } }
+  return { ...last, seq: last.seq + 1, at: Math.max(last.at, enough.at), event }
+}
+
 /** What nobody waits for and what does not go on once a task is over, of the kinds of a status. */
 export const ENDS_WITH_IT: readonly StatusKind[] = ['left', 'decide', 'running']
+/** What of it is over also after they took that back: what ran there had ended by it, and nothing starts it again. */
+export const STAYS_ENDED: readonly StatusKind[] = ['running']
 
 /** Where the last answer of a chat says what is left. */
 export interface WhatIsLeft {

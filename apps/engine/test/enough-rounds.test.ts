@@ -172,6 +172,9 @@ const kinds = (events: ChatEvent[]) =>
     const shown = ['check.started', 'review.started', 'turn.finished', 'turn.failed', 'turn.stopped', 'turn.paused']
     return shown.includes(event.type) ? [event.type] : []
   })
+/** Until this is the last of it: the line of a press comes after the end of its turn. */
+const isLast = (events: ChatEvent[], kind: string) =>
+  vi.waitFor(() => expect(kinds(events).at(-1)).toBe(kind), PATIENTLY)
 const leftIn = (events: ChatEvent[]) =>
   events.flatMap(({ event }) => (event.type === 'notice' && event.enough?.on ? [event.enough.left] : []))
 const FOUND = 'VERDICT: CHANGES\n- code.txt:1 could be nicer'
@@ -229,12 +232,14 @@ test('a question to work that they ended starts no check and no review, also whe
   await writes('Write it')
   await ended(events)
   await press(true)
+  await isLast(events, 'ENDED')
   const [before, from] = [roles().length, kinds(events).length]
   await writes('Why did the check fail?')
   await ended(events, 2)
   expect(roles().slice(before)).toEqual(['works', 'wants'])
   // Its line says anew what is left, because that is more now.
-  expect(kinds(events).slice(from)).toEqual(['ENDED', 'turn.finished'])
+  await isLast(events, 'ENDED')
+  expect(kinds(events).slice(from)).toEqual(['turn.finished', 'ENDED'])
   expect(leftIn(events).at(-1)?.[0]).toBe('what changed last was neither checked nor reviewed')
   expect(await now()).toMatchObject({ enough: { left: expect.any(Array) }, state: { is: 'done', what: MARKED_DONE } })
 
@@ -244,6 +249,35 @@ test('a question to work that they ended starts no check and no review, also whe
   expect(roles().slice(before + 2)).toEqual(['works', 'wants', 'reviews'])
   expect(kinds(events).slice(from + 2)).toContain('check passed')
   expect((await now()).enough).toBeUndefined()
+})
+
+test('what answered them in a task that they marked as done is theirs to read, and the lines of it are nothing new', async () => {
+  const { client, chatId, events, writes, press, now } = await world(
+    { works: () => ({ files: { [`${randomUUID()}.txt`]: 'x' } }) },
+    { wants: [says('no', 'They only ask.')] },
+  )
+  const isRead = async () => {
+    const { lastSeq, readSeq = 0 } = await now()
+    return readSeq >= lastSeq
+  }
+  await writes('Write it')
+  await ended(events)
+  expect(await isRead()).toBe(false)
+  await press(true)
+  await isLast(events, 'ENDED')
+  await vi.waitFor(async () => expect(await isRead()).toBe(true), PATIENTLY)
+
+  await writes('Why is it in two files?')
+  await ended(events, 2)
+  await isLast(events, 'ENDED')
+  expect((await now()).enough).toMatchObject({ left: expect.arrayContaining(['2 files are not committed']) })
+  expect(await isRead()).toBe(false)
+
+  // Once they have read it, it stays read when they take the end back, also where something was new before that end.
+  await client().request('chat.read', { id: chatId, seq: Number.MAX_SAFE_INTEGER })
+  await press(false)
+  await isLast(events, 'OPENED')
+  expect(await isRead()).toBe(true)
 })
 
 test('checks that run or wait for their turn end too, and have neither passed nor failed', async () => {
@@ -275,8 +309,8 @@ test('checks that run or wait for their turn end too, and have neither passed no
   await writes('Write more')
   await begins('check.waiting')
   await press(true)
-  await ended(events, 2)
-  expect(kinds(events).slice(5)).toEqual(['ENDED', 'turn.finished'])
+  await isLast(events, 'ENDED')
+  expect(kinds(events).slice(5)).toEqual(['turn.finished', 'ENDED'])
   expect(leftIn(events).at(-1)?.[0]).toBe('its checks were cut off')
   expect(roles()).toEqual(['works', 'reads', 'works', 'wants'])
   expect(await now()).toMatchObject({ status: 'finished', state: { is: 'done', what: MARKED_DONE } })

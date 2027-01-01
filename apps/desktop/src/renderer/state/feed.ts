@@ -269,6 +269,11 @@ export class Feed {
     this.#drawing ??= setTimeout(() => this.#draw(), DRAW_EVERY_MS)
   }
 
+  /** Draws what came until now at once. */
+  now(): void {
+    if (this.#drawing !== undefined) this.#draw()
+  }
+
   #draw(): void {
     clearTimeout(this.#drawing)
     this.#drawing = undefined

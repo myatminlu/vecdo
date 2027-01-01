@@ -177,7 +177,7 @@ test('ten tasks that ask something are done with one request: no agent begins, n
 })
 
 test('what runs they are told first, of every task and once, and only the turn of which they were told ends', async () => {
-  const { client, task, stands, statesOf, chatOf, writes, runs, began, done, notDone } = await world({
+  const { client, task, stands, statesOf, chatOf, eventsOf, writes, runs, began, done, notDone } = await world({
     checks: ['sleep 100'],
   })
   const [works, job, film, checked, quiet] = await Promise.all([
@@ -230,6 +230,12 @@ test('what runs they are told first, of every task and once, and only the turn o
     expect((await chatOf(works.id)).enough?.left).toContain('its agent had not finished')
     expect((await chatOf(checked.id)).enough?.left).toContain('its checks were cut off')
   }, PATIENTLY)
+
+  // The chat says so after the end of what ran, where a window had its own line of it.
+  for (const id of chatIds) {
+    const end = id === works.id ? 'turn.stopped' : 'turn.finished'
+    expect(kinds(await eventsOf(id)).slice(-2)).toEqual([end, 'DONE'])
+  }
 
   // Taken back, none of these passes for one that had finished: what was cut off stays so, and that is said.
   await notDone(...marked.done)
@@ -385,6 +391,29 @@ test('pressed twice, or in two windows at once, it is one end with one line, and
   await client().request('chat.enough', { id, on: true })
   expect(await done({ chatIds: [id] })).toEqual({ done: [], left: [], asks: [] })
   expect((await chatOf(id)).state).toMatchObject(MARKED)
+})
+
+test('an app hears at once that the line of it is to come, and has that line before it hears that it is there', async () => {
+  const { client, task, stands, done, notDone } = await world()
+  const { id } = await task('Shop', 'Build it')
+  await stands(id, 'needs')
+  const heard: string[] = []
+  const hears = (what: string) => {
+    if (heard.at(-1) !== what) heard.push(what)
+  }
+  await client().watchEngine((change) => {
+    if (change.kind !== 'chat' || change.chat.id !== id) return
+    const { enough } = change.chat
+    hears(enough ? (enough.untold ? 'is to come' : 'is there') : 'open')
+  })
+  await client().watch(id, 0, ({ event }) => {
+    if (event.type === 'notice' && event.enough?.on) hears('the line')
+  })
+  const marked = await done({ chatIds: [id] })
+  await vi.waitFor(() => expect(heard.at(-1)).toBe('is there'), PATIENTLY)
+  expect(heard).toEqual(['is to come', 'the line', 'is to come', 'is there'])
+  await notDone(...marked.done)
+  expect(heard.at(-1)).toBe('open')
 })
 
 test('an app that lost its connection before the answer came asks once more, and has the same Undo then', async () => {

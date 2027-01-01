@@ -158,7 +158,7 @@
 .foot {
   display: flex;
   justify-content: flex-end;
-  padding: 7px 8px;
+  padding: 7px 14px;
 }
 
 .coming {

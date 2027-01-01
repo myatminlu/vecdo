@@ -6,7 +6,7 @@ import { TaskLine } from '../selection/dialogs.tsx'
 import type { Task } from '../shell/plan.ts'
 import styles from './DoneDialog.module.css'
 import { type Asking, type ToldOf, toldOf } from './plan.ts'
-import { answersOf, belowWords, dialogTitle, endsWords, lessMeans } from './words.ts'
+import { answersMean, answersOf, belowWords, dialogTitle, endsWords } from './words.ts'
 
 /**
  * Before tasks are marked as done in which something runs, or whose own tasks are not done: what ends, what goes on, and
@@ -88,7 +88,7 @@ export function DoneDialog({
           <ul className={list.tasks}>{below.map(line)}</ul>
         </>
       )}
-      {onLess && <p>{lessMeans(told)}</p>}
+      {onLess && <p>{answersMean(told)}</p>}
       <p>What was done so far stays as it is.</p>
     </Confirm>
   )
