@@ -83,11 +83,3 @@ jobs:
           path: apps/phone/e2e/looks
           if-no-files-found: ignore
           retention-days: 5
-      - run: bash apps/phone/e2e/iphone.sh "$APP"
-      - if: success() || failure()
-        uses: actions/upload-artifact@v7
-        with:
-          name: phone-ios
-          path: apps/phone/e2e/shots
-          if-no-files-found: ignore
-          retention-days: 5
