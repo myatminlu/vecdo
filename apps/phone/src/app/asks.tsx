@@ -102,7 +102,12 @@ export default function Asks() {
             </View>
             <About ask={ask} size="title" testID="question" />
             <Answers ask={ask} onAnswered={() => next && setId(next.id)}>
-              <View style={{ flexDirection: 'row', justifyContent: 'space-between', paddingTop: 2 }}>
+              <View
+                style={{
+                  ...{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between' },
+                  ...{ columnGap: 16, paddingTop: 2 },
+                }}
+              >
                 <Press kind="quiet" label={t.later} onPress={later} testID="later" />
                 <Press kind="quiet" label={t.ask.askBot} onPress={askBot} testID="ask-bot" />
               </View>
