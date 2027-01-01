@@ -44,6 +44,7 @@ import { putAllBack } from './doubles.ts'
 import { EndedPulls } from './ended-pulls.ts'
 import { SaidEnough } from './enough.ts'
 import { notMerged } from './enough-words.ts'
+import { Eraser } from './erase.ts'
 import { FileFinder } from './find-files.ts'
 import { lookAt } from './folder-look.ts'
 import { FollowUps } from './follow-ups.ts'
@@ -249,6 +250,8 @@ interface Options {
   cliWaitMs?: number
   /** The GitHub CLI, which lists the repositories of the user and merges what the Decider decided. `gh` by default. */
   githubCommand?: string[]
+  /** When the copies of deleted tasks go from the disk, which is sooner in tests. */
+  erasing?: ConstructorParameters<typeof Eraser>[0]['times']
   /** How much is kept of what commands take away, the room of the disk and the clock for it. Other in tests. */
   keeping?: Partial<Pick<Keeping, 'limits' | 'free' | 'now' | 'pullRequests' | 'pullRequestsInto' | 'servers'>>
   /** How the engine sees the containers and programs of this computer for the local setup. Without it there is none. */
@@ -1259,6 +1262,12 @@ export async function startEngine(
   void workspaces.removeLeftovers()
   // And what freeing the backups had set aside when the engine stopped, before anything looks for it.
   putAllBack(join(dataDir, 'folders'), join(dataDir, 'backups'))
+  // The copies of a task that the user deletes go from the disk too, in the background.
+  const eraser = new Eraser({
+    ...{ backups, wasDeleted: (id) => store.wasDeleted(id), times: options.erasing },
+    ...{ free: options.keeping?.free && (() => options.keeping?.free?.(backups.folder) ?? Promise.resolve(null)) },
+    spare: options.keeping?.limits?.spare,
+  })
   const storage = new StorageOfData(dataDir, store, workspaces, {
     ...(options.unusedMs === undefined ? {} : { unusedMs: options.unusedMs }),
     ...(options.finished?.afterMs === undefined ? {} : { finishedMs: options.finished.afterMs }),
@@ -1538,6 +1547,7 @@ export async function startEngine(
       await end('the hub', hub.stop())
       await end('the terminals', shells)
       await end('git in the folders of tasks', closesInTime(reading, GIT_ENDS_WITHIN_MS))
+      await end('git in the backups', eraser.close())
       store.close()
     },
   }

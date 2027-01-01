@@ -2,7 +2,7 @@
 
 Vecdo runs on your computer, but the models that do the work do not. This page says what leaves your computer, where it goes and when, what stays on your computer, and how to turn it off or delete it.
 
-It was written from the code on `main` on 30 December 2026, so another version of Vecdo can differ. It describes what the code does. It is not a contract, and no lawyer wrote it.
+It was written from the code on `main` on 30 December 2026, and what it says of the copies for Undo on 1 January 2027, so another version of Vecdo can differ. It describes what the code does. It is not a contract, and no lawyer wrote it.
 
 Four things to know first:
 
@@ -108,8 +108,8 @@ Nearly all of it is in the folder `vecdo` in your home folder, `~/vecdo` on a Ma
 | Chats, questions, projects, settings, costs | `data.db` | Until you delete the task. Its words go then. Its name, the questions and permissions of its agents, and what it cost stay. Older copies that lie beside it, `data.db.…`, go with a button in Settings › Storage |
 | All that the agents said in each run, with what they read | `logs` | Until you delete the task, or press the button for logs older than a week in Settings › Storage |
 | The folders of the tasks | `workspaces` | Until you archive or delete the task |
-| Copies before each message, for Undo: the files of the task, also those that were never committed, and all branches of the repository, but not what git ignores | `backups` | **They stay when you delete the task.** Vecdo then only forgets under which name they are. Their content stays in a git folder there, which Vecdo never cleans up, and **Compact** does not take it either. It goes with **Remove from Vecdo** on the project. That of another repository that you linked to the project stays even then |
-| What a command took away, and `.env` files as they were before an agent changed them, for Undo | `backups/kept` | 7 days. Branches and commits also stay in the git folder of the row above |
+| Copies before each message, for Undo: the files of the task, also those that were never committed, and all branches of the repository, but not what git ignores | `backups` | Until you delete the task. Then nobody can put them back, and what only they had goes from the disk. That happens in the background, a few seconds later, and takes longer for a large project. When the disk has too little room for it, it waits and tries again each hour. Archiving a task takes none of them. Vecdo 0.1.11 and older left them on the disk. A newer one takes those away too, soon after it starts. The branches of the repository stay until you press **Remove from Vecdo** on the project. Those of another repository that you linked to the project stay even then |
+| What a command took away, and `.env` files as they were before an agent changed them, for Undo | `backups/kept` | 7 days, also when you delete the task. Branches and commits are in the git folder of the row above, and go from there after that |
 | Vecdo's own history of a project folder that has no git: a second copy of its files with earlier versions, but not of folders like `node_modules` | `folders` | Until you press **Remove from Vecdo** on the project. **It stays when you delete a task** |
 | Temporary files of Claude Code, like what its commands in the background printed | `claude-tmp` | Vecdo removes those of a task when its engine starts and nothing in them changed for a week. A folder with very many files can stay |
 | Notes, your rules, what agents learned, pages that they showed | `context` | Those of a task until you delete it. Rules and memory of a project also stay after **Remove from Vecdo** |
@@ -122,7 +122,7 @@ Nearly all of it is in the folder `vecdo` in your home folder, `~/vecdo` on a Ma
 | The API keys of your accounts, and the sign-ins of MCP servers | The keychain of macOS under "Vecdo", or the Credential Manager of Windows under "Vecdo/" | Until you remove the key or the server |
 | Your key of Google AI Studio for the voice | A file in `device-keys`, sealed with what macOS or Windows keeps for the app. Where the system cannot seal it, it is not written down | Until you remove it in Settings › Voice and spelling |
 
-In your own project, Vecdo makes branches for its tasks and entries for their worktrees in its git, and a line in `.git/info/exclude`. The copies before each message go through its git too, so files of a task that were never committed can stay in your `.git` until your own git cleans up there. The sign-ins of Claude, ChatGPT and Google are kept by their own programs, not by Vecdo.
+In your own project, Vecdo makes branches for its tasks and entries for their worktrees in its git, and a line in `.git/info/exclude`. The copies before each message go through its git too, so files of a task that were never committed can stay in your `.git` until your own git cleans up there. Deleting the task does not take them away there. The sign-ins of Claude, ChatGPT and Google are kept by their own programs, not by Vecdo.
 
 **Save diagnostics** in Settings › General makes a file for somebody who helps you. Vecdo sends it nowhere. It has parts of the newest task and its log unless you leave the task out, and Vecdo hides the secrets that it finds. Look through it before you send it.
 
