@@ -22,13 +22,24 @@ export function heard(task: Task, t: Words): string {
 }
 
 /** The name of a task. While something in it is new, a point stands right behind it, apart from how the task stands. */
-export function TaskName({ task, size = 'strong', lines = 1 }: { task: Task; size?: Size; lines?: number }) {
+export function TaskName({
+  task,
+  size = 'strong',
+  lines = 1,
+  room,
+}: {
+  task: Task
+  size?: Size
+  lines?: number
+  /** How wide its place is, where that is less than a row. */
+  room?: number
+}) {
   const look = useLook()
   // Burmese has nothing between light and heavy.
   const fontWeight = size === 'strong' || isTall(task.name) ? '600' : '500'
   return (
     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
-      <Say size={size} numberOfLines={lines} style={{ flexShrink: 1, fontWeight }}>
+      <Say size={size} room={room} numberOfLines={lines} style={{ flexShrink: 1, fontWeight }}>
         {task.name}
       </Say>
       {task.unread && <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: look.ember }} />}

@@ -2,6 +2,7 @@ import { useLocalSearchParams } from 'expo-router'
 import { View } from 'react-native'
 import { useWorld } from '@/data/source'
 import { countsOf, inOrder } from '@/data/views'
+import { THIRD } from '@/look/letters'
 import { projectColour, useLook } from '@/look/look'
 import { AddHere } from '@/parts/add-here'
 import { Card, Line } from '@/parts/card'
@@ -36,7 +37,7 @@ export default function ProjectPage() {
               <Say size="count" colour={n > 0 ? colour : look.soft}>
                 {n}
               </Say>
-              <Say size="side" soft centred>
+              <Say size="side" soft centred room={THIRD}>
                 {words}
               </Say>
             </View>

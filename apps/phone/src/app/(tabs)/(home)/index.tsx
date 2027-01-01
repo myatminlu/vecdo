@@ -6,6 +6,7 @@ import { useWorld } from '@/data/source'
 import { type Column, columnOf, countsOf, ideaOfDay, inOrder, isAllStopped, NO_FILTER } from '@/data/views'
 import type { Automation, Idea, Task, World } from '@/data/world'
 import { BAR } from '@/look/bar-icons'
+import { THIRD } from '@/look/letters'
 import { inBar, projectColour, SIDE, useLetters, useLook } from '@/look/look'
 import { Card, Line } from '@/parts/card'
 import { DemoTag } from '@/parts/chips'
@@ -52,7 +53,7 @@ function Count({ n, name, colour, onPress }: { n: number; name: string; colour?:
       <Say size="number" colour={n > 0 ? (colour ?? look.text) : look.soft}>
         {n}
       </Say>
-      <Say size="side" soft centred>
+      <Say size="side" soft centred room={THIRD}>
         {name}
       </Say>
     </Tap>
@@ -123,6 +124,9 @@ function OldIdea({ idea, now }: { idea: Idea; now: number }) {
   )
 }
 
+/** How wide a picture is of what ended. */
+const PICTURE = 150
+
 /** What ended today, as pictures where there are some. */
 function DoneToday({ tasks }: { tasks: Task[] }) {
   const look = useLook()
@@ -148,7 +152,7 @@ function DoneToday({ tasks }: { tasks: Task[] }) {
             key={task.id}
             onPress={() => router.navigate(`/task/${task.id}`)}
             accessibilityLabel={heard(task, t)}
-            style={{ width: 150, gap: 4, borderRadius: 16 }}
+            style={{ width: PICTURE, gap: 4, borderRadius: 16 }}
           >
             {task.picture ? (
               <Picture name={task.picture} style={{ height: 104, borderRadius: 16 }} />
@@ -163,7 +167,7 @@ function DoneToday({ tasks }: { tasks: Task[] }) {
               </View>
             )}
             <View style={{ paddingHorizontal: 2, minHeight: lineHeight, justifyContent: 'center' }}>
-              <TaskName task={task} size="side" />
+              <TaskName task={task} size="side" room={PICTURE - 24} />
             </View>
             <Say size="small" soft style={{ paddingHorizontal: 2, paddingBottom: 3 }}>
               {clock(task.at)}

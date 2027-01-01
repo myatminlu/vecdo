@@ -9,6 +9,7 @@ const SIGNS = {
   ...{ add, bot, close, done, file, filter, idea, lock, mac, photo, project, settings },
   automation: 'arrow.triangle.2.circlepath',
   down: 'chevron.down',
+  language: 'globe',
   mic: 'mic.fill',
   next: 'chevron.right',
   send: 'arrow.up',

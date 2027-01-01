@@ -15,6 +15,7 @@ const SIGNS: Record<SignName, string> = {
   file: '\ue66d',
   filter: '\ue152',
   idea: '\ue0f0',
+  language: '\ue894',
   lock: '\ue897',
   mac: '\ue30a',
   mic: '\ue029',
