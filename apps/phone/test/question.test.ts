@@ -1,14 +1,14 @@
-import { beforeEach, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 // What only the phone can show, and whether Vecdo is closed there.
 const phone = vi.hoisted(() => ({
   ...{ lock: true, state: 'active', since: { opened: null as number | null, left: null } },
-  told: [] as { title: string; press: () => void; dismiss: () => void }[],
+  told: [] as { title: string; press: (button?: number) => void; dismiss: () => void }[],
 }))
 vi.mock('react-native', () => ({
   Alert: {
-    alert(title: string, _why: string, [button]: { onPress: () => void }[], options: { onDismiss: () => void }) {
-      phone.told.push({ title, press: () => button?.onPress(), dismiss: options.onDismiss })
+    alert(title: string, _why: string, buttons: { onPress: () => void }[], options: { onDismiss: () => void }) {
+      phone.told.push({ title, press: (button = 0) => buttons[button]?.onPress(), dismiss: options.onDismiss })
     },
   },
   AppState: {
@@ -32,10 +32,16 @@ function on(system: 'ios' | 'android') {
   return vi.importActual<Telling>('@/lock/question')
 }
 const titles = () => phone.told.map(({ title }) => title)
+/** Until the user can have read what stands there. */
+const read = () => vi.advanceTimersByTime(600)
 
 beforeEach(() => {
+  vi.useFakeTimers()
   Object.assign(phone, { lock: true, state: 'active', told: [] })
   phone.since.opened = Date.now()
+})
+afterEach(() => {
+  vi.useRealTimers()
 })
 
 test('what the user has to know waits while Vecdo is closed or out of sight', async () => {
@@ -69,6 +75,7 @@ test('on an iPhone, which closes it when the app goes out of sight, it comes aga
   wereClosed()
   tellUnread()
   expect(titles()).toEqual(['Not kept', 'Not kept'])
+  read()
   phone.told[1]?.press()
   wereClosed()
   tellUnread()
@@ -84,23 +91,57 @@ test('on Android it stays where it is, and comes again only after another one to
   tell('Too large', 'A film')
   phone.told[0]?.dismiss()
   expect(titles()).toEqual(['Not kept', 'Too large'])
+  read()
   phone.told[1]?.press()
   expect(titles()).toEqual(['Not kept', 'Too large', 'Not kept'])
+  read()
   phone.told[2]?.press()
   tellUnread()
   expect(titles()).toHaveLength(3)
 })
 
+test('a press that nobody can have meant for it takes no word away from the user', async () => {
+  const { tell } = await on('android')
+  tell('Not kept', 'The phone is full')
+  vi.advanceTimersByTime(200)
+  phone.told[0]?.press()
+  expect(titles()).toEqual(['Not kept', 'Not kept'])
+  read()
+  phone.told[1]?.press()
+  expect(titles()).toHaveLength(2)
+})
+
+const act = vi.fn<() => void>()
+const stop = { title: 'Stop everything', why: '', cancel: 'Cancel', yes: 'Stop', act }
+
 test('a question stands there once for a double tap, and again for the next press', async () => {
   const { ask } = await on('ios')
-  vi.useFakeTimers()
-  const press = () => ask({ title: 'Stop everything', why: '', cancel: 'Cancel', yes: 'Stop', act() {} })
-  press()
+  ask(stop)
   vi.advanceTimersByTime(200)
-  press()
+  ask(stop)
   expect(titles()).toEqual(['Stop everything'])
-  vi.advanceTimersByTime(600)
-  press()
+  read()
+  ask(stop)
   expect(titles()).toHaveLength(2)
-  vi.useRealTimers()
+})
+
+test('the second tap neither answers a question nor takes it away before it was read', async () => {
+  const { ask } = await on('android')
+  act.mockClear()
+  ask(stop)
+  for (const tap of [() => phone.told.at(-1)?.dismiss(), () => phone.told.at(-1)?.press(1)]) {
+    vi.advanceTimersByTime(200)
+    tap()
+  }
+  expect(act).not.toHaveBeenCalled()
+  expect(titles()).toHaveLength(3)
+  read()
+  phone.told[2]?.press(1)
+  expect(act).toHaveBeenCalledTimes(1)
+  // Once it was read, a touch beside it is a no.
+  ask(stop)
+  read()
+  phone.told[3]?.dismiss()
+  expect(titles()).toHaveLength(4)
+  expect(act).toHaveBeenCalledTimes(1)
 })

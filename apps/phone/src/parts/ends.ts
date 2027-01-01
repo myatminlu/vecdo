@@ -3,6 +3,7 @@ import { useHeaderHeight } from 'expo-router/react-navigation'
 import { type ComponentRef, useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import type { LayoutChangeEvent, NativeScrollEvent, NativeSyntheticEvent, ScrollView } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import { ticks } from '@/look/meant'
 import type { PageProps } from './page'
 
 const IOS = process.env.EXPO_OS === 'ios'
@@ -71,7 +72,7 @@ export function useStaysAtEnd() {
     if (stays.current) toEnd(false)
   }
   const settle = useEffectEvent(() => {
-    moved.current = { byHand: false, settled: Date.now() + SETTLES }
+    moved.current = { byHand: false, settled: ticks() + SETTLES }
     stay()
   })
   // biome-ignore lint/correctness/useExhaustiveDependencies: each of these lets the system move the page
@@ -94,7 +95,7 @@ export function useStaysAtEnd() {
       },
       onScroll({ nativeEvent }: NativeSyntheticEvent<NativeScrollEvent>) {
         const { byHand, settled } = moved.current
-        if (IOS && !byHand && (!focused || Date.now() < settled)) return
+        if (IOS && !byHand && (!focused || ticks() < settled)) return
         stays.current = fromEnd(nativeEvent) < NEAR
         setBelow(!stays.current)
       },

@@ -580,37 +580,41 @@ export class Demo implements Source {
     return this.#asleepAt === null ? this.#tasks.find((task) => task.id === id) : undefined
   }
 
-  say(text: string, files: readonly Attached[]): string {
+  say(text: string, files: readonly Attached[], about: string | null = null): string {
     const id = this.#id()
     const at = this.#clock()
-    if (this.#asleepAt === null) this.#hears({ id, text, files }, at)
-    else this.#drafts = [...this.#drafts, { id, text, files, at, late: false }]
+    if (this.#asleepAt === null) this.#hears({ id, text, files, about }, at)
+    else this.#drafts = [...this.#drafts, { id, text, files, about, at, late: false }]
     this.#changed()
     return id
   }
 
-  #hears({ id, text, files }: Pick<Draft, 'id' | 'text' | 'files'>, at: number) {
+  #hears(message: Omit<Draft, 'at' | 'late'>, at: number) {
+    const { id, text, files } = message
     this.#stopped = false
-    this.#turns = [...this.#turns, this.#turnFor(id, text, files, at)]
+    this.#turns = [...this.#turns, this.#turnFor(message, at)]
     this.#items = [...this.#items, { kind: 'said', id, of: id, at, text, files, read: false }]
   }
 
-  #turnFor(id: string, text: string, files: readonly Attached[], now: number): Turn {
+  #turnFor({ id, text, files, about: aboutId }: Omit<Draft, 'at' | 'late'>, now: number): Turn {
     const words = DEMO[this.#language]
     const { bot, task } = WORDS[this.#language]
     const { quick } = bot
     const tasks = this.#tasks.map((one) => this.#taskOf(one, now))
+    const about = tasks.find((one) => one.id === aboutId)
     // What they write about a task begins with that.
-    const about = tasks.find(({ name }) => text.startsWith(task.about(name)))
-    const own = about ? text.slice(task.about(about.name).length).replace(/^:\s*/, '') : text
+    const begins = about ? task.about(about.name) : ''
+    const own = text.startsWith(begins) ? text.slice(begins.length).replace(/^:\s*/, '') : text
     const asked = quick.findIndex((one) => plain(one) === plain(own))
-    // What a task asks only the user answers.
-    const wants = asked < 0 && !isQuestion(own) && about?.state !== 'you'
+    const isWish = asked < 0 && !isQuestion(own)
+    // What a task asks only the user answers, and whatever it is told then would be the answer.
+    const asks = about !== undefined && this.#task(about.id)?.ask !== null
+    const wants = isWish && !asks
     const named = (states: State[]) => tasks.filter(({ state }) => states.includes(state)).map(({ name }) => name)
     const today = tasks.filter(({ state, at }) => state === 'done' && at >= dayOf(now)).map(({ name }) => name)
     const wanted = own.trim() || (files[0]?.name ?? '')
     const told = about
-      ? (wants ? words.bot.passedOn : words.bot.stands)(about.name)
+      ? (wants ? words.bot.passedOn : isWish ? words.bot.asks : words.bot.stands)(about.name)
       : asked === 0
         ? words.bot.what(named(['working']), countsOf(tasks, now).turn)
         : asked === 1

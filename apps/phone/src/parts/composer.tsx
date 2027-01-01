@@ -1,5 +1,5 @@
 import { useSegments } from 'expo-router'
-import { type ComponentRef, type ReactNode, type RefObject, useRef, useState } from 'react'
+import { type ComponentRef, type ReactNode, type RefObject, useEffect, useRef, useState } from 'react'
 import { ScrollView, type TextInput, View } from 'react-native'
 import { type FilesChange, setFiles, setUnsent, useUnsent } from '@/data/drafts'
 import type { Attached } from '@/data/world'
@@ -29,10 +29,15 @@ export interface FilesProps {
 export function AddFiles({ files, onFiles, bare = false }: FilesProps & { bare?: boolean }) {
   const t = useWords()
   const room = MOST_FILES - files.length
+  // To read a photo takes a moment. Where the words went to another place meanwhile, it goes there too.
+  const give = useRef(onFiles)
+  useEffect(() => {
+    give.current = onFiles
+  })
   const add = async (pick: typeof pickPhotos) => {
     try {
       const { files: more, tooLarge, tooMany } = await pick(room)
-      if (more.length > 0) onFiles((before) => [...before, ...more].slice(0, MOST_FILES))
+      if (more.length > 0) give.current((before) => [...before, ...more].slice(0, MOST_FILES))
       const why: string[] = []
       if (tooLarge.length > 0) why.push(t.files.tooLarge(tooLarge.join(', ')))
       if (tooMany > 0) why.push(t.files.tooMany(MOST_FILES))

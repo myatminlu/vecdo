@@ -53,6 +53,8 @@ export interface DemoWords {
     /** To what the user wrote about a task, over the card of that. */
     passedOn: (name: string) => string
     stands: (name: string) => string
+    /** To a wish for a task that asks the user something first. */
+    asks: (name: string) => string
     /** To a question that it has no answer to. */
     knows: (questions: readonly string[]) => string
     stopped: string
@@ -173,6 +175,7 @@ const en: DemoWords = {
     ready: (name) => `“${name}” is ready. Its pull request waits for you.`,
     passedOn: (name) => `I told “${name}”. I will tell you when it is ready.`,
     stands: (name) => `This is how “${name}” stands.`,
+    asks: (name) => `“${name}” asks you something first. Only you answer that, so I told it nothing yet.`,
     knows: (questions) =>
       `I am only a pretended Bot, so I know just a few answers: ${questions.map((one) => `“${one}”`).join(', ')}. Tell me what to do, and I start a task for it.`,
     stopped: 'Everything is stopped. Vecdo Bot goes on once you write to it, and each task from its own page.',
@@ -280,6 +283,7 @@ const my: DemoWords = {
     ready: (name) => `“${name}” ပြီးပါပြီ။ PR က သင့်ကို စောင့်နေတယ်။`,
     passedOn: (name) => `“${name}” ကို ပြောပေးလိုက်ပြီ။ ပြီးရင် ပြောပါမယ်။`,
     stands: (name) => `“${name}” ရဲ့ အခြေအနေက ဒီလိုပါ။`,
+    asks: (name) => `“${name}” က သင့်ကို အရင် မေးထားတာ ရှိတယ်။ အဲဒါ သင်ပဲ ဖြေရမှာမို့ ဘာမှ မပြောပေးသေးဘူး။`,
     knows: (questions) =>
       `ဒီ Bot က စမ်းသုံးဖို့ အတုမို့ မေးခွန်း နည်းနည်းပဲ ဖြေတတ်တယ်: ${questions.map((one) => `“${one}”`).join('၊ ')}။ လုပ်စေချင်တာ ရေးလိုက်ရင် task စပေးမယ်။`,
     stopped: 'အကုန် ရပ်လိုက်ပြီ။ စာရေးလိုက်ရင် Vecdo Bot ဆက်လုပ်မယ်။ Task တွေကိုတော့ သူတို့စာမျက်နှာကနေ ဆက်ခိုင်းပါ။',

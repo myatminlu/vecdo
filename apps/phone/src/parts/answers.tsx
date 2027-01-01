@@ -4,13 +4,14 @@ import { AccessibilityInfo, AppState, View } from 'react-native'
 import { useIsHere, useSource } from '@/data/source'
 import type { Ask } from '@/data/world'
 import { type Look, useLook } from '@/look/look'
-import { NEW, useMeant } from '@/look/meant'
+import { NEW, ticks, useMeant } from '@/look/meant'
 import { feel } from '@/phone/feel'
 import { useWords } from '@/words'
 import { OptionPicture, Picture } from './pictures'
 import { Press } from './press'
 import { Ring } from './ring'
 import { Say } from './say'
+import { shield } from './shield'
 import { Sign } from './sign'
 import { Tap } from './tap'
 
@@ -52,14 +53,14 @@ function useHeld(give: (text: string) => void) {
     return () => clearTimeout(timer)
   }, [held, now])
   // The second tap on an answer neither takes it back nor sends it at once, whatever stands there by then.
-  const isSeen = () => Date.now() - pickedAt.current >= NEW
+  const isSeen = () => ticks() - pickedAt.current >= NEW
   return {
     held,
     async pick(text: string) {
       if (!isMeant() || waits.current !== null) return
       feel('pick')
       waits.current = text
-      pickedAt.current = Date.now()
+      pickedAt.current = ticks()
       setHeld({ text, ms: HOLD })
       // Who hears the screen needs longer to find the button that takes it back.
       if (await AccessibilityInfo.isScreenReaderEnabled()) {
@@ -68,6 +69,8 @@ function useHeld(give: (text: string) => void) {
     },
     undo() {
       if (!isSeen()) return
+      // What stood below comes back to where this was, and a second tap would answer with that.
+      shield()
       waits.current = null
       setHeld(null)
     },
@@ -170,7 +173,10 @@ export function Answers({ ask, onAnswered, children }: { ask: Ask; onAnswered?: 
                   wide
                   off={!here}
                   label={t.ask.putFirst}
-                  onPress={() => source.putFirst(ask.id)}
+                  onPress={() => {
+                    shield()
+                    source.putFirst(ask.id)
+                  }}
                   testID="put-first"
                 />
               )}

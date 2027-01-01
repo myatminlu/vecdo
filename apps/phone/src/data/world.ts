@@ -139,6 +139,8 @@ export interface Draft {
   id: string
   text: string
   files: readonly Attached[]
+  /** The id of the task about which it is, and that the user sees named in it. */
+  about: string | null
   at: number
   late: boolean
 }
@@ -165,8 +167,8 @@ export interface World {
 export interface Source {
   now(): World
   subscribe(listener: () => void): () => void
-  /** Writes to the bot, and gives the id by which its answer is found. */
-  say(text: string, files: readonly Attached[]): string
+  /** Writes to the bot, about a task when it has the id of one, and gives the id by which its answer is found. */
+  say(text: string, files: readonly Attached[], about?: string | null): string
   sayAgain(id: string): void
   takeBack(id: string): void
   /** The user has the chat of the bot before them. */

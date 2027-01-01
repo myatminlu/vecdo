@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { StyleSheet, View } from 'react-native'
-import { NEW } from '@/look/meant'
+import { NEW, ticks } from '@/look/meant'
 
 let begin: (() => void) | null = null
 
@@ -14,9 +14,11 @@ export const shield = (): void => begin?.()
 export function Shield() {
   const [since, setSince] = useState(0)
   useEffect(() => {
-    begin = () => setSince(Date.now())
+    const own = () => setSince(ticks())
+    begin = own
+    // Android may have made the app anew by then, and that one has its own.
     return () => {
-      begin = null
+      if (begin === own) begin = null
     }
   }, [])
   useEffect(() => {

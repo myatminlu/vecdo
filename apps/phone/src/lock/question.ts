@@ -1,6 +1,6 @@
 import { Alert, type AlertButton, AppState } from 'react-native'
 import { kept } from '@/data/kept'
-import { firstTaps } from '@/look/meant'
+import { firstTaps, NEW, ticks } from '@/look/meant'
 import { since } from './ask'
 import { isLocked } from './when'
 
@@ -29,15 +29,19 @@ const isFirst = firstTaps()
 export function ask({ title, why, cancel, yes, severe = true, act }: Question): void {
   // An iPhone would put a second one over the first.
   if (!isFirst()) return
-  const onPress = () => {
-    if (!isClosed()) act()
+  const show = () => {
+    const since = ticks()
+    // The second tap of a double one was for the button that asks. Here it would be an answer, or on Android, beside the
+    // question, a no to it, before anybody has read that.
+    const read = (then?: () => void) => () => (ticks() - since < NEW ? show() : then?.())
+    const buttons: AlertButton[] = [
+      { text: cancel, style: 'cancel', onPress: read() },
+      { text: yes, style: severe ? 'destructive' : 'default', onPress: read(() => isClosed() || act()) },
+    ]
+    // On Android going back is a no to it, as everywhere.
+    Alert.alert(title, why, buttons, { cancelable: true, onDismiss: read() })
   }
-  const buttons: AlertButton[] = [
-    { text: cancel, style: 'cancel' },
-    { text: yes, style: severe ? 'destructive' : 'default', onPress },
-  ]
-  // On Android going back is a no to it, as everywhere.
-  Alert.alert(title, why, buttons, { cancelable: true })
+  show()
 }
 
 interface Notice {
@@ -60,8 +64,11 @@ export function tellUnread(): void {
   for (const notice of unread) {
     if (notice.stands) continue
     notice.stands = true
+    const since = ticks()
     const onPress = () => {
-      unread.delete(notice)
+      // A press that was meant for what stood there before it read nothing.
+      if (ticks() - since < NEW) notice.stands = false
+      else unread.delete(notice)
       tellUnread()
     }
     const onDismiss = () => {

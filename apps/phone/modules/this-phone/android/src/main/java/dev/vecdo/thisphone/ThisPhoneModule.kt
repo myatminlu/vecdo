@@ -10,6 +10,7 @@ import android.os.LocaleList
 import android.provider.OpenableColumns.DISPLAY_NAME
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import android.view.View
 import android.view.ViewGroup
 import android.view.Window
 import android.view.WindowManager.LayoutParams.FLAG_SECURE
@@ -151,6 +152,8 @@ class ThisPhoneModule : Module() {
       (activity.window.decorView as ViewGroup).run {
         descendantFocusability = ViewGroup.FOCUS_BEFORE_DESCENDANTS
         isFocusableInTouchMode = true
+        // TalkBack reads no plain words that stand in something that takes the focus.
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) defaultFocusHighlightEnabled = false
         setOnFocusChangeListener { _, has ->
           if (has) activity.getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(windowToken, 0)
