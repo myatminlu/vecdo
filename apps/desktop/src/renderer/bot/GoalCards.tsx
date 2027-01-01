@@ -1,51 +1,47 @@
-import type { BotGoal } from '@vecdo/protocol'
-import { useState } from 'react'
+import { type BotGoal, type StandsOpens, standsInOrder } from '@vecdo/protocol'
+import { type ReactNode, useState } from 'react'
 import { Folded } from '../board/Folded.tsx'
 import { SideHead } from '../board/SideHead.tsx'
 import { useSideView } from '../board/side-view.ts'
 import { PullChip } from '../parts/Pull.tsx'
 import { useEveryMinute } from '../state/same.ts'
 import { GoalLine, GoalSign } from './GoalLine.tsx'
+import { StandsChips, StandsLine, StandsMark } from './GoalStands.tsx'
 import styles from './Goals.module.css'
-import {
-  goalCount,
-  goalRows,
-  goalsTone,
-  goalTone,
-  isGoalOver,
-  pieces,
-  STEP_WORDS,
-  stepIs,
-  stepWhen,
-  toLookAt,
-  webPull,
-} from './goals.ts'
+import { firstSteps, pieces, pullOfStep, standsOf, standsOfStep, stepIs, stepSays } from './goal-stands.ts'
+import { goalCount, goalOver, isGoalOver, overAs, STEP_WORDS } from './goals.ts'
 import { openGoal, useGoalsOpen } from './goals-open.ts'
 
-/** So many steps show at once when their goal is opened. Of more, only what happens now until the user asks for all. */
+/** So many steps show at once when their goal is opened. Of more, what happens now and next until the user asks for all. */
 const FEW_STEPS = 6
 
 /**
  * The goals that Vecdo Bot works at, as the owner asked on 2026-12-26, in a part of their own beside its chat: since
  * 2026-12-30 nothing of them stands in the chat, where they took the room of what the user and the bot say to each other.
- * Folded it says how many go on and which of them to look at. Each is a line that changes in its place, opens to its steps
- * and stays open. What it says the engine knows itself, so it is as true while the bot sleeps, and costs nothing. The text
- * of a goal and its steps is the bot's: plain words, whatever stands in them.
+ * Folded it says how many go on and how these stand. Each is a line that changes in its place, opens to its steps and stays
+ * open. What it says the engine knows itself, so it is as true while the bot sleeps, and costs nothing. The text of a goal
+ * and its steps is the bot's: plain words, whatever stands in them.
+ *
+ * Below its name a goal says what it waits for, for whom, and what goes on meanwhile, as they asked on 2026-12-31. What
+ * needs them stands first, and what they put off is behind one line, as is what is over.
  */
 export function GoalCards({
   goals,
   onOpenTask,
+  onOpens,
   onBoard,
   boardHas = [],
 }: {
   goals: readonly BotGoal[]
   onOpenTask: (workspaceId: string) => void
+  /** Opens the place where the user does what a goal needs of them. */
+  onOpens: (opens: StandsOpens) => void
   /** Shows only the tasks of a goal on the Board. It names a goal by its title. */
   onBoard?: ((title: string) => void) | undefined
   /** The goals that have tasks there (`goalsOf`). */
   boardHas?: readonly string[]
 }) {
-  const open = useSideView().open.includes('goals')
+  const shows = useSideView().open.includes('goals')
   const opened = useGoalsOpen()
   /** Those of which all steps show. */
   const [listed, setListed] = useState<ReadonlySet<string>>(new Set())
@@ -53,16 +49,26 @@ export function GoalCards({
   if (goals.length === 0) return null
   const now = Date.now()
   // An older engine gives a goal no id, and the bot can write the same words twice.
-  const all = goals.map((goal, place) => ({ goal, id: goal.now?.id ?? `${place} ${goal.title}` }))
-  const going = all.filter(({ goal }) => !isGoalOver(goal))
+  const all = goals.map((goal, place) => ({
+    goal,
+    id: goal.now?.id ?? `${place} ${goal.title}`,
+    stands: standsOf(goal),
+  }))
   const over = all.filter(({ goal }) => isGoalOver(goal))
-  const look = toLookAt(goals)
-  const line = ({ goal, id }: (typeof all)[number]) => (
+  const open = standsInOrder(
+    all.filter(({ goal }) => !isGoalOver(goal)),
+    ({ stands }) => stands.is,
+  )
+  const going = open.filter(({ stands }) => stands.is !== 'off')
+  const off = open.filter(({ stands }) => stands.is === 'off')
+  const line = ({ goal, id, stands }: (typeof all)[number]) => (
     <GoalLine
       key={id}
-      is={goalTone(goal)}
+      mark={isGoalOver(goal) ? <GoalSign is={overAs(goal)} /> : <StandsMark is={stands.is} />}
       title={goal.title}
-      words={goalCount(goal)}
+      words={goalOver(goal)}
+      says={goalCount(goal)}
+      below={isGoalOver(goal) ? undefined : (id) => <StandsLine {...{ id, stands, now, onOpens }} />}
       label={goal.title}
       open={opened.includes(id)}
       onOpen={(is) => openGoal(id, is)}
@@ -77,25 +83,30 @@ export function GoalCards({
       />
     </GoalLine>
   )
+  const untested = over.some(({ goal }) => overAs(goal) === 'untested')
   return (
     <section data-part="goals" aria-label="Goals">
-      <SideHead part="goals" mark={<GoalSign is={look.length > 0 ? null : goalsTone(goals)} />} name="Goals">
-        {going.length > 0 && <span className={styles.number}>{going.length}</span>}
+      <SideHead
+        part="goals"
+        mark={<GoalSign is={open.length > 0 ? null : untested ? 'untested' : 'done'} />}
+        name="Goals"
+      >
+        {open.length > 0 && <span className={styles.number}>{open.length}</span>}
         {/* Each with its mark, so that the one in front is only that of the goals. */}
-        {look.map(({ is, count, text }) => (
-          <span key={is} className={styles.toLookAt} data-is={is} role="img" aria-label={text} title={text}>
-            <GoalSign is={is} />
-            {count}
-          </span>
-        ))}
+        <span className={styles.chips}>
+          <StandsChips goals={open.map(({ stands }) => stands)} />
+        </span>
       </SideHead>
-      {open && (
+      {shows && (
         <div className={styles.goals}>
           {going.map(line)}
-          {over.length > 0 && going.length > 0 ? (
-            <Folded words={`${over.length} done`} title="What came of these stands in their reports, in the chat">
+          <Behind of={off.length} words="put off" title="You put these off, as Vecdo Bot wrote">
+            {off.map(line)}
+          </Behind>
+          {going.length > 0 ? (
+            <Behind of={over.length} words="done" title="What came of these stands in their reports, in the chat">
               {over.map(line)}
-            </Folded>
+            </Behind>
           ) : (
             over.map(line)
           )}
@@ -105,9 +116,17 @@ export function GoalCards({
   )
 }
 
+/** Goals of which nobody has to know anything now, behind one line. Nothing where there are none. */
+const Behind = ({ of, words, title, children }: { of: number; words: string; title: string; children: ReactNode }) =>
+  of === 0 ? null : (
+    <Folded words={`${of} ${words}`} title={title}>
+      {children}
+    </Folded>
+  )
+
 /**
- * What stands under the line of a goal once it is opened: how far it is, what holds it up, and its steps, or of many what
- * happens now and what comes next.
+ * What stands under the line of a goal once it is opened: how far it is, and its steps, each with what it waits for, or of
+ * many those that something happens with now and the next one.
  */
 function GoalCard({
   goal,
@@ -128,9 +147,7 @@ function GoalCard({
 }) {
   const { steps } = goal
   const many = steps.length > FEW_STEPS
-  const lists = listed || !many
-  // What stands in the list of the steps is not said a second time above it.
-  const rows = goalRows(goal, now).filter(({ name }) => !lists || name === 'Why' || name === 'Stuck')
+  const first = many && !listed ? firstSteps(steps, FEW_STEPS) : null
   return (
     <>
       {steps.length > 0 && (
@@ -141,31 +158,18 @@ function GoalCard({
           ))}
         </div>
       )}
-      {rows.length > 0 && (
-        <dl className={styles.rows}>
-          {rows.map(({ name, text, rest }) => (
-            <div key={name} className={styles.row} data-is={name === 'Stuck' ? 'stuck' : undefined}>
-              <dt className={styles.name}>{name}</dt>
-              <dd className={styles.text}>
-                <b>{text}</b>
-                {rest && <span className={styles.quiet}>{` · ${rest}`}</span>}
-              </dd>
-            </div>
-          ))}
-        </dl>
-      )}
-      {lists && steps.length > 0 && (
+      {(first?.size ?? steps.length) > 0 && (
         <ol className={styles.list}>
-          {steps.map(({ text, task, now: step, done }, index) => {
-            const is = stepIs({ now: step, done })
-            const pull = webPull(step?.pull)
-            const when = step ? stepWhen(step, now) : null
+          {steps.map((step, index) => {
+            if (first && !first.has(index)) return null
+            const { text, task } = step
+            const pull = pullOfStep(step)
             const words = (
               <>
-                <span className={styles.mark} data-is={is} role="img" aria-label={STEP_WORDS[is]} />
+                <StepMark step={step} />
                 <span className={styles.about}>
                   <span>{text}</span>
-                  <span className={styles.what}>{[step?.what, when].filter(Boolean).join(' · ')}</span>
+                  <span className={styles.what}>{stepSays(step, now)}</span>
                 </span>
               </>
             )
@@ -210,4 +214,18 @@ function GoalCard({
       )}
     </>
   )
+}
+
+/** How a step stands, before its name: as a goal does, or that it is over. One that nobody has begun is an empty ring. */
+function StepMark({ step }: { step: BotGoal['steps'][number] }) {
+  const stands = standsOfStep(step)
+  if (stands && stands.is !== 'next')
+    return (
+      <span className={styles.sign}>
+        <StandsMark is={stands.is} />
+      </span>
+    )
+  const is = stands ? 'open' : stepIs(step)
+  const says = STEP_WORDS[is]
+  return <span className={styles.mark} data-is={is} role="img" aria-label={says} title={says} />
 }

@@ -67,6 +67,11 @@ export interface TurnInput {
    */
   onlyHub?: boolean
   /**
+   * It answers this once and nobody goes on with it, like who reads a command line: its CLI keeps nothing of it, where it
+   * can do so, because there would be a file for each.
+   */
+  once?: boolean
+  /**
    * The project has Full access, as the user chose: the agent runs without the data guard. Never for one that may only
    * look, like a reviewer or the Decider.
    */
@@ -260,6 +265,13 @@ export interface AgentAdapter {
    * Runs when the engine starts, before any turn, and never fails.
    */
   tidy?(): Promise<void>
+  /**
+   * The two models of a login that read what a command line runs before anybody is asked about it (line-judge.ts), by
+   * their ids: only those of which it was measured on real lines that together they overlook nothing. Without it nobody
+   * reads for the agents of this CLI, and all is asked as the policy says, but what Vecdo itself knows without a model
+   * (lines-read.ts).
+   */
+  readers?(account: Account): readonly [string, string] | null
   /** The chats the CLI keeps for a login, as far as it shows them. Only reads. */
   chats?(account: Account): Promise<CliChat[]>
   /** Gets a chat of the CLI ready to be continued by a turn in `cwd`. The chat itself stays where it is. */

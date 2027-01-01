@@ -1,7 +1,13 @@
-// What the fake CLIs do with the hub and the skills, after each has found them in its own way.
+// What the fake CLIs do with a message, the hub and the skills, after each has found them in its own way.
 import { readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
+
+/**
+ * What the user asks for in a message. It stands behind what Vecdo tells the agent of work that they had stopped, and
+ * before that of a turn which only answered them then.
+ */
+export const askedFor = (said) => said.replace(/^(\(The user had [^)]*\)\n\n)?(\(Vecdo, the app: at [^)]*\)\n\n)?/, '')
 
 /** The names of the tools of the hub, as an agent sees them. */
 export async function hubTools(url, headers) {

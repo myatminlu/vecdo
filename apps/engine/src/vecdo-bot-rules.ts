@@ -17,6 +17,7 @@ import {
   newTaskModel,
   nextAccounts,
   type ProjectAccess,
+  percentLeft,
   type Settings,
   tightestLimit,
 } from '@vecdo/protocol'
@@ -53,12 +54,15 @@ export const botRules = (store: Store, now = Date.now()): BotSettings & LoginRul
 const keptOf = ({ id }: Account, { keep, lent }: LoginRules, now: number): number =>
   (lent?.get(id) ?? 0) > now ? 0 : keep
 
+/** Why an account that the user paused is not used now, after its name. */
+export const PAUSED = 'is paused'
+
 /** Why Vecdo starts nothing new on a login by itself now, whoever wants it, after its name. `null`: it may. */
 export function brokenLogin(account: Account, now = Date.now()): string | null {
   if (account.removedAt !== null) return 'was removed'
   if (!account.info?.signedIn) return 'is not signed in'
   if (loginChanged(account)) return 'is signed in as someone else now'
-  if (isPaused(account, now)) return 'is paused'
+  if (isPaused(account, now)) return PAUSED
   return null
 }
 
@@ -81,10 +85,39 @@ export function closedFor(account: Account, model: string | null, rules: LoginRu
   return null
 }
 
+/** Whether nothing but a limit closes a login now, or what is kept of it for the user. */
+export const isAtLimit = (account: Account, { logins }: LoginRules, now = Date.now()): boolean =>
+  account.kind === 'login' && logins.includes(account.id) && brokenLogin(account, now) === null
+
+/**
+ * When an account that `closedFor` closes now opens again by itself: once the pause of the user is over and enough is left
+ * by all of its limits, so not with the first of these that ends. `null`: nobody knows, or somebody has to do something
+ * about it.
+ */
+export function opensAgainAt(
+  account: Account,
+  model: string | null,
+  rules: LoginRules,
+  now = Date.now(),
+): number | null {
+  const { limits = [] } = account.info ?? {}
+  const isOpen = (at: number) => {
+    if (account.removedAt !== null) return false
+    if (account.kind === 'key') return closedKey(account, rules, at) === null
+    const left = percentLeft(limits, model, at)
+    return isAtLimit(account, rules, at) && left > 0 && left >= keptOf(account, rules, at)
+  }
+  // Its limit has reset, and its CLI was not asked since. When another one resets says nothing of that.
+  if (closedFor(account, model, rules, now) === null || isOpen(now)) return null
+  const times = [account.pause?.until ?? null, ...limits.map(({ resetsAt }) => resetsAt)]
+  const ahead = times.flatMap((at) => (at !== null && at > now ? [at] : []))
+  return ahead.toSorted((a, b) => a - b).find(isOpen) ?? null
+}
+
 /** The same of an API key. Its budget says how much of it may be used, so nothing more of it is kept for the user. */
 function closedKey(account: Account, { keys = [] }: LoginRules, now: number): string | null {
   if (!keys.includes(account.id)) return 'is an API key that is not ticked in Settings › Vecdo Bot'
-  if (isPaused(account, now)) return 'is paused'
+  if (isPaused(account, now)) return PAUSED
   if (account.budget === null) return 'is an API key without a budget for a month'
   return isPaidFor(account) ? null : 'has used up its budget for this month'
 }
@@ -277,7 +310,7 @@ export function botWorker(
 ): Worker | { problem: string } {
   const settings = botRules(store, now)
   const rules = { ...settings, keep: byUser ? 0 : settings.keep }
-  const ticked = store.listAccounts().filter((a) => a.family === BOT_FAMILY && settings.logins.includes(a.id))
+  const ticked = ownLogins(store, settings)
   if (ticked.length === 0) return { problem: 'No Claude account is ticked in Settings › Vecdo Bot.' }
   const looked = ticked.map((account) => {
     const wanted = settings.worksOn?.accountId === account.id ? settings.worksOn : null
@@ -313,6 +346,21 @@ export function botWorker(
   const why = looked.map(({ account, closed }) => `${account.label} ${closed ?? 'was tried already'}`)
   return { problem: `It has no account to work on now: ${why.join('; ')}.` }
 }
+
+/** When the first login of Vecdo Bot itself opens again (`opensAgainAt`), while it has none to work on. */
+export function botOpensAgainAt(store: Store, now = Date.now()): number | null {
+  const rules = botRules(store, now)
+  const all = couldWork(store, rules).flatMap((account) => opensAgainAt(account, opusOf(account), rules, now) ?? [])
+  return all.length > 0 ? Math.min(...all) : null
+}
+
+/** The logins of Claude that the user ticked for Vecdo Bot. */
+const ownLogins = (store: Store, { logins }: LoginRules): Account[] =>
+  store.listAccounts().filter(({ id, family }) => family === BOT_FAMILY && logins.includes(id))
+
+/** Those of them on which the bot itself could work once they are open. One without Opus never is one for it. */
+export const couldWork = (store: Store, rules: LoginRules): Account[] =>
+  ownLogins(store, rules).filter((account) => !account.info?.signedIn || opusOf(account) !== null)
 
 /** The model and effort with which a task of Vecdo Bot starts on an account, as the user set it for split-off tasks. */
 export function taskModelOf(store: Store, account: Account): string | null {
@@ -351,11 +399,18 @@ export function goesOnWith(
 
 /**
  * The logins that Vecdo may go on with in a chat in the place of `from`, by the same rule and whatever they have left now:
- * for a chat that waits at a limit for the first of them that has something left again (limit-wait.ts).
+ * for a chat that waits at a limit for the first of them that has something left again (limit-wait.ts). `accounts`: as
+ * they will be, like once the user has paused none of them any more.
  */
-export function mayTakeOver(store: Store, chatId: string, from: Account, model: string): Account[] {
+export function mayTakeOver(
+  store: Store,
+  chatId: string,
+  from: Account,
+  model: string,
+  accounts = store.listAccounts(),
+): Account[] {
   if (!maySwitch(store, chatId)) return []
-  const beside = loginsBeside(store.listAccounts(), from, model)
+  const beside = loginsBeside(accounts, from, model)
   if (!ofBot(store, chatId)) return beside
   const { logins } = botSettings(store.getSettings())
   return beside.filter(({ id }) => logins.includes(id))

@@ -5,7 +5,7 @@ import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 
 import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
-import { callHub, hubTools, skillsIn } from './agent-tools.mjs'
+import { askedFor, callHub, hubTools, skillsIn } from './agent-tools.mjs'
 import { signIn, signOut } from './sign-in.mjs'
 
 const home = process.env.CLAUDE_CONFIG_DIR
@@ -410,11 +410,13 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   const content = message.message.content
   // Pictures come as blocks before the words.
-  const request = Array.isArray(content) ? (content.find((block) => block.type === 'text')?.text ?? '') : content
+  const said = Array.isArray(content) ? (content.find((block) => block.type === 'text')?.text ?? '') : content
+  const request = askedFor(said)
   const pictures = Array.isArray(content) ? content.filter((block) => block.type === 'image') : []
   current = message
   lifecycle(message, 'started')
-  appendFileSync(transcript, '') // the real one keeps every message
+  // The real one keeps every message, but where it is told to keep nothing.
+  if (!args.includes('--no-session-persistence')) appendFileSync(transcript, '')
   if (existsSync(join(home, 'token-expired'))) {
     // In the data guard, as seen with Claude Code 2.1.337.
     const why = "Failed to refresh OAuth token: can't save to the Keychain. If locked, run `security unlock-keychain`."
@@ -724,7 +726,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     })
     end('You have hit your weekly limit', true)
   } else {
-    appendFileSync(transcript, `${request}\n`)
+    appendFileSync(transcript, `${said}\n`)
     text(readFileSync(transcript, 'utf8').trim().split('\n').join('|'))
     end('ok')
   }

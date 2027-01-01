@@ -319,8 +319,8 @@ test('a lead that the user stopped is not woken, until the user goes on with it'
   await say(child, 'Done')
   await settled()
   expect(wakes(lead)).toEqual([])
-  // The user writes there again: when that turn has ended, the lead hears what it missed.
-  await say(lead, 'Go on')
+  // The user presses Continue there: when that turn has ended, the lead hears what it missed.
+  await say(lead, CONTINUE)
   await woken(lead, 1)
   expect(wakes(lead)[0]?.tasks.map(({ name }) => name)).toEqual(['One'])
 })

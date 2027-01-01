@@ -24,6 +24,7 @@ import {
   type BranchSyncResult,
   type FileChange,
   type FileEntry,
+  type GitAuthor,
   type Located,
   type Params,
   type Project,
@@ -53,6 +54,7 @@ import {
 } from './backups.ts'
 import type { Users } from './doubles.ts'
 import { forgetWorktree, knowsWorktree, realPlace } from './forget-worktree.ts'
+import type { GithubForGit } from './github-git.ts'
 import { engineGit, gitEnv, gitProgram, isWhereItShouldBe, unguardedGit } from './guard.ts'
 import { needGit } from './install.ts'
 import { kindOf, ownFolders, realOrNull, wholePath, withRealPaths } from './locate.ts'
@@ -190,6 +192,9 @@ export interface TaskFolder {
   /** The task's branch there. */
   branch: string
 }
+
+/** A file of a folder of the task, for the user: those of other repositories with the name of the repository. */
+export const fileIn = ({ repository, name }: TaskFolder, file: string) => (repository ? `${file} (${name})` : file)
 
 /** The files of each folder of a task as git trees: its own under `null`, the others under their repositories. */
 export type Trees = Map<string | null, string>
@@ -384,6 +389,9 @@ async function git(cwd: string, ...args: string[]): Promise<string> {
   }
 }
 
+/** What git needs of the user's sign-in on GitHub (github-git.ts). */
+type ForGit = Pick<GithubForGit, 'before' | 'author'>
+
 /** What `addProject` is about to store: the real path, and whether its tasks work in worktrees of its git. */
 export interface FoundFolder {
   path: string
@@ -403,6 +411,8 @@ export class Workspaces {
   readonly #fetching = new Map<string, Promise<void>>()
   /** In-flight single-branch fetches (`git fetch origin <branch>`), keyed by `<gitDir>\0<branch>`. */
   readonly #fetchingBranch = new Map<string, Promise<boolean>>()
+  /** The clones that run now, by the id of their project, which the same request again joins. */
+  readonly #clones = new Map<string, Promise<Project>>()
   /** When `prefetchBranch` last fetched `<gitDir>\0<branch>` successfully; consumed by `workspace.create`. */
   readonly #prefetchedAt = new Map<string, number>()
   /** When `workspace.create` last consumed a prefetch for `<gitDir>\0<branch>`, preventing stale re-marking. */
@@ -428,6 +438,8 @@ export class Workspaces {
   #deleted: (workspace: Workspace) => void = () => {}
   /** Waits until this computer has a git, which Vecdo may have to get first, and fails with why there is none. */
   #haveGit: () => Promise<void> = async () => needGit()
+  /** The sign-in of the user on GitHub, for git. None in tests without one. */
+  #github: ForGit = { before: async () => {}, author: async () => null }
 
   /**
    * What ends before the folders of a task go, and what goes with a deleted task besides its folders, once those have
@@ -457,6 +469,16 @@ export class Workspaces {
   /** How this computer gets a git when it has none. */
   useGit(haveGit: () => Promise<void>): void {
     this.#haveGit = haveGit
+  }
+
+  /** How git gets a repository of the user from GitHub, and whom their versions are by there. */
+  useGithub(github: ForGit): void {
+    this.#github = github
+  }
+
+  /** Whose name git writes beside each version, as the user set it or GitHub has it. `null` when nobody said it. */
+  async author(): Promise<string | null> {
+    return (await authorIn(homedir())) ?? (await this.#github.author())?.name ?? null
   }
 
   constructor(
@@ -491,7 +513,7 @@ export class Workspaces {
     const coming = this.#haveGit()
     if (isInRepository(realPath(path))) await coming.catch(() => {})
     else coming.catch(() => {})
-    const top = await git(path, 'rev-parse', '--show-toplevel').catch(() => null)
+    const top = await topOf(path)
     if (top === null) {
       const project = this.#addFolder(id, realPath(path), sure)
       // A repository that was added before git was there shows as one as soon as it is.
@@ -512,11 +534,20 @@ export class Workspaces {
   /**
    * Clones a repository into a new folder and adds it. Git asks nobody for a password here: a repository that needs a
    * login works when git has one already, like in the keychain or with an SSH key. Only when the user asked for it in the
-   * app (`userAsked`), and git has a window of its own for that, like on Windows, they sign in there.
+   * app (`userAsked`), and git has a window of its own for that, like on Windows, they sign in there. The same `id` again
+   * while it runs, like of a window whose connection was lost, waits for the one that runs.
    */
-  async cloneProject(
-    { id, url, path, repositoryOf }: Params<'project.clone'>,
-    { userAsked = false } = {},
+  cloneProject(asked: Params<'project.clone'>, how: { userAsked?: boolean } = {}): Promise<Project> {
+    const running = this.#clones.get(asked.id)
+    if (running) return running
+    const clone = this.#clone(asked, how).finally(() => this.#clones.delete(asked.id))
+    this.#clones.set(asked.id, clone)
+    return clone
+  }
+
+  async #clone(
+    { id, url, path, repositoryOf, create = false }: Params<'project.clone'>,
+    { userAsked = false }: { userAsked?: boolean },
   ): Promise<Project> {
     const owner = repositoryOf ? this.#store.getProject(repositoryOf) : null
     if (owner && sameIn(owner.repositories, path)) return owner // the same request again
@@ -524,12 +555,14 @@ export class Workspaces {
     if (known) return known
     if (!CLONE_URL.test(url)) throw new RequestError('invalid', `This is not the address of a repository: ${url}`)
     if (!isAbsolute(path)) throw new RequestError('invalid', `Choose a whole path for the new folder: ${path}`)
-    if (!existsSync(dirname(path))) throw new RequestError('not_found', `No folder ${dirname(path)}`)
+    if (!create && !existsSync(dirname(path))) throw new RequestError('not_found', `No folder ${dirname(path)}`)
     const taken = () => new RequestError('invalid', `${path} is there already. Choose another name.`)
     if (existsSync(path)) throw taken()
     await this.#haveGit()
+    await this.#github.before(url)
     // Looked at again, as git may have come for minutes: what is there now is not what a broken clone left.
     if (existsSync(path)) throw taken()
+    if (create) await mkdir(dirname(path), { recursive: true })
     try {
       await exec(gitProgram(), [...engineGit(null), 'clone', '--quiet', '--', url, path], {
         env: { ...process.env, ...serverEnv({ userAsked }) },
@@ -540,6 +573,8 @@ export class Workspaces {
       const said = whatGitSaid((error as { stderr?: string }).stderr ?? '') || String(error)
       throw new RequestError('invalid', `The repository could not be cloned: ${said}`)
     }
+    // Else no agent could commit there, or it would make up who did. The clone counts also without it.
+    if (!(await authorIn(path))) await setAuthor(path, await this.#github.author(url)).catch(() => {})
     if (owner) return this.setRepositories(owner.id, [...owner.repositories, path])
     return this.addProject({ id, path })
   }
@@ -1402,6 +1437,23 @@ export class Workspaces {
   }
 
   /**
+   * The files that a task in a copy changed and that its folder does not have yet. What was put in as it still is in the
+   * task is none, also when the folder has it otherwise by now: that is what the user did with it.
+   */
+  leftToApply(id: string): Promise<{ files: string[] }> {
+    const { workspace, project } = this.#copy(id)
+    return this.#alone(project.id, async () => {
+      const { history, changes } = await this.#plan(project, workspace, `Before ${workspace.name} was looked at`)
+      const last = (await this.#lastApply(history, id)).times.at(-1)
+      const putIn = last && filesOf(await git(history, 'ls-tree', '-r', '-z', '--full-tree', last.after))
+      const left = changes.filter(
+        ({ path, sha, folder }) => folder !== sha && !(putIn && (putIn.get(path)?.sha ?? null) === sha),
+      )
+      return { files: left.map(({ path }) => path) }
+    })
+  }
+
+  /**
    * Keeps how the folder was before an apply and what that did, so that it can be taken out again: only what it wrote and
    * removed itself. What is new in the folder besides, like a file of the user that a changed .gitignore does not leave
    * out any more, or that they saved meanwhile, is theirs, and stays when the task is taken out.
@@ -1485,9 +1537,10 @@ export class Workspaces {
 
   /**
    * Gives a folder without git a git of its own, when the user says so. Its tasks so far stay copies. Nothing happens while
-   * a task of it works, or while tasks have changes that are not in the folder yet, unless `anyway`.
+   * a task of it works, or while tasks have changes that are not in the folder yet, unless `anyway`, or while nobody said
+   * whom its versions are by.
    */
-  connectGit(id: string, anyway = false): Promise<Result<'project.connectGit'>> {
+  connectGit({ id, anyway = false, author }: Params<'project.connectGit'>): Promise<Result<'project.connectGit'>> {
     return this.#alone(id, async () => {
       const project = this.#store.getProject(id)
       if (project.git) return { project, left: [] }
@@ -1504,7 +1557,11 @@ export class Workspaces {
         if (files.length > 0) left.push({ workspaceId: workspace.id, files })
       }
       if (left.length > 0 && !anyway) return { project, left }
-      await initGit(project)
+      const by = author ?? ((await authorIn(project.path)) ? null : await this.#github.author())
+      // Git may still make a name and an address of those of the user and of the computer.
+      const isKnown = by || (await git(project.path, 'var', 'GIT_COMMITTER_IDENT').catch(() => null))
+      if (!isKnown) return { project, left, needsAuthor: true }
+      await initGit(project, by)
       return { project: this.#store.connectGit(id, await currentBranch(project.path)), left }
     })
   }
@@ -2706,6 +2763,92 @@ export class Workspaces {
     return git(path, 'show', `${tree}:${file}`).catch(() => null)
   }
 
+  /** The commit on which a folder of the task was at that time, by its history now. `null` when it had none yet. */
+  async headAt(workspaceId: string, at: number, repository?: string | null): Promise<string | null> {
+    const { path } = this.#part(workspaceId, repository)
+    const before = new Date(wholeSecond(at)).toISOString()
+    return (await git(path, 'rev-list', '--max-count=1', `--before=${before}`, 'HEAD').catch(() => '')) || null
+  }
+
+  /**
+   * The commits that a folder of the task merged in since `head`, also in a merge that has conflicts still, as far as they
+   * are no work of its agent since that time: a server has them already, or they are older.
+   */
+  async mergedSince(workspaceId: string, head: string, since: number, repository?: string | null): Promise<string[]> {
+    const { path } = this.#part(workspaceId, repository)
+    const merges = await git(path, 'rev-list', '--first-parent', '--merges', '--parents', `${head}..HEAD`)
+    const open = await git(path, 'rev-parse', '--verify', '--quiet', 'MERGE_HEAD').catch(() => '')
+    const others = merges.split('\n').flatMap((line) => line.split(' ').slice(2))
+    const found: string[] = []
+    for (const commit of new Set([...others, open].filter(Boolean))) {
+      const own = await git(path, 'rev-list', '--max-count=1', '--timestamp', commit, '--not', '--remotes')
+      if (!own || Number(own.split(' ')[0]) * 1_000 <= wholeSecond(since)) found.push(commit)
+    }
+    return found
+  }
+
+  /**
+   * The lines with one of these texts in the files of these commits of a folder of the task. Git reads the texts as its
+   * input, so that a key is in no list of what runs on the computer.
+   */
+  async linesWith(
+    workspaceId: string,
+    commits: readonly string[],
+    texts: readonly string[],
+    repository?: string | null,
+  ): Promise<string[]> {
+    if (commits.length === 0) return []
+    const { path } = this.#part(workspaceId, repository)
+    // Whatever the settings of the user say, each line of the answer is just one of a file.
+    const plain = ['-I', '-h', '--no-line-number', '--no-column', '--no-color']
+    const args = ['grep', '--fixed-strings', ...plain, '-f', '-', ...commits]
+    const answer = await gitWith(path, args, texts.map((text) => `${text}\n`).join('')).catch(() => '')
+    return [...new Set(answer.split('\n'))]
+  }
+
+  /**
+   * What the commits since `head` that no server has yet wrote into the files that `paths` name, by file: the lines that a
+   * push takes along, also those that a later one of them took out again.
+   */
+  async committedSince(
+    workspaceId: string,
+    head: string,
+    paths: readonly string[],
+    repository?: string | null,
+  ): Promise<Map<string, string[]>> {
+    const { path } = this.#part(workspaceId, repository)
+    const plain = ['--no-show-signature', '--no-merges', '--format=', '--no-renames', '--no-ext-diff', '--no-textconv']
+    const lines = ['--patch', '--unified=0', '--text', '--no-color', '--src-prefix=a/', '--dst-prefix=b/']
+    const range = [`${head}..HEAD`, '--not', '--remotes', '--', ...paths]
+    const patch = await git(path, '-c', 'core.quotePath=false', 'log', ...plain, ...lines, ...range)
+    const added = new Map<string, string[]>()
+    let file: string[] = []
+    // So many added lines of the part that is read still come, which may look like the name of a file themselves.
+    let rest = 0
+    for (const line of patch.split('\n')) {
+      const part = rest === 0 ? /^@@ -\S+ \+\d+(?:,(\d+))? @@/.exec(line) : null
+      if (part) rest = Number(part[1] ?? 1)
+      else if (rest > 0 && line.startsWith('+')) {
+        file.push(line.slice(1))
+        rest--
+      } else if (rest === 0 && line.startsWith('+++ ')) {
+        const name = namedIn(line.slice('+++ '.length)).slice('b/'.length)
+        file = added.get(name) ?? []
+        added.set(name, file)
+      }
+    }
+    return added
+  }
+
+  /** Whether git leaves a file out, also one that is not there yet. Not one that it has already. */
+  isIgnored(workspaceId: string, file: string, repository?: string | null): Promise<boolean> {
+    const { path } = this.#part(workspaceId, repository)
+    return git(path, 'check-ignore', '--quiet', '--', file).then(
+      () => true,
+      () => false,
+    )
+  }
+
   /**
    * The patch between two trees of a folder of the task. A very long one is cut. What git shows as text is said by the
    * attributes of `from`, never by those in the folder, with which an agent could hide a file from its reviewer. An
@@ -3538,6 +3681,20 @@ async function scratchIn(path: string): Promise<string[]> {
   return [...new Set(names)].map((name) => join(path, name)).concat(PNPM_TEMPORARY.map((name) => join(path, name)))
 }
 
+/** The time of the last commit that is surely older than a time: of a commit git knows only the second. */
+const wholeSecond = (at: number) => (Math.floor(at / 1_000) - 1) * 1_000
+
+/** A path as a patch of git names it: one with a space ends with a tab, and one with signs of its own is in quotes. */
+function namedIn(said: string): string {
+  const name = said.replace(/\t$/, '')
+  if (!name.startsWith('"')) return name
+  try {
+    return JSON.parse(name) as string
+  } catch {
+    return name.slice(1, -1) // one with a sign that only git writes so
+  }
+}
+
 /**
  * The newest commit since `since` on the first-parent line of HEAD that another branch has as well, like main after the
  * task went forward to it. `null` when all of them are the task's own.
@@ -3569,9 +3726,31 @@ const hasCommit = (repository: string) =>
     () => false,
   )
 
-/** `git init` of a folder without git, and a first commit of it as it is, with the user's own git name. */
-async function initGit(project: Project): Promise<void> {
-  const top = await git(project.path, 'rev-parse', '--show-toplevel').catch(() => null)
+/**
+ * The top of the repository that a folder is in, `null` when it is in none. A home folder that is one itself, like for the
+ * settings in it, is not that of the work in its folders: else each of them would be the whole home folder.
+ */
+async function topOf(folder: string): Promise<string | null> {
+  const top = await git(folder, 'rev-parse', '--show-toplevel').catch(() => null)
+  return top !== null && real(top) === real(homedir()) && real(folder) !== real(top) ? null : top
+}
+
+/** Whose name git writes beside the versions in a folder, `null` when nobody set it: what git makes up does not count. */
+async function authorIn(folder: string): Promise<string | null> {
+  const said = await git(folder, '-c', 'user.useConfigOnly=true', 'var', 'GIT_AUTHOR_IDENT').catch(() => '')
+  return /^(.+) <[^<>]+> \d+ [+-]\d+$/.exec(said)?.[1] ?? null
+}
+
+/** Sets that in one repository alone. */
+async function setAuthor(repository: string, author: GitAuthor | null): Promise<void> {
+  if (!author) return
+  await git(repository, 'config', 'user.name', author.name)
+  await git(repository, 'config', 'user.email', author.email)
+}
+
+/** `git init` of a folder without git, and a first commit of it as it is. `author`: when git does not know the user. */
+async function initGit(project: Project, author: GitAuthor | null): Promise<void> {
+  const top = await topOf(project.path)
   if (top !== null && real(top) !== project.path) {
     throw new RequestError(
       'invalid',
@@ -3579,6 +3758,7 @@ async function initGit(project: Project): Promise<void> {
     )
   }
   if (top === null) await git(project.path, 'init', '--quiet')
+  await setAuthor(project.path, author)
   // Packages and caches stay out, like in Vecdo's history of the folder, without a file in the folder.
   // Only in the git folder itself, never through a link, like one that an agent made in the place of `info`.
   const exclude = resolve(project.path, await git(project.path, 'rev-parse', '--git-path', 'info/exclude'))
@@ -3590,15 +3770,7 @@ async function initGit(project: Project): Promise<void> {
   }
   if (await git(project.path, 'rev-parse', '--verify', '--quiet', 'HEAD').catch(() => null)) return
   await git(project.path, 'add', '--all')
-  await git(project.path, 'commit', '--quiet', '--allow-empty', '-m', 'First commit').catch((error: Error) => {
-    if (/identity unknown|tell me who you are|empty ident/i.test(error.message)) {
-      throw new RequestError(
-        'invalid',
-        'Git does not know your name yet. Set it with: git config --global user.name "Your Name" and git config --global user.email you@example.com',
-      )
-    }
-    throw error
-  })
+  await git(project.path, 'commit', '--quiet', '--allow-empty', '-m', 'First commit')
 }
 
 const LEFT_OUT_NOTE = '# Left out by Vecdo when it connected git, like in its own history of this folder'

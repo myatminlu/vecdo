@@ -161,6 +161,23 @@ test('what was found by hand on 2026-12-26 is in the list, the first that counts
   ])
 })
 
+test('a step that waits until a time is told once that has come, and one that the owner put off never', () => {
+  const { known, open } = setup()
+  // It is the 26th, at noon.
+  known.todo = [
+    '# Later',
+    '- [ ] Ask again for the numbers of 2026-12-20 (waits: 2026-12-26 12:05)',
+    '- [ ] Write to them (waits: 2026-12-27)',
+    '- [ ] Tell them on 2026-12-26 (put off)',
+  ].join('\n')
+  expect(open()).toEqual([])
+  expect(open(NOW + 5 * MINUTE)).toEqual(['due Your todo list: a step of your todo list waited until 2026-12-26 12:05'])
+  expect(open(NOW + 12 * HOUR)).toEqual([
+    'due Your todo list: a step of your todo list waited until 2026-12-27',
+    'due Your todo list: a step of your todo list waited until 2026-12-26 12:05',
+  ])
+})
+
 test('what went wrong, waits or did not pass is in the list, with what the task said of it apart', () => {
   const { store, did, open, find, at, pull } = setup()
   did('Broke', NOW - HOUR, failed('invalid', 'No such file'))

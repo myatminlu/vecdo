@@ -1,10 +1,12 @@
 import { type DoneBy, Way } from '@vecdo/protocol'
 import { readFromOutside, wordsOf } from './authority.ts'
 import { DELETES_IN_CODE, MORE, type MoreKind, STARTS_LATER } from './full-permission-lines.ts'
+import { FOUND } from './line-asks.ts'
 import {
   CHANGED_GIT,
   type Concern,
   NOT_READ,
+  OWN_PUSH,
   PUSH_ELSEWHERE,
   SHARED,
   TOO_DEEP,
@@ -113,11 +115,14 @@ const theirs =
   (kind: Critical, why?: string, way?: Way): Judge =>
   () =>
     critical(kind, why, way)
-/** The user's as well, but where the shell puts words in, it may be something else: written out, Vecdo can tell. */
+/**
+ * The user's as well, but where the shell puts words in, it may be something else: written out, Vecdo can tell. What who
+ * reads a line finds in it brings along why it is theirs (line-fates.ts).
+ */
 const writtenOut =
   (kind: Critical): Judge =>
-  ({ varies }) =>
-    critical(kind, undefined, varies ? 'plain' : undefined)
+  ({ varies, consequence }) =>
+    critical(kind, consequence, varies ? 'plain' : undefined)
 /** What only touches what is outside the task: the data guard refuses it, so that nothing goes. */
 const heldElse =
   (judge: Judge): Judge =>
@@ -342,6 +347,8 @@ const ofRepository =
   ({ way }) =>
     critical(kind, why, way)
 const COMMANDS: Record<string, Judge> = {
+  // What who reads all that a line runs finds in it (line-asks.ts). What stands below counts before it.
+  ...Object.fromEntries(Object.values(FOUND).map(({ title, kind }) => [title, writtenOut(kind)])),
   [UNREADABLE]: unreadOne,
   [CHANGED_GIT]: unreadOne,
   [TOO_LONG]: tooMuch,
@@ -395,7 +402,7 @@ const COMMANDS: Record<string, Judge> = {
   'Change the main branch?': theirs('main', 'It changes the main branch.'),
   'Work directly on the main branch?': ofRepository('main', 'It would work on the main branch itself.'),
   'Change where git sends the work?': theirs('main', 'Later pushes would go to another place.'),
-  'Push its own branch?': runs,
+  [OWN_PUSH]: runs,
   [PUSH_ELSEWHERE]: ({ apart }) =>
     apart ? RUNS : critical('main', 'Vecdo cannot tell that it stays off the main branch and what goes live.', 'own'),
 

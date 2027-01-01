@@ -1,3 +1,4 @@
+import { resolve } from 'node:path'
 import {
   type ChatEvent,
   type Decision,
@@ -5,10 +6,15 @@ import {
   didText,
   type LeftStep,
   leftOutText,
+  type Passed,
   type SaidSo,
   type Turn,
 } from '@vecdo/protocol'
+import { repositoryOf } from './github.ts'
 import { endOfPassed } from './log-lines.ts'
+import { concernsOf, OWN_PUSH } from './policy.ts'
+import type { Push } from './pushes.ts'
+import { repositoryNamed } from './remotes.ts'
 import { MOST_SHOWN, saysUnseen, TOO_LONG, unseenIn } from './seen-lines.ts'
 import type { ShownStep, Store } from './store.ts'
 import { clock } from './vecdo-bot-board.ts'
@@ -37,6 +43,9 @@ import { isOwners } from './whose-words.ts'
 const SHOWN_MS = 7 * 24 * 60 * 60_000
 /** How many steps one message shows at most, the newest. The others the log has. */
 const MOST = 8
+
+/** How many of the newest steps of a task are looked through for one that went on in this turn. */
+const MOST_PASSED = 200
 
 /** With these an agent works no more in a turn. */
 const ENDS: ReadonlySet<ChatEvent['event']['type']> = new Set([
@@ -95,6 +104,7 @@ export class LeftSteps {
   #show(turn: Turn): void {
     const { chatId } = turn
     if (!this.#store.fullPermissionIn(chatId)) return
+    this.#leaveTold(turn)
     const shown = this.#store.shownSteps({ chatId }, this.#since())
     const left = this.#store
       .asidesOf(chatId, ['left'])
@@ -106,6 +116,37 @@ export class LeftSteps {
     const steps = left.map((decision) => this.#stepOf(decision))
     const asks = steps.flatMap(({ id, by }) => (by === 'words' ? [id] : []))
     this.#store.append(where, { type: 'notice', text: leftOutText(steps), steps, asks })
+  }
+
+  /**
+   * A push that its agent was told to do in another way, once in the turn, and that did not go on until the end of it
+   * either, was left out like any other step: so they see it the first time that it was refused, and one yes is enough.
+   * While they handed over everything nobody asks them, and it stays as it was told.
+   */
+  #leaveTold(turn: Turn): void {
+    if (this.#store.withoutAsking(turn.chatId)) return
+    for (const decision of this.#store.toldAnotherWay(turn, 'own')) {
+      const { bot, authority, doneBy } = decision
+      // One that was wanted once more after that stands there already.
+      const isThere = this.#store.triesAside(decision).here > 0
+      if (doneBy !== 'words' || isThere || this.#wentOn(turn, decision)) continue
+      this.#store.leaveTold(decision, bot?.left ?? authority?.theirs ?? authority?.why ?? '')
+    }
+  }
+
+  /** Whether such a push went on after it was refused: its agent pushed its own branch, as it was told, or the same again. */
+  #wentOn({ id: turnId, chatId }: Turn, { id, detail, createdAt }: Decision): boolean {
+    const later = this.#store
+      .listPassed({ chatId, limit: MOST_PASSED })
+      .passed.filter((one) => one.turnId === turnId && one.category === 'push' && one.at >= createdAt)
+    if (later.length === 0) return false
+    const { path, repositories } = this.#store.getWorkspace(this.#store.getChat(chatId).workspaceId)
+    const folders = [path, ...repositories.map((repository) => repository.path)]
+    const pushesOf = ({ detail, folder }: Pick<Passed, 'detail' | 'folder'>): Push[] =>
+      concernsOf(detail ?? '', folders, resolve(path, folder ?? '.')).flatMap(({ pushes }) => pushes ?? [])
+    const told = pushesOf({ detail, folder: this.#store.teachesOf(id)?.folder ?? null })
+    const isAsTold = told.every(({ isOfTask }) => isOfTask) && later.some(({ title }) => title === OWN_PUSH)
+    return isAsTold || areWritten(told, later.flatMap(pushesOf))
   }
 
   /**
@@ -200,6 +241,20 @@ export class LeftSteps {
     }
     this.#store.append(lastTurn, { type: 'notice', text: didText([did]), did: [did] })
   }
+}
+
+/** Whether others wrote all that these pushes write, in the same repositories. What nobody can tell any of them may have done. */
+function areWritten(pushes: readonly Push[], others: readonly Push[]): boolean {
+  const refsOf = (some: readonly Push[]) =>
+    some.flatMap(({ to, writes }) =>
+      (to ?? []).flatMap((address) => {
+        const where = repositoryNamed(repositoryOf(address) ?? address)
+        return (writes ?? []).map(({ name, isTag = false }) => JSON.stringify([where, name, isTag]))
+      }),
+    )
+  const isKnown = pushes.length > 0 && pushes.every(({ to, writes }) => to !== null && writes !== null)
+  const written = new Set(refsOf(others))
+  return isKnown ? refsOf(pushes).every((ref) => written.has(ref)) : others.length > 0
 }
 
 /** What a question about a step says that it is, to stand in a sentence, like “Deploy” of “Deploy?”. */

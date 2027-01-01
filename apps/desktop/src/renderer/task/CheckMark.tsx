@@ -1,3 +1,4 @@
+import iconCut from '../assets/icon-dash-12.svg'
 import iconDone from '../assets/icon-done-12.svg'
 import iconProblem from '../assets/icon-problem-12.svg'
 import iconSkipped from '../assets/icon-skipped-12.svg'
@@ -11,10 +12,12 @@ import { type CheckStep, checkWords } from './transcript.ts'
  * it has for the mouse (`checkWords`).
  */
 export function CheckMark({ check, className = '' }: { check: CheckStep; className?: string | undefined }) {
-  const { ok, waits, needs } = check
+  const { ok, waits, needs, unfinished } = check
   return (
     <span className={`${styles.mark} ${className}`} role="img" aria-label={checkWords(check)}>
-      {ok === null ? (
+      {ok === null && unfinished ? (
+        <Icon src={iconCut} size={12} colour="var(--text-quiet)" />
+      ) : ok === null ? (
         <span className={waits ? styles.waits : styles.runs} />
       ) : ok ? (
         <Icon src={iconDone} size={12} colour="var(--status-done)" />

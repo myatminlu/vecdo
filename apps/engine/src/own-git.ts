@@ -1,32 +1,42 @@
-import { randomUUID } from 'node:crypto'
-import { existsSync, readdirSync, rmSync, statSync } from 'node:fs'
-import { rm } from 'node:fs/promises'
-import { basename, join } from 'node:path'
+import { dirname, join } from 'node:path'
 import type { Result } from '@vecdo/protocol'
-import { type FixedFile, type Getting, getFile, isDiskFull, whyNotGot } from './downloads.ts'
 import { createOwn, makeOwnFolder } from './own-files.ts'
-import { foundProgram, freeOn, isWindows } from './platform.ts'
+import {
+  type GettingCopy,
+  type Got,
+  getCopy,
+  isOldCopy,
+  type OwnProgram,
+  type OwnRelease,
+  ownCopy,
+  type Run,
+  tidyCopies,
+} from './own-programs.ts'
+import { foundProgram, isWindows, systemProgram } from './platform.ts'
 
-// The git that Vecdo gets by itself on a Windows without one, as the owner decided on 2026-12-26: every task needs git,
-// and nobody should have to know that. It is the portable Git for Windows of its maker, in Vecdo's data folder:
+// The git that Vecdo gets on a computer without one (own-programs.ts), because every task needs git and nobody should
+// have to know that. A git that is there, or that the user installs later, is always used before it, and never changed.
+// A newer Vecdo with a newer one here gets that one by itself (`isOldGit`), so that a security hole of git does not stay.
+//
+// On Windows it comes by itself, as the owner decided on 2026-12-26: the portable Git for Windows of its maker.
 // - It needs no administrator and asks nothing. The installer of the same maker always asks an administrator (UAC), and
 //   winget starts that one.
 // - It brings Git Bash, which the smaller MinGit does not.
-// - Nothing in the guard writes in the data folder (`keepData`), so no agent changes the git that the engine runs.
-// - A git that is there, or that the user installs later, is always used before it, and never changed.
-// Which one it is and its SHA-256 are written here: another one never runs. A newer Vecdo with a newer one here gets that
-// one by itself (`isOldGit`), so that a security hole of git does not stay.
+// On a Mac it comes only once the user pressed "Install git": the one that GitHub Desktop brings along. Apple's own comes
+// only with its developer tools, through a window of Apple, and those take more than a gigabyte.
 
-/** A git to get: a file that unpacks itself into a folder beside it, and how it does so without asking. */
-export interface GitRelease extends FixedFile {
-  version: string
-  /** How much room it takes once it is unpacked, in bytes. */
-  unpacked: number
-  unpack: (file: string) => string[]
+/** A git to get, and what its own settings say. */
+export interface GitRelease extends OwnRelease {
   /** What its own settings say from then on, never those of the user. */
   settings: Record<string, string>
   /** What installs the same git for the whole computer, where Vecdo cannot get it itself. `null`: nothing does. */
   installer: () => string[] | null
+  /** Who it is from, for the user, before they press the button that gets it. Without it Vecdo gets it by itself. */
+  from?: string
+  /** Makes the folders that the unpacking needs. */
+  prepare?: (copy: string) => void
+  /** What it needs besides what was unpacked. */
+  complete?: (copy: string) => void
 }
 
 const VERSION = '2.56.1.2'
@@ -53,15 +63,61 @@ const UNPACKED = 500_000_000
  */
 const SETTINGS = { 'credential.helper': 'manager', 'http.sslBackend': 'schannel', 'core.autocrlf': 'true' }
 
+/** Where GitHub keeps the files of its releases. */
+const HOSTS = ['github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com']
+
+const MAC_VERSION = '2.56.1'
+const MAC_FILES: typeof FILES = {
+  arm64: {
+    name: `dugite-native-v${MAC_VERSION}-43cd244-macOS-arm64.tar.gz`,
+    bytes: 63_505_301,
+    sha256: '50d3cc0c2370304a137f52083912607b458fd05b2e1fed323379a8d264b5582a',
+  },
+  x64: {
+    name: `dugite-native-v${MAC_VERSION}-43cd244-macOS-x64.tar.gz`,
+    bytes: 67_474_483,
+    sha256: '4522e2bdcc52c8f205f5fe561d337a24fa0a16d190ac47eb85fcc09a5fdb9da4',
+  },
+}
+/** The larger one, for a Mac with an Apple chip, took 157 MB. */
+const MAC_UNPACKED = 160_000_000
+
+/**
+ * That git looks for its parts where it was built, and not where it is. So it starts through this, which says where they
+ * are, as GitHub Desktop does it. Its own settings take in those that the user has for the whole Mac.
+ */
+const MAC_START = `#!/bin/sh
+root=\${0%/*}/..
+GIT_EXEC_PATH=$root/libexec/git-core GIT_TEMPLATE_DIR=$root/share/git-core/templates
+GIT_CONFIG_SYSTEM=\${GIT_CONFIG_SYSTEM-$root/etc/gitconfig}
+export GIT_EXEC_PATH GIT_TEMPLATE_DIR GIT_CONFIG_SYSTEM
+exec "$root/bin/git" "$@"
+`
+
+function macRelease(): GitRelease | null {
+  const file = MAC_FILES[process.arch]
+  if (!file) return null
+  return {
+    ...{ version: MAC_VERSION, bytes: file.bytes, sha256: file.sha256, unpacked: MAC_UNPACKED, hosts: HOSTS },
+    address: `https://github.com/desktop/dugite-native/releases/download/v${MAC_VERSION}-1/${file.name}`,
+    from: 'GitHub Desktop',
+    prepare: (copy) => {
+      if (!makeOwnFolder(dirname(gitIn(copy)), copy)) throw new Error(`${dirname(gitIn(copy))} could not be made`)
+    },
+    unpack: (file) => [systemProgram('tar'), '-xzf', file, '-C', TOP],
+    complete: (copy) => createOwn(gitIn(copy), MAC_START, 0o755),
+    ...{ settings: {}, installer: () => null },
+  }
+}
+
 /** The git that Vecdo gets on this computer, `null` where it gets none. */
 export function gitRelease(): GitRelease | null {
+  if (process.platform === 'darwin') return macRelease()
   const file = isWindows ? FILES[process.arch] : undefined
   if (!file) return null
   return {
-    ...{ version: VERSION, bytes: file.bytes, sha256: file.sha256, unpacked: UNPACKED },
+    ...{ version: VERSION, bytes: file.bytes, sha256: file.sha256, unpacked: UNPACKED, hosts: HOSTS },
     address: `https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/${file.name}`,
-    // Where GitHub keeps the files of its releases.
-    hosts: ['github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com'],
     // Without its questions and its window. Without a folder, whose name it could read wrongly, it takes its own.
     unpack: (exe) => [exe, '-y', '-gm2'],
     settings: SETTINGS,
@@ -78,55 +134,24 @@ export function gitRelease(): GitRelease | null {
 }
 
 /** The way out for the user where Vecdo cannot get it, after why it could not. */
-export const GIT_BY_HAND = 'Or install Git for Windows yourself, from https://git-scm.com/downloads/win.'
+export const GIT_BY_HAND = isWindows
+  ? 'Or install Git for Windows yourself, from https://git-scm.com/downloads/win.'
+  : 'Or run "xcode-select --install" in the Terminal, which installs the git of Apple.'
 
-/** Where the copies are in the data folder, each in a folder of its own with its version. */
-const FOLDER = 'git'
-/** The file that says that a copy is whole and was tried: one that broke off half way has none. */
-const WHOLE = 'whole'
-const gitIn = (copy: string) => join(copy, 'PortableGit', 'cmd', isWindows ? 'git.exe' : 'git')
-const settingsIn = (copy: string) => join(copy, 'PortableGit', 'etc', 'gitconfig')
-
-/** The copies of git in the data folder that are whole, the newest first. */
-function copies(dataDir: string): string[] {
-  const madeAt = (copy: string) => statSync(join(copy, WHOLE), { throwIfNoEntry: false })?.mtimeMs ?? 0
-  try {
-    return readdirSync(join(dataDir, FOLDER))
-      .map((name) => join(dataDir, FOLDER, name))
-      .filter((copy) => existsSync(join(copy, WHOLE)) && existsSync(gitIn(copy)))
-      .sort((one, other) => madeAt(other) - madeAt(one))
-  } catch {
-    return [] // Vecdo never got one
-  }
-}
+/** The folder in a copy that has all of git. */
+const TOP = 'PortableGit'
+const gitIn = (copy: string) => join(copy, TOP, 'cmd', isWindows ? 'git.exe' : 'git')
+const settingsIn = (copy: string) => join(copy, TOP, 'etc', 'gitconfig')
+const GIT: OwnProgram = { name: 'Git', folder: 'git', at: gitIn }
 
 /** The git that Vecdo got itself, `null` when it has none. */
-export function ownGit(dataDir: string): string | null {
-  const [newest] = copies(dataDir)
-  return newest ? gitIn(newest) : null
-}
+export const ownGit = (dataDir: string): string | null => ownCopy(GIT, dataDir)
 
 /** Whether Vecdo has a git of its own, but not the one that this version of Vecdo gets. */
-export function isOldGit(dataDir: string, release: GitRelease | null): boolean {
-  const [newest] = copies(dataDir)
-  return !!release && !!newest && !basename(newest).startsWith(`${release.version}-`)
-}
+export const isOldGit = (dataDir: string, release: GitRelease | null): boolean => isOldCopy(GIT, dataDir, release)
 
 /** Removes what is left of older copies and of those that broke off. When the engine starts, so that nothing uses them. */
-export function tidyOwnGits(dataDir: string): void {
-  const [newest] = copies(dataDir)
-  let names: string[] = []
-  try {
-    names = readdirSync(join(dataDir, FOLDER))
-  } catch {
-    return // Vecdo never got one
-  }
-  for (const name of names) {
-    const copy = join(dataDir, FOLDER, name)
-    // In the background, because it has thousands of files. One that a program still uses goes the next time.
-    if (copy !== newest) void rm(copy, { recursive: true, force: true }).catch(() => {})
-  }
-}
+export const tidyOwnGits = (dataDir: string): void => tidyCopies(GIT, dataDir)
 
 /** How far the git is that comes now, from 0 to 1, where 1 is the unpacking. `null` when none comes. */
 let part: number | null = null
@@ -144,68 +169,20 @@ export async function whileGitComes<T>(work: (progress: (now: number) => void) =
   }
 }
 
-type Run = (command: string[], cwd: string) => Promise<Result<'agent.install'>>
-
-/** `full`: the disk has no room for it, so nothing else gets it there either. */
-type Got = Result<'agent.install'> & { full?: true }
-
-const megabytes = (bytes: number) => `${Math.round(bytes / 1_000_000)} MB`
-/** With less than this a disk is full: what broke off then had no room. */
-const FULL = 50_000_000
-
 /** Gets git, tries it, and only then lets the engine find it. It never throws for what can go wrong on a computer. */
-export async function getGit(
+export function getGit(
   release: GitRelease,
   dataDir: string,
   run: Run,
-  { free = freeOn, ...getting }: Getting & { free?: typeof freeOn | undefined },
+  getting: Omit<GettingCopy, 'prepare' | 'finish'>,
 ): Promise<Got> {
-  // Before the download, which has room where the unpacking, seven times as large, has none any more. A disk that does
-  // not say how much is free is tried.
-  const needs = release.bytes + release.unpacked
-  const room = (await free(dataDir)) ?? needs
-  if (room < needs) {
-    const output = `Git needs ${megabytes(needs)} on the disk, and only ${megabytes(room)} are free. Make room on it, then try again.`
-    return { ok: false, full: true, output }
-  }
-  const copy = join(dataDir, FOLDER, `${release.version}-${randomUUID().slice(0, 8)}`)
-  if (!makeOwnFolder(copy, dataDir)) throw new Error(`${copy} could not be made`)
-  const file = join(copy, basename(new URL(release.address).pathname))
-  let whole = false
-  try {
-    try {
-      await getFile(release, file, getting)
-    } catch (error) {
-      if (getting.signal?.aborted) return { ok: false, output: 'Vecdo is shutting down.' }
-      const output = `Vecdo could not download Git: ${whyNotGot(error, release)}`
-      return { ok: false, output, ...(isDiskFull(error) ? { full: true } : {}) }
-    }
-    let done = await run(release.unpack(file), copy)
+  const finish = async (copy: string) => {
+    release.complete?.(copy)
+    let done: Result<'agent.install'> = { ok: true, output: '' }
     for (const [name, value] of Object.entries(release.settings)) {
       if (done.ok) done = await run([gitIn(copy), 'config', '--file', settingsIn(copy), name, value], copy)
     }
-    if (done.ok) done = await run([gitIn(copy), '--version'], copy)
-    if (!done.ok) {
-      // It unpacks without a word, also when another program took the room meanwhile.
-      if (((await free(dataDir)) ?? FULL) < FULL) {
-        const output = 'Vecdo downloaded Git, but the disk is full. Make room on it, then try again.'
-        return { ok: false, full: true, output }
-      }
-      const said = done.output.split('\n').filter(Boolean).at(-1)
-      return {
-        ok: false,
-        output: `Vecdo downloaded Git, but this computer did not let it start${said ? ` (${said})` : ''}: its antivirus or a policy may have stopped it.`,
-      }
-    }
-    createOwn(join(copy, WHOLE), `${release.version}\n`)
-    whole = true
-    return { ok: true, output: done.output }
-  } finally {
-    try {
-      if (whole) rmSync(file, { force: true })
-      else await rm(copy, { recursive: true, force: true, maxRetries: 5 })
-    } catch {
-      // Held by something, like an antivirus that looks at it: gone the next time the engine starts.
-    }
+    return done
   }
+  return getCopy(GIT, release, dataDir, run, { ...getting, prepare: release.prepare, finish })
 }

@@ -1,0 +1,79 @@
+/* In the composer: as quiet as the other buttons there without words, like the one to dictate. */
+.end {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 14px;
+  background: transparent;
+}
+
+.end:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}
+
+.end:disabled {
+  opacity: 0.55;
+  cursor: progress;
+}
+
+.end:hover:not(:disabled) {
+  background: var(--bg-control);
+}
+
+/* The one question whether work goes on that the user stopped: one line where it fits, with its answers under it else. */
+.card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  padding: 10px 10px 10px 12px;
+  border: 1px solid var(--line-waiting);
+  border-radius: 12px;
+  background: var(--bg-raised);
+  animation: vecdo-fade var(--motion-fast) ease-out;
+}
+
+/* Beside the first line of the words, also where they take several. */
+.mark {
+  flex: none;
+  align-self: flex-start;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 20px;
+  margin-top: 4px;
+  color: var(--status-decide);
+}
+
+.mark svg {
+  width: 16px;
+  height: 16px;
+}
+
+.why {
+  composes: ui main from "../type.module.css";
+  flex: 1 1 260px;
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.answers {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.problem {
+  composes: meta from "../type.module.css";
+  flex: 1 0 100%;
+  margin: 0;
+  color: var(--status-danger);
+}

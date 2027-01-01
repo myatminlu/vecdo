@@ -94,8 +94,12 @@ function asksOfCutOff(events: TurnEvent[]): Ask[] {
   return asked() ?? []
 }
 
-/** What the last answer of a chat asks the user, also what they dropped since. */
+/**
+ * What the last answer of a chat asks the user, also what they dropped since. Nothing once they ended the work there
+ * (enough.ts): they do not want it any more, and when they take that back, it is asked as before.
+ */
 export function askedLast(store: Store, { id, status, lastTurn }: Chat): Omit<OpenAsks, 'dropped' | 'settled'> | null {
+  if (store.enoughOf(id)) return null
   if (status === 'running') return store.asksAtRest(id)
   if (!lastTurn || lastTurn.status === 'running' || lastTurn.endedAt === null) return null
   const asks = asksOfEnded(store, lastTurn)
@@ -583,6 +587,7 @@ export interface AsksLeft {
  * what the log of the bot says (`standing`). `null`: nothing.
  */
 export function asksLeft(store: Store, chat: Chat, log: ReadonlyMap<string, Standing>): AsksLeft | null {
+  if (store.enoughOf(chat.id)) return null
   const open = openAsks(store, chat, log)
   const settled = open ? [] : store.settledIn(chat.lastTurn?.id ?? '')
   const kept = (log.get(chat.id)?.stays ?? []).filter(
@@ -619,8 +624,18 @@ export function leftToThem(
   const all = standing(store, now)
   return chats
     .flatMap((chat): BotLeft[] => {
-      const kept = all.get(chat.id)?.stays ?? []
       const isUnasked = unasked.has(chat.id)
+      // Work that they stopped and that would have to go on is a card in its chat, but here one line while they are not
+      // asked (enough.ts).
+      const { goOn } = chat
+      if (isUnasked && goOn) {
+        const asks = store.quoted(chat.id, [{ text: goOn.why, options: [], recommended: null }])
+        return [
+          { workspaceId: chat.workspaceId, chatId: chat.id, ...named(chat), asks, at: goOn.at, told: true as const },
+        ]
+      }
+      if (store.enoughOf(chat.id)) return []
+      const kept = all.get(chat.id)?.stays ?? []
       if (kept.length === 0 && !isUnasked && !handed.has(chat.id)) return []
       const open = openAsks(store, chat, all)
       const inBox = !isUnasked && isInBox(store, chat, led)
@@ -660,10 +675,14 @@ export const leftIn = (store: Store, chat: Chat, now: number): AsksLeft | null =
  * "Drop", also of the Decision Box: the user does not want what a chat asks them to wait for them, as they saw it then. It
  * is their no to these questions, on every device: they are not listed again, nor when the bot writes there or their task
  * asks them once more, until the user writes in that chat. The history of the chat says so too, because the log of the bot
- * is read only for a while. Gives whether they are dropped: not when something else stands there now, which the user has
- * not seen.
+ * is read only for a while. Of work that they stopped it is that it stays as it is. Gives whether they are dropped: not
+ * when something else stands there now, which the user has not seen.
  */
 export function dropLeft(store: Store, chat: Chat, seen: number, now: number): boolean {
+  if (chat.goOn && chat.goOn.at <= seen) {
+    store.settleGoOn(chat.id)
+    return true
+  }
   const left = leftIn(store, chat, now)
   if (!left) return true
   if (left.at > seen) return false

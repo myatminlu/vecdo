@@ -11,6 +11,7 @@ import { echoAdapter } from '../src/adapters/echo.ts'
 import { Backups } from '../src/backups.ts'
 import { startEngine } from '../src/engine.ts'
 import { conversation } from '../src/reports.ts'
+import { ASKED_INSTRUCTIONS } from '../src/vecdo-bot-words.ts'
 import { addAccount, collect, connect, ended, memorySecrets, newChat, temporaryFolder, textOf } from './helpers.ts'
 
 // What the user writes while an agent works goes to it at its next step, without stopping it.
@@ -27,6 +28,13 @@ const deaf = (delayMs: number): AgentAdapter => {
       return { events, stop }
     },
   }
+}
+
+/** Echo that is the independent check too, which finds in "Go on" that they want the work to go on after a stop. */
+const letsGoOn = (): AgentAdapter => {
+  const echo = echoAdapter({ delayMs: 40 })
+  const text = JSON.stringify({ says: 'yes', words: 'Go on', why: 'They want it to go on.' })
+  return { ...echo, run: (input) => echo.run(input.instructions === ASKED_INSTRUCTIONS ? { ...input, text } : input) }
 }
 
 /** Echo that takes messages as `echo`, echo that cannot as `antigravity`, and the stand-ins for Claude and Codex. */
@@ -158,7 +166,7 @@ test.each([
 ])(
   'what they write there is not left behind by a turn that says "Done" when they press %s right after it',
   async (press, end) => {
-    const { client, account, chat, events, send } = await setup()
+    const { client, account, chat, events, send } = await setup({ echo: letsGoOn() })
     const echo = await account('echo')
     const stops: Promise<unknown>[] = []
     const presses = async (id: string) => {
@@ -182,12 +190,15 @@ test.each([
     await ended(events, 2)
     expect(textOf(events.slice(from))).toContain('And use tabs')
 
-    // With nothing left to read it is done, whatever they press then, and Resume does not start it again.
+    // With nothing left to read it is done, whatever they press then, and Resume does not start it again. Their press
+    // stands all the same, so nobody else begins there by itself.
     asItEnds(events, presses)
     await send(echo, 'Thanks')
     await ended(events, 3)
     expect(events.at(-1)?.event).toEqual({ type: 'turn.finished' })
     await Promise.all(stops)
+    const [now] = (await client.request('chat.list', {})).filter(({ id }) => id === chat.id)
+    expect(now).toMatchObject({ status: 'finished', enough: { now: true } })
     await client.request('pause.resume', { id: randomUUID(), chatIds: null })
     expect(starts(events)).toHaveLength(3)
   },
@@ -220,8 +231,10 @@ test('what the agent has not taken in when the turn is stopped goes with the nex
   const next = events.length
   await send(await account('antigravity'), 'Go')
   await ended(events, 2)
-  expect(textOf(events.slice(next))).toBe(
-    '(While the last turn ran, the user also wrote this, which the agent did not get before it ended:\n\nNever mind the colours)\n\nGo',
+  const stopped =
+    'at … the user had stopped the work here. When this message only asks something, answer it, change nothing, and it stays so. Go on with the work only as far as the message asks for it.'
+  expect(textOf(events.slice(next)).replace(/\bat \d{4}(-\d\d){2} \d\d:\d\d /, 'at … ')).toBe(
+    `(While the last turn ran, the user also wrote this, which the agent did not get before it ended:\n\nNever mind the colours)\n\n(Vecdo, the app: ${stopped})\n\nGo`,
   )
 })
 

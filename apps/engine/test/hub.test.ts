@@ -189,6 +189,7 @@ test('a server that is a program: its tools are named after it, and one that may
     ...['follow_up', 'remember_preference', 'cancel_follow_up'],
     ...['local_setup', 'copy_database', 'open_docker', 'add_project', 'save_secret'],
     ...['move_to_trash', 'run_outside_guard', 'change_repository', 'switch_branch', 'stop_task'],
+    'user_stops_work',
     ...['browser_open', 'browser_look', 'browser_click', 'browser_type', 'browser_press', 'browser_scroll'],
     ...['browser_history', 'browser_screenshot', 'browser_logs', 'browser_run', 'browser_wait'],
     'notes__read_notes',

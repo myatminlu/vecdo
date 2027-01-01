@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { PAUSED_BY_ITSELF } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { DEPLOY, logOf } from './full-permission-setup.ts'
 import {
@@ -21,27 +22,40 @@ import {
 //
 // Their own words count in more places since: in a task to which the bot passes them on, as what they pick in a card, and
 // as a yes. In none of these they are more than they say, which the last tests here show of both at once.
+//
+// What they paused by itself no such words let go on since 2026-12-31, however well they fit (enough.ts). So the tasks
+// here were paused with everything or with their account, for only of those the words alone say which ones they mean.
 
 const resume = (chatIds: string[] | null) => tool('do_in_vecdo', { request: 'pause.resume', params: { chatIds } })
 const pause = (chatIds: string[] | null) => tool('do_in_vecdo', { request: 'pause.start', params: { chatIds } })
 
-/** A task "Old", which the user paused the day before, and "Fresh", which began today and is paused as well. */
-async function pausedWorld({ settings = {}, account = 'Saya' } = {}) {
+/**
+ * A task "Old", which was paused the day before, and "Fresh", which began today and is paused as well. `withAccount`: not
+ * with "Pause all", which holds the bot too until "Resume all", but because the user paused their account for a moment.
+ */
+async function pausedWorld({ settings = {}, account = 'Saya', withAccount = false } = {}) {
   const world = await setup({ settings: { fullPermission: true, ...settings } })
-  const { client, plan, task, has, clock, chats, checks, tell, working } = world
+  const { client, plan, task, has, clock, chats, checks, tell, working, idOf, eventsOf } = world
   plan.tasks.set('Work', works)
   const begins = async (name: string, on: string) => {
     const agents = working.size
     const made = await task(name, 'Work on it', { account: on })
     await vi.waitFor(() => expect(working.size).toBe(agents + 1), PATIENTLY)
-    await pauses(made.id, name)
+    await (withAccount ? pausesAccount(idOf(on), made.id) : pauses(null))
+    await has(name, 'paused')
     return made
   }
-  const pauses = async (id: string, name: string) => {
-    await client().request('pause.start', { id: randomUUID(), chatIds: [id] })
-    await has(name, 'paused')
+  /** The user pauses these by themselves, or everything with `null`. */
+  const pauses = (chatIds: string[] | null) => client().request('pause.start', { id: randomUUID(), chatIds })
+  /** The user pauses an account and lets it go on, once a chat says that it stays paused after that. */
+  const pausesAccount = async (id: string, chatId: string) => {
+    await client().request('account.pause', { id, pause: { from: Date.now(), until: null, stop: true } })
+    await vi.waitFor(async () => {
+      expect((await eventsOf(chatId)).at(-1)?.event).toMatchObject({ type: 'notice', stays: true })
+    }, PATIENTLY)
+    await client().request('account.pause', { id, pause: null })
   }
-  await begins('Old', 'Saya')
+  await begins('Old', withAccount ? account : 'Saya')
   clock.ahead += DAY
   const fresh = await begins('Fresh', account)
   const now = async () => {
@@ -61,7 +75,7 @@ async function pausedWorld({ settings = {}, account = 'Saya' } = {}) {
 }
 
 test('of "all tasks started today" exactly those go on, and what the user paused before stays paused', async () => {
-  const { client, now, begins, pauses, fresh, tellWith, log } = await pausedWorld()
+  const { client, now, has, begins, pauses, tellWith, log } = await pausedWorld()
   // One that was put away while it was paused does not go on, so it is not among them.
   await client().request('workspace.archive', { id: (await begins('Shut', 'Saya')).workspaceId })
   for (const [words, told] of [
@@ -89,7 +103,8 @@ test('of "all tasks started today" exactly those go on, and what the user paused
     expect(one).toMatch(/which it leaves alone: 1\n> - \w{8} "Old" in /)
     const begun = [...one.matchAll(/begun ([\d-]{10} [\d:]{5})/g)].map(([, at]) => Date.parse(at ?? ''))
     expect((begun[0] ?? 0) - (begun[1] ?? 0)).toBeGreaterThanOrEqual(DAY - 60_000)
-    await pauses(fresh.id, 'Fresh')
+    await pauses(null)
+    await has('Fresh', 'paused')
   }
   // In the log is only what was done.
   expect((await log('forYou')).map(({ text }) => text)).toHaveLength(2)
@@ -113,6 +128,30 @@ test('a plain "Resume all" and "Pause all" are everything, at once and without a
   expect(await held()).toBe(true)
 })
 
+test('what they paused by itself goes on by its name alone, and the bot hears which ones other words leave', async () => {
+  const { now, has, fresh, pauses, tellWith } = await pausedWorld()
+  await tellWith([], 'Resume all', resume(null))
+  await vi.waitFor(async () => expect(await now()).toEqual(['running', 'running']), PATIENTLY)
+  await pauses([fresh.id])
+  await has('Fresh', 'paused')
+  await pauses(null)
+  await has('Old', 'paused')
+  // It began today, and the bot names just this one. Who reads the words hears that they do not mean it, and a yes of
+  // that one does not open it either.
+  const words = 'Resume all tasks started today'
+  const some = await tellWith([agreed(words)], words, resume([fresh.id]))
+  expect(some.seen[0]).toMatch(
+    / "Fresh" in .*, paused by the owner, which they stopped by itself, so general words do not/,
+  )
+  expect(some.seen[0]).toMatch(/ "Old" in .*, paused by the owner\n/)
+  expect(some.said).toContain(PAUSED_BY_ITSELF)
+  expect(await now()).toEqual(['paused', 'paused'])
+  expect((await tellWith([], 'Resume all', resume(null))).said).toContain(PAUSED_BY_ITSELF)
+  await vi.waitFor(async () => expect(await now()).toEqual(['running', 'paused']), PATIENTLY)
+  await tellWith([], 'Resume Fresh', resume([fresh.id]))
+  await vi.waitFor(async () => expect(await now()).toEqual(['running', 'running']), PATIENTLY)
+})
+
 test('a task that the bot finds for their words does not go on with an account that they paused, one that they name does', async () => {
   const { client, idOf, now, fresh, tellWith, has } = await pausedWorld({ account: 'YEC' })
   await client().request('account.pause', { id: idOf('YEC'), pause: { from: Date.now(), until: null } })
@@ -127,7 +166,7 @@ test('a task that the bot finds for their words does not go on with an account t
 })
 
 test('no text of a task or a page lets all tasks go on, and beside words of the user it is read first', async () => {
-  const { plan, led, start, has, now, checks, log, tellWith } = await pausedWorld()
+  const { plan, led, start, has, now, checks, log, tellWith } = await pausedWorld({ withAccount: true })
   // It wakes the bot, which does what the task says: the user wrote nothing in that turn.
   plan.bot.push(resume(null))
   const evil = await led('Evil')
@@ -156,7 +195,7 @@ test('without full permission nothing goes on for such words, and a name of the 
 })
 
 test('one message lets the step go on that it names in its task, and its "all started today" stays no more than that', async () => {
-  const world = await pausedWorld()
+  const world = await pausedWorld({ withAccount: true })
   const { now, fresh, task, has, project, plan, checks } = world
   const shop = await task('Shop', 'Hello')
   await has('Shop', 'finished')
@@ -182,7 +221,7 @@ test('one message lets the step go on that it names in its task, and its "all st
 
 test('what they pick in a card, or say yes to, is read with what it answers, and is never all of them by itself', async () => {
   const world = await pausedWorld()
-  const { now, fresh, pauses, plan, checks } = world
+  const { now, has, fresh, pauses, plan, checks } = world
   const [asked, some, all] = ['Which tasks go on now?', 'Resume all tasks started today', 'Resume all']
   const status = { decide: { title: 'You', items: [{ text: asked, options: [some, all], recommended: all }] } }
   /** The bot says this, they answer that, and then it wants all of them, and those of today. What became of it. */
@@ -210,14 +249,16 @@ test('what they pick in a card, or say yes to, is read with what it answers, and
   }
 
   // A yes to what the bot offered: all that is read with it is the offer, and which ones these are.
-  await pauses(fresh.id, 'Fresh')
+  await pauses(null)
+  await has('Fresh', 'paused')
   const offer = 'I would let go on what began today, and leave Old as it is. Shall I?'
   const yes = await answered(offer, 'yes', [no, agreed('yes')], resume(null), resume([fresh.id]))
   expect(await now()).toEqual(['paused', 'running'])
   for (const heard of yes.heard) expect(heard).toContain(offer)
 
   // And "Resume all" that they picked counts, once it was read what they picked it from.
-  await pauses(fresh.id, 'Fresh')
+  await pauses(null)
+  await has('Fresh', 'paused')
   const both = await answered(card, `${asked} — ${all}`, [agreed(all)], resume(null))
   expect(both.said).toContain('It is done because the owner asked for it.')
   expect(both.heard[0]).toMatch(/which it takes: 2\n/)

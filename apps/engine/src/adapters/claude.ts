@@ -185,6 +185,18 @@ export class ClaudeAdapter implements AgentAdapter {
     return defaultLogins()
   }
 
+  /**
+   * The Sonnet and the Opus with which it was measured, also once the CLI has newer ones: on 519 lines each of them alone
+   * overlooked one or two that only the user decides, and both together none, while a Haiku overlooked three. No other
+   * version reads before somebody has measured it the same way.
+   */
+  readers({ info }: Account): readonly [string, string] | null {
+    // One with a larger window, like `opus[1m]`, may cost extra.
+    const models = (info?.models ?? []).filter(({ id }) => !id.includes('['))
+    const [first, second] = MEASURED.map((its) => models.find(({ name }) => name === its)?.id)
+    return first === undefined || second === undefined ? null : [first, second]
+  }
+
   run(input: TurnInput): AgentRun {
     let process: AgentProcess | undefined
     /** What the agent is told, while its command line has no room for it. */
@@ -213,7 +225,7 @@ export class ClaudeAdapter implements AgentAdapter {
         ...['--model', input.model],
         // Ultracode is a setting of the session in Claude Code, and its agents work at extra high.
         ...(input.effort ? ['--effort', input.effort === 'ultracode' ? 'xhigh' : input.effort] : []),
-        ...[known ? '--resume' : '--session-id', sessionId],
+        ...(input.once ? ['--no-session-persistence'] : [known ? '--resume' : '--session-id', sessionId]),
         // The guard protects the files, so everything is allowed. Only commands come to us first, even when the
         // project or the account allows them.
         ...['--permission-mode', 'bypassPermissions', '--permission-prompt-tool', 'stdio'],
@@ -1756,6 +1768,9 @@ export function claudeInfo({ account, models }: any, usage: any, settings?: any)
       })),
   }
 }
+
+/** The two models that read command lines, by their names in the CLI. Whoever changes one measures it first. */
+const MEASURED = ['Sonnet 5.6', 'Opus 5.6'] as const
 
 /** The levels of a model, with ultracode after them when the CLI can run it. */
 const withUltracode = (levels: Effort[], workflows: boolean): Effort[] =>

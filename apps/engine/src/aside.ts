@@ -33,22 +33,33 @@ export function allows(decision: Decision, answer: string): boolean {
 export const isUndecided = ({ bot, authority }: Pick<Decision, 'bot' | 'authority'>): boolean =>
   (bot?.why ?? null) === null && (authority?.class === 'A' || authority?.class === 'B')
 
+const REFUSED = 'Vecdo Bot did not allow it'
 /** Why something is on the list of the user that Vecdo Bot said no to: they read its reason before they allow it. */
 export function refusedByBot(why: string | null): string {
   const said = inLine(why ?? '', 300)
-  return `Vecdo Bot did not allow it${said && `: ${said}`}${/\p{P}$/u.test(said) ? '' : '.'}`
+  return `${REFUSED}${said && `: ${said}`}${/\p{P}$/u.test(said) ? '' : '.'}`
 }
+/** Whether that is why it was left to them, and not that nobody has decided it. */
+export const isRefusedByBot = (left: string | null | undefined): boolean => left?.includes(REFUSED) === true
 
-/** How tasks were told to do something in another way first, for which nobody has to be asked: once in a turn for each. */
+/**
+ * How tasks were told to do something in another way first, for which nobody has to be asked: once in a run of their agent
+ * for each, because a run that is cut off may not have read what it was told last.
+ */
 export class WaysTold {
   readonly #told = new Map<string, Set<Way>>()
 
-  /** Whether a task was told so already in this turn, which this only looks at. */
+  /** Whether the agent of a turn was told so already, which this only looks at. */
   has(turnId: string, way: Way): boolean {
     return this.#told.get(turnId)?.has(way) === true
   }
 
-  /** Whether a task was not told so yet in this turn. It is from now on. */
+  /** The run of the agent of a turn ended, and maybe not the turn. */
+  forget(turnId: string): void {
+    this.#told.delete(turnId)
+  }
+
+  /** Whether the agent of a turn was not told so yet. It is from now on. */
   isNew(turnId: string, way: Way | null): boolean {
     if (!way) return false
     const told = this.#told.get(turnId) ?? new Set()

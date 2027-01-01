@@ -84,7 +84,7 @@ export function SignInCode({ client, signIn, agent }: { client: EngineClient; si
 }
 
 /** How long something still counts, like "14:32". Not told to who hears the screen, as `Since`. */
-function Left({ until }: { until: number }) {
+export function Left({ until }: { until: number }) {
   const [now, setNow] = useState(Date.now)
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1_000)

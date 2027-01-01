@@ -2,8 +2,10 @@ import { type GoalPull, type GoalReport, isStepOver, lasted } from '@vecdo/proto
 import { type ReactNode, useState } from 'react'
 import { PullChip } from '../parts/Pull.tsx'
 import { GoalLine, GoalSign } from './GoalLine.tsx'
+import { StandsMark } from './GoalStands.tsx'
 import styles from './Goals.module.css'
-import { backWords, endedAs, type GoalSaid, MADE, notDone, STEP_WORDS, WHO, webPull } from './goals.ts'
+import { webPull } from './goal-stands.ts'
+import { backWords, endedAs, type GoalSaid, MADE, notDone, STEP_WORDS, toldAs, toldWords, WHO } from './goals.ts'
 import { untilWord } from './plan.ts'
 
 type Picture = GoalReport['pictures'][number]
@@ -12,17 +14,19 @@ type Picture = GoalReport['pictures'][number]
 const FIRST = 5
 
 /**
- * What the chat of Vecdo Bot says of a goal, in the words of the engine: nothing goes on there any more, or it is over. Its
- * report opens only when the user presses the line, however new it is, because one that was open filled the chat.
+ * What the chat of Vecdo Bot says of a goal, in the words of the engine: nothing goes on there any more, with what it waits
+ * for or why it needs a look, or it is over. Its report opens only when the user presses the line, however new it is,
+ * because one that was open filled the chat.
  */
 export function GoalSaidLine({
   did,
+  needs,
   title,
   text,
   report,
   picture,
   onOpenTask,
-}: Pick<GoalSaid, 'did' | 'title' | 'text' | 'report'> & {
+}: Pick<GoalSaid, 'did' | 'needs' | 'title' | 'text' | 'report'> & {
   /** Draws a picture that a task showed. */
   picture: (shown: Picture) => ReactNode
   onOpenTask?: ((workspaceId: string) => void) | undefined
@@ -32,7 +36,9 @@ export function GoalSaidLine({
   if (!report)
     return (
       <div className={styles.said}>
-        <GoalSign is={did === 'stuck' ? 'stuck' : is} />
+        <span className={styles.sign}>
+          {did === 'stuck' ? <StandsMark is={toldAs({ needs })} /> : <GoalSign is={is} />}
+        </span>
         <p className={styles.words}>
           <b>{title}</b> · {text}
         </p>
@@ -40,7 +46,7 @@ export function GoalSaidLine({
     )
   return (
     <GoalLine
-      is={is}
+      mark={<GoalSign is={is} />}
       title={title}
       words={words}
       opens="Report"
@@ -55,14 +61,15 @@ export function GoalSaidLine({
 }
 
 /** Many goals in which nothing goes on any more, told at once: how many, and below that which ones and why. */
-export function StuckGoals({ goals }: { goals: readonly Pick<GoalSaid, 'goalId' | 'title' | 'text'>[] }) {
+export function StuckGoals({ goals }: { goals: readonly Pick<GoalSaid, 'goalId' | 'needs' | 'title' | 'text'>[] }) {
   const [open, setOpen] = useState(false)
+  const { is, words } = toldWords(goals)
   return (
     <GoalLine
-      is="stuck"
-      title={`${goals.length} goals got stuck`}
+      mark={<StandsMark is={is} says="" />}
+      title={words}
       opens="Why"
-      label="Why goals got stuck"
+      label={`Why ${words}`}
       open={open}
       onOpen={setOpen}
     >

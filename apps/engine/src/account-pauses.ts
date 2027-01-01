@@ -114,10 +114,12 @@ export class AccountPauses {
 
   /**
    * Whether the task of a turn is to go on with another account: it stopped with its own, and is not archived. Never
-   * Vecdo Bot, which is woken anew with a login that it may use, nor its tasks while the user has stopped it with them.
+   * Vecdo Bot, which is woken anew with a login that it may use, nor its tasks while the user has stopped it with them,
+   * nor one that they stopped by itself.
    */
   #isOpen(turn: Turn): boolean {
     if (this.#store.getBot().chatId === turn.chatId || this.#store.heldWithBot(turn.chatId)) return false
+    if (this.#store.isStopped(turn.chatId)) return false
     if (!stoppedWithAccount(this.#store, turn)) return false
     const { workspaceId } = this.#store.getChat(turn.chatId)
     return this.#store.getWorkspace(workspaceId).archivedAt === null

@@ -14,6 +14,9 @@ import {
   type Chat,
   CONTINUE,
   type DeciderSettings,
+  DocsAnswer,
+  type DocsOffer,
+  DocsSetting,
   Effort,
   FAMILY_NAMES,
   Family,
@@ -33,6 +36,7 @@ import {
 import { parseAnswer, readSecret } from './answer.ts'
 import { asideNote, describeAside, describeAsides, describeLeftOut, findAside, leftOutNote } from './aside.ts'
 import { beginPermission } from './begin.ts'
+import { answeredDocs, describeDocs, describeOffer, offeredDocs } from './docs.ts'
 import { editText } from './edit.ts'
 import { describeLog, LOG_ROWS, logAsJson } from './log.ts'
 import { describePausing, pauseFrom } from './pause-time.ts'
@@ -69,13 +73,17 @@ import {
   createTask,
   cutOffTasks,
   defaultModel,
+  endTask,
   findTask,
+  goOnAsAsked,
   inSight,
+  leftStopped,
   listTasks,
   needsOf,
   pauseTasks,
   projectAt,
   resumeTasks,
+  STOPPED_ASKS,
   standsNow,
   startingChoice,
   taskName,
@@ -136,11 +144,17 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo watch <task>                      show a task from the start
   vecdo diff <task> [file]                what the task has changed, also what is not committed
   vecdo stop <task>
+  vecdo enough <task>                     it is good as it is: its checks, review and fixes end, and nothing goes on
+                                          there by itself until you write there. Take it back: vecdo enough <task> undo
+  vecdo docs                              whether finished work asks once to bring documents of this project up to date, like
+                                          the README, and which tasks ask now. Change it: vecdo docs ask, always or never
+  vecdo docs <task> yes                   its agent does that on the branch of the task. Or: no, or always in this project
   vecdo pause                             pause everything that works, at a safe point: each agent ends its step first.
                                           Questions are kept, and follow-ups and automations are held until you resume
   vecdo pause <task> [task...]            pause only these. With --anyway: also one with a command in the background
-  vecdo resume                            go on with everything that is paused. With --key: also what works with an
-                                          API key without a budget. With --anyway: also when the internet is not there
+  vecdo resume                            go on with everything, but not with what you paused by its name. With --key:
+                                          also what works with an API key without a budget. With --anyway: also when the
+                                          internet is not there
   vecdo resume <task> [task...]
   vecdo undo <task>                       put the files back to before the last message
   vecdo apply <task>                      put the changes of a task into its folder without git
@@ -435,6 +449,8 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     const accounts = await client.request('account.list', {})
     if (name) {
       const { chat, workspace } = await findTask(client, name)
+      const asked = await goOnAsAsked(client, { chat, workspace })
+      if (asked) return console.log(asked)
       // A paused task goes on with what it waited for, like with "vecdo resume".
       if (chat.status === 'paused') {
         const how = { anyway: options.anyway === true, keys: options.key === true }
@@ -445,10 +461,12 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
       return run(client, accounts, chat, workspace, turn)
     }
     // Not those that go on by themselves, one after the other: all of them at once would slow the computer down.
-    const { cutOff, soon } = cutOffTasks(await listTasks(client))
+    const { cutOff, soon, stopped } = cutOffTasks(await listTasks(client))
+    const left = leftStopped(stopped)
+    if (left) console.log(left)
     if (cutOff.length === 0) {
       const what = soon > 0 ? 'What was cut off goes on by itself.' : 'Nothing was cut off.'
-      return console.log(`${what} To go on with a task now: vecdo continue <task>`)
+      return left && soon === 0 ? undefined : console.log(`${what} To go on with a task now: vecdo continue <task>`)
     }
     for (const { chat, workspace } of cutOff) {
       const turn = { ...(await sameAgain(client, accounts, chat)), text: CONTINUE }
@@ -871,6 +889,7 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     // Also the names of accounts that were removed since.
     await follow(client, chat.id, 0, await client.request('account.list', { removed: true }), taskName(workspace))
     if (chat.lined) console.log(dim(linedWords(chat.lined, chat.status === 'running')))
+    await printOffered(client, chat, workspace)
     printPlace(workspace)
   },
 
@@ -880,6 +899,42 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
       return console.log(`${taskName(workspace)} is not running.`)
     await client.request('turn.stop', { id: chat.lastTurn.id })
     console.log(`Stopped ${taskName(workspace)}.`)
+  },
+
+  async enough(client, [name, back]) {
+    if (back !== undefined && back !== 'undo') throw new Error('Say "vecdo enough <task>", or with "undo" after it.')
+    console.log(await endTask(client, await findTask(client, name), { on: back !== 'undo' }))
+  },
+
+  /** The documents that finished work leaves behind: the setting of the project, what is offered, and the answer to it. */
+  async docs(client, [name, word]) {
+    const setting = DocsSetting.safeParse(name)
+    if (name === undefined || (word === undefined && setting.success)) {
+      const project = await projectAt(client, options.project ?? '.')
+      if (project.computer) return console.log('This computer is no project, so nothing is asked about documents here.')
+      const now = setting.success
+        ? await client.request('project.docs', { id: project.id, docs: setting.data })
+        : project
+      for (const line of describeDocs(now)) console.log(line)
+      const tasks = (await listTasks(client)).filter(({ workspace }) => workspace.projectId === project.id)
+      for (const { chat, workspace } of tasks) if (chat.docs) printOffer(chat.docs, taskName(workspace))
+      return
+    }
+    const { chat, workspace } = await findTask(client, name)
+    const its = taskName(workspace)
+    const answer = DocsAnswer.safeParse(word)
+    if (word !== undefined && !answer.success) throw new Error(`Say "vecdo docs ${its} yes", "no" or "always".`)
+    if (!chat.docs) return console.log(`${its} asks about no documents now.`)
+    if (!answer.success) return printOffer(chat.docs, its)
+    if (answer.data !== 'no') detachOnInterrupt(workspace)
+    await client.request('chat.docs', { id: chat.id, answer: answer.data, asked: chat.docs.at })
+    const said = answeredDocs(answer.data)
+    if (said) console.log(said)
+    if (answer.data === 'no') return
+    // Its agent has begun with it, like after a message.
+    const accounts = await client.request('account.list', {})
+    if (!(await follow(client, chat.id, chat.lastSeq, accounts, its))) process.exitCode = 1
+    printPlace(workspace)
   },
 
   async pause(client, names) {
@@ -928,7 +983,13 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     const where = home(project.path)
     if (project.git) return console.log(`${where} has git already.`)
     const anyway = options.anyway ?? false
-    const { project: now, left } = await client.request('project.connectGit', { id: project.id, anyway })
+    const { project: now, left, needsAuthor } = await client.request('project.connectGit', { id: project.id, anyway })
+    if (needsAuthor) {
+      console.log('Git writes a name and an email into each commit, and it does not know yours yet. Tell it once:')
+      console.log('  git config --global user.name "Your name"')
+      console.log('  git config --global user.email "you@example.com"')
+      return console.log(dim('Then connect it again: vecdo git connect'))
+    }
     if (!now.git) {
       const workspaces = await client.request('workspace.list', { projectId: project.id })
       console.log(`These tasks have changes that are not in ${where} yet, so it has no git yet:`)
@@ -974,7 +1035,8 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
       if (about) console.log(dim(about))
     }
     if (waiting.length > 0) console.log(dim('\nAnswer with: vecdo answer <task> <number or your own words>'))
-    if (needs.some(({ task: { chat } }) => chat.status === 'finished'))
+    if (needs.some(({ task: { chat } }) => chat.goOn)) console.log(dim(`\n${STOPPED_ASKS}`))
+    if (needs.some(({ task: { chat } }) => chat.status === 'finished' && !chat.goOn))
       console.log(dim('\nAnswer what a task asked at the end of its answer with: vecdo say <task> "..."'))
     if (inHidden > 0) console.log(dim(`\n${inHidden} more in tasks that you hid. See them: vecdo tasks --hidden`))
     if (aside.length > 0) console.log(dim(asideNote(aside.length)))
@@ -1181,7 +1243,12 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     if (shown.some((chat) => chat.lastTurn?.status === 'interrupted' && !chat.lined)) {
       console.log(dim('\nGo on with what was interrupted: vecdo continue'))
     }
-    if (shown.some((chat) => chat.status === 'paused')) console.log(dim('\nGo on with what is paused: vecdo resume'))
+    if (shown.some((chat) => chat.status === 'paused')) {
+      // After "vecdo pause" all of it goes on at once, and what was paused by its name goes on by that.
+      const { all } = await client.request('pause.get', {})
+      console.log(dim(`\nGo on with what is paused: vecdo resume${all === null ? ' <task>' : ''}`))
+    }
+    if (shown.some((chat) => chat.goOn)) console.log(dim(`\n${STOPPED_ASKS}`))
     if (options.hidden) return
     const away = hidden.filter(isAway).length
     if (away > 0) console.log(dim(`\n${away} more that you hid: vecdo tasks --hidden`))
@@ -1445,8 +1512,20 @@ async function run(
   const message = { id: randomUUID(), chatId: chat.id, ...turn }
   // What the user wrote counts as theirs, where the terminal stands in for an app, and never what Vecdo wrote for them.
   await (turn.text === CONTINUE ? client.request('turn.start', message) : client.write(message))
-  if (!(await follow(client, chat.id, lastSeq, accounts, taskName(workspace)))) process.exitCode = 1
+  if (await follow(client, chat.id, lastSeq, accounts, taskName(workspace))) await printOffered(client, chat, workspace)
+  else process.exitCode = 1
   printPlace(workspace)
+}
+
+/** The one question about documents, under the answer after which the engine asks it. */
+async function printOffered(client: EngineClient, chat: Chat, workspace: Workspace): Promise<void> {
+  const offer = await offeredDocs(client, chat)
+  if (offer) printOffer(offer, taskName(workspace))
+}
+
+function printOffer(offer: DocsOffer, task: string): void {
+  const [question = '', ...rest] = describeOffer(offer, `vecdo docs ${task}`)
+  console.log(`\n${bold(question)}\n${rest.map(dim).join('\n')}`)
 }
 
 /** Control-C leaves the task running. */

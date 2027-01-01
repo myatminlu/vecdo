@@ -5,7 +5,7 @@ import { dropLeft, forgetLog, leftToThem, noteAsks, openAsks } from '../src/asks
 import { endedAs } from '../src/while-away.ts'
 import { shop as shopWith } from './merges-setup.ts'
 import { asks, check, DAY, FINISHED, failed, HOUR, MINUTE, says, setup, type World } from './states-setup.ts'
-import { setup as engineWith, hands, PATIENTLY, works } from './vecdo-bot-setup.ts'
+import { setup as engineWith, hands, PATIENTLY, settled, works } from './vecdo-bot-setup.ts'
 
 // How each task stands, as the owner asked on 2026-12-30: "Done" only when nothing in it is open, by what the engine knows
 // itself. The first tests are straight on a database; the last ones run an engine, as its clients see it.
@@ -393,6 +393,29 @@ test('a computer that just woke up gives what waited for a time a while to go on
   expect(now()).toBe('needs')
 })
 
+test('an engine that began with a clock that was ahead tells what is late soon after that is put right', () => {
+  const { store, clock, did, states, chat, github } = setup()
+  const limited = did('Limit', failed('limit'))
+  store.append(limited.turn, { type: 'turn.waits', accountId: limited.turn.accountId, until: clock.now + HOUR })
+  const made = states()
+  clock.now += 6 * HOUR
+  made.begin()
+  clock.now -= 6 * HOUR
+  made.tick()
+  const now = (chatId: string) => made.withStates([chat(chatId)])[0]?.state
+  expect(now(limited.chatId)).toMatchObject({ is: 'watches', waitsFor: 'limit' })
+  // What ends from now on is one of which GitHub is asked first.
+  github.onGitHub = true
+  const next = did('Next', FINISHED)
+  made.tick()
+  expect(now(next.chatId)).toMatchObject({ is: 'watches', waitsFor: 'github' })
+  for (let n = 0; n < 71; n++) {
+    clock.now += MINUTE
+    made.tick()
+  }
+  expect(now(limited.chatId)?.is).toBe('needs')
+})
+
 test('nothing that stands still looks like working for long, nor like watching', () => {
   const world = setup()
   const { store, clock, task, stands, turn } = world
@@ -500,6 +523,8 @@ test('a main chat is done only when each of its tasks is, and says what is open 
   expect(line(world, main.chatId)).toBe('watches: 1 of its 2 tasks goes on, 1 stopped by a problem')
   pull(two.workspaceId, 12, 'merged')
   expect(line(world, main.chatId)).toBe('problem: Of its 2 tasks, 1 stopped by a problem')
+  // That it is the trouble of its tasks, and not its own.
+  expect(stands(main.chatId).waitsFor).toBe('tasks')
   // What it asks itself comes first. And one that is archived is not looked at any more.
   store.archiveWorkspace(one.workspaceId, clock.now)
   expect(line(world, main.chatId)).toBe('done')
@@ -728,6 +753,20 @@ test('the first screenshot: "Merge #12?" needs the user while all is handed over
   const said = (await eventsOf(own.id)).flatMap(({ event }) => (event.type === 'notice' ? [event.text] : []))
   expect(said.at(-1)).toMatch(/^#12 was merged at .*, so this does not wait for you any more: “Merge PR #12/)
   expect(await isOpen()).toBeUndefined()
+})
+
+test('once a clock that was ahead is put right, GitHub is asked at once and not only after all of these hours', async () => {
+  const world = await shopWith({ delays: { pullsMs: 40 } })
+  const { own, github, chats, clock, restart, does } = world
+  await does('It is built.')
+  clock.ahead += 6 * HOUR
+  await restart()
+  await settled()
+  const pull = async () => (await chats()).find(({ id }) => id === own.id)?.pulls?.[0]?.is
+  expect(await pull()).toBe('none')
+  clock.ahead -= 6 * HOUR
+  github({ pr: { state: 'MERGED', mergedAt: new Date(Date.now()).toISOString() } })
+  await vi.waitFor(async () => expect(await pull()).toBe('merged'), PATIENTLY)
 })
 
 test('the second screenshot: a main chat that asks for one of three needs the user, also after a restart and taken back', async () => {
