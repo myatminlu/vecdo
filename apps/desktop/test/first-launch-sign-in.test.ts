@@ -196,6 +196,20 @@ test('where the browser does not come back to the agent, the setup asks for the 
   expect(document.querySelector<HTMLInputElement>('input')?.value).toBe('')
 })
 
+test('Enter in the field of the code gives it too, once, and nothing without one', async () => {
+  const { engine, press, type, key } = await setup()
+  engine.now.how = { by: 'code', why: 'unreachable' }
+  await press('Continue with Google')
+  await pass(1_100)
+  document.querySelector<HTMLInputElement>('input')?.focus()
+  await key('Enter')
+  expect(engine.asked('account.signInCode')).toEqual([])
+  await type('Code of the sign-in page', 'pretend-5678')
+  await key('Enter')
+  await key('Enter')
+  expect(engine.asked('account.signInCode')).toEqual([{ id: engine.accounts[0]?.id, code: 'pretend-5678' }])
+})
+
 test('an account that waits stands in one line at the other questions, with the way back to it', async () => {
   const { engine, press, title, text, buttons } = await setup({ signedIn: { codex: 'Plus' } })
   await press('Claude')

@@ -9,12 +9,25 @@
 import { randomUUID } from 'node:crypto'
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
+import { connect, createServer as createPipe } from 'node:net'
 import { join } from 'node:path'
 
 const DEVICE_PAGE = 'https://auth.openai.com/codex/device'
 const [BLUE, GREY, PLAIN] = ['\x1b[94m', '\x1b[90m', '\x1b[0m']
 
-const runs = (pid) => {
+/**
+ * Whether a program of `programs.log` still runs. On Windows its pipe says so, which answers until the program has ended,
+ * and never its number, which Windows soon gives to another program.
+ */
+function runs({ pid, pipe }) {
+  if (pipe)
+    return new Promise((resolve) => {
+      const socket = connect(pipe, () => {
+        socket.destroy()
+        resolve(true)
+      })
+      socket.on('error', () => resolve(false))
+    })
   try {
     process.kill(pid, 0)
     return true
@@ -24,11 +37,19 @@ const runs = (pid) => {
 }
 
 /** Notes in `programs.log` which way this sign-in goes, and which programs of those before it still run. */
-export function noteProgram(home, way) {
+export async function noteProgram(home, way) {
   const file = join(home, 'programs.log')
-  const before = existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n') : []
-  const stillRun = before.map((line) => JSON.parse(line).pid).filter(runs)
-  appendFileSync(file, `${JSON.stringify({ way, pid: process.pid, stillRun })}\n`)
+  const lines = existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n') : []
+  const before = lines.map((line) => JSON.parse(line))
+  const run = await Promise.all(before.map(runs))
+  const stillRun = before.filter((_, n) => run[n]).map(({ pid }) => pid)
+  const pipe = process.platform === 'win32' ? `\\\\.\\pipe\\vecdo-${randomUUID()}` : null
+  if (pipe) {
+    const server = createPipe((socket) => socket.on('error', () => {}).destroy())
+    await new Promise((resolve) => server.listen(pipe, resolve))
+    server.unref()
+  }
+  appendFileSync(file, `${JSON.stringify({ way, pid: process.pid, pipe, stillRun })}\n`)
 }
 
 const letters = (n) => randomUUID().replaceAll('-', '').toUpperCase().slice(0, n)
