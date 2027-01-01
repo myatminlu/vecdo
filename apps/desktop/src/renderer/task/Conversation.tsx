@@ -113,7 +113,7 @@ import { DocsLine, type SaysOfDocs } from './Docs.tsx'
 import { DoneLine } from './DoneLine.tsx'
 import { type HandedOver, markdownOfHandedOver } from './delivered.ts'
 import { EnoughLine } from './Enough.tsx'
-import { lastEnough } from './enough.ts'
+import { lastEnough, whatIsLeft } from './enough.ts'
 import { FollowUpCard } from './FollowUpCard.tsx'
 import type { FamilyLine } from './family.ts'
 import { useFileViewer } from './file-preview.ts'
@@ -243,6 +243,7 @@ export const Conversation = memo(function Conversation({
   onPassed,
   onYes,
   onUndoEnough = null,
+  markDone = null,
   docs = null,
   onDocs,
   onJump,
@@ -337,6 +338,8 @@ export const Conversation = memo(function Conversation({
   onYes?: SendsYes | undefined
   /** Takes back that the user ended the work here, or lets it rest. `null` while that does not hold. */
   onUndoEnough?: (() => Promise<void>) | null
+  /** The button that marks the task as done, for the card that says what is left. `null` where that means nothing. */
+  markDone?: ReactNode
   /** The documents of the project that its finished work left behind, which it offers once at its end. */
   docs?: DocsOffer | null
   onDocs?: SaysOfDocs
@@ -392,6 +395,11 @@ export const Conversation = memo(function Conversation({
   const terminal = useMemo(() => new Map(fromTerminal.map((decision) => [decision.id, decision])), [fromTerminal])
   /** Where the chat says last that the user ended the work here, which they can take back while it holds. */
   const enoughKey = onUndoEnough && lastEnough(blocks)
+  // Waiting questions are answered in the bottom DecisionCard with DeciderAdvice; avoid duplicating a giant LeftCard in chat.
+  const isDrawn = (card: Extract<Block, { type: 'left' }>) =>
+    !card.superseded && !card.left?.decisionId && !(limitCard && card.atLimit && card.open)
+  const leaves = whatIsLeft(blocks, isDrawn)
+  const footOf = (card: string) => (leaves.card === card ? markDone : null)
   // A page shown again under the same name replaces it: only the last one is live, the earlier ones say so.
   const lastOfPage = new Map(
     blocks.flatMap((block) => (block.type === 'artifact' ? [[block.name, block.key] as const] : [])),
@@ -577,6 +585,8 @@ export const Conversation = memo(function Conversation({
                       onReply={onReply}
                       links={links}
                       handedOver={block.handedOver ?? null}
+                      foot={footOf(block.key)}
+                      ended={leaves.ended === block.key}
                     />
                   ) : (
                     <Markdown
@@ -586,6 +596,8 @@ export const Conversation = memo(function Conversation({
                       onReply={onReply}
                       links={links}
                       handedOver={block.handedOver ?? null}
+                      foot={footOf(block.key)}
+                      ended={leaves.ended === block.key}
                     />
                   )}
                 </div>
@@ -831,8 +843,7 @@ export const Conversation = memo(function Conversation({
             case 'secret':
               return <SecretCard key={block.key} name={block.name} note={block.note} by={block.by} actions={secrets} />
             case 'left':
-              // Waiting questions are answered in the bottom DecisionCard with DeciderAdvice; avoid duplicating a giant LeftCard in chat.
-              if (block.superseded || block.left?.decisionId || (limitCard && block.atLimit && block.open)) return null
+              if (!isDrawn(block)) return null
               return (
                 <LeftCard
                   key={block.id}
@@ -855,6 +866,7 @@ export const Conversation = memo(function Conversation({
                   goesOn={block.open && goesOn?.turnId === block.turnId ? goesOn : null}
                   stays={block.open && stays?.turnId === block.turnId ? stays : null}
                   onHold={onHold}
+                  foot={footOf(block.id)}
                 />
               )
             case 'steps':
@@ -1815,6 +1827,8 @@ function Report({
   onReply,
   links,
   handedOver,
+  foot,
+  ended,
 }: {
   text: string
   lead: AnswerLead | null | undefined
@@ -1827,6 +1841,9 @@ function Report({
   links: ChatLinks | null
   /** What the agent handed over with this answer, which stays in the report. */
   handedOver: HandedOver | null
+  /** What can be done with what the report leaves, and whether the user ended the work after it. */
+  foot: ReactNode
+  ended: boolean
 }) {
   const kept = useKept(card)
   return (
@@ -1837,6 +1854,8 @@ function Report({
       onReply={onReply}
       links={links}
       handedOver={handedOver}
+      foot={foot}
+      ended={ended}
       decideApart={decidesApart(apart, replyId, kept)}
     />
   )

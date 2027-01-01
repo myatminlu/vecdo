@@ -1,41 +1,20 @@
 import { type Chat, GO_ON_ANSWERS, type GoOn } from '@vecdo/protocol'
 import { useState } from 'react'
-import iconEnough from '../assets/icon-enough.svg'
+import iconMarked from '../assets/icon-marked-12.svg'
 import iconPause from '../assets/icon-pause.svg'
 import iconResume from '../assets/icon-resume.svg'
 import { Button, Icon } from '../parts/parts.tsx'
 import { useMeant } from '../parts/useMeant.ts'
 import styles from './Enough.module.css'
-import { END_HERE, END_HERE_MEANS, goesOnHow } from './enough.ts'
+import { goesOnHow } from './enough.ts'
 import line from './PreferenceLine.module.css'
 import { DecideMark } from './StatusCard.tsx'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
-/** In the composer: the user is satisfied, and nothing goes on here any more. Undo stands in the chat then. */
-export function EnoughButton({ onEnd }: { onEnd: () => Promise<void> }) {
-  const [busy, setBusy] = useState(false)
-  return (
-    <button
-      type="button"
-      className={styles.end}
-      aria-label={END_HERE}
-      aria-busy={busy || undefined}
-      title={END_HERE_MEANS}
-      disabled={busy}
-      onClick={() => {
-        setBusy(true)
-        void onEnd().finally(() => setBusy(false))
-      }}
-    >
-      <Icon src={iconEnough} />
-    </button>
-  )
-}
-
 /**
  * In the chat: that the user ended the work here, or lets it rest, with what stays as it is, or that they took that back.
- * `onUndo`: takes it back, where this is the newest and still holds.
+ * `onUndo`: takes it back, where this is the newest and still holds. Its mark is that of the task then.
  */
 export function EnoughLine({
   text,
@@ -52,7 +31,7 @@ export function EnoughLine({
   return (
     <div className={line.line}>
       <span className={line.icon}>
-        <Icon src={on ? (now ? iconPause : iconEnough) : iconResume} size={14} />
+        <Icon src={on ? (now ? iconPause : iconMarked) : iconResume} size={14} />
       </span>
       <span className={line.words}>{problem ?? text}</span>
       {onUndo && (

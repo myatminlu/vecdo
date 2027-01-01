@@ -16,7 +16,7 @@ import { tasksWords } from './plan.ts'
 // before files go for good with them, and before they are deleted. Each names every task that it is about.
 
 /** A task by its mark and its name, with what is said of it under that. */
-function TaskLine({ task: { chat, workspace }, children }: { task: Task; children?: ReactNode }) {
+export function TaskLine({ task: { chat, workspace }, children }: { task: Task; children?: ReactNode }) {
   return (
     <li className={styles.task}>
       <span className={styles.mark}>

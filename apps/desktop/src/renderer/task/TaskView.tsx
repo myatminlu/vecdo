@@ -39,6 +39,7 @@ import { hasMessage, send as sendAway, usePressOnce, useSending } from '../compo
 import { useMentions } from '../composer/useMentions.ts'
 import { adviceForDecision } from '../decider/plan.ts'
 import type { Rate } from '../decider/Rating.tsx'
+import { MarkDone } from '../done/DoneButton.tsx'
 import { bridge } from '../engine.ts'
 import { modelName, usageLeft } from '../new-conversation/plan.ts'
 import { DiffView } from '../panel/DiffView.tsx'
@@ -82,7 +83,7 @@ import { holdsAsks, isCutOff, sendAnswer, signsIn } from './card-answers.ts'
 import { DecisionCard } from './DecisionCard.tsx'
 import type { SaysOfDocs } from './Docs.tsx'
 import { Earlier, KeepsPlace, nearsStart } from './Earlier.tsx'
-import { EnoughButton, GoOnCard } from './Enough.tsx'
+import { GoOnCard } from './Enough.tsx'
 import { canEnd, goesOnHow, inRounds } from './enough.ts'
 import { familyLines, readSince, splitsOf, withFamily } from './family.ts'
 import { type ChatPreview, OpenPreview } from './file-preview.ts'
@@ -906,10 +907,18 @@ export function TaskView({
     setProblem(null)
     say(CONTINUE).catch((error: unknown) => setProblem(messageOf(error)))
   })
-  // The user ends the work here for good, or takes that back (enough.ts).
-  const endHere = (on: boolean) => client.request('chat.enough', { id: chat.id, on }).then(() => undefined)
-  const undoEnough = useSteady(() => endHere(false))
+  // The user takes back that the work here is over, or marks it as done: that goes, and the keys stay where they write.
+  const undoEnough = useSteady(() => client.request('chat.enough', { id: chat.id, on: false }).then(() => undefined))
   const rounds = useMemo(() => running && inRounds(blocks), [running, blocks])
+  const markable = task.workspace.archivedAt === null && canEnd(chat, { rounds, led: onOpenBot !== undefined })
+  const onMarked = useSteady(() => {
+    // The line of the chat that says it has Undo, and stands at its end.
+    if (away) toLatest()
+    focusComposer(false)
+  })
+  const marks = { ...{ chatId: chat.id, title: chat.title, here: true, onMarked } }
+  // biome-ignore lint/correctness/useExhaustiveDependencies: of `marks` only these change
+  const markDone = useMemo(() => (markable ? <MarkDone {...marks} /> : null), [markable, chat.id, chat.title])
   const saysOfDocs = useSteady<Parameters<SaysOfDocs>, Promise<void>>(async (answer, asked) => {
     await client.request('chat.docs', { id: chat.id, answer, asked })
     // The line goes, and the keys stay where the user writes.
@@ -921,7 +930,7 @@ export function TaskView({
     const how = asks && goesOnHow(asks, chat).by
     if (how === 'followUp' && asks?.followUp) await client.request('followup.start', { id: asks.followUp })
     else if (how === 'resume' && onResume) onResume(chat.id)
-    else if (how === 'opens') await endHere(false)
+    else if (how === 'opens') await undoEnough()
     else await say(CONTINUE)
   }
   // What the chat is given stays the same, so that a letter in the composer draws nothing of it.
@@ -1091,6 +1100,7 @@ export function TaskView({
                     onPassed={onOpenBot ? openPassed : undefined}
                     onYes={task.workspace.archivedAt === null ? sayYes : undefined}
                     onUndoEnough={chat.enough && task.workspace.archivedAt === null ? undoEnough : null}
+                    markDone={markDone}
                     docs={task.workspace.archivedAt === null ? (chat.docs ?? null) : null}
                     onDocs={saysOfDocs}
                     onJump={followNoMore}
@@ -1236,18 +1246,7 @@ export function TaskView({
                       permission={<PermissionChip project={project ?? null} chatId={chat.id} />}
                       enough={
                         // Who writes what they want does not end it: Send comes beside Stop then, and takes its place.
-                        !(running && text.trim()) &&
-                        canEnd(chat, { rounds, led: onOpenBot !== undefined }) && (
-                          <EnoughButton
-                            onEnd={() =>
-                              endHere(true).then(
-                                // The button goes, and the keys stay where the user writes.
-                                () => focusComposer(false),
-                                (error: unknown) => setProblem(messageOf(error)),
-                              )
-                            }
-                          />
-                        )
+                        !(running && text.trim()) && markable && <MarkDone look="icon" {...marks} />
                       }
                       mentions={mentions}
                       to={

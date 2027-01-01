@@ -4,6 +4,7 @@ import {
   GOES_ON_SOON,
   goesOnPart,
   goesOnWithAll,
+  MARKED_DONE,
   STATE_NAMES,
   type Stood,
   stateOf,
@@ -21,13 +22,14 @@ import { urlIn, withoutUrl } from '../task/left.ts'
  * What the mark in front of a task shows: how it stands, with two of these told apart. `asks`: it needs the user, but it
  * holds no agent up, like a question at the end of an answer. `later`: the same, and it goes on by itself with all of it
  * where nobody answers (`goesOnWithAll`), so nothing there waits for them. `next`: it works in a moment, at its turn
- * (`Chat.lined`).
+ * (`Chat.lined`). `marked`: it is done because the user says so, with whatever was left, and not by what its agent did.
  */
-export type MarkIs = TaskIs | 'asks' | 'later' | 'next'
+export type MarkIs = TaskIs | 'asks' | 'later' | 'next' | 'marked'
 
 /** What each mark says, for the pointer that rests on it and for who hears the screen: the mark itself has no words. */
 export const NAME_OF_MARK: Record<MarkIs, string> = {
   ...STATE_NAMES,
+  marked: MARKED_DONE,
   // Told apart in words too, like by the two marks.
   needs: `${STATE_NAMES.needs} now`,
   asks: STATE_NAMES.needs,
@@ -53,11 +55,15 @@ export const holdsUp = (chat: Stood): boolean => isHeldUp(stateOf(chat), chat)
 
 /** The mark of a state as the engine says it, also of a task of which only the board of Vecdo Bot tells here. */
 export function markOfState(state: TaskState, task: Pick<Stood, 'status' | 'lined'>): MarkIs {
+  if (state.is === 'done' && state.byUser) return 'marked'
   if (state.is === 'needs') return isHeldUp(state, task) ? 'needs' : goesOnWithAll(state) ? 'later' : 'asks'
   return state.is === 'works' && task.lined ? 'next' : state.is
 }
 
 export const markOf = (chat: Stood): MarkIs => markOfState(stateOf(chat), chat)
+
+/** Whether a mark says that a task is done, whoever says so: what the engine knows of its work, or the user. */
+export const saysDone = (is: MarkIs): boolean => is === 'done' || is === 'marked'
 
 /** Whether nothing is open in a task, so that it may be put away with others. Also one in which nobody wrote yet. */
 export function hasNothingOpen(chat: Stood): boolean {
@@ -81,9 +87,11 @@ export function leftLine(chat: Stood, now = Date.now()): WhatIsLeft | null {
 /** The same in words with the name of its state, like "Watching: Checks run on #12", for where no line shows it. */
 export function standsWords(chat: Stood, now = Date.now()): string {
   const left = leftLine(chat, now)
-  const { is, what, goesOn, asks } = stateOf(chat)
-  const says = left ? `${left.text}${left.more > 0 ? ` +${left.more}` : ''}` : is === 'works' ? null : what
+  const { is, what, detail, goesOn, asks } = stateOf(chat)
   const mark = markOf(chat)
+  // What the user left as it was when they said that it is done, which its mark alone does not say.
+  if (mark === 'marked') return [what ?? MARKED_DONE, detail].filter(Boolean).join(': ')
+  const says = left ? `${left.text}${left.more > 0 ? ` +${left.more}` : ''}` : is === 'works' ? null : what
   const when = goesOn && goesOn.at > now ? atTime(goesOn.at, now) : null
   if (when && mark === 'later') return `${STATE_NAMES.needs}, or goes on ${when}${says ? `: ${says}` : ''}`
   const part = when && goesOn && asks ? ` · ${goesOnPart(goesOn.asks.length, asks.count)} ${when}` : ''

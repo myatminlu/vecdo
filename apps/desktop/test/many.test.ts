@@ -19,6 +19,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vi
 import type { TaskSelection } from '../src/renderer/selection/store.ts'
 import type { Task } from '../src/renderer/shell/plan.ts'
 import type { WindowNote } from '../src/renderer/shell/WindowNote.tsx'
+import { MEANT_MS } from '../src/renderer/voice/presses.ts'
 import { NOW, over, task, works } from './board-tasks.ts'
 import { stands } from './states.ts'
 
@@ -34,6 +35,7 @@ const load = async () => ({
   ...(await import('../src/renderer/selection/Selection.tsx')),
   ...(await import('../src/renderer/selection/SelectionBar.tsx')),
   ...(await import('../src/renderer/selection/useMany.tsx')),
+  ...(await import('../src/renderer/done/useMarkDone.tsx')),
   ...(await import('../src/renderer/composer/drafts.ts')),
 })
 let app: Awaited<ReturnType<typeof load>>
@@ -256,6 +258,38 @@ class Engine {
         })
         return { switched, same, left: refused, warning: null }
       }
+      case 'chat.done': {
+        const { ends = [] } = params as { ends?: string[] }
+        const asks = this.tasks.flatMap(({ chat }) => {
+          const turnId = chat.lastTurn?.id ?? null
+          if (!chatIds.includes(chat.id) || chat.status !== 'running' || ends.includes(turnId ?? '')) return []
+          return [{ id: chat.id, ends: ['Its agent, in the middle of its work'], turnId }]
+        })
+        // Nothing of it is done before the user knows what ends.
+        if (asks.length > 0) return { done: [], left: [], asks }
+        const gone = chatIds.flatMap((id) => {
+          const why = this.leaves.get(`${method} ${id.slice(2)}`)?.why
+          return why ? [{ id, why }] : []
+        })
+        const these = chatIds.filter((id) => !gone.some((one) => one.id === id))
+        const titles = these.map((id) => id.slice(2))
+        this.change(titles, (one) => ({
+          ...one,
+          chat: {
+            ...{ ...one.chat, status: 'finished', enough: { at: NOW, left: [] } },
+            state: stands('done', { byUser: true }),
+          },
+        }))
+        return { done: these.map((id) => ({ id, at: NOW })), left: gone, asks: [] }
+      }
+      case 'chat.notDone': {
+        const ids = (params.chats as { id: string }[]).map(({ id }) => id)
+        this.change(
+          ids.map((id) => id.slice(2)),
+          ({ chat: { enough: _, ...chat }, ...one }) => ({ ...one, chat: { ...chat, state: stands('needs') } }),
+        )
+        return { left: [], done: ids }
+      }
       default:
         throw new Error(`nobody asks for ${method}`)
     }
@@ -315,7 +349,8 @@ function Window({ stage }: { stage: Stage }): ReactNode {
     ...{ onCleanUp: () => {}, onDelete: (one) => stage.many?.askDelete(one, []) },
   })
   const pausing = app.usePause({ ...own, pause: { all: null, pausing: [], kept: 0 } })
-  const many = app.useMany({ ...own, ...goes, selection, manage, pausing })
+  const marking = app.useMarkDone({ ...own, onNote })
+  const many = app.useMany({ ...own, ...goes, selection, manage, pausing, marking })
   stage.many = many
   const now = { tasks, chats: tasks.map(({ chat }) => chat), pausing: [] }
   return createElement(
@@ -324,7 +359,7 @@ function Window({ stage }: { stage: Stage }): ReactNode {
     note && createElement('div', { id: 'note' }, createElement(app.NoteLine, { note, onClose: () => onNote(null) })),
     createElement(List, { rows: tasks.filter(shows) }),
     createElement(app.SelectionBar, { selection, many, now, accounts: ACCOUNTS, settings: null }),
-    ...[manage.dialog, pausing.dialog, many.dialog].map((dialog, at) =>
+    ...[manage.dialog, pausing.dialog, marking.dialog, many.dialog].map((dialog, at) =>
       createElement('div', { key: String(at) }, dialog),
     ),
   )
@@ -411,11 +446,50 @@ async function windowOf(tasks: Task[], { shows = isListed }: { shows?: (one: Tas
   }
 }
 
+describe('Done', () => {
+  test('is one request for ten, without a question where nothing runs, and one Undo brings all of them back', async () => {
+    const titles = Array.from({ length: 10 }, (_, n) => `T${n}`)
+    const window = await windowOf(titles.map(open))
+    await window.tick(...titles)
+    await window.press('Done')
+    expect(window.engine.asked).toEqual([['chat.done', { chatIds: titles.map(chatOf) }]])
+    expect([window.dialog(), window.note()]).toEqual([null, '10 tasks are marked as done. UndoOK'])
+    expect(window.engine.tasks.every(({ chat }) => chat.state?.byUser)).toBe(true)
+    // They stay in the list and chosen, like for Archive, but there is nothing to mark any more.
+    expect([window.about(), window.says().includes('Done')]).toEqual(['10 selected', false])
+    await window.onNote('Undo')
+    expect(window.sent('chat.notDone')).toEqual([{ chats: titles.map((title) => ({ id: chatOf(title), at: NOW })) }])
+    expect(window.note()).toBe('All of it is as it was before. OK')
+    expect(window.engine.tasks.every(({ chat }) => chat.state?.is === 'needs')).toBe(true)
+  })
+
+  test('asks once where something runs in some of them, and leaves these as they are where the user wants that', async () => {
+    const window = await windowOf([open('A'), runs('B'), open('C'), runs('D')])
+    await window.tick('A', 'B', 'C', 'D')
+    await window.press('Done')
+    expect(window.dialog()).toContain('Mark 4 tasks as done?')
+    expect(window.dialog()).toContain('Something runs in 2 of them. It ends now, and Undo does not start it again:')
+    await window.answer('Only the other 2')
+    expect(window.sent('chat.done').at(-1)).toEqual({ chatIds: ['c-A', 'c-C'] })
+    expect([window.dialog(), window.note()]).toEqual([null, '2 tasks are marked as done. UndoOK'])
+    expect(window.engine.tasks.map(({ chat }) => chat.status)).toEqual(['finished', 'running', 'finished', 'running'])
+
+    await window.press('Done2')
+    // What ends cannot be taken back, so a press that came too early to be meant for it does nothing.
+    await window.answer('Mark all 2 as done')
+    expect(window.dialog()).toContain('Mark 2 tasks as done?')
+    await act(() => new Promise((resolve) => setTimeout(resolve, MEANT_MS)))
+    await window.answer('Mark all 2 as done')
+    expect(window.sent('chat.done').at(-1)).toEqual({ chatIds: ['c-B', 'c-D'], ends: ['t', 't'] })
+    expect(window.engine.tasks.every(({ chat }) => chat.state?.byUser)).toBe(true)
+  })
+})
+
 describe('Hide and Show', () => {
   test('are one request for all, one line and one Undo', async () => {
     const window = await windowOf([done('A'), runs('B'), done('C')])
     await window.tick('A', 'B', 'C')
-    expect(window.says().slice(0, 3)).toEqual(['Hide', 'Archive2', 'Pause1'])
+    expect(window.says().slice(0, 4)).toEqual(['Done1', 'Hide', 'Archive2', 'Pause1'])
     await window.press('Hide')
     expect(window.engine.asked).toEqual([['workspace.hide', { workspaceIds: ['w-A', 'w-B', 'w-C'], hidden: true }]])
     expect(window.note()).toBe('3 tasks are hidden. UndoOK')
@@ -1088,7 +1162,7 @@ describe('the bar', () => {
     expect([rows('A').whole, rows('A').rows.map(({ name }) => name)]).toEqual([
       true,
       [
-        ...['Hide 2 tasks', 'Archive 1 task', 'Pause 1 task'],
+        ...['Mark 1 task as done', 'Hide 2 tasks', 'Archive 1 task', 'Pause 1 task'],
         ...['Change account of 2 tasks…', 'Change model of 2 tasks…', 'Change effort of 2 tasks…', 'Delete 1 task…'],
       ],
     ])

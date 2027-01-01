@@ -120,6 +120,7 @@ export const LeftCard = memo(function LeftCard({
   goesOn = null,
   stays = null,
   onHold,
+  foot = null,
 }: {
   id: string
   left: CardLeft | null
@@ -154,6 +155,8 @@ export const LeftCard = memo(function LeftCard({
   /** Why others wait for them all the same. Neither: nothing goes on there without them at all. */
   stays?: WaitsYours | null
   onHold?: HoldsAsks | undefined
+  /** What can be done with all of its things at once, instead of an answer, at the end of the card while it asks. */
+  foot?: ReactNode
 }) {
   if (left === null) return <Words text={text} open={open} />
   return (
@@ -176,6 +179,7 @@ export const LeftCard = memo(function LeftCard({
       goesOn={goesOn}
       stays={stays}
       onHold={onHold}
+      foot={foot}
     />
   )
 })
@@ -246,6 +250,7 @@ function Things({
   goesOn,
   stays,
   onHold,
+  foot,
 }: {
   id: string
   left: CardLeft
@@ -265,6 +270,7 @@ function Things({
   goesOn: GoesOn | null
   stays: WaitsYours | null
   onHold?: HoldsAsks | undefined
+  foot: ReactNode
 }) {
   const { decisionId } = left
   // A point of the agent that the Decider left to the user keeps its link and its sign-in.
@@ -655,6 +661,12 @@ function Things({
           >
             {problem || kept?.failed ? 'Try again' : count > 1 ? 'Send the answers' : 'Send the answer'}
           </button>
+        </div>
+      )}
+      {/* Not under Send: who has answered all of it wants it to go. */}
+      {foot && state !== 'ready' && (
+        <div className={styles.foot} data-copy="skip">
+          {foot}
         </div>
       )}
     </section>

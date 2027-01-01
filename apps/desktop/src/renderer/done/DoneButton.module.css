@@ -1,0 +1,32 @@
+/* Only the check in its circle: as quiet as the other buttons without words, like the one to dictate. */
+.icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 14px;
+  background: transparent;
+}
+
+.icon:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}
+
+.icon:disabled {
+  opacity: 0.55;
+  cursor: progress;
+}
+
+.icon:hover:not(:disabled) {
+  background: var(--bg-control);
+}
+
+.words {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}

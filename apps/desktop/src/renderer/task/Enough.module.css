@@ -1,30 +1,3 @@
-/* In the composer: as quiet as the other buttons there without words, like the one to dictate. */
-.end {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border: none;
-  border-radius: 14px;
-  background: transparent;
-}
-
-.end:focus-visible {
-  outline: 2px solid var(--line-focus);
-  outline-offset: 2px;
-}
-
-.end:disabled {
-  opacity: 0.55;
-  cursor: progress;
-}
-
-.end:hover:not(:disabled) {
-  background: var(--bg-control);
-}
-
 /* The one question whether work goes on that the user stopped: one line where it fits, with its answers under it else. */
 .card {
   display: flex;

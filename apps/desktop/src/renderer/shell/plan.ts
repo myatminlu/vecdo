@@ -14,7 +14,7 @@ import { dayLabel } from '../decisions/plan.ts'
 import { modelName, type Place } from '../new-conversation/plan.ts'
 import { type NewsKind, shownAfter } from '../parts/closing.ts'
 import { keptChoice, lets, stillThere } from '../parts/filtering.ts'
-import { type MarkIs, markOf, NAME_OF_MARK } from '../parts/task-marks.ts'
+import { type MarkIs, markOf, NAME_OF_MARK, saysDone } from '../parts/task-marks.ts'
 import { inView, isAway } from './hiding.ts'
 import { leadOf, type Member, membersByLead } from './lead.ts'
 
@@ -371,8 +371,14 @@ export interface TaskGroup {
 const STATUS_GROUPS: readonly MarkIs[] = [
   ...(['asks', 'problem', 'works', 'next', 'watches', 'paused', 'done', 'stopped', 'new'] as const),
 ]
-/** Under which of them a task stands: whether its agent waits for the user or not, both need them. */
-const groupOf = ({ chat }: Task): MarkIs => (stateOf(chat).is === 'needs' ? 'asks' : markOf(chat))
+/**
+ * Under which of them a task stands: whether its agent waits for the user or not, both need them, and it is done also where
+ * only they say so.
+ */
+const groupOf = ({ chat }: Task): MarkIs => {
+  const is = markOf(chat)
+  return stateOf(chat).is === 'needs' ? 'asks' : saysDone(is) ? 'done' : is
+}
 
 /** The order of the tasks under a heading. Your own order is for projects: tasks go by when they did something. */
 function taskOrder(view: Pick<SidebarView, 'sort' | 'reversed'>): (a: Task, b: Task) => number {
@@ -481,7 +487,7 @@ export function tabMark(chat: ReadSide & Stood, colour: string, seen: boolean): 
   if (stateOf(chat).is === 'needs') return { is, colour, news: 'question' }
   if (is === 'works') return { is, colour, news: 'working' }
   if (isUnreadChat(chat, seen)) return { is: 'fresh', colour, news: 'answer' }
-  return is === 'done' || is === 'stopped' || is === 'new' ? null : { is, colour, news: null }
+  return saysDone(is) || is === 'stopped' || is === 'new' ? null : { is, colour, news: null }
 }
 
 /**
