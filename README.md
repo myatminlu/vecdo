@@ -287,9 +287,9 @@ When it would have to go on, like because the checks of its pull request failed 
 **Mark as done** is for a task that still lists something as left, or asks you what you do not want to answer. It ends that card in the chat, and is the small check mark beside the message box, in ··· on the task, and in the bar for many at once. No agent starts and no AI reads anything for it. The questions leave the Decision Box, the Board and the list of Vecdo Bot in the same moment, and what was left stays in the chat in grey, to read.
 
 - It allows nothing. What waits for a yes gets none, and the pull request, the branch and the files stay as they are. The line of the chat says so, like when a pull request is still open or files are not committed.
-- Where an agent, a check or a job in the background still runs, you read first what ends by it. What is quiet is done at once.
+- Where an agent, a check, a job in the background or a merge still runs, you read first what ends by it. What is quiet is done at once.
 - Of a main chat whose tasks go on, you say whether these are done too or go on.
-- **Undo** puts every question back where it was, and starts nothing. What was cut off does not run again by itself.
+- **Undo** puts every question back where it was, and starts nothing. What was cut off does not run again by itself, and what you had ended before stays ended.
 - To Vecdo Bot you say it in your own words, also for many tasks at once.
 
 In the terminal: `vecdo enough <task>`, `vecdo enough <task> undo` and `vecdo resume <task>`.
