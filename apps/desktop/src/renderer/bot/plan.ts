@@ -40,7 +40,7 @@ import { canUndo, dayOf } from '../settings/kept.ts'
 import type { BoxEntry } from '../shell/lead.ts'
 import type { Route } from '../shell/plan.ts'
 import type { EngineData } from '../state/engine-state.ts'
-import { timeOfDay } from '../task/transcript.ts'
+import { timeOfDay, timeWithDay } from '../task/transcript.ts'
 import { LEARNED_FROM_YOU } from './learned.ts'
 
 // What the app shows of Vecdo Bot, from the data of the engine. The app decides nothing here: whether the bot may do
@@ -256,6 +256,7 @@ export function headWords(bot: VecdoBot, accounts: readonly Account[]): string {
 export function stoppedWords(
   stopped: NonNullable<VecdoBot['stopped']>,
   on = true,
+  now = Date.now(),
 ): { strong: string; rest: string; action: string } {
   const { at, by, tasks, kept, events } = stopped
   const rest = [
@@ -264,7 +265,7 @@ export function stoppedWords(
     events > 0 ? `${count(events, 'event')} kept for it` : 'what happens is still kept for it',
   ]
   return {
-    strong: `${BOT_NAME} ${by === 'user' ? 'stopped by you' : 'is stopped'} · ${timeOfDay(at)}`,
+    strong: `${BOT_NAME} ${by === 'user' ? 'stopped by you' : 'is stopped'} · ${timeWithDay(at, now)}`,
     rest: rest.filter(Boolean).join(' · '),
     action: !on ? '' : tasks > 0 ? 'Resume the bot and its tasks' : 'Resume the bot',
   }
@@ -277,12 +278,13 @@ export function stoppedWords(
 export function haltedWords(
   { at, why }: NonNullable<VecdoBot['halted']>,
   unasked = false,
+  now = Date.now(),
 ): { strong: string; rest: string } {
   const asks = unasked
     ? 'Vecdo itself answers what its tasks ask, or leaves it undone'
     : 'what its tasks ask comes to you'
   return {
-    strong: `${BOT_NAME} answers nothing for you any more · ${timeOfDay(at)}`,
+    strong: `${BOT_NAME} answers nothing for you any more · ${timeWithDay(at, now)}`,
     rest: `${why.charAt(0).toUpperCase()}${why.slice(1)} That may mean that something is wrong, so ${asks}.`,
   }
 }

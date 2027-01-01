@@ -1,5 +1,5 @@
 import { type Chat, type PauseState, RESUME_ALL, stateOf } from '@vecdo/protocol'
-import { timeOfDay } from '../task/transcript.ts'
+import { timeWithDay } from '../task/transcript.ts'
 import type { Task } from './plan.ts'
 
 // Pause all, Pause selected and Resume all, as the owner decided on 2026-12-18 (design B1): what the row at the bottom
@@ -115,22 +115,24 @@ export function workingWords({ working, soon }: PauseView): { words: string; cou
   return { words: words.filter(Boolean).join(' · '), count: now + next }
 }
 
-/** The row of the sidebar while tasks are paused, like "3 paused · 2:02 pm". */
-export function pausedWords({ paused, since }: PauseView): string {
+/** The row of the sidebar while tasks are paused, like "3 paused · 2:02 pm", with the day where that was not today. */
+export function pausedWords({ paused, since }: PauseView, now = Date.now()): string {
   const what = paused.length > 0 ? `${paused.length} paused` : 'Paused'
-  return since === null ? what : `${what} · ${timeOfDay(since)}`
+  return since === null ? what : `${what} · ${timeWithDay(since, now)}`
 }
 
 /**
  * The banner: what is paused, in strong words, and what follows from it, like "since 2:02 pm · follow-ups and
  * automations are held too · 1 question is kept".
  */
-export function bannerWords(view: PauseView): { strong: string; rest: string } {
+export function bannerWords(view: PauseView, now = Date.now()): { strong: string; rest: string } {
   const { paused, own, since, held, kept } = view
   const strong = paused.length > 0 ? `${count(paused.length, 'task')} paused` : 'Paused'
   const rest = [
-    since === null ? '' : `since ${timeOfDay(since)}`,
-    held ? 'follow-ups and automations are held too' : 'their follow-ups are held too',
+    since === null ? '' : `since ${timeWithDay(since, now)}`,
+    held
+      ? 'follow-ups and automations are held too'
+      : `${paused.length === 1 ? 'its' : 'their'} follow-ups are held too`,
     kept === 0 ? '' : kept === 1 ? '1 question is kept' : `${kept} questions are kept`,
     // Only while the button beside it leaves them.
     !isForAll(view) || own.length === 0

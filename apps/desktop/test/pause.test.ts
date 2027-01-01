@@ -110,28 +110,32 @@ test('what works can be paused, and what is paused says since when and what is h
 
   const [one, two, three] = [task('One', 'paused', AT + 5_000), task('Two', 'paused', AT), task('Three', 'paused', AT)]
   const all = pauseView([one, two, three, done], { all: AT, pausing: [], kept: 1 })
-  expect(pausedWords(all)).toBe('3 paused · 2:02 pm')
-  expect(bannerWords(all)).toEqual({
+  expect(pausedWords(all, AT)).toBe('3 paused · 2:02 pm')
+  expect(bannerWords(all, AT)).toEqual({
     strong: '3 tasks paused',
     rest: 'since 2:02 pm · follow-ups and automations are held too · 1 question is kept',
   })
+  // Of a pause from another day the day is said too: it never looks as if that were a few hours ago.
+  const later = AT + 24 * 60 * 60_000
+  expect(pausedWords(all, later)).toBe('3 paused · Dec 18, 2:02 pm')
+  expect(bannerWords(all, later).rest).toMatch(/^since Dec 18, 2:02 pm · /)
   // Only some were paused: nothing else is held, and the time is that of the first.
   const some = pauseView([one, done], { all: null, pausing: [], kept: 2, own: [one.chat.id] })
   expect(some.since).toBe(AT + 5_000)
-  expect(bannerWords(some)).toEqual({
+  expect(bannerWords(some, AT)).toEqual({
     strong: '1 task paused',
-    rest: 'since 2:02 pm · their follow-ups are held too · 2 questions are kept',
+    rest: 'since 2:02 pm · its follow-ups are held too · 2 questions are kept',
   })
   // One that was paused by itself before "Pause all" is paused since then.
   const early = task('Early', 'paused', AT - 120_000)
   expect(pauseView([early, two], { all: AT, pausing: [], kept: 0 }).since).toBe(AT - 120_000)
   // "Pause all" stays until "Resume all", also when its tasks went on one by one.
   const held = pauseView([done], { all: AT, pausing: [], kept: 0 })
-  expect(pausedWords(held)).toBe('Paused · 2:02 pm')
-  expect(bannerWords(held).strong).toBe('Paused')
+  expect(pausedWords(held, AT)).toBe('Paused · 2:02 pm')
+  expect(bannerWords(held, AT).strong).toBe('Paused')
   // What the user paused by itself stays so with "Resume all", which says that before it is pressed.
   const own = pauseView([one, two, three, done], { all: AT, pausing: [], kept: 0, own: [two.chat.id] })
-  expect(bannerWords(own)).toEqual({
+  expect(bannerWords(own, AT)).toEqual({
     strong: '3 tasks paused',
     rest: 'since 2:02 pm · follow-ups and automations are held too · the one you paused by itself stays so',
   })
@@ -142,10 +146,10 @@ test('what works can be paused, and what is paused says since when and what is h
     kept: 0,
     own: [two, one].map(({ chat }) => chat.id),
   })
-  expect(bannerWords(twoOwn).rest).toContain('the 2 you paused by themselves stay so')
+  expect(bannerWords(twoOwn, AT).rest).toContain('the 2 you paused by themselves stay so')
   // Without "Pause all" they paused each of them by itself: the button names those that the banner counts.
   const each = pauseView([one, two], { all: null, pausing: [], kept: 0, own: [one, two].map(({ chat }) => chat.id) })
-  expect(bannerWords(each).rest).toBe('since 2:02 pm · their follow-ups are held too')
+  expect(bannerWords(each, AT).rest).toBe('since 2:02 pm · their follow-ups are held too')
   expect(resumeButton(each)).toEqual({
     ...{ words: 'Resume', counted: true, chatIds: [one.chat.id, two.chat.id], tasks: [one, two] },
   })
@@ -153,7 +157,7 @@ test('what works can be paused, and what is paused says since when and what is h
   // One that an account took along when they paused that is not named: by its name it would go on with that account.
   const mixed = pauseView([one, two], { all: null, pausing: [], kept: 0, own: [one.chat.id] })
   expect(resumeButton(mixed)).toEqual({ words: 'Resume all', counted: false, chatIds: null, tasks: [two] })
-  expect(bannerWords(mixed).rest).toBe(
+  expect(bannerWords(mixed, AT).rest).toBe(
     'since 2:02 pm · their follow-ups are held too · the one you paused by itself stays so',
   )
   // One whose work they ended since is no more to go on with, but one that only rests is.
@@ -267,12 +271,12 @@ test('a chat at a limit says for which login it waits and when it goes on, and o
   // What is kept for the user is theirs to use.
   expect(await endOf({ ...line, waitsFor: 'kept' })).toMatch(/press Continue\..*<button[^>]*>Continue</)
   const over = await endOf({ ...line, waitsFor: 'kept', over: true })
-  expect(over).toContain('Echo reached its limit at ')
+  expect(over).toContain('Echo reached its limit on Dec 18 at ')
   expect(over).not.toContain('Continue')
   // An API key at the end of its budget: the chat waits for another account, and it was the key that stopped it.
   const key = { ...line, reached: 'key' }
   expect(await endOf(key)).toContain(`Echo is at its limit. ${goesOnAt(until)}`)
-  expect(await endOf({ ...key, over: true })).toContain('Work key reached its limit at ')
+  expect(await endOf({ ...key, over: true })).toContain('Work key reached its limit on Dec 18 at ')
 })
 
 /** The row, the banner and the dialogs as the window shows them, with an engine that answers what the test says. */
@@ -377,7 +381,7 @@ test('Pause all and Resume all are about every task, and say how many while the 
   clear()
   const [one, two] = [task('One', 'paused', AT), task('Two', 'paused', AT)]
   const paused = await show([one, two, done], { all: AT, pausing: [], kept: 0 }, { notListed: without(one, two) })
-  expect(paused.text('paused')).toBe('2 paused · 2:02 pmResume all 2')
+  expect(paused.text('paused')).toBe('2 paused · Dec 18, 2:02 pmResume all 2')
   await paused.press('Resume all 2')
   expect(paused.sent('pause.resume')).toMatchObject([{ chatIds: null }])
   // Where the filter leaves out nothing that they are about, they are as always.
@@ -390,9 +394,9 @@ test('Pause all and Resume all are about every task, and say how many while the 
 test('while tasks are paused, the row and the banner say how many, since when and what is held', async () => {
   const paused = [task('One', 'paused', AT), task('Two', 'paused', AT)]
   const later = await show(paused, { all: AT, pausing: [], kept: 1 })
-  expect(later.text('paused')).toBe('2 paused · 2:02 pmResume all')
+  expect(later.text('paused')).toBe('2 paused · Dec 18, 2:02 pmResume all')
   expect(later.text('banner')).toBe(
-    '2 tasks pausedsince 2:02 pm · follow-ups and automations are held too · 1 question is keptResume all',
+    '2 tasks pausedsince Dec 18, 2:02 pm · follow-ups and automations are held too · 1 question is keptResume all',
   )
   expect(later.text('working')).toBeNull()
 })
@@ -401,8 +405,8 @@ test('what the user paused by itself goes on by its name: the button names those
   const [one, two, done] = [task('One', 'paused', AT), task('Two', 'paused', AT), task('Done', 'finished')]
   const ids = [one, two].map(({ chat }) => chat.id)
   const each = await show([one, two, done], { all: null, pausing: [], kept: 0, own: ids })
-  expect(each.text('paused')).toBe('2 paused · 2:02 pmResume 2')
-  expect(each.text('banner')).toBe('2 tasks pausedsince 2:02 pm · their follow-ups are held tooResume 2')
+  expect(each.text('paused')).toBe('2 paused · Dec 18, 2:02 pmResume 2')
+  expect(each.text('banner')).toBe('2 tasks pausedsince Dec 18, 2:02 pm · their follow-ups are held tooResume 2')
   // Which ones, for the pointer that rests on it.
   expect(each.button('Resume 2').title).toBe('One\nTwo')
   await each.press('Resume 2')
@@ -410,7 +414,7 @@ test('what the user paused by itself goes on by its name: the button names those
 
   clear()
   const alone = await show([one, done], { all: null, pausing: [], kept: 0, own: [one.chat.id] })
-  expect(alone.text('paused')).toBe('1 paused · 2:02 pmResume')
+  expect(alone.text('paused')).toBe('1 paused · Dec 18, 2:02 pmResume')
 
   // "Resume all" is about all: that it leaves one is no problem, and that another could not go on is one.
   clear()

@@ -1428,13 +1428,16 @@ export const timeOfDay = (at: number) => TIME.format(at).toLowerCase()
 /** How long a message counts as sent "Just now". */
 export const JUST_NOW_MS = 60_000
 
-/** Like "Just now", "1:20 pm" today, or "Dec 5, 1:20 pm" on another day. */
-export function sentAt(at: number, now = Date.now()): string {
-  if (now - at < JUST_NOW_MS) return 'Just now'
+/** Like "1:20 pm" today, or "Dec 5, 1:20 pm" on another day, so that nothing from yesterday looks as if it were of now. */
+export function timeWithDay(at: number, now = Date.now()): string {
   const date = new Date(at)
   if (date.toDateString() === new Date(now).toDateString()) return timeOfDay(at)
   return `${DAY.format(date)}, ${timeOfDay(at)}`
 }
+
+/** The same of a message, which was sent "Just now" for a minute. */
+export const sentAt = (at: number, now = Date.now()): string =>
+  now - at < JUST_NOW_MS ? 'Just now' : timeWithDay(at, now)
 
 /**
  * The checks of the last turn, for the tool panel: those after the last message of the user, and those that wait for

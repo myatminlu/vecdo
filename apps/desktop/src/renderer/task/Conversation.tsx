@@ -3,6 +3,7 @@ import {
   type ArtifactKind,
   type Attachment,
   askingPart,
+  atTime,
   type DeciderRun,
   type Decision,
   type DocsOffer,
@@ -2025,7 +2026,7 @@ function AtLimit({
   const action = waitsFor === 'kept' && !over ? onGo : null
   return (
     <Ended ms={ms} waits action={action} copy={copy} title={said}>
-      {over ? `${name} reached its limit at ${timeOfDay(at)}` : waitsWords(note, name, Math.max(now, Date.now()))}
+      {over ? `${name} reached its limit ${atTime(at)}` : waitsWords(note, name, Math.max(now, Date.now()))}
     </Ended>
   )
 }

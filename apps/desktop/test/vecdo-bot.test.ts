@@ -297,7 +297,11 @@ test('its answers have words for people, with why, the check, and the backup as 
   ])
   expect(checkWords(null)).toBeNull()
   expect(checkWords({ says: 'unsure', why: '' })).toBe('Independent check: was not sure')
-  expect(haltedWords({ at: AT, why: 'it allowed 15 things within 10 minutes.' })).toEqual({
+  const halted = { at: AT, why: 'it allowed 15 things within 10 minutes.' }
+  expect(haltedWords(halted, false, AT + 24 * 60 * 60_000).strong).toBe(
+    'Vecdo Bot answers nothing for you any more · Dec 19, 2:02 pm',
+  )
+  expect(haltedWords(halted, false, AT)).toEqual({
     strong: 'Vecdo Bot answers nothing for you any more · 2:02 pm',
     rest: 'It allowed 15 things within 10 minutes. That may mean that something is wrong, so what its tasks ask comes to you.',
   })
@@ -423,8 +427,11 @@ test('the sidebar is not drawn again for a step of the bot that changes nothing 
 })
 
 test('while it is stopped, the banner says by whom, when, and what is held', () => {
-  const by = (more: object) =>
-    stoppedWords({ at: AT, by: 'user', tasks: 5, kept: 2, events: 3, ...more } as NonNullable<VecdoBot['stopped']>)
+  const by = (more: object, now = AT) => {
+    const stopped = { at: AT, by: 'user', tasks: 5, kept: 2, events: 3, ...more }
+    return stoppedWords(stopped as NonNullable<VecdoBot['stopped']>, true, now)
+  }
+  expect(by({}, AT + 24 * 60 * 60_000).strong).toBe('Vecdo Bot stopped by you · Dec 19, 2:02 pm')
   expect(by({})).toEqual({
     strong: 'Vecdo Bot stopped by you · 2:02 pm',
     rest: '5 tasks paused at a safe point · 2 questions kept · 3 events kept for it',

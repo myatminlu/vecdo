@@ -134,8 +134,9 @@ function TaskAsks({ entry, group, ...page }: PageOfTasks & ChatOfTask & Omit<Pla
 
   const stands = stateOf(chat)
   const { goesOn, stays, asks, waitsFor } = stands
-  /** The pull request that waits for them, like to be merged. */
+  /** The pull request that waits for them, like to be merged, and why it does not go on by itself. */
   const pull = needsForPull(stands) ? chat.pulls?.[0] : undefined
+  const why = needsForPull(stands) ? stands.detail : null
   // It needs them for something else than an answer, like a step that waits for their yes, or at its limit. What they put
   // away before stays open in its chat, and is asked here no more.
   const noAnswer = asks === undefined && waitsFor !== undefined && waitsFor !== 'answer'
@@ -288,7 +289,11 @@ function TaskAsks({ entry, group, ...page }: PageOfTasks & ChatOfTask & Omit<Pla
             )}
             {!isAsked && (
               <Need
-                words={isTold ? null : `${need}${left !== undefined && left > 1 ? ` +${left - 1}` : ''}`}
+                words={
+                  isTold
+                    ? null
+                    : `${need}${left !== undefined && left > 1 ? ` +${left - 1}` : ''}${why ? ` · ${why}` : ''}`
+                }
                 onContinue={
                   noAnswer && waitsFor === 'you' && isCutOff(chat)
                     ? (id) =>

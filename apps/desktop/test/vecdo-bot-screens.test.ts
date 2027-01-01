@@ -451,7 +451,7 @@ test('while it is stopped or off, its page says so and what goes on, and an off 
   const holder = await draw(pageOf(world({ stopped }).data, engine().client, { onResume }))
   const banner = holder.querySelector('[data-bot="stopped"]') as HTMLElement
   expect(banner.textContent).toContain(
-    'Vecdo Bot stopped by you · 2:02 pm2 tasks paused at a safe point · 1 question kept',
+    'Vecdo Bot stopped by you · Dec 19, 2:02 pm2 tasks paused at a safe point · 1 question kept',
   )
   await click(button('Resume the bot and its tasks', banner))
   expect(onResume).toHaveBeenCalledOnce()
@@ -786,7 +786,7 @@ test('after a trip wire its page says why it answers nothing any more, and only 
   const { client, of } = engine()
   const holder = await draw(pageOf(world({ halted, answering: false }).data, client))
   const banner = holder.querySelector('[data-bot="halted"]') as HTMLElement
-  expect(banner.textContent).toContain('Vecdo Bot answers nothing for you any more · 2:02 pm')
+  expect(banner.textContent).toContain('Vecdo Bot answers nothing for you any more · Dec 19, 2:02 pm')
   expect(banner.textContent).toContain('It allowed 15 things within 10 minutes.')
   expect(of('settings.set')).toEqual([])
   await click(button('Let it answer again', banner))
