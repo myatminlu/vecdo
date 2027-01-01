@@ -507,7 +507,7 @@ pnpm phone:try  # a pretended phone in your browser, and the computer that it ca
 pnpm dmg        # Vecdo.dmg in apps/desktop/dist, for Apple silicon; VECDO_ARCH=x64 makes Vecdo-Intel.dmg
 ```
 
-`pnpm phone:try` shows what a phone of yours will do, before there is an app for it: a page on http://127.0.0.1:4390 (`PORT` for another port) with a pretended phone, and beside it the computer that it calls. That computer is the engine as it is, in a temporary folder with pretended agents and accounts: it knows nothing of your own Vecdo, and nothing runs or costs anything. On the phone you read what waits for you, write to Vecdo Bot and stop it. Beside it you add and remove the phone, let a task ask something and let the computer sleep. Ctrl+C ends it and leaves nothing behind.
+`pnpm phone:try` shows what a phone of yours will do once it can be connected: a page on http://127.0.0.1:4390 (`PORT` for another port) with a pretended phone, and beside it the computer that it calls. That computer is the engine as it is, in a temporary folder with pretended agents and accounts: it knows nothing of your own Vecdo, and nothing runs or costs anything. On the phone you read what waits for you, write to Vecdo Bot and stop it. Beside it you add and remove the phone, let a task ask something and let the computer sleep. Ctrl+C ends it and leaves nothing behind.
 
 The Linux container of `pnpm check:slow` and `pnpm check:linux` is named after its worktree and run, like `vecdo-check-ankara-4242`, with the label `vecdo.check.worktree`, and only the worktree that started it stops it: the script does, when the checks end, also after Ctrl+C or when it is stopped.
 
