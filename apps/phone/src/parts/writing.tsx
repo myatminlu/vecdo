@@ -5,22 +5,33 @@ import { useWords } from '@/words'
 import { Choice } from './choice'
 import { AddFiles, Files, type FilesProps } from './composer'
 import { Field, type FieldProps } from './field'
+import { useSeen } from './floor'
 import { Square } from './wordmark'
 
 // What something new is made of, in a sheet that is about it alone: words, files and a project.
 
-/** The words of the user, large, with the whole sheet for them. `line`: only a name or an address. */
-export function Writing({ line = false, ...rest }: FieldProps & { line?: boolean }) {
+/** So much is free above and below a text that is as high as what is seen of its page (`showCursor` of the iPhone). */
+const AROUND = 12
+
+/**
+ * The words of the user, large, with the whole sheet for them. What is longer than that moves in its field: an iPhone
+ * follows the cursor there for each letter, and a page only some of the time. `line`: only a name or an address.
+ */
+export function Writing({ line = false, onText, ...rest }: FieldProps & { line?: boolean }) {
+  const seen = useSeen()
+  const minHeight = line ? 52 : 118
   return (
     <Field
       {...rest}
-      multiline={!line}
-      // As high as its words. Without this an iPhone moves them in the field, and not the page to where the user writes.
-      scrollEnabled={false}
-      {...(line && { autoCapitalize: 'none', autoCorrect: false })}
+      onText={line ? (words) => onText(words.replace(/\s*\n\s*/g, ' ')) : onText}
+      {...(line && { autoCapitalize: 'none', autoCorrect: false, submitBehavior: 'blurAndSubmit' })}
+      {...(line && { returnKeyType: 'done' })}
       size="sentence"
       from="top"
-      room={{ minHeight: line ? 52 : 118, paddingHorizontal: 4, paddingVertical: 6 }}
+      room={{
+        ...{ minHeight, maxHeight: seen === undefined ? undefined : Math.max(minHeight, seen - 2 * AROUND) },
+        ...{ paddingHorizontal: 4, paddingVertical: 6 },
+      }}
     />
   )
 }

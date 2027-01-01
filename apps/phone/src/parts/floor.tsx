@@ -1,10 +1,11 @@
 import { useIsFocused } from 'expo-router'
-import { type ComponentRef, type ReactNode, useEffect, useRef, useState } from 'react'
+import { type ComponentRef, createContext, type ReactNode, use, useEffect, useRef, useState } from 'react'
 import { Animated, Keyboard, Pressable, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { useKeyboard } from '@/look/keyboard'
 import { useLook } from '@/look/look'
 import { showCursor } from '@/phone'
+import { useBars } from './ends'
 import { Page, type PageProps } from './page'
 import { useAbove } from './tab-stack'
 
@@ -100,6 +101,10 @@ export function Floor({ floor, dims, children, ...rest }: FloorProps) {
   )
 }
 
+const Seen = createContext<number | undefined>(undefined)
+/** How much of its page is seen above the floor, where that is less than the page thinks: in a sheet of the iPhone. */
+export const useSeen = (): number | undefined => use(Seen)
+
 /**
  * The page in a sheet of the iPhone. The sheet makes it as large as itself, whatever stands below it, so here it is cut
  * off where the floor begins and told how much of it is covered. It goes to the cursor only as the user writes, and not
@@ -107,19 +112,27 @@ export function Floor({ floor, dims, children, ...rest }: FloorProps) {
  */
 function InSheet({ covers, writes, ...rest }: PageProps & { covers: number; writes: boolean }) {
   const { bottom } = useSafeAreaInsets()
+  const { top } = useBars()
+  const [height, setHeight] = useState<number>()
   const covered = { bottom: Math.max(0, covers - bottom) }
   // biome-ignore lint/correctness/useExhaustiveDependencies: what covers more of the page may cover the cursor
   useEffect(() => {
     if (writes) showCursor()
   }, [writes, covers])
   return (
-    <View style={{ flex: 1, overflow: 'hidden' }} collapsable={false}>
-      <Page
-        {...rest}
-        contentInset={covered}
-        scrollIndicatorInsets={covered}
-        onContentSizeChange={() => writes && showCursor()}
-      />
+    <View
+      style={{ flex: 1, overflow: 'hidden' }}
+      collapsable={false}
+      onLayout={({ nativeEvent }) => setHeight(Math.round(nativeEvent.layout.height))}
+    >
+      <Seen value={height === undefined ? undefined : height - top}>
+        <Page
+          {...rest}
+          contentInset={covered}
+          scrollIndicatorInsets={covered}
+          onContentSizeChange={() => writes && showCursor()}
+        />
+      </Seen>
     </View>
   )
 }

@@ -155,7 +155,6 @@ export function Composer({
               onFocus={() => writing(true)}
               onBlur={() => writing(false)}
               editable={!off}
-              multiline
               size="text"
               from="center"
               style={{ flex: 1 }}
