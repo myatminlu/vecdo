@@ -1339,6 +1339,55 @@ test.each(['claude', 'codex', 'antigravity'] as const)(
   },
 )
 
+test('claude: in which folder each command runs is known, also after a cd', async () => {
+  const folder = temporaryFolder()
+  const heard: [string, string | null | undefined][] = []
+  class Listening extends ClaudeAdapter {
+    override run(input: TurnInput) {
+      const permit: TurnInput['permit'] = async (command, at) => {
+        heard.push([command, at])
+        return { allowed: true }
+      }
+      return super.run({ ...input, permit })
+    }
+  }
+  const claude = new Listening({
+    guard: (command) => command,
+    command: fake('claude'),
+    historyDir: join(folder, 'history'),
+    linkDir: join(folder, 'links'),
+    checkDir: join(folder, 'cli'),
+    tmpDir: join(folder, 'claude-tmp'),
+  })
+  const echo = echoAdapter({ delayMs: 0 })
+  const engine = await startEngine(
+    join(folder, 'data'),
+    { echo, claude, codex: echo, antigravity: echo },
+    { secrets: memorySecrets(), guard: (command) => command },
+  )
+  onTestFinished(() => engine.close())
+  const client = await connect(engine)
+  const accountId = await addAccount(client, 'claude', 'One', temporaryFolder())
+  const { chat, workspace } = await newChat(client)
+  const events = await collect(client, chat.id)
+  const { path } = workspace
+  const lines = [
+    ['cd docs', path],
+    ['make', join(path, 'docs')],
+    ['cd .. && make', join(path, 'docs')],
+    ['make', path],
+  ]
+  const text = `shell ${JSON.stringify(lines)}`
+  await client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId, model: 'sonnet', text })
+  await ended(events, 1)
+  expect(heard).toEqual([
+    ['cd docs', undefined],
+    ['make', join(path, 'docs')],
+    ['cd .. && make', join(path, 'docs')],
+    ['make', undefined],
+  ])
+}, 30_000)
+
 test('claude: when Vecdo cannot check a command, Claude hears a refusal with why, never nothing', async () => {
   const folder = temporaryFolder()
   // Like the policy throwing on a folder that it may not look into, before #176 made it ask.
