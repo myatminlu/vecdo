@@ -197,12 +197,10 @@ export function lineOf(account: Account, chats: Chat[], now = Date.now()): Line 
       ...pauseOf(account, now),
     }
   }
-  if (account.kind === 'login' && !account.info && account.checkedAt === null) {
-    const unasked = { plan: '', email: account.email ?? '', bars: 0, left: '–', low: false, week: '–' }
-    return { ...unasked, resets: 'Not checked yet', unsure: true, working, signedIn: true, ...pauseOf(account, now) }
-  }
   if (!account.info?.signedIn) {
-    const signedOut = { plan: 'Not signed in', email: '', bars: 0, left: '', low: true, resets: '', week: '–' }
+    // One that nobody asked yet may be signed in or not, so it says only that, and can be signed in to all the same.
+    const plan = account.info || account.checkedAt !== null ? 'Not signed in' : 'Not checked yet'
+    const signedOut = { plan, email: '', bars: 0, left: '', low: true, resets: '', week: '–' }
     return { ...signedOut, working, signedIn: false, ...pauseOf(account, now) }
   }
   const model = modelOf(account)

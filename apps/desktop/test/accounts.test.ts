@@ -228,10 +228,10 @@ test('what nobody knows is never 100%: the line says what it was and when', () =
   expect(checkedText([{ ...heard, checkedAt: now - 2 * MINUTE }], now)).toBe('Checked 1m ago')
 })
 
-test('an account that nobody has asked yet is not called signed out', () => {
+test('an account that nobody has asked yet is not called signed out, and can be signed in to', () => {
   const unasked = { ...login('New', 'claude', []), info: null, checkedAt: null }
-  expect(lineOf(unasked, [], now)).toMatchObject({ left: '–', resets: 'Not checked yet', unsure: true, signedIn: true })
-  expect(lineOf({ ...unasked, checkedAt: now }, [], now)).toMatchObject({ signedIn: false })
+  expect(lineOf(unasked, [], now)).toMatchObject({ plan: 'Not checked yet', signedIn: false })
+  expect(lineOf({ ...unasked, checkedAt: now }, [], now)).toMatchObject({ plan: 'Not signed in', signedIn: false })
 })
 
 test('the percent of a line and the time of its reset are of the same limit', () => {
