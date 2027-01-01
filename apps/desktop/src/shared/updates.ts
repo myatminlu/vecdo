@@ -24,6 +24,12 @@ export const feedUrl = (arch: MacArch) => `${RELEASES}/latest/download/${feedNam
 /** What electron-updater reads in the newest release for Windows: the version and the digest of its installer. */
 export const WINDOWS_FEED = `${RELEASES}/latest/download/latest.yml`
 
+/**
+ * How Vecdo itself asks for a feed or a file of a release. GitHub gives everybody who asks a cookie with a random number
+ * (`_octo`, for a year), by which it would know this installation again: none is kept, and none is sent.
+ */
+export const ASK_AS_ANYBODY = { cache: 'no-store', credentials: 'omit' } as const
+
 /** The whole app as a zip, like Vecdo-0.2.0-arm64-mac.zip. */
 export const zipName = (version: string, arch: MacArch) => `Vecdo-${version}-${arch}-mac.zip`
 

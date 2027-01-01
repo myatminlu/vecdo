@@ -7,6 +7,7 @@ Written on 30 December 2026 from the code on `main` and from the pages that are 
 - [What does it cost?](#what-does-it-cost)
 - [What does the license mean for me?](#what-does-the-license-mean-for-me)
 - [Who writes it?](#who-writes-it)
+- [Is Vecdo itself written by agents?](#is-vecdo-itself-written-by-agents)
 - [Where does my code go, and is there telemetry?](#where-does-my-code-go-and-is-there-telemetry)
 - [Is the sandbox safe?](#is-the-sandbox-safe)
 - [Does it use more tokens?](#does-it-use-more-tokens)
@@ -68,7 +69,13 @@ This is a short version and no legal advice. The [license](../LICENSE) counts.
 
 ## Who writes it?
 
-One person, Myat Min Lu. It is an early project, so expect bugs and changes, and an answer can take a while. That is a risk that you should know. The source is here under a free license, so others can go on with it if the author stops.
+One person, Myat Min Lu, decides what Vecdo does, and [agents write it](#is-vecdo-itself-written-by-agents). It is an early project, so expect bugs and changes, and an answer can take a while. That is a risk that you should know. The source is here under a free license, so others can go on with it if the author stops.
+
+## Is Vecdo itself written by agents?
+
+Yes, agents wrote it. The rules that they have to follow are in [AGENTS.md](../AGENTS.md), with what the owner decided and often the day of it. The tests are in this repository too, and GitHub runs them for each pull request on Mac, Windows and Linux.
+
+Tests do not find every mistake. All of the code is here, so you can read it before you trust it with yours.
 
 ## Where does my code go, and is there telemetry?
 

@@ -11,3 +11,4 @@ allowBuilds:
   electron: false
 patchedDependencies:
   "@earendil-works/pi-tui@1.8.0": patches/@earendil-works__pi-tui@1.8.0.patch
+  electron-updater@6.8.11: patches/electron-updater@6.8.11.patch
