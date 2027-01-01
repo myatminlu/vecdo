@@ -180,7 +180,7 @@ test('a chat says while its turn runs that it began without the data guard, what
   const run = (await app.request('automation.run', { id, runId: randomUUID() })).chatId ?? ''
   await has(run, 'waiting')
   expect(await says(run)).toBeUndefined()
-}, 60_000)
+})
 
 test('a terminal takes it back alone, but gives it only after a yes in the app that says what it means', async () => {
   const { engine } = await start()

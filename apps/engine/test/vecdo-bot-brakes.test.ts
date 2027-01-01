@@ -181,7 +181,7 @@ test('nothing limits how often it is woken, in an hour or in a day', async () =>
   expect((await get()).board.brakes.wakes).toEqual({ used: MANY, of: null })
   expect(await log('stopped')).toEqual([])
   expect(chat.events.filter(({ event }) => event.type === 'notice')).toEqual([])
-}, 180_000)
+})
 
 test('a saved limit and a stop of an engine before that one end with the update, and what was kept is told', async () => {
   const { led, start, has, woken, wakesOf, get, restart, client, data } = await setup({
@@ -308,7 +308,7 @@ test('a task that fails again and again is started as often as it takes, and who
   await again()
   await has('Break', 'finished')
   expect(await again()).not.toContain('in a row')
-}, 180_000)
+})
 
 test('without a number of the user nothing counts what it starts, and the numbers from before 0.1.10 count no more', async () => {
   const { tell, plan, project, client, get, botInputs, data, restart, working, engine } = await setup()
@@ -342,7 +342,7 @@ test('without a number of the user nothing counts what it starts, and the number
   expect(await brakes()).toMatchObject({ agents: 6 })
   await client().request('settings.set', { vecdoBot: { agents: null } })
   expect(await brakes()).toMatchObject({ agents: null })
-}, 180_000)
+})
 
 test('the stop button pauses it and everything that it started, and nothing else, until the user presses Resume', async () => {
   const { tell, plan, project, has, task, client, get, restart, wakesOf, woken, decisions, botInputs, asked, working } =
@@ -681,7 +681,7 @@ test('no message is held back by how many there were, and the bot is told when t
   expect(first?.text).not.toContain('Hello')
   expect(await log('tell')).toHaveLength(51)
   expect((await log('round')).map(({ text }) => text)).toHaveLength(3)
-}, 180_000)
+})
 
 test('a task that something made write on and on is told to the bot, which stops it, and none of it is refused', async () => {
   const { tell, plan, project, client, wakesOf, has, chatNamed, clock } = await setup()
@@ -704,7 +704,7 @@ test('a task that something made write on and on is told to the bot, which stops
   )
   expect(rounds()[0]?.chatId).toBe((await chatNamed('Flood'))?.id)
   expect(await tell('Stop', tool('stop_task', { task: 'Flood', why: 'It only writes' }))).toContain('Stopped "Flood"')
-}, 180_000)
+})
 
 test('the bot itself writes to one task more than thirty times in a day, and hears that it writes there on and on', async () => {
   const { tell, plan, project, has, clock, wakesOf } = await setup()

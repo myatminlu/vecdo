@@ -135,7 +135,6 @@ test.each(['claude', 'codex'] as const)(
       all = said
     }
   },
-  60_000,
 )
 
 test.each([
