@@ -95,27 +95,31 @@ class Heights extends Watch {
   }
 }
 
-/** As in a browser it tells only that a part came between its edges or went from there, and never that it jumped over them. */
+/**
+ * As in a browser it tells only that a part came between its edges or went from there, and never that it jumped over them.
+ * With the threshold 1 it tells of its last pixel as well.
+ */
 class Sights extends Watch {
   readonly #changed: Tells
   readonly #box: Element | null
   readonly #edges: { top: number; bottom: number }
-  constructor(
-    changed: Tells,
-    { root, rootMargin = '0px 0px 0px 0px' }: { root?: Element | null; rootMargin?: string } = {},
-  ) {
+  readonly #ofLast: boolean
+  constructor(changed: Tells, { root, rootMargin = '0px 0px 0px 0px', threshold = 0 }: IntersectionObserverInit = {}) {
     super(sights)
     this.#changed = changed
-    this.#box = root ?? null
+    this.#box = root instanceof Element ? root : null
+    this.#ofLast = [threshold].flat().includes(1)
     const [top = 0, , bottom = 0] = rootMargin.split(' ').map(Number.parseFloat)
     this.#edges = { top, bottom }
   }
   protected override tellsOf(part: Element): Tells {
-    let was: boolean | null = null
+    let was: 'out' | 'partly' | 'in' | null = null
     return () => {
       if (!this.#box || !isBox(this.#box)) return
       const { top, bottom } = part.getBoundingClientRect()
-      const is = bottom >= -this.#edges.top && top <= high + this.#edges.bottom
+      const [first, last] = [-this.#edges.top, high + this.#edges.bottom]
+      const isPartly = bottom >= first && top <= last
+      const is = !isPartly ? 'out' : this.#ofLast && (top < first || bottom > last) ? 'partly' : 'in'
       if (is !== was) this.#changed()
       was = is
     }

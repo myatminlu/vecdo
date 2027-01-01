@@ -3,7 +3,7 @@ import { type Chat, type ChatEvent, type Decision, type TurnEvent, taskLink } fr
 import { act } from 'react'
 import { afterEach, beforeAll, beforeEach, expect, onTestFinished, test, vi } from 'vitest'
 import type { Task } from '../src/renderer/shell/plan.ts'
-import { drawn, isBox, laysOut } from './chat-layout.ts'
+import { drawn, isBox, laysOut, lowers } from './chat-layout.ts'
 import {
   account,
   botTask,
@@ -424,6 +424,33 @@ test('Who scrolls to the line themselves has come to it, from below as from abov
   await front(false)
   await answered(13, 'It is short.')
   expect([under(), way()]).toEqual(['Look 13', null])
+})
+
+test.each([
+  { top: 12, seen: false },
+  { top: 30, seen: true },
+])('A line $top px under the top of a chat, which is faint up to 24 px, is seen: $seen', async ({ top, seen }) => {
+  const trial = await open(TASK, { read: 11 })
+  await trial.opens()
+  lowers((trial.at() ?? 0) - top)
+  trial.close()
+  const { opens, at, way, presses, shows } = await open(TASK, { read: 11 })
+  await opens()
+  expect([at(), shows()]).toEqual([top, seen ? null : ['new', '1', 'up']])
+  if (seen) return
+  await presses(way())
+  expect([at(), way()]).toEqual([40, null])
+})
+
+test('From above they have not come to the line before they can read all of it', async () => {
+  const { opens, goes, at, shows } = await open(TASK)
+  await opens()
+  await goes(-1e6)
+  // The chat is 600 px high and faint in its last 32 px, and the line 40 px high here.
+  await goes((at() ?? 0) - 548)
+  expect([at(), shows()]).toEqual([548, ['new', '3', 'down']])
+  await goes(20)
+  expect([at(), shows()]).toEqual([528, ['end', '', 'down']])
 })
 
 test('What comes in the moment after the press does not take them back to the end', async () => {

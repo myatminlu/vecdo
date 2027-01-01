@@ -2,7 +2,7 @@ import { lessMotion } from '../appearance/prefs.ts'
 import type { AtEnd } from './at-end.ts'
 import type { Side } from './new-part.ts'
 
-/** So much at the top and at the end of a chat is too faint to read (fade.module.css). */
+/** So much at the top of a chat that was scrolled, and at its end, is too faint to read (fade.module.css). */
 const FAINT = { top: 24, end: 32 }
 /** Further than any chat goes. */
 const BEYOND = '10000000px'
@@ -10,7 +10,7 @@ const BEYOND = '10000000px'
 /**
  * Says on which side of what the user sees of a chat a line of it is, now and whenever that changes. Gives what ends it. Each
  * of the two edges is watched by itself: whoever jumps from one end of the chat to the other goes over the line without
- * seeing it, which is nothing new for one that looks at what is between the edges.
+ * seeing it, which is nothing new for one that looks at what is between the edges. It shows once all of it can be read.
  */
 export function watchSide(box: HTMLElement, line: HTMLElement, tell: (at: Side) => void): () => void {
   const look = () => {
@@ -18,10 +18,13 @@ export function watchSide(box: HTMLElement, line: HTMLElement, tell: (at: Side) 
     // Behind a file that is shown in its place the chat has no height.
     if (view.height === 0) return
     const { top, bottom } = line.getBoundingClientRect()
-    tell(bottom < view.top + FAINT.top ? 'above' : top > view.bottom - FAINT.end ? 'below' : 'shows')
+    // At its beginning a chat is not faint.
+    const faint = Math.min(FAINT.top, box.scrollTop)
+    tell(top < view.top + faint ? 'above' : bottom > view.bottom - FAINT.end ? 'below' : 'shows')
   }
   const both = [`-${FAINT.top}px 0px ${BEYOND} 0px`, `${BEYOND} 0px -${FAINT.end}px 0px`].map((rootMargin) => {
-    const watch = new IntersectionObserver(look, { root: box, rootMargin })
+    // When it begins to go over the edge, and when it is there.
+    const watch = new IntersectionObserver(look, { root: box, rootMargin, threshold: [0, 1] })
     watch.observe(line)
     return watch
   })
@@ -32,8 +35,8 @@ export function watchSide(box: HTMLElement, line: HTMLElement, tell: (at: Side) 
 
 /** So far under the top of its box a line comes to rest: below where that fades out. */
 const TOP_PX = 40
-/** Where no more than this would be left under the last words, the end of the chat shows instead. */
-const LEFT_PX = 40
+/** Where less than this would be left under the last words, the end of the chat shows instead, where the line can be read too. */
+const LEFT_PX = TOP_PX - FAINT.top
 /** From further away than so many heights of the box it is there at once. */
 const FAR = 3
 /** A line that stands this much beside its place is not there. */
