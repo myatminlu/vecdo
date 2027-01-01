@@ -1206,9 +1206,10 @@ export function Composer({
         )}
         {permission}
         <span className={styles.space} />
+        {/* It goes with the press on it. Only the space before it moves then, so a second press reaches no microphone. */}
+        {enough}
         {dictate?.button}
         {talk?.button}
-        {enough}
         {instead}
         {(left !== null || money !== null) && (
           <button

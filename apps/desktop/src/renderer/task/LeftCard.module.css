@@ -598,6 +598,12 @@
   min-width: 0;
 }
 
+/* The line stays as high as without it. */
+.quietFoot {
+  flex: none;
+  margin: -4px -6px -4px 0;
+}
+
 .quietTitle {
   composes: ui soft from "../type.module.css";
   flex: none;

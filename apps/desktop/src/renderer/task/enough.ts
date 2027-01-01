@@ -106,8 +106,6 @@ export function goesOnHow(goOn: GoOn, chat: Pick<Chat, 'status'>): { by: GoesOnB
   return { by, means: GOES_ON[by] }
 }
 
-/** The key of the line that says how the work stands: Undo is only there, and only while the engine says it holds. */
-export function lastEnough(blocks: readonly Block[]): string | null {
-  const last = blocks.findLast((block) => block.type === 'enough')
-  return last?.type === 'enough' && last.on ? last.key : null
-}
+/** The line that says how the work stands now. Undo is only there, where it is over, and only while the engine says so. */
+export const lastEnough = (blocks: readonly Block[]): Extract<Block, { type: 'enough' }> | null =>
+  blocks.findLast((block) => block.type === 'enough') ?? null

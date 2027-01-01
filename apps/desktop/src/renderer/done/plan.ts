@@ -25,9 +25,9 @@ export const canMark = ({ workspace, chat }: Task): boolean => workspace.archive
 /** The same of the chat of a task that is not archived. */
 export function canMarkChat(chat: Markable): boolean {
   if (!chat.lastTurn) return false
+  // One that they ended asks them once more only whether it goes on. What else needs them there is in a task of its own.
+  if (isMarked(chat)) return chat.goOn !== undefined
   const { is, notes } = stateOf(chat)
-  // One that they ended can need them once more, like when its review had found something serious.
-  if (isMarked(chat)) return chat.goOn !== undefined || is === 'needs' || is === 'problem'
   return is === 'done' ? notes !== undefined : is !== 'new'
 }
 
@@ -81,12 +81,23 @@ export function toldOf({ request, asks }: Asking, tasks: readonly Task[]): Told 
 
 const turnsOf = (asks: readonly DoneAsk[]) => asks.flatMap(({ turnId }) => turnId ?? [])
 
-/** They said yes to all of it: what was split off is done too, and the turns end of which they were told. */
-export const withAll = ({ request, asks }: Asking): Request => ({
-  ...request,
-  chatIds: [...new Set([...request.chatIds, ...asks.map(({ id }) => id)])],
-  ends: [...(request.ends ?? []), ...turnsOf(asks)],
-})
+/** So many go with one request, as the engine takes them. */
+export const MOST = 1_000
+export const parts = <One>(all: readonly One[]): One[][] =>
+  Array.from({ length: Math.ceil(all.length / MOST) }, (_, n) => all.slice(n * MOST, (n + 1) * MOST))
+
+/**
+ * They said yes to all of it: what was split off is done too, and the turns end of which they were told. That is another
+ * request where it is too much for one, and it goes first, so that nobody is asked about it once more.
+ */
+export function withAll({ request, asks }: Asking): Request[] {
+  const chosen = new Set(request.chatIds)
+  const below = asks.flatMap(({ id }) => (chosen.has(id) ? [] : [id]))
+  const all = { ...request, ends: [...(request.ends ?? []), ...turnsOf(asks)] }
+  return chosen.size + below.length > MOST
+    ? [...parts(below), [...chosen]].map((chatIds) => ({ ...all, chatIds }))
+    : [{ ...all, chatIds: [...chosen, ...below] }]
+}
 
 /**
  * The other answer: only what they chose, where something below that is open, which then goes on. Else only those in which

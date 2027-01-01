@@ -22,15 +22,10 @@ import { useLasting } from '../state/lasting.ts'
 import { useStable } from '../state/same.ts'
 import { beganAt, MEANT_MS } from '../voice/presses.ts'
 import { DoneDialog } from './DoneDialog.tsx'
-import { type Asking, askingOf, canMark, doneMeans, isMarked, withAll, withLess } from './plan.ts'
+import { type Asking, askingOf, canMark, doneMeans, isMarked, parts, withAll, withLess } from './plan.ts'
 import { doneWords, MARK_NOT_DONE, NOT_DONE_MEANS, undoneWords } from './words.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
-
-/** So many go with one request, as the engine takes them. */
-const MOST = 1_000
-const parts = <One,>(all: readonly One[]): One[][] =>
-  Array.from({ length: Math.ceil(all.length / MOST) }, (_, n) => all.slice(n * MOST, (n + 1) * MOST))
 
 /** What runs there began a moment ago, in a task of which the window has not heard yet. */
 const NOT_KNOWN_YET = 'Vecdo has only just heard of what runs there. Mark it as done once more.'
@@ -109,8 +104,10 @@ export function useMarkDone({
     const byChat = new Map(newest.current.map((task) => [task.chat.id, task]))
     return ids.flatMap(({ id }) => byChat.get(id) ?? [])
   }
-  const staying = (left: MarkedDone['left']): Stayed[] =>
-    left.map((one) => ({ title: tasksOf([one])[0]?.chat.title ?? 'A task', why: asSentence(one.why) }))
+  const staying = (left: MarkedDone['left']): Stayed[] => {
+    const titles = new Map(newest.current.map(({ chat }) => [chat.id, chat.title]))
+    return left.map(({ id, why }) => ({ title: titles.get(id) ?? 'A task', why: asSentence(why) }))
+  }
 
   const noteFor = (doing: Doing, words: string): WindowNote =>
     noteOf(
@@ -140,7 +137,8 @@ export function useMarkDone({
     const before = said.current
     if (!before) return
     const { doing, note } = before
-    const holds = doing.done.every(({ id, at }) => tasksOf([{ id }])[0]?.chat.enough?.at === at)
+    const ends = new Map(tasks.map(({ chat }) => [chat.id, chat.enough?.at]))
+    const holds = doing.done.every(({ id, at }) => ends.get(id) === at)
     if (!holds) {
       if (!before.heard) return
       // They took it back or went on with it elsewhere, so there is nothing to undo here any more.
@@ -209,7 +207,8 @@ export function useMarkDone({
         back.push(...answer.done)
         left.push(...answer.left)
       }
-      const words = back.length > 0 ? [undoneWords(tasksOf(back.map((id) => ({ id }))), doing.ended)] : []
+      const how = { ended: doing.ended, some: left.length > 0 }
+      const words = back.length > 0 ? [undoneWords(tasksOf(back.map((id) => ({ id }))), how)] : []
       onNote(noteOf(joined(NOTHING_DONE, { words, stayed: stayedLines(staying(left)) }), () => {}))
     } catch (error) {
       const words = ['It could not be taken back.', asSentence(messageOf(error))]
@@ -232,8 +231,8 @@ export function useMarkDone({
     setAsking((now) => (now === asking ? null : now))
     if (!answered && asking && asking.doing.done.length > 0) tell({ ...asking.doing, rest: [] })
   }
-  const answer = (request: Params<'chat.done'>, { doing }: { doing: Doing }) =>
-    go({ ...doing, rest: [request, ...doing.rest] })
+  const answer = (requests: readonly Params<'chat.done'>[], { doing }: { doing: Doing }) =>
+    go({ ...doing, rest: [...requests, ...doing.rest] })
   const less = asking && withLess(asking)
   const dialog: ReactNode = asking && (
     <DoneDialog
@@ -242,7 +241,7 @@ export function useMarkDone({
       asking={asking}
       tasks={tasks}
       onAll={() => answer(withAll(asking), asking)}
-      onLess={less && (() => void answer(less, asking).catch((error: unknown) => onProblem(messageOf(error))))}
+      onLess={less && (() => void answer([less], asking).catch((error: unknown) => onProblem(messageOf(error))))}
       onClose={close}
     />
   )

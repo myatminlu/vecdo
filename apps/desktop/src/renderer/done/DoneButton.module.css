@@ -16,12 +16,12 @@
   outline-offset: 2px;
 }
 
-.icon:disabled {
+.icon[aria-busy] {
   opacity: 0.55;
   cursor: progress;
 }
 
-.icon:hover:not(:disabled) {
+.icon:hover:not([aria-busy]) {
   background: var(--bg-control);
 }
 

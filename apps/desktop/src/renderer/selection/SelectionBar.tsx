@@ -16,6 +16,7 @@ import iconTrash from '../assets/icon-trash.svg'
 import iconUsers from '../assets/icon-users.svg'
 import type { MenuRow } from '../parts/Menu.tsx'
 import { CheckBox, Icon } from '../parts/parts.tsx'
+import { isSecondHalf } from '../parts/useMeant.ts'
 import type { Task } from '../shell/plan.ts'
 import { ChangeMenu } from './ChangeMenu.tsx'
 import { type Act, type Now, type Offered, offeredFor, type Picked, pickedOf, tasksWords } from './plan.ts'
@@ -297,7 +298,10 @@ function Action({
       className={`${styles.action} ${danger ? styles.danger : ''}`}
       title={title}
       aria-disabled={off}
-      onClick={off ? undefined : onClick}
+      // One that is gone with its press leaves its place to the next one, like "Done" to "Hide".
+      onClick={(event) => {
+        if (!off && !isSecondHalf(event)) onClick()
+      }}
     >
       <Icon src={icon} size={14} colour="currentColor" className={styles.icon} />
       {name}

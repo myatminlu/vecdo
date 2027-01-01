@@ -34,7 +34,7 @@ import { type Command, ownCommand } from '../composer/commands.ts'
 import { useKeysBack, writesOn } from '../composer/cursor.ts'
 import { readPick, savePick, useDraft, useDraftAbout, useDraftPick, useDraftReply } from '../composer/drafts.ts'
 import { spentWithKeys } from '../composer/limits.ts'
-import { focusComposer, hasWords } from '../composer/MessageEditor.tsx'
+import { backToComposer, focusComposer, hasWords } from '../composer/MessageEditor.tsx'
 import { hasMessage, send as sendAway, usePressOnce, useSending } from '../composer/sending.ts'
 import { useMentions } from '../composer/useMentions.ts'
 import { adviceForDecision } from '../decider/plan.ts'
@@ -915,22 +915,22 @@ export function TaskView({
   // The user takes back that the work here is over, or marks it as done: that goes, and the keys stay where they write.
   const undoEnough = useSteady(async () => {
     await client.request('chat.enough', { id: chat.id, on: false })
-    focusComposer(false)
+    backToComposer()
   })
   const rounds = useMemo(() => running && inRounds(blocks), [running, blocks])
   const markable = task.workspace.archivedAt === null && canEnd(chat, { rounds, led: onOpenBot !== undefined })
   const onMarked = useSteady(() => {
     // The line of the chat that says it has Undo, and stands at its end.
     if (away) toLatest()
-    focusComposer(false)
+    backToComposer()
   })
-  const marks = { ...{ chatId: chat.id, title: chat.title, here: true, onMarked } }
+  const marks = { chatId: chat.id, title: chat.title, onMarked }
   // biome-ignore lint/correctness/useExhaustiveDependencies: of `marks` only these change
-  const markDone = useMemo(() => (markable ? <MarkDone {...marks} /> : null), [markable, chat.id, chat.title])
+  const markDone = useMemo(() => (markable ? <MarkDone {...marks} here /> : null), [markable, chat.id, chat.title])
   const saysOfDocs = useSteady<Parameters<SaysOfDocs>, Promise<void>>(async (answer, asked) => {
     await client.request('chat.docs', { id: chat.id, answer, asked })
     // The line goes, and the keys stay where the user writes.
-    focusComposer(false)
+    backToComposer()
   })
   /** It goes on although they had stopped it, because they say so to the question about it. */
   const goOnNow = async () => {
@@ -1254,7 +1254,9 @@ export function TaskView({
                       permission={<PermissionChip project={project ?? null} chatId={chat.id} />}
                       enough={
                         // Who writes what they want does not end it: Send comes beside Stop then, and takes its place.
-                        !(running && text.trim()) && markable && <MarkDone look="icon" {...marks} />
+                        // Over a file that covers the chat the window says it, because its line is out of sight.
+                        !(running && text.trim()) &&
+                        markable && <MarkDone look="icon" {...marks} here={shownFile === null} />
                       }
                       mentions={mentions}
                       to={

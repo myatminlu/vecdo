@@ -4,7 +4,7 @@ import iconMarked from '../assets/icon-marked-12.svg'
 import iconPause from '../assets/icon-pause.svg'
 import iconResume from '../assets/icon-resume.svg'
 import { Button, Icon } from '../parts/parts.tsx'
-import { useMeant } from '../parts/useMeant.ts'
+import { isSecondHalf, useMeant } from '../parts/useMeant.ts'
 import styles from './Enough.module.css'
 import { goesOnHow } from './enough.ts'
 import line from './PreferenceLine.module.css'
@@ -14,17 +14,20 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
 
 /**
  * In the chat: that the user ended the work here, or lets it rest, with what stays as it is, or that they took that back.
- * `onUndo`: takes it back, where this is the newest and still holds. Its mark is that of the task then.
+ * `onUndo`: takes it back, where this is the newest and still holds. Its mark is that of the task then. `isNewest`: it says
+ * how the task stands now, also to who hears the screen, because nothing else tells them what came of their press.
  */
 export function EnoughLine({
   text,
   on,
   now = false,
+  isNewest = false,
   onUndo,
 }: {
   text: string
   on: boolean
   now?: boolean
+  isNewest?: boolean
   onUndo: (() => Promise<void>) | null
 }) {
   const [problem, setProblem] = useState<string | null>(null)
@@ -33,10 +36,18 @@ export function EnoughLine({
       <span className={line.icon}>
         <Icon src={on ? (now ? iconPause : iconMarked) : iconResume} size={14} />
       </span>
-      <span className={`${line.words} ${styles.words}`}>{problem ?? text}</span>
+      <span className={`${line.words} ${styles.words}`} role={isNewest ? 'status' : undefined}>
+        {problem ?? text}
+      </span>
       {onUndo && (
         <span className={line.buttons} data-copy="skip">
-          <Button look="ghost" onClick={() => void onUndo().catch((error: unknown) => setProblem(messageOf(error)))}>
+          <Button
+            look="ghost"
+            // It can come under the pointer with the press that it takes back.
+            onClick={(event) => {
+              if (!isSecondHalf(event)) onUndo().catch((error: unknown) => setProblem(messageOf(error)))
+            }}
+          >
             Undo
           </Button>
         </span>

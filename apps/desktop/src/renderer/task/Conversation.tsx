@@ -398,7 +398,7 @@ export const Conversation = memo(function Conversation({
   const leads = folded?.leads ?? NO_LEADS
   const terminal = useMemo(() => new Map(fromTerminal.map((decision) => [decision.id, decision])), [fromTerminal])
   /** Where the chat says last that the user ended the work here, which they can take back while it holds. */
-  const enoughKey = onUndoEnough && lastEnough(blocks)
+  const lastEnd = lastEnough(blocks)
   // Waiting questions are answered in the bottom DecisionCard with DeciderAdvice; avoid duplicating a giant LeftCard in chat.
   const isDrawn = (card: Extract<Block, { type: 'left' }>) =>
     !card.superseded && !card.left?.decisionId && !(limitCard && card.atLimit && card.open)
@@ -885,9 +885,9 @@ export const Conversation = memo(function Conversation({
               return block.steps.map((step) => <DidLine key={`${block.key}:${step.log ?? step.id}`} step={step} />)
             case 'enough': {
               const { key, text, on, now } = block
-              return (
-                <EnoughLine key={key} text={text} on={on} now={now} onUndo={key === enoughKey ? onUndoEnough : null} />
-              )
+              const isNewest = key === lastEnd?.key
+              const undo = isNewest && on ? onUndoEnough : null
+              return <EnoughLine key={key} {...{ text, on, now, isNewest }} onUndo={undo} />
             }
             case 'worked':
               return (

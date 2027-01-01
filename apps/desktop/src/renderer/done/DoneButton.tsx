@@ -39,9 +39,9 @@ export function MarkDone({
   const button = {
     // In its own chat nobody has to hear which one it is.
     'aria-label': here ? MARK_DONE : `Mark “${title}” as done`,
+    // Never off meanwhile, which would take the keys from it: a second press asks for nothing (`useMarkDone`).
     'aria-busy': busy || undefined,
     title: look === 'icon' ? `${MARK_DONE}\n${doneMeans()}` : doneMeans(),
-    disabled: busy,
     onClick: (event: MouseEvent) => marks.press(chatId, event, { here, onMarked }),
   }
   if (look === 'icon')

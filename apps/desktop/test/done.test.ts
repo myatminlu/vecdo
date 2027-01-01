@@ -110,9 +110,10 @@ class Engine {
     return { done: these.map((id) => ({ id, at: this.marks(id) })), left, asks: [] }
   }
   #notDone({ chats }: Record<string, unknown>): TakenBackDone {
-    const all = chats as { id: string; at: number }[]
-    for (const { id } of all) this.change(id, { enough: undefined, state: stands('needs') })
-    return { left: [], done: all.map(({ id }) => id) }
+    const all = (chats as { id: string; at: number }[]).map(({ id }) => ({ id, why: this.leaves.get(id) }))
+    const done = all.flatMap(({ id, why }) => (why ? [] : [id]))
+    for (const id of done) this.change(id, { enough: undefined, state: stands('needs') })
+    return { left: all.flatMap(({ id, why }) => (why ? [{ id, why }] : [])), done }
   }
 }
 
@@ -271,6 +272,26 @@ test('or they are done with it, and one Undo brings back all of them', async () 
   expect(window.engine.tasks.every(({ chat }) => chat.enough === undefined)).toBe(true)
 })
 
+test('one that stays done after an Undo of several is named, and nobody reads that all of it is back', async () => {
+  const window = await windowOf(family())
+  await window.press('Shop')
+  await window.answer('Mark all 3 as done')
+  window.engine.leaves.set('c-Search', 'You went on there since')
+  await window.onNote('Undo')
+  expect(window.says()).toContain('The others are as they were before.')
+  expect(window.says()).not.toContain('All of it')
+  expect(document.querySelector('#note')?.textContent).toContain('Search')
+})
+
+test('a main chat that is done has only the way back, also while one of its tasks needs them', async () => {
+  const [main, own] = family()
+  if (!main || !own) throw new Error('no family')
+  const marked = { ...main, chat: { ...main.chat, enough: { at: NOW, left: [] } } }
+  const window = await windowOf([marked, own])
+  expect([window.of('Shop'), window.menu('Shop')]).toEqual([undefined, ['Mark as not done']])
+  expect([window.of('Filter') !== undefined, window.menu('Filter')]).toEqual([true, [MARK_DONE]])
+})
+
 test('a double click is one press, and its second half is none for the row that came into that place', async () => {
   const window = await windowOf([one('A'), one('B'), one('C')])
   let goes = () => {}
@@ -280,9 +301,13 @@ test('a double click is one press, and its second half is none for the row that 
     })
   later(MEANT_MS + 1)
   await window.click(window.of('A'), 1)
-  // While it is on its way the button is off, and a second press asks for nothing.
-  expect((window.of('A') as HTMLButtonElement).disabled).toBe(true)
-  await window.click(window.of('A'), 2)
+  // While it is on its way a second press asks for nothing, and the button keeps the keys: one that is off loses them.
+  const button = window.of('A') as HTMLButtonElement
+  expect([button.disabled, button.getAttribute('aria-busy')]).toEqual([false, 'true'])
+  await window.click(button, 2)
+  later(MEANT_MS + 1)
+  await window.click(button, 1)
+  await window.click(button, 0)
   await window.click(window.of('B'), 2)
   expect(window.sent('chat.done')).toEqual([{ chatIds: ['c-A'] }])
   await act(async () => goes())
@@ -366,7 +391,7 @@ test('why one could not be marked is said, and nothing else is said of it', asyn
   window.engine.fails = 'The engine is too old for this.'
   await window.press('A')
   expect(window.problems).toEqual(['The engine is too old for this.'])
-  expect((window.of('A') as HTMLButtonElement).disabled).toBe(false)
+  expect(window.of('A')?.hasAttribute('aria-busy')).toBe(false)
 })
 
 test('an Undo that fails says so and can be pressed again', async () => {

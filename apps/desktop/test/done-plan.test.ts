@@ -1,6 +1,6 @@
 import { type Chat, type DoneAsk, MARK_DONE, type TaskIs, type TaskState } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
-import { askingOf, canMark, isMarked, toldOf, withAll, withLess } from '../src/renderer/done/plan.ts'
+import { askingOf, canMark, isMarked, MOST, toldOf, withAll, withLess } from '../src/renderer/done/plan.ts'
 import {
   answersMean,
   answersOf,
@@ -35,11 +35,11 @@ test('it is there wherever it does something, and nowhere else', () => {
   expect(canMark(task('New', stands('needs')))).toBe(false)
   const old = one('Old', stands('needs'))
   expect(canMark({ ...old, workspace: { ...old.workspace, archivedAt: NOW } })).toBe(false)
-  // They said so already, until it needs them once more.
+  // They said so already, also of a main chat of which a task needs them: that one has a button of its own.
   const enough = { at: NOW, left: [] }
-  expect([can('done', { byUser: true }, { enough }), can('watches', {}, { enough })]).toEqual([false, false])
-  expect(can('needs', {}, { enough })).toBe(true)
-  expect(can('done', {}, { enough, goOn: { why: 'The checks failed', at: NOW } })).toBe(true)
+  for (const is of ['done', 'watches', 'needs', 'problem'] as const) expect(can(is, {}, { enough }), is).toBe(false)
+  // Until it asks them whether it goes on.
+  expect(can('needs', {}, { enough, goOn: { why: 'The checks failed', at: NOW } })).toBe(true)
   // What only rests is not over.
   expect([isMarked({ enough }), isMarked({ enough: { ...enough, now: true } }), isMarked({})]).toEqual([
     true,
@@ -57,13 +57,37 @@ test('they say yes only to what they were shown, and to the turns of which they 
   expect(asking?.asks).toEqual([ask('A')])
   expect(askingOf(request, { asks: [ask('C')] }, tasks)).toBeNull()
   if (!asking) throw new Error('nothing asked')
-  expect(withAll(asking)).toEqual({ ...request, ends: ['t-A'] })
+  expect(withAll(asking)).toEqual([{ ...request, ends: ['t-A'] }])
   // The other answer is for those in which nothing runs, and there is none where something runs in all of them.
   expect(withLess(asking)).toEqual({ chatIds: ['c-B', 'c-C'] })
   expect(withLess({ request: { chatIds: ['c-A'] }, asks: [ask('A')] })).toBeNull()
   // Asked once more, because something else began there meanwhile: what they said before counts on.
   const again = { request: { chatIds: ['c-A'], ends: ['t-A'] }, asks: [ask('A', { turnId: 't-2' })] }
-  expect(withAll(again).ends).toEqual(['t-A', 't-2'])
+  expect(withAll(again).map(({ ends }) => ends)).toEqual([['t-A', 't-2']])
+})
+
+test('what is too much for one request is done with more, those that were split off first', () => {
+  const chatIds = Array.from({ length: MOST - 1 }, (_, n) => `c-${n}`)
+  const split = (count: number) =>
+    Array.from({ length: count }, (_, n) => ask(`below-${n}`, { ends: [], turnId: null, below: 'c-0' }))
+  const sizes = (count: number) =>
+    withAll({ request: { chatIds }, asks: [ask('0'), ...split(count)] }).map((one) => [
+      one.chatIds[0],
+      one.chatIds.length,
+    ])
+  expect(sizes(1)).toEqual([['c-0', MOST]])
+  // The main chat comes last, so nobody is asked about its tasks once more.
+  expect(sizes(2)).toEqual([
+    ['c-below-0', 2],
+    ['c-0', MOST - 1],
+  ])
+  expect(sizes(MOST + 1)).toEqual([
+    ['c-below-0', MOST],
+    [`c-below-${MOST}`, 1],
+    ['c-0', MOST - 1],
+  ])
+  const [first, last] = withAll({ request: { chatIds }, asks: [ask('0'), ...split(2)] })
+  expect([first?.ends, last?.ends]).toEqual([['t-0'], ['t-0']])
 })
 
 test('the tasks that a main chat split off are done too, or go on, and never silently either', () => {
@@ -74,7 +98,7 @@ test('the tasks that a main chat split off are done too, or go on, and never sil
     ask('Two', { below: 'c-Main' }),
   ]
   const asking = { request: { chatIds: ['c-Main'] }, asks }
-  expect(withAll(asking)).toEqual({ chatIds: ['c-Main', 'c-One', 'c-Two'], ends: ['t-Main', 't-Two'] })
+  expect(withAll(asking)).toEqual([{ chatIds: ['c-Main', 'c-One', 'c-Two'], ends: ['t-Main', 't-Two'] }])
   expect(withLess(asking)).toEqual({ chatIds: ['c-Main'], ends: ['t-Main'], goOnChatIds: ['c-One', 'c-Two'] })
   const told = toldOf(asking, tasks)
   const titles = (all: readonly { task: Task }[]) => all.map(({ task: { chat } }) => chat.title)
@@ -120,9 +144,12 @@ test('afterwards one line says what stays as it is: the pull request, and files 
   expect(doneWords([done('A', { ...quiet, pulls: [pull(1, 'red')] }), done('B', quiet)])).toBe(
     '2 tasks are marked as done. 1 of them has a pull request that is not merged.',
   )
-  expect(undoneWords([done('Filter', quiet)], false)).toBe('“Filter” is as it was before.')
+  const two = [done('A', quiet), done('B', quiet)]
+  expect(undoneWords([done('Filter', quiet)], { ended: false, some: false })).toBe('“Filter” is as it was before.')
   // What ended with it an Undo does not start.
-  expect(undoneWords([done('A', quiet), done('B', quiet)], true)).toBe(
+  expect(undoneWords(two, { ended: true, some: false })).toBe(
     'All of it is as it was before. What ended with it starts when you write there.',
   )
+  // Which ones stayed stands beside it, with why.
+  expect(undoneWords(two, { ended: false, some: true })).toBe('The others are as they were before.')
 })

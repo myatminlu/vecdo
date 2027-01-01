@@ -178,7 +178,8 @@ test('one press ends the work here, once, and the line in the chat has Undo', as
   expect(button(MARK_DONE).textContent).toBe('')
   expect(button(MARK_DONE).title).toContain('nothing goes on in it any more, until you write there again')
   await press(MARK_DONE)
-  expect(button(MARK_DONE).disabled).toBe(true)
+  // Never off, which would take the keys from it, and a second press asks for nothing.
+  expect([button(MARK_DONE).getAttribute('aria-busy'), button(MARK_DONE).disabled]).toEqual(['true', false])
   await press(MARK_DONE)
   expect(sent('chat.done')).toEqual([{ chatIds: ['shop'] }])
 
@@ -223,13 +224,15 @@ test('while its work is reviewed the button gives way to Send as soon as the use
 
 test('why the button did not end it is said, and it can be pressed again', async () => {
   const over = eventsOf(started(), says('It is built.'), { type: 'turn.finished' })
-  const { press, button, text } = await shown({ state: stands('needs', { waitsFor: 'answer' }) }, over, {
+  const { press, button, sent, text } = await shown({ state: stands('needs', { waitsFor: 'answer' }) }, over, {
     'chat.done': () => Promise.reject(new Error('The engine does not know this chat.')),
   })
   await press(MARK_DONE)
   await settle()
   expect(text()).toContain('The engine does not know this chat.')
-  expect(button(MARK_DONE).disabled).toBe(false)
+  expect(button(MARK_DONE).getAttribute('aria-busy')).toBeNull()
+  await press(MARK_DONE)
+  expect(sent('chat.done')).toHaveLength(2)
 })
 
 test('Undo stands only beside the newest line, and only while the engine says that it holds', async () => {
@@ -238,8 +241,8 @@ test('Undo stands only beside the newest line, and only while the engine says th
     [...holder.querySelectorAll('button')].filter(({ textContent }) => textContent === 'Undo').length
   const holds = await shown({ enough: { at: 5, left: [] }, state: stands('done') }, twice)
   expect(undos(holds.holder)).toBe(1)
-  expect(lastEnough(transcript(twice))).toBe('5')
-  expect(lastEnough(transcript(twice.slice(0, 4)))).toBeNull()
+  const newest = (count: number) => lastEnough(transcript(twice.slice(0, count)))
+  expect([newest(5)?.key, newest(5)?.on, newest(4)?.on, newest(2)]).toEqual(['5', true, false, null])
   // Work of theirs came after it, and the line only tells what was.
   const over = await shown({ state: stands('done') }, twice)
   expect(undos(over.holder)).toBe(0)

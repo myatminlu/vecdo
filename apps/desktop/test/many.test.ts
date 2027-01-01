@@ -463,6 +463,23 @@ describe('Done', () => {
     expect(window.engine.tasks.every(({ chat }) => chat.state?.is === 'needs')).toBe(true)
   })
 
+  test('a double click does nothing more: the second half comes onto the button that stands there then', async () => {
+    const window = await windowOf([open('A'), open('B')])
+    await window.tick('A', 'B')
+    const clicks = async (words: string, detail: number) => {
+      const found = window.buttonIn(window.bar(), words)
+      await act(async () => void found?.dispatchEvent(new MouseEvent('click', { bubbles: true, detail })))
+      await window.settle()
+    }
+    await clicks('Done', 1)
+    // Nothing is left to mark, so "Hide" stands in its place.
+    expect(window.says()[0]).toBe('Hide')
+    await clicks('Hide', 2)
+    expect(window.engine.asked.map(([method]) => method)).toEqual(['chat.done'])
+    await clicks('Hide', 1)
+    expect(window.engine.asked.map(([method]) => method)).toEqual(['chat.done', 'workspace.hide'])
+  })
+
   test('asks once where something runs in some of them, and leaves these as they are where the user wants that', async () => {
     const window = await windowOf([open('A'), runs('B'), open('C'), runs('D')])
     await window.tick('A', 'B', 'C', 'D')

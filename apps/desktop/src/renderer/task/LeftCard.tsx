@@ -410,6 +410,8 @@ function Things({
         // Not when it gave way: then the card below that asks its things takes the focus, when it had it.
         focus={hadFocus.current && !(again && !wentOut)}
         onShow={() => setShown(!shown)}
+        // All of it skipped sends nothing, so the task still waits. What went to its agent ends nothing.
+        foot={open && !decisionId && answeredCount(given, count) === 0 ? foot : null}
       />
     )
   }
@@ -999,6 +1001,7 @@ function Quiet({
   shown,
   focus,
   onShow,
+  foot,
 }: {
   left: CardLeft
   answers: Answers
@@ -1007,6 +1010,8 @@ function Quiet({
   /** The card had the focus when it went quiet: its Show takes it, so that it is not lost. */
   focus: boolean
   onShow: () => void
+  /** As at the end of the whole card. */
+  foot: ReactNode
 }) {
   const show = useRef<HTMLButtonElement>(null)
   // Only when the focus was lost with the card: not when the user went on to write meanwhile, like in the composer.
@@ -1031,6 +1036,11 @@ function Quiet({
         >
           {shown ? 'Hide' : 'Show'}
         </button>
+        {foot && (
+          <span className={styles.quietFoot} data-copy="skip">
+            {foot}
+          </span>
+        )}
       </div>
       {shown && (
         <ol className={styles.list}>

@@ -4,7 +4,8 @@ import { act } from 'react'
 import { afterAll, afterEach, beforeAll, expect, onTestFinished, test, vi } from 'vitest'
 import { whatIsLeft } from '../src/renderer/task/enough.ts'
 import { transcript } from '../src/renderer/task/transcript.ts'
-import { account, engineOf, fillPage, openWindow, settle, taskOf } from './chat-window.ts'
+import { MEANT_MS } from '../src/renderer/voice/presses.ts'
+import { account, engineOf, fillPage, openWindow, reads, settle, stopsClock, taskOf } from './chat-window.ts'
 import { asking, stands } from './states.ts'
 
 // "Mark as done" in the chat of a task, as the owner asked on 2027-01-01: it stands at the end of the card that says what is
@@ -176,6 +177,104 @@ test('who has answered all of it finds Send there, and nothing under it', async 
   await press('The light one', asks() ?? undefined)
   expect(names(asks()).at(-1)).toBe('Send the answer')
   expect(names(asks())).not.toContain(MARK_DONE)
+})
+
+test('once all of it is skipped the quiet line has the button, because nothing was sent and the task waits on', async () => {
+  const asked = eventsOf(started(), status({ decide: [ASKS] }), FINISHED)
+  const { asks, names, press, sent, engine } = await shown({ state: asking('Which green?') }, asked)
+  await press('Skip', asks() ?? undefined)
+  expect(asks()?.textContent).toContain('Skipped')
+  expect(names(asks())).toEqual(['Show', MARK_DONE])
+  await press(MARK_DONE, asks() ?? undefined)
+  expect(sent('chat.done')).toEqual([{ chatIds: ['shop'] }])
+  expect(engine.turns()).toEqual([])
+})
+
+test('the second half of a double click on the button, under which Undo came, does not take it back', async () => {
+  const { button, sent } = await shown(over, eventsOf(started(), status(LEFT), FINISHED, marked()))
+  const clicks = (detail: number) =>
+    act(async () => void button('Undo').dispatchEvent(new MouseEvent('click', { bubbles: true, detail })))
+  reads()
+  await clicks(2)
+  expect(sent('chat.enough')).toEqual([])
+  await clicks(1)
+  expect(sent('chat.enough')).toEqual([{ id: 'shop', on: false }])
+})
+
+test('Return pressed twice on it, or on Undo, sends nothing of what the user had begun to write', async () => {
+  const asked = eventsOf(started(), status({ ...LEFT, decide: [ASKS] }), FINISHED)
+  const window = await shown({ state: asking('Which green?') }, asked)
+  const { engine, asks, button, editor, types } = window
+  types('And by price')
+  const later = stopsClock()
+  const returns = async () => {
+    const event = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+    Object.defineProperty(event, 'timeStamp', { value: performance.now() })
+    act(() => void document.activeElement?.dispatchEvent(event))
+    await settle()
+  }
+  /** As Return does it on a button: the keys are in the message box afterwards, and the next Return is for that. */
+  const pressed = async (found: HTMLElement) => {
+    later(MEANT_MS)
+    await act(async () => found.click())
+    await settle()
+    expect(document.activeElement).toBe(editor())
+    later(200)
+    await returns()
+    expect(engine.turns()).toEqual([])
+  }
+  await pressed(button(MARK_DONE, asks() ?? undefined))
+  act(() => {
+    engine.comes('shop', 't1', marked())
+    engine.chat('shop', over)
+  })
+  await settle()
+  await pressed(button('Undo'))
+  expect(window.sent('chat.enough')).toEqual([{ id: 'shop', on: false }])
+  // One that is meant for the message sends it as always.
+  later(MEANT_MS)
+  await returns()
+  expect(engine.turns()).toMatchObject([{ text: 'And by price' }])
+})
+
+test('who hears the screen hears what came of it, from the newest line alone', async () => {
+  const again = [started('And by price?'), says('By price too.'), FINISHED]
+  const events = eventsOf(started(), status(LEFT), FINISHED, marked(), ...again, marked())
+  const { engine, holder } = await shown(over, events)
+  const heard = () =>
+    [...holder.querySelectorAll('[role="status"]')].flatMap(({ textContent }) =>
+      textContent?.startsWith('You ') ? [textContent] : [],
+    )
+  expect(holder.textContent?.split(MARKED)).toHaveLength(3)
+  expect(heard()).toEqual([MARKED])
+  act(() => {
+    engine.comes('shop', 't1', marked(false))
+    engine.chat('shop', { enough: undefined, state: asking('Which green?') })
+  })
+  await settle()
+  expect(heard()).toEqual(['You took back that this is done.'])
+})
+
+test('over a file that covers the chat, the window says it with Undo, because the line of the chat is out of sight', async () => {
+  const edits: TurnEvent[] = [
+    { type: 'tool.started', id: 'e1', kind: 'edit', title: 'src/filter.ts' },
+    { type: 'tool.finished', id: 'e1', ok: true } as TurnEvent,
+  ]
+  const watches = stands('watches', { waitsFor: 'pull', what: '#12 is not merged yet' })
+  const window = await shown({ state: watches }, eventsOf(started(), ...edits, says('It is built.'), FINISHED))
+  const { holder, press, sent } = window
+  const says_ = () => holder.textContent?.includes('“Shop” is marked as done.')
+  for (const one of holder.querySelectorAll<HTMLElement>('[aria-expanded="false"]')) act(() => one.click())
+  await settle()
+  await press('Preview src/filter.ts')
+  await settle()
+  const tabs = [...holder.querySelectorAll('[role="tab"][aria-selected="true"]')].map((one) => one.textContent)
+  expect(tabs).toContain('filter.ts')
+  await press('Mark “Shop” as done')
+  await settle()
+  expect([sent('chat.done'), says_()]).toEqual([[{ chatIds: ['shop'] }], true])
+  await press('Undo')
+  expect(sent('chat.notDone')).toEqual([{ chats: [{ id: 'shop', at: 9 }] }])
 })
 
 test('while a job of it still runs the answer has the button, and says what ends before anything does', async () => {

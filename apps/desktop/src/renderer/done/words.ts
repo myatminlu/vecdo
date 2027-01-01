@@ -74,9 +74,13 @@ export function doneWords(tasks: readonly Task[]): string {
     .join(' ')
 }
 
-/** What is said after an Undo. `ended`: something had ended with it, which that does not start. */
-export function undoneWords(tasks: readonly Task[], ended: boolean): string {
+/**
+ * What is said after an Undo. `ended`: something had ended with it, which that does not start. `some`: others stayed as they
+ * are, which is said with why.
+ */
+export function undoneWords(tasks: readonly Task[], { ended, some }: { ended: boolean; some: boolean }): string {
   const [one] = tasks
-  const back = one && tasks.length === 1 ? `${named(one)} is as it was before.` : 'All of it is as it was before.'
+  const all = some ? 'The others are as they were before.' : 'All of it is as it was before.'
+  const back = one && tasks.length === 1 ? `${named(one)} is as it was before.` : all
   return ended ? `${back} What ended with it starts when you write there.` : back
 }
