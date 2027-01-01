@@ -69,6 +69,10 @@ test('a database that a task makes comes into the list with its maker, one that 
   const made = await has(project, 'shop_test', ({ madeBy }) => madeBy !== null)
   expect(made).toMatchObject({ madeBy: { workspaceId: workspace.id, name: 'Report API' }, taskEnded: true })
   expect(made.madeAt).not.toBeNull()
+  // A task in which something is open is not finished, although its turn is: here it looks at something again tomorrow.
+  const when = new Date(Date.now() + DAY - new Date().getTimezoneOffset() * 60_000).toISOString().slice(0, 16)
+  await say(`tool follow_up ${JSON.stringify({ when, title: 'Look again', task: 'Look' })}`)
+  await has(project, 'shop_test', ({ taskEnded }) => !taskEnded)
   // Making one that is there makes nothing: it has no maker by that.
   server.databases.set('stock', { item: [] })
   await say(`do createdb -h localhost -p 5499 -U app stock`)
@@ -303,8 +307,12 @@ test('containers and servers of the project are in the list, those of others are
   expect(things[0]).toMatchObject({ what: 'redis:8', madeBy: { workspaceId: workspace.id }, removable: false })
   // The server of the task is connected to it.
   expect(things[0]?.usedToday).toMatchObject([{ name: 'Web' }])
-  // What Vecdo cannot see is not gone.
+  // What Vecdo cannot see is not gone, and nobody is told that a container runs while Docker is closed.
+  const redis = seen.containers
   Object.assign(seen, { containers: null, programs: null })
+  clock.ahead += DAY
+  expect((await list(project, true)).map(({ status }) => status)).toEqual(['unknown', 'there'])
+  Object.assign(seen, { containers: redis })
   clock.ahead += DAY
   expect((await list(project, true)).map(({ status }) => status)).toEqual(['there', 'there'])
   Object.assign(seen, { containers: [], programs: [] })

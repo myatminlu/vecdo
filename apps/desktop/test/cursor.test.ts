@@ -1075,6 +1075,21 @@ test('the way to the latest message says how the task stands, as its mark does',
   expect(await says({ status: 'finished', state: stands('done') })).toBe('Latest')
 })
 
+test('a chat in which nothing moves any more says so where else the work of its agent stands, like every list', async () => {
+  const { engine, holder } = await writing('Prices')
+  const says = async (chat: Partial<Chat>) => {
+    act(() =>
+      engine.chat('prices', { status: 'running', lastTurn: { ...turnOf('prices'), status: 'running' }, ...chat }),
+    )
+    await settle()
+    return holder.textContent ?? ''
+  }
+  expect(await says({ state: stands('works') })).toContain('Thinking')
+  const what = 'Nothing moves in it any more'
+  const text = await says({ state: stands('problem', { what }) })
+  expect([text.includes(what), text.includes('Thinking')]).toEqual([true, false])
+})
+
 test('what offers another account above the box leaves the cursor in it', async () => {
   const second = { ...account, id: 'second', label: 'Home' }
   const { engine, models, button } = await writing('Prices', { 'account.list': () => [account, second] })

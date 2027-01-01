@@ -426,6 +426,9 @@ export function TaskView({
   const waitsForUser = ownDecisions.length > 0
   const looks = ownDecisions.map(looksFirst)
   const waitsFor = looks.includes(null) ? null : (looks[0] ?? null)
+  // As in every list: an agent of which nothing came for hours is not shown as one that works.
+  const { is, what } = stateOf(chat)
+  const stuck = is === 'problem' ? what : null
   const hasTodo = todoOf(chat) !== null
   /** The turn that runs now, for the line at the end of the chat. */
   const turn = useMemo(
@@ -438,10 +441,11 @@ export function TaskView({
             worked: worked ?? { ms: 0, since: runsSince },
             waiting: waitsForUser,
             ...(waitsFor ? { waitsFor } : {}),
+            ...(stuck ? { stuck } : {}),
             colour: workingColour,
             todo: hasTodo,
           },
-    [turnRunning, runsSince, worked, waitsForUser, waitsFor, workingColour, hasTodo],
+    [turnRunning, runsSince, worked, waitsForUser, waitsFor, stuck, workingColour, hasTodo],
   )
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: another task starts at its end

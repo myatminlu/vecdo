@@ -118,6 +118,18 @@ test('an agent, Vecdo Bot and the voice hear of every task what the screens show
   })
 })
 
+test('an agent hears how many tasks a project has, and apart from these how many were put away', async () => {
+  const { store, clock, did, task, turn, states } = setup()
+  did('Shop', FINISHED)
+  for (const name of ['Old', 'Older']) store.archiveWorkspace(did(name, FINISHED).workspaceId, clock.now)
+  const all = states()
+  const caller = { turn: turn(task('Reader').chatId) }
+  const tools = new TaskTools({ store, stateOf: (chat: Chat) => all.of(chat) } as never)
+  const { content } = await tools.call(caller as never, 'list_projects', {})
+  const told = content.map((part) => (part.type === 'text' ? part.text : '')).join('\n')
+  expect(told).toMatch(/^- shop .*, 2 tasks, and 2 that were put away$/m)
+})
+
 test('since when the voice says a task is so is since when it is so, and not when its chat changed last', () => {
   const world = setup()
   const { clock, did, pull } = world

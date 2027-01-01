@@ -779,9 +779,14 @@ export class TaskTools {
     if (projects.length === 0) return 'There are no projects.'
     return projects
       .map((project) => {
-        const tasks = this.#store.listWorkspaces(project.id).length
+        const all = this.#store.listWorkspaces(project.id)
+        const tasks = all.filter(({ archivedAt }) => archivedAt === null).length
+        const away =
+          all.length > tasks
+            ? `, and ${all.length - tasks} that ${all.length - tasks === 1 ? 'was' : 'were'} put away`
+            : ''
         const place = project.git ? `branch ${project.branch ?? 'none'}` : 'a folder without git'
-        return `- ${project.name} (id ${project.id}): ${project.path}, ${place}, ${tasks} ${tasks === 1 ? 'task' : 'tasks'}`
+        return `- ${project.name} (id ${project.id}): ${project.path}, ${place}, ${tasks} ${tasks === 1 ? 'task' : 'tasks'}${away}`
       })
       .join('\n')
   }

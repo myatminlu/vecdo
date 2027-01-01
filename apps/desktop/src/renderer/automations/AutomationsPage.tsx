@@ -14,7 +14,7 @@ import { useStartAtLogin } from '../settings/start-at-login.ts'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import { FollowUpCard } from '../task/FollowUpCard.tsx'
 import styles from './AutomationsPage.module.css'
-import { modeName, newsWords, nextWords, type RunState, runState, runsByDay, runTime } from './plan.ts'
+import { modeName, newsWords, nextWords, type RunState, runState, runsByDay, runsWith, runTime } from './plan.ts'
 import { Recipes } from './Recipes.tsx'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -53,7 +53,7 @@ export function AutomationsPage({
   const followUps = data.followUps.filter(({ status }) => status === 'waiting' || status === 'failed')
 
   // The runs are read again whenever one of them changes, which the automations say with their last run.
-  const changed = automations.map(({ id, lastRun }) => `${id}:${lastRun?.id ?? ''}:${lastRun?.status ?? ''}`).join()
+  const changed = JSON.stringify(automations.map(({ id, lastRun }) => [id, lastRun]))
   // biome-ignore lint/correctness/useExhaustiveDependencies: `changed` is what makes them be read again
   useEffect(() => {
     let gone = false
@@ -192,7 +192,11 @@ export function AutomationsPage({
                         </span>
                       </span>
                       <span className={styles.rowSide}>
-                        <span className={styles.next}>{automation.stopped ? 'Turned off' : nextWords(automation)}</span>
+                        <span className={styles.next}>
+                          {automation.stopped
+                            ? 'Turned off'
+                            : nextWords(automation, Date.now(), runsWith(automation, data))}
+                        </span>
                         {automation.stopped ? (
                           <span className={styles.failed} title={automation.stopped}>
                             {automation.stopped}

@@ -192,6 +192,8 @@ type RunningTurn = {
   colour: string
   label?: string
   waitsFor?: string
+  /** That nothing moves in it any more although it runs, in the words of the engine: no clock and no light runs then. */
+  stuck?: string
   todo?: boolean
 }
 
@@ -1117,9 +1119,11 @@ function Working({
     return (
       <div className={styles.waitsBlock} aria-live="polite" data-copy="skip">
         <div className={styles.working}>
-          <PixelV colour={turn.colour} waiting={todo} />
+          {turn.stuck && !todo ? <StillV size={14} /> : <PixelV colour={turn.colour} waiting={todo} />}
           {todo ? (
             <span className={styles.workingWaiting}>Waiting for you</span>
+          ) : turn.stuck ? (
+            <span className={styles.workingStands}>{turn.stuck}</span>
           ) : (
             <span ref={clock} className={styles.clock}>
               {elapsed(clockAt(turn.worked, jobsSince, Date.now()))}
@@ -1190,11 +1194,13 @@ function Working({
   const checksWait = turn.waiting ? null : checksWaitLine(blocks, turn.id)
   // The same while Docker waits for memory or power. What it is, is in the line of that.
   const docker = turn.waiting ? null : dockerWait(blocks, turn.id)
-  const stands = checksWait !== null || docker === 'waits'
+  const stuck = turn.waiting ? null : (turn.stuck ?? null)
+  const stands = checksWait !== null || docker === 'waits' || stuck !== null
   const label = turn.waiting
     ? (turn.waitsFor ?? 'Waiting for you')
     : checksWait ||
       (docker && 'Waiting for Docker') ||
+      stuck ||
       turn.label ||
       trying ||
       doing ||

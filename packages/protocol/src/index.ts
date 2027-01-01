@@ -3547,6 +3547,11 @@ export const Automation = z.object({
   createdAt: z.int(),
   /** Its newest run. */
   lastRun: AutomationRun.nullable(),
+  /**
+   * Since when Vecdo cannot look for what this waits for, like without the internet, and not there while it can. It tries
+   * again with each look, and finds then what came meanwhile.
+   */
+  blindSince: z.int().optional().catch(undefined),
 })
 export type Automation = z.infer<typeof Automation>
 

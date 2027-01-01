@@ -708,6 +708,7 @@ export async function startEngine(
   const localSetup = new LocalSetup({
     ...{ store, backups, eyes: options.local ?? null, find: options.keeping?.servers ?? findServer },
     ...{ foldersOf: (projectId) => workspaces.keptFolders(projectId), now: options.keeping?.now },
+    stateOf: (chat) => states.of(chat),
   })
   // Docker for the checks and the tasks of a project, which Vecdo opens itself when it is closed.
   const services = options.services

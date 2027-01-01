@@ -120,7 +120,7 @@ export function unusedDetail({
   const one = tasks.length === 1
   const go =
     tasks.length > 0
-      ? `${tasks.length} ${one ? 'task is' : 'tasks are'} archived: their folders go, their chats, branches and changes stay, and Restore brings them back.`
+      ? `Archives ${tasks.length} ${one ? 'task' : 'tasks'}: ${one ? 'its folders go, its' : 'their folders go, their'} chats, branches and changes stay, and Restore brings ${one ? 'it' : 'them'} back.`
       : 'None. Archived tasks have no folders.'
   const stay = (count: number, why: string) =>
     count === 0 ? [] : [`${count} more ${count === 1 ? 'is' : 'are'} ${why}`]
@@ -146,7 +146,10 @@ export function compactDetail(doubled: number | undefined, working: string[]): s
   return `${formatBytes(doubled)} of them are second copies. Only these go, so Undo and Restore stay.${waits}`
 }
 
-/** What was done: how much it freed, and what it left as it was, with why and what helps. */
+/**
+ * What was done: how much it cleaned up, and what it left as it was, with why and what helps. Never how much got free: tasks
+ * share their packages on the disk, so that is often far less, like 29 of 415 MB.
+ */
 export function cleanedNote(
   {
     freed,
@@ -175,7 +178,7 @@ export function cleanedNote(
     return `${stays}: Vecdo could not prove that nothing is lost, so it removed nothing there. Try again.`
   })
   if (freed === 0 && asBefore.length === 0 && !kept) return 'Nothing was left to free.'
-  return [...(freed > 0 ? [`${formatBytes(freed)} freed.`] : []), ...asBefore, ...(kept ? [kept] : [])].join(' ')
+  return [...(freed > 0 ? [`${formatBytes(freed)} cleaned up.`] : []), ...asBefore, ...(kept ? [kept] : [])].join(' ')
 }
 
 /** All a project takes besides its own folder: its tasks, its backups and Vecdo's history of it. */

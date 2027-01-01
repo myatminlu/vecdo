@@ -222,6 +222,9 @@ test('a server says if it is connected, and how many tools it has and how many a
   expect(serverStatus(server({}))).toEqual({ text: 'Connected', tone: 'done' })
   expect(serverStatus(server({ status: 'login' })).text).toBe('Sign in needed')
   expect(serverStatus(server({ status: 'failed' })).text).toBe('Not connected')
+  // Nobody connects to one that waits until an agent needs it, so it never says that it is being connected.
+  const waiting = { text: 'Connects when an agent needs it', tone: 'off' }
+  expect(serverStatus(server({ status: 'waiting' }))).toEqual(waiting)
   expect(serverStatus(server({ status: 'direct' }))).toEqual({ text: 'Through Claude Code and Codex', tone: 'off' })
   expect(toolsNote(server({ tools }))).toBe('2 tools, 1 ask first')
   expect(toolsNote(server({ tools: tools.map((tool) => ({ ...tool, asks: true })) }))).toBe('2 tools, all ask first')

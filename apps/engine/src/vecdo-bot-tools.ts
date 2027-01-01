@@ -345,8 +345,10 @@ export class BotTools {
     const { content } = await this.#tasks.call(caller, name, args)
     const said = withoutSecrets(content.map((part) => (part.type === 'text' ? part.text : '')).join('\n'))
     // The end of a task is what counts, the beginning of a list or a page.
-    if (said.length <= READ_LETTERS) return said
-    return name === 'read_task' ? `…${said.slice(-READ_LETTERS)}` : `${said.slice(0, READ_LETTERS)}…`
+    const more = said.length - READ_LETTERS
+    if (more <= 0) return said
+    const cut = `(cut here by Vecdo: ${more} more letters, which you are not shown)`
+    return name === 'read_task' ? `${cut}\n…${said.slice(-READ_LETTERS)}` : `${said.slice(0, READ_LETTERS)}…\n${cut}`
   }
 
   /** All automations, or the one that it names with the whole of its instruction. */

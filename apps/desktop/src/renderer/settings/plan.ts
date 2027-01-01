@@ -233,7 +233,8 @@ export function serverStatus(server: McpServer): { text: string; tone: 'done' | 
     case 'login':
       return { text: 'Sign in needed', tone: 'off' }
     case 'waiting':
-      return { text: 'Connecting…', tone: 'off' }
+      // Nothing connects to it until then, like after a start of Vecdo or once it closed the connection itself.
+      return { text: 'Connects when an agent needs it', tone: 'off' }
     case 'failed':
       return { text: 'Not connected', tone: 'off' }
     case 'direct':

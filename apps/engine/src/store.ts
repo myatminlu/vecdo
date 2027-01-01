@@ -842,6 +842,8 @@ export class Store {
   readonly #changeListeners = new Set<(change: Change) => void>()
   /** The running turns whose agent has ended an answer and waits for its commands, or did, with what it asked last. */
   readonly #resting = new Map<string, Resting>()
+  /** Since when the watcher of an automation cannot look. Known while the engine runs, which looks soon after its start. */
+  readonly #blind = new Map<string, number>()
   /** The chats that wait for their turn to go on by themselves, as `start-line.ts` has them. */
   readonly #lined = new Map<string, Lined>()
   /** The turns that began without the data guard and whose agents are still there, by their ids, see `setUnguarded`. */
@@ -5810,7 +5812,8 @@ export class Store {
 
   #automation({ removedAt: _, watch: __, outside: ___, ...row }: typeof automations.$inferSelect): Automation {
     const [lastRun = null] = this.listAutomationRuns(row.id, 1)
-    return { ...row, lastRun }
+    const blindSince = this.#blind.get(row.id)
+    return { ...row, lastRun, ...(blindSince === undefined ? {} : { blindSince }) }
   }
 
   #automationChanged(id: string): Automation {
@@ -5882,6 +5885,14 @@ export class Store {
     this.#db.update(automations).set({ watch }).where(eq(automations.id, id)).run()
   }
 
+  /** The watcher of an automation could not look now, or it could with `null`. Clients hear of it when that changes. */
+  setBlind(id: string, at: number | null): void {
+    if ((at === null) === !this.#blind.has(id)) return
+    if (at === null) this.#blind.delete(id)
+    else this.#blind.set(id, at)
+    this.#automationChanged(id)
+  }
+
   /** The watcher of an automation starts again from nothing, and what waited for a run is gone. */
   forgetWatch(id: string): void {
     this.#db.update(automations).set({ watch: null }).where(eq(automations.id, id)).run()
@@ -5893,6 +5904,7 @@ export class Store {
    * while it is off.
    */
   switchAutomation(id: string, on: boolean, now = Date.now()): Automation {
+    this.#blind.delete(id)
     const automation = this.getAutomation(id)
     if (automation.on === on) return automation
     this.#db

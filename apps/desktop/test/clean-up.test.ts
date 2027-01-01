@@ -154,7 +154,7 @@ test('only finished tasks are ticked, and nothing goes before the button', async
   await sheet.press(sheet.button('Clean up 1 task · 1.0 GB'))
   expect(sheet.archived()).toEqual([{ id: done.workspace.id }])
   expect(sheet.gone).toHaveBeenCalledExactlyOnceWith(done.workspace.id)
-  expect(sheet.text()).toContain('1.0 GB freed')
+  expect(sheet.text()).toContain('1.0 GB cleaned up')
 
   await sheet.press(sheet.button('Restore'))
   expect(sheet.asked.at(-1)).toEqual(['workspace.restore', { id: done.workspace.id }])
