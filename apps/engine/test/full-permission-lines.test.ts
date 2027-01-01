@@ -366,7 +366,8 @@ posix('code that deletes files stays the user’s only where nothing holds it', 
   const line = `python3 -c "import shutil, os; shutil.rmtree(os.path.expanduser('~/x'))"`
   expect(moreIn(line, { folders: cwd, folder: cwd, held: true })).toEqual([])
   const [found] = moreIn(line, { folders: cwd, folder: cwd, held: false })
-  expect(found).toMatchObject({ category: 'data', title: DELETES_IN_CODE })
+  // Which files these are only who reads the code can tell.
+  expect(found).toMatchObject({ category: 'data', title: DELETES_IN_CODE, untold: true })
   expect(found && fateOf(found, false)).toMatchObject({ does: 'critical', kind: 'unkept', way: 'plain' })
   expect(kindsOf(`node -e "require('fs').rmSync(process.env.HOME + '/x', { recursive: true })"`, false)).toEqual([
     'unkept',

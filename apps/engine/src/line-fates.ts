@@ -129,8 +129,15 @@ const saidIn = ({ still }: Concern): readonly Concern[] => still?.says ?? []
 const isOnlyDoubt = (concern: Concern): boolean =>
   !concern.later && concern.still?.live !== true && saidIn(concern).length === 0
 
+/**
+ * Whether it cannot tell what goes, or in whose repository, while all of that stands in the line for who reads it. Where
+ * Vecdo keeps first what goes, nobody has to.
+ */
+const isUntold = ({ untold, goes }: Concern): boolean => untold === true && goes === undefined
+
 /** Whether what the policy finds is only that it cannot read something, which a reader can do in its place. */
-export const onlyUnread = (concern: Concern): boolean => CANNOT_READ.has(concern.title) && isOnlyDoubt(concern)
+export const onlyUnread = (concern: Concern): boolean =>
+  (CANNOT_READ.has(concern.title) || isUntold(concern)) && isOnlyDoubt(concern)
 
 /** What the policy asks of all that changes something on another computer. */
 const CHANGES_THERE = new Set(['Run this on another computer?', 'Copy files to another computer?'])

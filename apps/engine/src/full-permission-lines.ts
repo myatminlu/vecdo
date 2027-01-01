@@ -287,7 +287,8 @@ class Reader {
       for (const line of commandsInCode(code, /^py/.test(program))) this.#judge(line, depth)
     if (DESTROYS_DATA.test(code) && REACHES_DATA.test(code) && !HERE_IN_CODE.test(code)) this.#say('unkept', words)
     if (!this.#where.held && DELETES.test(code))
-      this.#add({ category: 'data', title: DELETES_IN_CODE, rule: shown(words) })
+      // That stands in the line, as far as it can be told at all, for who reads that.
+      this.#add({ category: 'data', title: DELETES_IN_CODE, rule: shown(words), untold: true })
   }
 }
 

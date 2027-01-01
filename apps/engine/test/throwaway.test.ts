@@ -189,6 +189,46 @@ notOnWindowsYet('where Vecdo cannot tell that a repository is thrown away, its a
   expect(words('cd "$TMPDIR/new" && git push origin main') ?? '').not.toContain('git -C /tmp')
 })
 
+notOnWindowsYet('whose branches these are only who reads the line can tell, where all of that stands there', () => {
+  const isForReaders = (line: string) => {
+    const asked = concernsOf(line, [task], task).filter(({ told }) => !told)
+    expect(asked.length, line).toBeGreaterThan(0)
+    return asked.every(({ untold }) => untold === true)
+  }
+  for (const line of [
+    // Nothing is there yet that Vecdo could look at, or something of the line may change what is there.
+    'D="$TMPDIR/new"; git init -q "$D"; git -C "$D" commit -qm one --allow-empty; git -C "$D" branch -D old',
+    'cd "$TMPDIR" && git init -q new && cd new && git reflog expire --all --expire=now',
+    `rm -rf ${demo}; git clone -q ${project} ${demo}; git -C ${demo} update-ref refs/heads/other HEAD`,
+    // A name that Vecdo does not follow.
+    'S=$(git rev-parse --short HEAD); git -C "$TMPDIR/$S" branch -D other',
+    'N=$(basename "$PWD"); cd "$TMPDIR/$N" && git stash clear',
+  ])
+    expect(isForReaders(line), line).toBe(true)
+  for (const line of [
+    'git update-ref refs/heads/other HEAD',
+    `git -C ${project} update-ref refs/heads/other HEAD`,
+    'git -C "$WHERE" update-ref refs/heads/other HEAD',
+    'cd "$WHERE" && git update-ref refs/heads/other HEAD',
+    'S=$(cat where); git -C "$TMPDIR/$S" branch -D other',
+    'S=$(git rev-parse --short HEAD); git -C ~/"$S" branch -D other',
+    // Where mktemp fails, git works in the folder of the task.
+    'D=$(mktemp -d); cd "$D"; git init -q; git update-ref refs/heads/other HEAD',
+    // What gives a temporary folder the branches of the project.
+    'git worktree add -q "$TMPDIR/new" other; git -C "$TMPDIR/new" branch -D try',
+    `git -C ${project} worktree add "$TMPDIR/new"; cd "$TMPDIR/new" && git stash clear`,
+    `mv ${demo} ${demo}-old; ln -s ${project} ${demo}; git -C ${demo} update-ref refs/heads/other HEAD`,
+    `mkdir -p "$TMPDIR/new"; echo "gitdir: ${project}/.git" > "$TMPDIR/new/.git"; git -C "$TMPDIR/new" branch -D other`,
+    `mkdir -p "$TMPDIR/new"; ln -s ${project}/.git "$TMPDIR/new"; git -C "$TMPDIR/new" branch -D other`,
+    `export GIT_DIR=${project}/.git; git -C "$TMPDIR/new" branch -D other`,
+    `git -C "$TMPDIR/new" --git-dir=${project}/.git branch -D other`,
+    `S=$(git rev-parse --short HEAD); git -C "$TMPDIR/$S" -C ${project} branch -D other`,
+  ])
+    expect(isForReaders(line), line).toBe(false)
+  // Who reads a line is not asked whether it works on the main branch.
+  expect(isForReaders('git init -q "$TMPDIR/new" && git -C "$TMPDIR/new" switch main')).toBe(false)
+})
+
 test.runIf(process.platform === 'win32')('on Windows such a repository is asked as any other', () => {
   const path = demo.replaceAll('\\', '/')
   expect(titlesIn(`git -C ${path} switch main`)).toEqual([onMain])

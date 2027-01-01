@@ -117,6 +117,10 @@ const FIXED: Concern[][] = [
   [concern('Deploy?', { category: 'deploy' })],
   // Beside something that it could open.
   [UNREAD, concern('Delete files?', { category: 'data' })],
+  [concern('Delete files?', { category: 'data', untold: true }), concern('Delete files?', { category: 'data' })],
+  // Where Vecdo keeps first what goes, and where no guard holds what runs later.
+  [concern('Delete or move a branch?', { untold: true, goes: { kind: 'stash', folder: '/shop', entries: 'all' } })],
+  [concern('Delete files?', { category: 'data', untold: true, later: true })],
   // What runs later, when no guard holds it, and what may reach a database that people use.
   [concern(UNREADABLE, { unread: true, later: true })],
   [concern(UNREADABLE, { still: { live: true } })],
@@ -166,7 +170,13 @@ test('what both find too is asked at once, and whoever decides reads what the li
 })
 
 test('where the policy only cannot read a line, the readers let it run or find what is theirs', () => {
-  for (const open of [[UNREAD], [concern(CHANGED_GIT, { still: { says: null } })]]) {
+  for (const open of [
+    [UNREAD],
+    [concern(CHANGED_GIT, { still: { says: null } })],
+    // Nor tell which files go, or whose branches, while all of that stands in the line.
+    [concern('Delete files?', { category: 'data', untold: true })],
+    [concern('Delete or move a branch?', { category: 'history', untold: true, notAlone: true }), UNREAD],
+  ]) {
     expect(needOf(open)).toBe('opens')
     for (const told of [false, true]) {
       expect(together(open, RUNS, told)).toEqual({ does: 'runs' })

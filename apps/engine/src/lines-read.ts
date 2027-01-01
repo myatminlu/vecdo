@@ -4,13 +4,14 @@ import { type Account, type Decision, type Family, leftNow, PERMISSION, type Tur
 import type { AgentAdapter } from './adapter.ts'
 import { isRefusedByBot } from './aside.ts'
 import type { Checker } from './checker.ts'
+import { DELETES_IN_CODE } from './full-permission-lines.ts'
 import { FOUND } from './line-asks.ts'
 import { isDoubt, isOnServer, needOf, plainerWords, type Where, whyTheirs } from './line-fates.ts'
 import { LineJudge, type LineToJudge, type LineVerdict } from './line-judge.ts'
 import { statOf } from './line-names.ts'
 import { LineReader, type ReadsWith } from './line-reader.ts'
 import { OwnThere } from './own-there.ts'
-import type { Concern } from './policy.ts'
+import { type Concern, MAY_BE_UNTOLD } from './policy.ts'
 import { BY_AI, FOUND_NOTHING, inQuotes } from './reader-says.ts'
 import type { Dialect } from './shell.ts'
 import type { Store } from './store.ts'
@@ -369,7 +370,12 @@ const LASTS: ReadonlySet<Concern['category']> = new Set(['deploy', 'publish', 'p
 const asLongAs = (rule: string, same: string): string =>
   `${rule}, while what it runs stays the same (${same.slice(0, 24)})`
 
-const TITLES: ReadonlySet<string> = new Set(Object.values(FOUND).map(({ title }) => title))
+/** Of a question that was asked only its title is kept, so a no to one of these counts for all that is called so. */
+const TITLES: ReadonlySet<string> = new Set([
+  ...Object.values(FOUND).map(({ title }) => title),
+  ...MAY_BE_UNTOLD,
+  DELETES_IN_CODE,
+])
 /**
  * Whether a question was about something that readers can let go or name, or that a turn may take away itself: also what
  * is left to ask once they have read a script for another computer, that something changes there.

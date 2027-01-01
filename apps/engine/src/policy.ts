@@ -43,7 +43,8 @@ import { gitSettings, hooksInSettings, pathInSettings, settingsFrom } from './gi
 import { givenTo } from './given-to.ts'
 import { programFolders } from './guard.ts'
 import { leavesClients } from './in-container.ts'
-import { hasOne, lettersOf, setOf } from './letters.ts'
+import { endOf, hasOne, isOf, lettersOf, NAME, placesWith, setOf } from './letters.ts'
+import { elementsIn } from './line-runs.ts'
 import { onlyEdits as onlyEditsFiles, onlyReads } from './only-edits.ts'
 import { onlyLookedFor, onlyShown, readsOf, textsShown } from './only-shown.ts'
 import { askedOfSsh, isGitServer, isHost } from './over-ssh.ts'
@@ -67,6 +68,7 @@ import { isInside as isWithin, realPath, SYSTEM_FOLDERS as SYSTEM_PLACES, withDr
 import { isRefName, type Push, pushWords, type Spec, type WrittenRef } from './pushes.ts'
 import { type GitFolders, writtenBy } from './refs.ts'
 import { isHarmless } from './repository-settings.ts'
+import { type Beginning, SaidIn } from './said-in-line.ts'
 import { holdsSecrets, namesSecret, ROOT_CERTIFICATES, saysSecret, secretWords, USES_KEYS } from './secret-paths.ts'
 import {
   ASSIGNMENT,
@@ -84,6 +86,7 @@ import {
   spacedOut,
   ownWords as wordsWithoutFiles,
 } from './shell.ts'
+import { cutBy, namedByOptions, PASSED } from './shell-words.ts'
 import { isHarmlessName, kubectlWords, showsAlways, showsWith, UNKNOWN } from './shows-only.ts'
 import { clientEffect, clientEscapes, DESTROYS_DATA, type Fill, isUnseen } from './sql.ts'
 import { knowsHost } from './ssh-hosts.ts'
@@ -158,6 +161,12 @@ export interface Concern {
   adds?: true
   /** How the same can be done so that Vecdo can tell more of it, and it may need nobody (`wayWords`). */
   way?: Way
+  /**
+   * It says no more than that Vecdo cannot tell which files go, or in whose repository git works: nothing that it knows of
+   * that is the user's, and all that it may be stands in the line (said-in-line.ts). So whoever reads all of the line may
+   * tell it in its place (line-fates.ts).
+   */
+  untold?: true
   /**
    * The one file that it sends to another computer (`oneFileOf`), by its whole path and alone in its line. That way is only
    * the better one then: nothing is hidden in it as it stands, so the own words of the user may ask for it too (`permit`
@@ -790,6 +799,7 @@ function lineConcerns(
   // For this line alone, and not for what it runs from a file.
   beginsUnsure = false
   const placed = placedIn(calls, start)
+  const listed = new Set(dialect === 'sh' ? [...elementsIn(calls).values()].flat() : [])
   // What goes is only said of a command that stands alone in the line of the agent, but for cd: after anything else,
   // what is there when it runs is not what is there now, like a commit made, or a stash dropped, just before it.
   const goesThere = ({ call }: Placed) => CHANGES_FOLDER.has(nameOfProgram(runs(call.words).path, dialect))
@@ -834,7 +844,9 @@ function lineConcerns(
       const judged = typeof named === 'string' ? (standing ? each(call, judge) : judge()) : []
       found.push(...judged)
       // One of the scripts that it may be nobody can read first, so nobody knows what it is.
-      const isHidden = named === null || (scripts !== null && judged.some(({ title }) => title === UNREADABLE))
+      const isUnseen = named === null || (scripts !== null && judged.some(({ title }) => title === UNREADABLE))
+      // But of a list, like "$X/a" of A=("$X/a" b), a word is no program: it runs where a command begins with "${A[@]}".
+      const isHidden = isUnseen && !listed.has(call)
       if (isHidden && depth === 0) {
         const says = hidesAsked(call, command, at, dialect)
         found.push(alwaysAsked(unreadable(wordsShown(call.words)), says?.length === 0 ? null : { says }))
@@ -876,16 +888,20 @@ const isUnread = ({ unread, still, later }: Concern): boolean => unread === true
 
 /**
  * Takes out what stands there already, as a call was judged for more than one place: also where only one of them says
- * how the same is done in another way, which then counts for it.
+ * how the same is done in another way, which then counts for it, and where only one of them is for who reads the line,
+ * which then counts for none (`Concern.untold`).
  */
 function keepOnce(found: Concern[]): void {
   const known = new Map<string, Concern>()
   for (const one of found) {
-    const { notAlone: _, itself: __, way, ...concern } = one
+    const { notAlone: _, itself: __, way, untold, ...concern } = one
     const said = JSON.stringify(concern)
     const before = known.get(said)
     if (!before) known.set(said, one)
-    else if (way && !before.way) known.set(said, { ...before, way })
+    else {
+      const { untold: also, ...rest } = before
+      known.set(said, { ...rest, ...(way && !rest.way ? { way } : {}), ...(untold && also ? { untold } : {}) })
+    }
   }
   found.splice(0, found.length, ...known.values())
 }
@@ -3111,13 +3127,14 @@ function concernsOfCallBody(call: Call, at: Place, depth: number, dialect: Diale
   // like the line of sh -c, and asked when Vecdo cannot read it first, like curl … | sh or echo "$X" | sh.
   // `file`: a file of its own, like sh deploy.sh, in which a program named by a variable is usual.
   // `given`: the words that it gets, like those behind sh deploy.sh, and the name that is its $0 in sh -c.
-  // `called`: the name by which a shell of its own runs it, which is its $0.
+  // `called`: the name by which a shell of its own runs it, which is its $0. `shellOf`: the line in whose shell it runs.
   const script = (
     inner: string | null,
     language: Dialect,
     file = false,
     given: readonly string[] = [],
     called?: Omit<Called, 'text'>,
+    shellOf: string | null = null,
   ): Concern[] => {
     const unread = unreadable(wordsShown(words))
     if (inner === null) return [unread]
@@ -3127,7 +3144,7 @@ function concernsOfCallBody(call: Call, at: Place, depth: number, dialect: Diale
     const own = says?.length !== 0 ? [alwaysAsked(unread, { says })] : isUnknown ? [unread] : []
     if (!inner.trim() || wholeIsUnknown(inner, language) || (isUnknown && language !== 'sh')) return own
     const judge = () =>
-      partOfLine(null, () =>
+      partOfLine(shellOf, () =>
         judgedFrom(at, () => concernsOf(inner, at.workspace, at.folder, depth + 1, at.computer, language, doubtOf(at))),
       )
     return [...own, ...(file ? inFile(judge, called && { ...called, text: inner }) : judge())]
@@ -3283,7 +3300,7 @@ function concernsOfCallBody(call: Call, at: Place, depth: number, dialect: Diale
     ...toolLines(program, args),
     ...(program === 'trap' && dialect === 'sh' ? trapLines(args) : []),
     ...(isGit ? gitCommands(args, at, withoutWrappers(words).env) : []),
-  ].flatMap((line) => script(line, 'sh'))
+  ].flatMap((line) => script(line, 'sh', false, [], undefined, program === 'trap' ? (at.line ?? null) : null))
   // Of sed, any of its words may be the code whose lines these are.
   const ofCode = () => codeOf(program, args, fedByInput(call), at).flatMap((line) => script(line, 'sh'))
   ofCommands.push(...(/^g?sed$/.test(program) ? guessed(ofCode) : ofCode()))
@@ -4860,6 +4877,28 @@ function setsOtherwise(name: string, line: string): boolean {
     () =>
       buildsNames(line) || (touchesByName(name, line.replace(assignmentsOf(name), ' ')) && !isLookedFor(name, line)),
   )
+}
+
+/**
+ * Whether a line names a variable otherwise only where it takes its value away, like unset D once all is done: after that it
+ * has none. Where its text has the name more often than the commands that do that, something else may set it.
+ */
+function onlyUnsets(name: string, line: string): boolean {
+  return once(`unsets ${name}`, line, () => {
+    const calls = buildsNames(line) ? [] : (callsOf(line, 'sh') ?? [])
+    const its = calls
+      .filter(({ words: [program] }) => program === 'unset')
+      .map(({ words }) => words.slice(words[1] === '-v' ? 2 : 1))
+      .filter((names) => names.every((each) => isOf(each, NAME)))
+      .flatMap((names) => names.filter((each) => each === name))
+    const rest = [forLoopsOf(name), assignmentsOf(name), readsOf(name)].reduce(
+      (text, those) => text.replace(those, ' '),
+      line,
+    )
+    const isName = (at: number) =>
+      !NAME.has(rest[at - 1] ?? '') && rest[at - 1] !== '$' && !NAME.has(rest[at + name.length] ?? '')
+    return its.length > 0 && [...placesWith(rest, name)].filter(isName).length === its.length
+  })
 }
 
 /** A command that may give the variables of its line other values than the line says, like a file that it takes in. */
@@ -8982,7 +9021,7 @@ function templatesOf(
         else if (sign === '?') add(given ?? [ANY])
         else if (sign === '-') add(known.flatMap((value) => (value !== '' ? [value] : colon ? [other] : [other, ''])))
         else add(known.flatMap((value) => (value !== '' ? [other] : colon ? [''] : ['', other])))
-      } else add([ANY])
+      } else add(cutsOf(inner, values) ?? [ANY])
       n = end
       continue
     }
@@ -9001,6 +9040,13 @@ function templatesOf(
     n++
   }
   return results
+}
+
+/** The values of a variable whose braces take off their end or their beginning, like ${f%.ts}, see `templatesOf`. */
+function cutsOf(inner: string, values: (name: string) => readonly string[] | null): string[] | null {
+  const end = endOf(inner, NAME)
+  const cut = values(inner.slice(0, end))?.map((value) => cutBy(value, inner.slice(end)))
+  return cut?.every((value) => value !== null) ? cut : null
 }
 
 /** Where a word first has a glob, a brace or something that Vecdo cannot read, after `templatesOf`: -1 for none. */
@@ -9466,8 +9512,13 @@ function buildsNames(line: string): boolean {
       // And those that a wrapper sets, like env HO""ME=/tmp/x zsh or sudo HO""ME=…, as the freedom fixes A3 found.
       if (set >= 0 && Object.keys(runs(words.slice(set)).env).some(unspelled)) return true
       if (/^(for|select)$/.test(words[0] ?? '') && named(words[1] ?? '')) return true
-      const [first = '', ...args] = set > 0 ? words.slice(set) : words
+      const own = set > 0 ? words.slice(set) : words
+      const from = own.findIndex((word) => !PASSED.has(word))
+      const [first = '', ...args] = from > 0 ? own.slice(from) : own
       const program = programOf(first)
+      // One that is joined to its option, like D of printf -vD, stands nowhere as a name.
+      const { next, joined } = namedByOptions(program, args)
+      if (joined.length > 0 || next.some((name) => !literal.test(name) || named(name))) return true
       if (program === 'eval') return !args.every((arg) => /^\$\(.*\)$/s.test(arg) && printedSetup(arg, line))
       if (program === 'enable') return args.some((arg) => /^-\w*f/.test(arg))
       if (program === 'zmodload') return true
@@ -9480,10 +9531,6 @@ function buildsNames(line: string): boolean {
       }
       if (program === 'read' || program === 'getopts' || program === 'mapfile' || program === 'readarray') {
         return args.some((arg) => /[$`]/.test(arg) || (!arg.startsWith('-') && named(arg)))
-      }
-      if (program === 'printf' || program === 'print') {
-        const option = args.findIndex((arg) => /^-\w*v$/.test(arg))
-        return option >= 0 && (!literal.test(args[option + 1] ?? '') || named(args[option + 1] ?? ''))
       }
       if (program === 'let') return args.some((arg) => /[$`]/.test(arg))
       return false
@@ -11019,17 +11066,8 @@ function isOfUser({ workspace, folder }: Place): boolean {
   })
 }
 
-function real(path: string): string {
-  return once('real path', path, () => {
-    // Where nothing is, without looking at each folder on the way, which the realpath of Node does.
-    if (!exists(path)) return path
-    try {
-      return resolvedOf(path)
-    } catch {
-      return path
-    }
-  })
-}
+/** Where a path leads, also one to what is not there yet: a link on the way counts all the same. */
+const real = (path: string): string => realOf(path)
 
 const CHANGES_CHECKOUT = new Set(
   'am apply checkout cherry-pick clean commit merge mv pull rebase reset restore revert rm stash switch'.split(' '),
@@ -11720,7 +11758,8 @@ function findGitConfigFiles(folder: string): ReturnType<typeof settingsFrom>['fo
 const git: Rule = (all, at) => {
   const found = ofGit(all, at)
   if (found === null || Array.isArray(found) || !THROWN.has(found.title) || !mayBeThrown(all, at)) return found
-  return { ...found, way: 'plain' }
+  const isUntold = MAY_BE_UNTOLD.has(found.title) && mayBeTold(all, at)
+  return { ...found, way: 'plain', ...(isUntold ? { untold: true as const } : {}) }
 }
 
 const ofGit: Rule = (all, start) => {
@@ -12338,6 +12377,16 @@ function movesGit(line: string): boolean {
   })
 }
 
+/**
+ * All titles that `Concern.untold` may stand beside. Not that of work on the main branch: whoever reads a line is not asked
+ * about that.
+ */
+export const MAY_BE_UNTOLD: ReadonlySet<string> = new Set([
+  ...['Delete files?', 'Delete folders?', 'Empty files?', 'Move to the Trash?'],
+  'Discard changes in a checkout outside the task?',
+  ...[...THROWN].filter((title) => title !== 'Work directly on the main branch?'),
+])
+
 /** Not on Windows yet, whose paths and links nobody tried this with: there it is asked as before. */
 const CAN_BE_THROWN = process.platform !== 'win32'
 
@@ -12380,6 +12429,42 @@ function mayBeThrown(all: readonly string[], at: Place): boolean {
   if (first === '-C' ? /[$`]/.test(folder) : at.unsure) return true
   const place = first === '-C' ? placeOf(folder, at) : at.folder
   return isTemporary(place) && !isOfTask(gitFolders(real(place))?.common ?? place, at)
+}
+
+/**
+ * Whether it stands in the lines in which repository git works there, for who reads them (`Concern.untold`): in a temporary
+ * one that is not there yet, or that something else in the line may change, or in a folder that the line says in words which
+ * Vecdo does not follow. Not where a variable of git may give it another place. `all`: its words with its options.
+ */
+function mayBeTold(all: readonly string[], at: Place): boolean {
+  if (at.computer === true || at.dialect !== 'sh') return false
+  if (Object.keys({ ...process.env, ...at.env }).some((name) => PLACES_OF_GIT.test(name))) return false
+  if (judgedNow()?.lineList.some((line) => PLACES_OF_GIT.test(line)) !== false) return false
+  const calls = judgedNow()?.calls ?? []
+  if (once('may lead elsewhere', `${calls.length}`, () => calls.some(mayLeadElsewhere))) return false
+  const links = linksMade(at, ownOf(at))
+  const isThrownAway = (folder: string) => {
+    const common = gitFolders(real(folder))?.common ?? folder
+    const isElsewhere = isOfTask(common, at) || links.some((link) => goesThrough(link, folder, at))
+    return isTemporary(folder) && isTemporary(common) && !isElsewhere
+  }
+  // By one -C and nothing else, which may name another place as well.
+  const [first, folder = '', ...more] = gitIn([...all], at).options
+  if (first === undefined) return at.unsure ? goesWhereSaid(at) : isThrownAway(at.folder)
+  if (first !== '-C' || more.length > 0) return false
+  const folders = foldersNamed(folder, at.unsure ? null : [at.folder], at)
+  return folders ? folders.every(isThrownAway) : mayBeRead(folder, at)
+}
+
+/**
+ * Whether a call may give a folder the branches of another repository: a worktree has those of the one from which it comes,
+ * wherever it lies, and what a .git says or is leads there too.
+ */
+function mayLeadElsewhere({ call, at }: Placed): boolean {
+  const { ran } = ownWords(call)
+  const git = nameOfProgram(ran.path, at.dialect) === 'git' ? gitIn(ran.args, at) : null
+  if (git?.command === 'worktree' && git.rest.includes('add')) return true
+  return [...call.words, ...(call.outputs ?? [])].some((word) => basename(word) === '.git' || word.includes('gitdir'))
 }
 
 /** Whether a git folder, or a folder without one, is that of a repository of the task, or in a folder of it. */
@@ -14308,42 +14393,41 @@ const RULES: Record<string, Rule> = {
  * before.
  */
 const DELETING_RULES: Record<string, Rule> = {
-  rm: (args, at) => (deletesOutside(deleted(args), at, true) ? gone(data('Delete files?'), deleted(args), at) : null),
-  rmdir: (args, at) =>
-    deletesOutside(cmdOperands(deleted(args)), at)
-      ? gone(data('Delete folders?'), cmdOperands(deleted(args)), at)
-      : null,
-  unlink: (args, at) => (deletesOutside(deleted(args), at) ? gone(data('Delete files?'), deleted(args), at) : null),
-  srm: (args, at) => (deletesOutside(deleted(args), at) ? data('Delete files?') : null),
-  shred: (args, at) => (deletesOutside(deleted(args), at) ? data('Delete files?') : null),
+  rm: (args, at) => gone(takes('Delete files?', deleted(args), at, { named: true, itself: true }), deleted(args), at),
+  rmdir: (args, at) => {
+    const folders = cmdOperands(deleted(args))
+    return gone(takes('Delete folders?', folders, at, { itself: true }), folders, at)
+  },
+  unlink: (args, at) => gone(takes('Delete files?', deleted(args), at, { itself: true }), deleted(args), at),
+  srm: (args, at) => takes('Delete files?', deleted(args), at),
+  shred: (args, at) => takes('Delete files?', deleted(args), at),
   // Empties a file, like truncate -s 0 ~/Documents/x, without the size or the file of -s and -r.
   truncate: (args, at) =>
-    deletesOutside(operands(args.filter((_arg, n) => !/^(-s|-r|--size|--reference)$/.test(args[n - 1] ?? ''))), at)
-      ? data('Empty files?')
-      : null,
-  trash: (args, at) => (deletesOutside(operands(args), at) ? data('Move to the Trash?') : null),
+    takes(
+      'Empty files?',
+      operands(args.filter((_arg, n) => !/^(-s|-r|--size|--reference)$/.test(args[n - 1] ?? ''))),
+      at,
+    ),
+  trash: (args, at) => takes('Move to the Trash?', operands(args), at, { itself: true }),
   // PowerShell and cmd of Windows, whose program names come here in small letters.
-  'remove-item': (args, at) => (deletesOutside(operands(args), at) ? data('Delete files?') : null),
-  ri: (args, at) => (deletesOutside(operands(args), at) ? data('Delete files?') : null),
-  'clear-content': (args, at) => (deletesOutside(operands(args), at) ? data('Empty files?') : null),
-  clc: (args, at) => (deletesOutside(operands(args), at) ? data('Empty files?') : null),
+  'remove-item': (args, at) => takes('Delete files?', operands(args), at),
+  ri: (args, at) => takes('Delete files?', operands(args), at),
+  'clear-content': (args, at) => takes('Empty files?', operands(args), at),
+  clc: (args, at) => takes('Empty files?', operands(args), at),
   // Like rsync --delete and --remove-source-files. Git Bash writes // for the / of its options.
   robocopy: (args, at) => {
     const isOption = (arg: string) => /^\/{1,2}[a-z]+(:\S*)?$/i.test(arg)
     const has = (name: RegExp) => args.some((arg) => isOption(arg) && name.test(arg.replace(/^\/+/, '')))
     const [from = [], to = []] = args.filter((arg) => !isOption(arg)).map((path) => [path])
     const deleting = [...(has(/^(mir|purge)$/i) ? to : []), ...(has(/^mov(e)?$/i) ? from : [])]
-    return deleting.length > 0 && deletesOutside(deleting, at) ? data('Delete files?') : null
+    return deleting.length > 0 ? takes('Delete files?', deleting, at) : null
   },
-  del: (args, at) =>
-    deletesOutside(cmdOperands(args), at) ? gone(data('Delete files?'), cmdOperands(args), at) : null,
-  erase: (args, at) =>
-    deletesOutside(cmdOperands(args), at) ? gone(data('Delete files?'), cmdOperands(args), at) : null,
-  rd: (args, at) =>
-    deletesOutside(cmdOperands(args), at) ? gone(data('Delete folders?'), cmdOperands(args), at) : null,
-  'trash-put': (args, at) => (deletesOutside(operands(args), at) ? data('Move to the Trash?') : null),
+  del: (args, at) => gone(takes('Delete files?', cmdOperands(args), at), cmdOperands(args), at),
+  erase: (args, at) => gone(takes('Delete files?', cmdOperands(args), at), cmdOperands(args), at),
+  rd: (args, at) => gone(takes('Delete folders?', cmdOperands(args), at), cmdOperands(args), at),
+  'trash-put': (args, at) => takes('Move to the Trash?', operands(args), at, { itself: true }),
   gio: (args, at) =>
-    args[0] === 'trash' && deletesOutside(operands(args.slice(1)), at) ? data('Move to the Trash?') : null,
+    args[0] === 'trash' ? takes('Move to the Trash?', operands(args.slice(1)), at, { itself: true }) : null,
   // rsync deletes in the folder that it copies to with --delete, and what it copies with --remove-source-files.
   rsync: (args, at) => {
     const paths = operands(args.filter((arg) => !/^--[\w-]+=/.test(arg)))
@@ -14351,7 +14435,7 @@ const DELETING_RULES: Record<string, Rule> = {
       ...(args.some((arg) => /^--(delete|del)(-[\w-]+)?$/.test(arg)) ? paths.slice(-1) : []),
       ...(args.includes('--remove-source-files') ? paths.slice(0, -1) : []),
     ].filter((path) => !/^[\w.-]*@?[\w.-]+:/.test(path)) // a folder of another computer is asked as copying there
-    return deleting.length > 0 && deletesOutside(deleting, at) ? data('Delete files?') : null
+    return deleting.length > 0 ? takes('Delete files?', deleting, at) : null
   },
   mv: (args, at) => {
     const [target] = operands(args).slice(-1)
@@ -14364,21 +14448,22 @@ const DELETING_RULES: Record<string, Rule> = {
   git: (args, start) => {
     const { at, command, rest } = gitIn(args, start)
     const has = (...options: string[]) => rest.some((arg) => options.includes(arg))
+    const loses = (title: string, paths: string[]) => inFoldersOfGit(takes(title, paths, at), args, start)
     if (command === 'clean') {
       const forced = rest.some((arg) => /^-[a-zA-Z]*f/.test(arg) || arg === '--force')
-      return forced && !has('-n', '--dry-run') && deletesOutside(['.'], at) ? data('Delete files?') : null
+      return forced && !has('-n', '--dry-run') ? loses('Delete files?', ['.']) : null
     }
     // git rm deletes the files of the work tree too, unless --cached.
-    if (command === 'rm' && !has('--cached')) return deletesOutside(operands(rest), at) ? data('Delete files?') : null
+    if (command === 'rm' && !has('--cached')) return loses('Delete files?', operands(rest))
     const discards =
       (command === 'reset' && has('--hard', '--merge')) ||
       (command === 'checkout' && has('--', '.', '-f', '--force')) ||
       (command === 'restore' && !(has('--staged', '-S') && !has('--worktree', '-W'))) ||
       (command === 'switch' && has('-f', '--force', '--discard-changes'))
-    return discards && deletesOutside(['.'], at) ? data('Discard changes in a checkout outside the task?') : null
+    return discards ? loses('Discard changes in a checkout outside the task?', ['.']) : null
   },
   // What -exec runs is judged as a command of its own, see `findCommands`.
-  find: (args, at) => (args.includes('-delete') && deletesOutside(findRoots(args), at) ? data('Delete files?') : null),
+  find: (args, at) => (args.includes('-delete') ? takes('Delete files?', findRoots(args), at) : null),
 }
 
 /**
@@ -14386,8 +14471,8 @@ const DELETING_RULES: Record<string, Rule> = {
  * pattern, nothing from xargs, and from a folder that Vecdo knows. Not for what destroys on purpose, like shred, nor for
  * the options of PowerShell, which name paths in more ways than their words show.
  */
-function gone(concern: Concern, words: string[], at: Place): Concern {
-  if (at.fed !== undefined || at.unsure || words.length === 0) return concern
+function gone(concern: Concern | null, words: string[], at: Place): Concern | null {
+  if (!concern || at.fed !== undefined || at.unsure || words.length === 0) return concern
   if (!words.every((word) => plainPath(word, at))) return concern
   const paths = words.map((word) => `${placeOf(word, at)}${GOES_IN.test(word) ? '/' : ''}`)
   return { ...concern, goes: { kind: 'files', paths } }
@@ -14530,29 +14615,190 @@ function cmdOperands(args: string[]): string[] {
   return operands(args).filter((arg) => !/^\/[a-z](:\S*)?$/i.test(arg))
 }
 
+/** How a program takes a path: see `deletesOutside`. */
+interface TakesPath {
+  /** An empty path is nothing to it, like "$D" of rm where mktemp failed, and not the folder that it stands in. */
+  named?: true
+  /** Of a link it takes the link itself, and what that leads to stays. */
+  itself?: true
+}
+
+/** The question about what a call takes away, where that is not all of the task or a temporary one: `null` where it is. */
+function takes(title: string, paths: string[], at: Place, how: TakesPath = {}): Concern | null {
+  const found = deletesOutside(paths, at, how)
+  return found && { ...data(title), ...(found === 'untold' ? { untold: true as const } : {}) }
+}
+
 /**
- * Whether one of these paths is outside the folders of the task and the temporary folders, or cannot be known. Also
- * those that xargs or a pipe of PowerShell gives the program, like find ~/Documents | xargs rm -rf. `named`: an empty
- * path is nothing to the program, like "$D" of rm where mktemp failed, and not the folder that it stands in.
+ * Whether one of these paths is outside the folders of the task and the temporary folders, or cannot be known: `untold`
+ * where Vecdo cannot tell what it is and all that it may be stands in the line, for who reads that (`Concern.untold`).
+ * Also those that xargs or a pipe of PowerShell gives the program, like find ~/Documents | xargs rm -rf.
  */
-function deletesOutside(paths: string[], at: Place, named = false): boolean {
-  const own = [...ownPlaces(at), ...notesOf(at.workspace)]
+function deletesOutside(paths: string[], at: Place, { named, itself }: TakesPath): 'outside' | 'untold' | null {
+  const own = ownOf(at)
+  const links = linksMade(at, own)
+  const canBeRead = at.computer === 'full' && at.dialect === 'sh'
   const given = at.fed === undefined ? [] : (at.fed ?? ['$'])
-  return [...paths, ...given].some((word, n) => {
+  let isUntold = false
+  for (const [n, word] of [...paths, ...given].entries()) {
     if (n % 256 === 255) inTime()
     const variable = at.dialect === 'cmd' ? /[$`%!]/ : /[$`]/
     const unknown = variable.test(word.replace(/^(\$HOME|\$\{HOME\})(?=\/|$)/, ''))
     // The places that its variables may name, where the line itself says them all, like D=/tmp/x; rm -rf "$D".
     const places = unknown ? (n < paths.length ? deletedBy(word, at) : null) : [word]
-    if (places === null) return true // a variable it cannot know
-    return places.some((path) => {
-      if (named && path === '') return false
+    if (places === null) {
+      // A variable that it cannot know.
+      if (!canBeRead || n >= paths.length || !mayBeRead(word, at)) return 'outside'
+      isUntold = true
+      continue
+    }
+    // Where one may have another value from before the line, it is not that one which is nowhere.
+    const bare = unknown && canBeRead && saidHere(at).says(word) ? withoutValues(word, at) : null
+    for (const path of places) {
+      if ((named && path === '') || (path === bare && isNowhere(path))) continue
       // After cd to a folder that Vecdo cannot tell, like cd "$X", a relative name is anywhere.
-      if (at.unsure && !isAbsolute(path) && !/^(~|\$HOME|\$\{HOME\})(?=[\\/]|$)/.test(path)) return true
-      const whole = `${real(placeOf(path, at))}${sep}`
-      return !own.some((folder) => whole.startsWith(`${folder}${sep}`))
+      if (at.unsure && isRelative(path)) {
+        if (!canBeRead || !goesWhereSaid(at)) return 'outside'
+        isUntold = true
+      } else if (!isIn(own, leadsTo(path, at, itself)) || links.some((link) => goesThrough(link, path, at, itself)))
+        return 'outside'
+    }
+  }
+  return isUntold ? 'untold' : null
+}
+
+/** Where a command may delete without a question: the folders of the task with its notes, and the temporary folders. */
+const ownOf = (at: Place): string[] => [...ownPlaces(at), ...notesOf(at.workspace)]
+const isIn = (folders: readonly string[], place: string): boolean =>
+  folders.some((folder) => `${place}${sep}`.startsWith(`${folder}${sep}`))
+/** Whether a path of sh means another place in another folder. */
+const isRelative = (path: string): boolean => !isAbsolute(path) && !/^(~|\$HOME|\$\{HOME\})(?=[\\/]|$)/.test(path)
+
+/**
+ * Where a path of a command leads on the disk, through each link on its way, also one before a .., which the system goes
+ * and not the words: of l/../x it is beside what l leads to. `itself`: the link itself, where the path names one without a
+ * / behind it.
+ */
+function leadsTo(path: string, at: Place, itself = false): string {
+  const parts = path.split('/')
+  const up = at.dialect === 'sh' ? parts.lastIndexOf('..') : -1
+  const before = parts.slice(0, Math.max(up, 0)).join('/') || (path.startsWith('/') ? '/' : '.')
+  const place = up < 0 ? placeOf(path, at) : join(dirname(leadsTo(before, at)), ...parts.slice(up + 1))
+  return itself && !GOES_IN.test(path) ? join(realOf(dirname(place)), basename(place)) : realOf(place)
+}
+
+/** A word of sh as it is where none of its variables has a value, like /x of "$D/x" where mktemp failed. */
+const withoutValues = (word: string, at: Place): string =>
+  templatesOf(word, at, () => [''])
+    .join('')
+    .replaceAll(ANY, '')
+
+/** Whether a path names nothing that is there, because its first folder is none, like /x. */
+function isNowhere(path: string): boolean {
+  const [before, first = '', ...more] = path.split('/')
+  return before === '' && /^[\w-][\w.-]*$/.test(first) && !more.includes('..') && !exists(`/${first}`)
+}
+
+/** A link that the line makes before with ln, which leads out of the folders where a command may delete. */
+type Linked = { place: string }
+
+/** The links of the line so far that lead out of `own`, or to where Vecdo cannot tell, like docs of ln -s ~/Documents docs. */
+function linksMade(at: Place, own: readonly string[]): Linked[] {
+  const calls = judgedNow()?.calls ?? []
+  return once('links made', `${calls.length}\0${at.dialect}\0${own.join('\0')}`, () => findLinksMade(calls, at, own))
+}
+
+function findLinksMade(calls: readonly Placed[], at: Place, own: readonly string[]): Linked[] {
+  const nameOf = ({ call, at: there }: Placed) => nameOfProgram(ownWords(call).ran.path, there.dialect)
+  const made = calls.filter((placed) => /^g?ln$/.test(nameOf(placed)))
+  if (made.length === 0 || at.dialect !== 'sh') return []
+  const placesOf = (word: string, there: Place) =>
+    (/[$`]/.test(word) ? deletedBy(word, there) : [word])?.map((path) => placeOf(path, there)) ?? []
+  const folders = new Set(
+    calls
+      .filter((placed) => nameOf(placed) === 'mkdir')
+      .flatMap(({ call, at: there }) => operands(ownWords(call).ran.args).flatMap((word) => placesOf(word, there))),
+  )
+  return made.flatMap(({ call, at: there }) => {
+    const words = operands(ownWords(call).ran.args)
+    const targets = words.length > 1 ? words.slice(0, -1) : words
+    const last = words.length > 1 ? (words.at(-1) ?? '') : '.'
+    return targets.flatMap((target) => {
+      const named = /[$`]/.test(target) ? deletedBy(target, there) : [target]
+      return placesOf(last, there).flatMap((place): Linked[] => {
+        const isFolder = last.endsWith('/') || folders.has(place) || lstatOf(place)?.isDirectory() === true
+        const link = isFolder ? join(place, basename(target)) : place
+        const isOwn = named?.every((one) =>
+          isIn(own, leadsTo(one, isRelative(one) ? { ...there, folder: dirname(link) } : there)),
+        )
+        return isOwn ? [] : [{ place: link }]
+      })
     })
   })
+}
+
+/** Whether a path goes through a link that the line makes, as x of docs/x does, or takes what that leads to. */
+function goesThrough({ place }: Linked, path: string, at: Place, itself = false): boolean {
+  const its = placeOf(path, at)
+  return [its, realOf(its)].some(
+    (one) => one.startsWith(`${place}${sep}`) || (one === place && !(itself && !GOES_IN.test(path))),
+  )
+}
+
+/**
+ * Whether a word with variables that Vecdo cannot follow is one for who reads the line (`Concern.untold`): all that it may
+ * be stands there, and nothing with which it may begin is in a place of the user, nor at the top of the disk where one of
+ * its variables has no value.
+ */
+function mayBeRead(word: string, at: Place): boolean {
+  if (at.unsure && !goesWhereSaid(at)) return false
+  const said = saidHere(at)
+  return said.says(word) && (said.beginnings(word, knownTo(at))?.every(mayBeginWith(at)) ?? false)
+}
+
+/** The same of every folder to which the lines go that are judged, so that it is seen there where the rest of them runs. */
+function goesWhereSaid(at: Place): boolean {
+  const lines = judgedNow()?.lineList ?? []
+  return once('goes where said', `${lines.length}\0${at.folder}`, () => {
+    const mayGo = mayBeginWith(at)
+    return lines.every((line) => {
+      const said = saidOf(line)
+      const words = said.goesTo()?.filter((word) => !word.startsWith('-'))
+      return words?.every((word) => said.beginnings(word, knownTo(at))?.every(mayGo)) === true
+    })
+  })
+}
+
+/** What the line says for who reads it: a text that runs in the shell of another one has the variables of that too. */
+const saidHere = (at: Place): SaidIn => saidOf(at.line ?? '', calledFrom === at.line ? null : calledFrom)
+const saidOf = (line: string, outer: string | null = null): SaidIn =>
+  outer === null
+    ? once('said in line', line, () => new SaidIn(line))
+    : once('said in text', `${line}\0${outer}`, () => new SaidIn(line, saidOf(outer)))
+
+/**
+ * The folders that everybody knows by a name. That of temporary files is known only where a guard gives it. Where the line
+ * went to one that Vecdo does not know, it is the one of before, which `goesWhereSaid` looks at too.
+ */
+const knownTo = (at: Place) => (name: string) =>
+  name === 'HOME' ? homedir() : name === 'PWD' ? at.folder : (temporaryOf(at.workspace) ?? '')
+
+const mayBeginWith = (at: Place) => {
+  const own = ownOf(at)
+  const links = linksMade(at, own)
+  const isGood = (path: string) =>
+    isIn(own, leadsTo(path, at, true)) && !links.some((link) => goesThrough(link, path, at, true))
+  // A value with a gap may be more than one path.
+  return ({ path, isBare }: Beginning): boolean =>
+    path === '' || (isBare && isNowhere(path)) || [path, ...path.split(/\s+/)].every((one) => one === '' || isGood(one))
+}
+
+/** Of git it is also for who reads the line in which folder it works, by -C and the like. */
+function inFoldersOfGit(concern: Concern | null, args: string[], at: Place): Concern | null {
+  if (!concern?.untold) return concern
+  const { untold: _, ...known } = concern
+  const { options } = gitIn(args, at)
+  return options.every((word) => !/[$`]/.test(word) || mayBeRead(word, at)) ? concern : known
 }
 
 /**
@@ -14627,8 +14873,9 @@ function valuesDeleted(
   depth: number,
   inShell: readonly string[],
 ): string[] | null {
-  if (lines.some((each) => setsOtherwise(name, each.replace(forLoopsOf(name), ' ')))) return null
-  const values: string[] = []
+  const other = lines.filter((each) => setsOtherwise(name, each.replace(forLoopsOf(name), ' ')))
+  if (!other.every((each) => onlyUnsets(name, each))) return null
+  const values: string[] = other.length > 0 ? [''] : []
   let sets = false
   for (const each of lines) {
     const looped = forLists(name, each)

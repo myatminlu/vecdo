@@ -275,6 +275,34 @@ posix('a no of Vecdo Bot is one to exactly this line, and what it only left to t
   }
 })
 
+posix('what Vecdo cannot tell of deleting they tell, and no more once the user refused such a question', async () => {
+  const line = 'N=$(basename "$PWD"); rm -rf "$TMPDIR/$N"'
+  const { store, folder, lines, turn, accountId, says, asked, look } = world()
+  lines.starts(turn.id, accountId)
+  const open = concernsOf(line, folder, folder, 0, 'full')
+  expect(open).toMatchObject([{ title: 'Delete files?', untold: true }])
+  const at = { open, held: false, full: true }
+  const read = await look(line, at)
+  expect([...(read?.passes.values() ?? [])]).toEqual(['read'])
+  expect(asked.length).toBe(2)
+  // What both find stands in its place, with why.
+  says.answer = JSON.stringify({ does: ['files'], sure: true, words: 'rm', what: 'It deletes a folder of photos.' })
+  const found = await look(`${line}; ls`, { ...at, open: concernsOf(`${line}; ls`, folder, folder, 0, 'full') })
+  expect(found?.passes.size).toBe(0)
+  expect(found).toMatchObject({
+    says: 'An AI that read it says: “It deletes a folder of photos.”',
+    finds: [{ title: FOUND.files.title }],
+  })
+  // What it names itself nobody takes away.
+  const plain = 'rm -rf ~/Documents/a'
+  says.answer = JSON.stringify({ does: [], sure: true, words: '', what: '' })
+  expect((await look(plain, { ...at, open: concernsOf(plain, folder, folder, 0, 'full') }))?.passes.size ?? 0).toBe(0)
+  // A no of theirs to one of these counts for all that is called so, until they write there.
+  const no = { ...{ category: 'data', title: 'Delete files?', detail: 'rm a' }, also: [], answer: PERMISSION.no }
+  store.listDecisions = () => [{ ...no, answeredAt: Date.now() + 1000 } as unknown as Decision]
+  expect((await look(line, at))?.passes.size ?? 0).toBe(0)
+})
+
 posix('a line that became another one while it was read is decided without that', async () => {
   const { folder, lines, turn, accountId, look } = world()
   lines.starts(turn.id, accountId)
