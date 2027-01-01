@@ -34,6 +34,24 @@ export function useStaysAtEnd(
   return { box, byUser }
 }
 
+/** Whether the user has words in there selected. */
+function hasSelected(box: HTMLElement): boolean {
+  const selection = document.getSelection()
+  return selection !== null && !selection.isCollapsed && box.contains(selection.anchorNode)
+}
+
+/**
+ * Shows the end of a chat that follows what comes in, and says whether it does. Where the user has words of it selected
+ * it stays where they read, as if they had scrolled up: these words, and "Reply to this" over them, would else go from
+ * under the mouse with each line that an agent writes. What came in meanwhile the button to the latest message tells.
+ */
+export function showEnd(box: HTMLElement | null, following: RefObject<boolean>): boolean {
+  if (!box || !following.current) return following.current
+  if (hasSelected(box)) box.dispatchEvent(new Event('scroll'))
+  else box.scrollTop = box.scrollHeight
+  return following.current
+}
+
 /** So far from the edges of a box, where it fades out, what was opened in it comes to rest. */
 const EDGE_PX = 40
 

@@ -35,7 +35,7 @@ import { tasksOf } from '../shell/plan.ts'
 import { shortcutOf, taskKeyOf } from '../shell/shortcuts.ts'
 import { type EngineData, type EngineState, useChat } from '../state/engine-state.ts'
 import { useProblemOf } from '../task/answering.ts'
-import { useStaysAtEnd } from '../task/at-end.ts'
+import { showEnd, useStaysAtEnd } from '../task/at-end.ts'
 import { DecisionCard } from '../task/DecisionCard.tsx'
 import { Earlier, KeepsPlace, nearsStart } from '../task/Earlier.tsx'
 import { type ChatPreview, OpenPreview } from '../task/file-preview.ts'
@@ -512,10 +512,9 @@ function BotChat({
   // A chat shows its end and follows what comes in.
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new block, a new decision or its card growing or folding moves it
   useLayoutEffect(() => {
-    const box = scroller.current
-    if (box && following.current) box.scrollTop = box.scrollHeight
+    const follows = showEnd(scroller.current, following)
     readAhead()
-    if (following.current) state.cut(chatId)
+    if (follows) state.cut(chatId)
   }, [withSending, decision?.id, showedFor, folded])
   // What the user wrote here stands under the message that passed it on to a task, which opened this chat to show it, and
   // it is before what is read of it.

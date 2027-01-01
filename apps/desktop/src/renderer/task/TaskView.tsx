@@ -75,7 +75,7 @@ import { sameDeep, useMembers } from '../state/same.ts'
 import { addressedIn, withTasks } from './addressed.ts'
 import { useAllThere } from './all-there.ts'
 import { useProblemOf } from './answering.ts'
-import { useStaysAtEnd } from './at-end.ts'
+import { showEnd, useStaysAtEnd } from './at-end.ts'
 import { keepsBox, useBoxStays } from './box-stays.ts'
 import { Conversation } from './Conversation.tsx'
 import { holdsAsks, isCutOff, sendAnswer, signsIn } from './card-answers.ts'
@@ -457,11 +457,10 @@ export function TaskView({
   // A chat shows its end, and keeps following what comes in while it is shown there.
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new block, a new decision or its card folding is what moves it
   useLayoutEffect(() => {
-    const box = scroller.current
-    if (box && following.current) box.scrollTop = box.scrollHeight
+    const follows = showEnd(scroller.current, following)
     readAhead()
     // One that is open for days and shows its end does not grow for ever.
-    if (following.current) for (const id of family) state.cut(id, showsOf(id))
+    if (follows) for (const id of family) state.cut(id, showsOf(id))
   }, [withSending, decision?.id, folded])
   // A quote in another task opened this one, and what it quotes is before what is read of it.
   // biome-ignore lint/correctness/useExhaustiveDependencies: once, when the chat is there

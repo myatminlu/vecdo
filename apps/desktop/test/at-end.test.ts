@@ -2,7 +2,7 @@
 import { act, createElement, type RefObject, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeAll, expect, test, vi } from 'vitest'
-import { openInPlace, useStaysAtEnd } from '../src/renderer/task/at-end.ts'
+import { openInPlace, showEnd, useStaysAtEnd } from '../src/renderer/task/at-end.ts'
 
 /** What looks at the height of the box. In the app it does so once a frame, after the scrolls were told. */
 let look: () => void = () => {}
@@ -78,6 +78,33 @@ test('A scroll that is told with another height is not one of the user, so the c
   expect(byUser()).toBe(false)
   look()
   expect(byUser()).toBe(true)
+})
+
+test('Words of it that the user selected stay under the mouse while more comes in, as if they had scrolled up', () => {
+  const { box, following } = chat()
+  // As the page of a chat hears where it is.
+  box.addEventListener('scroll', () => {
+    following.current = box.scrollHeight - box.scrollTop - box.clientHeight < 48
+  })
+  const said = (where: HTMLElement) => {
+    const line = where.appendChild(document.createElement('p'))
+    line.textContent = 'The list is there.'
+    return line
+  }
+  const [words, other] = [said(box), said(document.body)]
+  box.scrollTop = 380
+  document.getSelection()?.selectAllChildren(words)
+  // A line more, which is less than what counts as scrolled up: it stays there, and follows on once they are done.
+  expect([showEnd(box, following), box.scrollTop]).toEqual([true, 380])
+  box.scrollTop = 300
+  expect([showEnd(box, following), box.scrollTop]).toEqual([false, 300])
+  // Words that are selected elsewhere are nothing of this chat.
+  following.current = true
+  document.getSelection()?.selectAllChildren(other)
+  expect([showEnd(box, following), box.scrollTop]).toEqual([true, 1000])
+  document.getSelection()?.removeAllRanges()
+  box.scrollTop = 300
+  expect([showEnd(box, following), box.scrollTop]).toEqual([true, 1000])
 })
 
 /**
