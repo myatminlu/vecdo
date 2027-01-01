@@ -31,7 +31,7 @@ const LIST_LIMIT = 512 * 1024 * 1024
 /** What git calls a file that it has not finished, in the folders of the objects. */
 const UNFINISHED = /^(tmp_|\.tmp-|bitmap-ref-tips_)/
 /** The list over several packs, which would lead git to packs that are gone. Git makes it again. */
-const OVER_PACKS = /^multi-pack-index/
+export const OVER_PACKS = /^multi-pack-index/
 
 /** What a repository keeps more than once. */
 export interface Doubled {
@@ -99,7 +99,7 @@ const inPacks = (name: string) => join('pack', name)
 const pause = () => new Promise((resolve) => setImmediate(resolve))
 
 /** Whether something is what a git that was killed left unfinished. */
-async function isLeft(path: string): Promise<boolean> {
+export async function isLeft(path: string): Promise<boolean> {
   if (!UNFINISHED.test(basename(path))) return false
   const found = await lstat(path).catch(() => null)
   return found !== null && Date.now() - found.mtimeMs > LEFT_MS
@@ -122,7 +122,7 @@ async function onlyHere(path: string): Promise<number> {
 }
 
 /** A pack by its list (`.idx`), in which the names of its objects stand in order. */
-class Pack {
+export class Pack {
   /** Like `pack-1f3c…`, without an ending. */
   readonly name: string
   readonly size: number
@@ -171,19 +171,26 @@ const LIST_HEAD = 8 + 256 * 4
 function packsIn(folder: string, names: string[]): Pack[] {
   const there = new Set(names)
   return names.flatMap((file) => {
-    const name = /^(pack-(?:[0-9a-f]{40}|[0-9a-f]{64}))\.idx$/.exec(file)?.[1]
-    if (!name || there.has(`${name}.keep`) || there.has(`${name}.promisor`)) return []
-    const pack = lstatSync(join(folder, `${name}.pack`), { throwIfNoEntry: false })
-    const list = pack?.isFile() ? readItself(join(folder, file), { limit: LIST_LIMIT }) : null
-    if (!pack || !list || list.length < LIST_HEAD || list.readUInt32BE(0) !== 0xff744f63) return []
-    const length = name.length === 45 ? 20 : 32
-    const count = list.readUInt32BE(LIST_HEAD - 4)
-    for (let byte = 1; byte < 256; byte++) {
-      if (list.readUInt32BE(8 + byte * 4) < list.readUInt32BE(4 + byte * 4)) return []
-    }
-    if (list.readUInt32BE(4) !== 2 || list.length < LIST_HEAD + count * (length + 8) + 2 * length) return []
-    return [new Pack(name, pack.size, list, count, length)]
+    const name = basename(file, '.idx')
+    if (there.has(`${name}.keep`) || there.has(`${name}.promisor`)) return []
+    return packAt(folder, file) ?? []
   })
+}
+
+/** The pack of a list, `null` for what is no such list or not whole. */
+export function packAt(folder: string, file: string): Pack | null {
+  const name = /^(pack-(?:[0-9a-f]{40}|[0-9a-f]{64}))\.idx$/.exec(file)?.[1]
+  if (!name) return null
+  const pack = lstatSync(join(folder, `${name}.pack`), { throwIfNoEntry: false })
+  const list = pack?.isFile() ? readItself(join(folder, file), { limit: LIST_LIMIT }) : null
+  if (!pack || !list || list.length < LIST_HEAD || list.readUInt32BE(0) !== 0xff744f63) return null
+  const length = name.length === 45 ? 20 : 32
+  const count = list.readUInt32BE(LIST_HEAD - 4)
+  for (let byte = 1; byte < 256; byte++) {
+    if (list.readUInt32BE(8 + byte * 4) < list.readUInt32BE(4 + byte * 4)) return null
+  }
+  if (list.readUInt32BE(4) !== 2 || list.length < LIST_HEAD + count * (length + 8) + 2 * length) return null
+  return new Pack(name, pack.size, list, count, length)
 }
 
 function everyIn(pack: Pack, others: Pack[]): boolean {
@@ -306,7 +313,7 @@ function sameObjects(all: string, found: string): boolean {
 }
 
 /** What tells that a pack and its list are the very files that were proven. */
-function stampOf(objects: string, list: string): string {
+export function stampOf(objects: string, list: string): string {
   return [list, list.replace(/idx$/, 'pack')]
     .map((file) => {
       const found = lstatSync(join(objects, file), { bigint: true, throwIfNoEntry: false })

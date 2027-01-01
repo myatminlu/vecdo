@@ -5496,9 +5496,9 @@ export const methods = {
     result: z.array(Workspace),
   },
   /**
-   * Deletes a task for good: its chats, its folders and Vecdo's copies of them. A branch that Vecdo made for it goes too,
-   * unless it has commits that are merged nowhere: then it stays, and `kept` names it. What its turns cost stays in the
-   * usage. Refused while it works or waits for the user.
+   * Deletes a task for good: its chats, its folders and Vecdo's copies of them, whose files go from the disk right after
+   * that, in the background. A branch that Vecdo made for it goes too, unless it has commits that are merged nowhere: then
+   * it stays, and `kept` names it. What its turns cost stays in the usage. Refused while it works or waits for the user.
    */
   'workspace.delete': { params: z.object({ id: Id }), result: z.object({ kept: z.array(z.string()) }) },
   /**

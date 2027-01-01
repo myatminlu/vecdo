@@ -3019,6 +3019,12 @@ export class Store {
     return workspace
   }
 
+  /** Whether a task was deleted. Not one that was never here, like when the database is an older copy of itself. */
+  wasDeleted(id: string): boolean {
+    const row = this.#db.select({ at: workspaces.deletedAt }).from(workspaces).where(eq(workspaces.id, id)).get()
+    return typeof row?.at === 'number'
+  }
+
   findWorkspace(id: string): Workspace | undefined {
     const row = this.#workspaces(eq(workspaces.id, id)).get()
     return row && this.#asGranted(row)
