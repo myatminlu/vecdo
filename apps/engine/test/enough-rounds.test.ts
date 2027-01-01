@@ -564,6 +564,8 @@ test('what they write while Vecdo looks for keys in documents at the end is read
   await writes('Write it')
   await ended(events)
   await press(true)
+  // Written before that line is there, it comes after the turn that reads it.
+  await isLast(events, 'ENDED')
   until = opened
   const before = looks.mock.calls.length
   await writes('What did you change?')

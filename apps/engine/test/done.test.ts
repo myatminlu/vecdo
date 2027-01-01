@@ -265,7 +265,7 @@ test('what runs they are told first, of every task and once, and only the turn o
   // The chat says so after the end of what ran, where a window had its own line of it.
   for (const id of chatIds) {
     const end = id === works.id ? 'turn.stopped' : 'turn.finished'
-    expect(kinds(await eventsOf(id)).slice(-2)).toEqual([end, 'DONE'])
+    await vi.waitFor(async () => expect(kinds(await eventsOf(id)).slice(-2)).toEqual([end, 'DONE']), PATIENTLY)
   }
 
   // Taken back, none of these passes for one that had finished: what was cut off stays so, and that is said.
