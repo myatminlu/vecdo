@@ -24,6 +24,8 @@ const PULL_FIELDS = [
   ...['number', 'title', 'url', 'state', 'isDraft', 'author', 'isCrossRepository'],
   ...['baseRefName', 'headRefName', 'headRefOid', 'mergeable', 'mergeStateStatus', 'closedAt', 'mergedAt'],
 ].join(',')
+/** And who brings it on (pull-moves.ts), in the same request. An older gh does not know all of these. */
+const MORE_FIELDS = ['createdAt', 'autoMergeRequest', 'reviewDecision', 'reviewRequests'].join(',')
 
 /** How GitHub can merge a pull request: with a merge commit, squashed, or rebased onto the base. */
 export type MergeMethod = 'merge' | 'squash' | 'rebase'
@@ -49,6 +51,15 @@ export interface PullRequest {
   mergeStateStatus: string
   /** When it was merged or closed. Missing while it is open, and where that was not asked. */
   endedAt?: number
+  /** When it was opened. Missing where GitHub did not say it. */
+  openedAt?: number
+  /** Somebody set it to merge by itself as soon as GitHub lets it. */
+  mergesItself?: boolean
+  /**
+   * How it stands with its reviews, where these hold it up: somebody was asked for one, its branch takes nothing without
+   * one and nobody was asked, or somebody wants changes.
+   */
+  review?: 'asked' | 'missing' | 'changes'
 }
 
 /** One check of the newest commit of a pull request, as `pullNow` gives it. */
@@ -196,6 +207,8 @@ export class GitHub {
   readonly #command: string[]
   #kept: { at: number; repos: GithubRepo[] } | null = null
   #login: string | null = null
+  /** Whether its `gh` knows all that says who brings a pull request on. */
+  #knowsMore = true
 
   /** `command`: the fake of a test. Else gh as it is when it is asked, since Vecdo may get it only later (own-gh.ts). */
   constructor(command: string[] = []) {
@@ -206,6 +219,7 @@ export class GitHub {
   forget(): void {
     this.#kept = null
     this.#login = null
+    this.#knowsMore = true
   }
 
   /**
@@ -374,14 +388,17 @@ export class GitHub {
 
   /** A pull request of a repository on GitHub, by its branch or number, as the merges of the Decider need it. `null` when there is none. */
   async pullRequestOf(repo: string, which: string | number): Promise<PullRequest | null> {
+    const fields = this.#knowsMore ? `${PULL_FIELDS},${MORE_FIELDS}` : PULL_FIELDS
     let data: Record<string, unknown>
     try {
-      data = JSON.parse(await this.#gh(['pr', 'view', String(which), '--repo', repo, '--json', PULL_FIELDS]))
+      data = JSON.parse(await this.#gh(['pr', 'view', String(which), '--repo', repo, '--json', fields]))
     } catch (error) {
+      if (!(error instanceof RequestError)) throw error
       // The first is what it says of a branch, the other of a number.
-      const isNone = /no pull requests? found|could not resolve to a pullrequest/i
-      if (error instanceof RequestError && isNone.test(error.message)) return null
-      throw error
+      if (/no pull requests? found|could not resolve to a pullrequest/i.test(error.message)) return null
+      if (!this.#knowsMore || !/unknown json field/i.test(error.message)) throw error
+      this.#knowsMore = false
+      return this.pullRequestOf(repo, which)
     }
     return pullOf(data)
   }
@@ -584,6 +601,8 @@ function pullOf(data: Record<string, unknown>): PullRequest {
   const mergeable = textOf(data.mergeable)
   const isOver = state === 'MERGED' || state === 'CLOSED'
   const endedAt = isOver ? Date.parse(textOf(data.mergedAt) || textOf(data.closedAt)) : Number.NaN
+  const openedAt = Date.parse(textOf(data.createdAt))
+  const review = isOver ? undefined : reviewOf(textOf(data.reviewDecision), listOf(data.reviewRequests).length)
   return {
     ...{ number: Number(data.number), title: textOf(data.title), url: textOf(data.url) },
     state: isOver ? state : 'OPEN',
@@ -598,7 +617,18 @@ function pullOf(data: Record<string, unknown>): PullRequest {
     mergeable: mergeable === 'MERGEABLE' || mergeable === 'CONFLICTING' ? mergeable : 'UNKNOWN',
     mergeStateStatus: textOf(data.mergeStateStatus) || 'UNKNOWN',
     ...(Number.isNaN(endedAt) ? {} : { endedAt }),
+    ...(Number.isNaN(openedAt) ? {} : { openedAt }),
+    ...(!isOver && data.autoMergeRequest ? { mergesItself: true } : {}),
+    ...(review ? { review } : {}),
   }
+}
+
+/** How the reviews of a pull request hold it up, by what GitHub decided of them and how many it still asks for. */
+function reviewOf(decision: string, asked: number): PullRequest['review'] {
+  // Who wanted changes and is asked once more looks again.
+  if (decision === 'APPROVED') return undefined
+  if (asked > 0) return 'asked'
+  return decision === 'CHANGES_REQUESTED' ? 'changes' : decision === 'REVIEW_REQUIRED' ? 'missing' : undefined
 }
 
 /** What the words of GitHub for a check or a workflow mean here. What it says in a way that is new did not pass. */

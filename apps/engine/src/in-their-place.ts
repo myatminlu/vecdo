@@ -630,10 +630,10 @@ export class InTheirPlace {
     return `, ${goesBy(this.#store, { ...chat, led: led === true, turn }).join(', ')}`
   }
 
-  /** The pull requests of the tasks as GitHub said them last (vecdo-bot-pulls.ts). */
+  /** The pull requests of the tasks as GitHub said them last (vecdo-bot-pulls.ts), of which the engine saw that they are. */
   #pulls(): KnownPull[] {
     const { list, others = [] } = this.#store.getPulls()
-    return [...list, ...others]
+    return [...list, ...others].filter(({ byLog }) => !byLog)
   }
 
   #request(method: Method, params: unknown, because: Because, still?: () => void): Promise<unknown> {

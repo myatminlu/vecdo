@@ -90,6 +90,7 @@ import { LimitWatch } from './limit-watch.ts'
 import { LinesRead } from './lines-read.ts'
 import { type LocalEyes, serviceFiles } from './local-look.ts'
 import { LocalSetup } from './local-setup.ts'
+import { MadeHere } from './made-here.ts'
 import { Many } from './many.ts'
 import { McpServers } from './mcp-servers.ts'
 import { Merging } from './merging.ts'
@@ -639,9 +640,11 @@ export async function startEngine(
   runner.useLine(goingOn, roomIn(computer, options.checkQueue?.crowded, options.roomMs))
   // The pull requests of all tasks as GitHub says them, by which it is known how a task stands and what of its questions
   // is settled. The clock of Vecdo Bot looks at them, also while it is off.
+  const madeHere = new MadeHere()
   const pulls = new BotPulls({
     ...{ store, github, origin: (id, repository) => workspaces.origin(id, repository) },
     isAllIn: (id, commit) => workspaces.isAllIn(id, commit),
+    made: (folder) => madeHere.in(folder),
     ended: (pull, chatId) => {
       vecdoBot.pullEnded(pull, chatId)
       enough.pullEnded(pull, chatId)

@@ -158,6 +158,7 @@ import { droppedOf } from './asks.ts'
 import type { AfterState } from './bot-after.ts'
 import type { Wait } from './bot-waits.ts'
 import type { EndedPull } from './ended-pulls.ts'
+import type { PullRequest } from './github.ts'
 import type { IdeaAddition } from './idea-additions.ts'
 import { deciderLeaves, isLeftToAgent } from './instructions.ts'
 import type { LateAsked } from './late-asks.ts'
@@ -536,11 +537,16 @@ const awaySince = (from: number, since = from, between: AwayTime['between'] = []
  * of the task then had exactly this commit and nothing besides, so that the word of GitHub is about all that it did.
  * `repo` and `branch`: where it is and from what branch. `beside`: the name of its repository, where that is another one
  * than the task's own folder has. `files`: what it changes (bot-pull-line.ts). `endedAt`: when it was merged or closed, as
- * GitHub says.
+ * GitHub says. `mergesItself` and `review`: who brings on an open one, as in `PullRequest` (pull-moves.ts).
+ * `byLog`: only the log of git in the folder of its task says that it is its own (made-here.ts), which an agent can write
+ * too. So it is shown, and nothing that decides something goes by it.
  */
 export type KnownPull = BotPull & {
   since: number
   endedAt?: number
+  mergesItself?: boolean
+  review?: PullRequest['review']
+  byLog?: boolean
   passed?: boolean
   covers?: string
   repo?: string
