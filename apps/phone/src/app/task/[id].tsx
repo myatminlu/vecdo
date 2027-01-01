@@ -1,11 +1,11 @@
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router'
 import { useEffect, useRef, useState } from 'react'
 import { View } from 'react-native'
-import { useAskBot } from '@/data/act'
 import { useSource, useWorld } from '@/data/source'
 import type { Ask, Part, Task } from '@/data/world'
 import { BAR } from '@/look/bar-icons'
 import { inBar, projectColour, useLook } from '@/look/look'
+import { firstTaps, useMeant } from '@/look/meant'
 import { About } from '@/parts/about'
 import { Answers } from '@/parts/answers'
 import { Mine, Theirs } from '@/parts/bubbles'
@@ -172,7 +172,6 @@ export default function TaskPage() {
   const look = useLook()
   const t = useWords()
   const router = useRouter()
-  const askBot = useAskBot()
   const source = useSource()
   const { tasks, asks, projects, computer } = useWorld()
   const [past, setPast] = useState(false)
@@ -183,6 +182,10 @@ export default function TaskPage() {
   const wrote = useRef(false)
   const writes = useRef(false)
   const question = useRef(0)
+  // Who stops something in a hurry may tap twice, and "Go on" comes where "Stop" was. Who taps twice on a task that is
+  // paused did not mean it either.
+  const isMeant = useMeant()
+  const [isFirst] = useState(firstTaps)
   const { moves, toEnd, toPlace, fromTop } = useEnds(() => {
     if (wrote.current) toEnd()
     // The keyboard has come, and would cover what they answer.
@@ -196,10 +199,12 @@ export default function TaskPage() {
 
   if (!task) return <Gone />
   const goOn = () => {
+    if (!isMeant() || !isFirst()) return
     feel('done')
     source.goOn(task.id)
   }
   const stop = () => {
+    if (!isFirst()) return
     feel('stop')
     source.stopTask(task.id)
   }
@@ -215,7 +220,7 @@ export default function TaskPage() {
         <Stack.Toolbar.Button
           icon={BAR.bot}
           accessibilityLabel={t.task.toBot}
-          onPress={() => askBot(t.task.about(task.name))}
+          onPress={() => router.navigate({ pathname: '/ask-bot', params: { about: task.id } })}
         />
         <Stack.Toolbar.Button
           icon={BAR.stop}

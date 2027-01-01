@@ -1,5 +1,5 @@
 import { Stack, useRouter } from 'expo-router'
-import { ScrollView, View } from 'react-native'
+import { ScrollView, useWindowDimensions, View } from 'react-native'
 import { useStopAll } from '@/data/act'
 import { setBoard } from '@/data/board'
 import { useWorld } from '@/data/source'
@@ -25,6 +25,8 @@ import type { Words } from '@/words/en'
 import { brief, clock, daysAgo, moment } from '@/words/time'
 
 const IOS = process.env.EXPO_OS === 'ios'
+/** An iPhone puts the buttons for which its bar has no room behind a "…", also the one that stops everything. */
+const ROOM_FOR_DEMO = 375
 
 /** What the doll says of all of it, in one sentence, and how it looks when it does. */
 function standing(world: World, t: Words, now: number): [Mood, string, string?] {
@@ -176,6 +178,7 @@ export default function Home() {
   const router = useRouter()
   const world = useWorld()
   const stopAll = useStopAll()
+  const { width } = useWindowDimensions()
   const now = Date.now()
   const { computer, tasks, asks, automations, ideas } = world
   const counts = countsOf(tasks, now)
@@ -191,9 +194,8 @@ export default function Home() {
     setBoard({ goTo, filter: NO_FILTER })
     router.navigate('/board')
   }
-  // An iPhone puts the buttons for which its bar has no room behind a "…", also the one that stops everything. So there
-  // the page itself says that this is the demo.
-  const wordmark = <Wordmark demo={!IOS} />
+  const named = !IOS || width >= ROOM_FOR_DEMO
+  const wordmark = <Wordmark demo={named} />
   return (
     <View style={{ flex: 1 }} collapsable={false}>
       {IOS ? (
@@ -245,7 +247,7 @@ export default function Home() {
             </Say>
           )}
           <View style={{ alignItems: 'center', gap: 6, paddingTop: 5 }}>
-            {IOS && <DemoTag />}
+            {!named && <DemoTag />}
             <Say size="side" soft centred testID="made-up">
               {t.home.madeUp}
             </Say>

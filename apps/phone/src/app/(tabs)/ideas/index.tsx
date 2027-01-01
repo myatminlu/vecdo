@@ -126,7 +126,8 @@ export default function Ideas() {
   )
   return (
     <>
-      <PageName real>{t.ideas.title}</PageName>
+      {/* The ideas are real, but not the Mac that sleeps. */}
+      <PageName real={computer.is === 'here'}>{t.ideas.title}</PageName>
       <Floor
         {...moves}
         dims={!justKept}

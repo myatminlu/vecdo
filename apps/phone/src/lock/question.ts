@@ -1,5 +1,6 @@
-import { Alert, AppState } from 'react-native'
+import { Alert, type AlertButton, AppState } from 'react-native'
 import { kept } from '@/data/kept'
+import { firstTaps } from '@/look/meant'
 import { since } from './ask'
 import { isLocked } from './when'
 
@@ -22,15 +23,21 @@ interface Question {
   act: () => void
 }
 
+const isFirst = firstTaps()
+
 /** A question of the system, whose yes counts only while Vecdo is open. */
 export function ask({ title, why, cancel, yes, severe = true, act }: Question): void {
+  // An iPhone would put a second one over the first.
+  if (!isFirst()) return
   const onPress = () => {
     if (!isClosed()) act()
   }
-  Alert.alert(title, why, [
+  const buttons: AlertButton[] = [
     { text: cancel, style: 'cancel' },
     { text: yes, style: severe ? 'destructive' : 'default', onPress },
-  ])
+  ]
+  // On Android going back is a no to it, as everywhere.
+  Alert.alert(title, why, buttons, { cancelable: true })
 }
 
 interface Notice {

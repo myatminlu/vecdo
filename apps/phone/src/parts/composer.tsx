@@ -1,11 +1,12 @@
 import { useSegments } from 'expo-router'
 import { type ComponentRef, type ReactNode, type RefObject, useRef, useState } from 'react'
-import { AccessibilityInfo, ScrollView, type TextInput, View } from 'react-native'
+import { ScrollView, type TextInput, View } from 'react-native'
 import { type FilesChange, setFiles, setUnsent, useUnsent } from '@/data/drafts'
 import type { Attached } from '@/data/world'
 import { tell } from '@/lock/question'
 import { BAR } from '@/look/bar-icons'
 import { SIDE, TOUCH, useLetters, useLook } from '@/look/look'
+import { firstTaps } from '@/look/meant'
 import { feel } from '@/phone/feel'
 import { MOST_FILES, pickFiles, pickPhotos } from '@/phone/pick'
 import { useWords } from '@/words'
@@ -100,6 +101,9 @@ const HIGH = 56
 const FREE = 12
 const ROUND = 44
 
+/** For all of them, because the button to speak comes where the one to send was, also on the next page. */
+const isFirst = firstTaps()
+
 /** The sheets of an iPhone are of glass, and through one that is open over the page a bright button would be seen. */
 const SHEETS = process.env.EXPO_OS === 'ios' ? ['filter', 'new', 'idea'] : []
 
@@ -112,6 +116,9 @@ interface ComposerProps {
   sends?: string
   /** Short words for who does not want to write. */
   quick?: readonly string[]
+  /** What it is about, until they take that away. */
+  about?: string
+  onNotAbout?: () => void
   /** To whom it goes, in the place of "+" while nobody writes. It is the button there, where it is one. */
   to?: ReactNode
   /** With a button to speak. Voice is not built yet, so it only says so and lets the user write. */
@@ -128,6 +135,7 @@ interface ComposerProps {
 /** One strip of glass in which the user writes a message, with what goes along, at the same place of every page. */
 export function Composer(props: ComposerProps) {
   const { place, hint, onSend, sends, quick = [], to, speaks = false, off = false, onWrites, autoFocus, testID } = props
+  const { about, onNotAbout } = props
   const look = useLook()
   const t = useWords()
   const own = useRef<ComponentRef<typeof TextInput>>(null)
@@ -149,14 +157,16 @@ export function Composer(props: ComposerProps) {
     onWrites?.(now)
   }
   const send = (words: string) => {
+    if (!isFirst()) return
     feel('done')
+    setAsked(false)
     setUnsent(place, { text: '', files: [] })
     onSend(words.trim(), files)
   }
   const speak = () => {
+    if (!isFirst()) return
     feel('pick')
     setAsked(true)
-    AccessibilityInfo.announceForAccessibility(t.bot.noVoice)
     input.current?.focus()
   }
   return (
@@ -168,6 +178,21 @@ export function Composer(props: ComposerProps) {
         </Say>
       )}
       <Glass style={{ minHeight: high, borderRadius: high / 2, borderCurve: 'continuous' }}>
+        {about && (
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, paddingTop: 6, paddingHorizontal: edge }}>
+            <Say size="side" soft numberOfLines={1} testID="about" style={{ flex: 1, paddingLeft: 14 }}>
+              {about}
+            </Say>
+            <Tap
+              onPress={onNotAbout}
+              accessibilityLabel={t.files.remove(about)}
+              hitSlop={6}
+              style={{ width: ROUND, height: 34, alignItems: 'center', justifyContent: 'center', borderRadius: 17 }}
+            >
+              <Sign name="close" size={13} colour={look.soft} />
+            </Tap>
+          </View>
+        )}
         <View style={{ paddingHorizontal: files.length > 0 ? 14 : 0 }}>
           <Files {...{ files, onFiles }} />
         </View>
@@ -176,7 +201,10 @@ export function Composer(props: ComposerProps) {
             input={input}
             testID={testID}
             text={text}
-            onText={(words) => setUnsent(place, { text: words })}
+            onText={(words) => {
+              setAsked(false)
+              setUnsent(place, { text: words })
+            }}
             hint={hint}
             onFocus={() => writing(true)}
             onBlur={() => writing(false)}
@@ -220,7 +248,8 @@ export function Composer(props: ComposerProps) {
               <Tap
                 testID={ready ? 'send' : 'speak'}
                 onPress={() => (ready ? send(text) : speak())}
-                accessibilityLabel={ready ? (sends ?? t.send) : t.bot.speak}
+                // Who hears the screen hears before the press that it does nothing but let them write.
+                accessibilityLabel={ready ? (sends ?? t.send) : `${t.bot.speak}. ${t.bot.noVoice}`}
                 hitSlop={edge}
                 style={{
                   ...{ width: ROUND, height: ROUND, borderRadius: ROUND / 2 },

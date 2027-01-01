@@ -4,7 +4,7 @@ import { AccessibilityInfo, AppState, View } from 'react-native'
 import { useIsHere, useSource } from '@/data/source'
 import type { Ask } from '@/data/world'
 import { type Look, useLook } from '@/look/look'
-import { useMeant } from '@/look/meant'
+import { NEW, useMeant } from '@/look/meant'
 import { feel } from '@/phone/feel'
 import { useWords } from '@/words'
 import { OptionPicture, Picture } from './pictures'
@@ -25,6 +25,7 @@ function useHeld(give: (text: string) => void) {
   const isMeant = useMeant()
   const navigation = useNavigation()
   const waits = useRef<string | null>(null)
+  const pickedAt = useRef(0)
   const last = useRef(give)
   useEffect(() => {
     last.current = give
@@ -50,13 +51,15 @@ function useHeld(give: (text: string) => void) {
     const timer = setTimeout(now, held.ms)
     return () => clearTimeout(timer)
   }, [held, now])
+  // The second tap on an answer neither takes it back nor sends it at once, whatever stands there by then.
+  const isSeen = () => Date.now() - pickedAt.current >= NEW
   return {
     held,
-    now,
     async pick(text: string) {
       if (!isMeant() || waits.current !== null) return
       feel('pick')
       waits.current = text
+      pickedAt.current = Date.now()
       setHeld({ text, ms: HOLD })
       // Who hears the screen needs longer to find the button that takes it back.
       if (await AccessibilityInfo.isScreenReaderEnabled()) {
@@ -64,8 +67,12 @@ function useHeld(give: (text: string) => void) {
       }
     },
     undo() {
+      if (!isSeen()) return
       waits.current = null
       setHeld(null)
+    },
+    send() {
+      if (isSeen()) now()
     },
   }
 }
@@ -115,7 +122,7 @@ export function Answers({ ask, onAnswered, children }: { ask: Ask; onAnswered?: 
   const t = useWords()
   const source = useSource()
   const here = useIsHere()
-  const { held, now, pick, undo } = useHeld((text) => {
+  const { held, pick, undo, send } = useHeld((text) => {
     feel('done')
     onAnswered?.()
     source.answer(ask.id, text)
@@ -149,7 +156,7 @@ export function Answers({ ask, onAnswered, children }: { ask: Ask; onAnswered?: 
         <View style={{ flexDirection: 'row', gap: 10, paddingTop: 4 }}>
           <Press kind="other" label={t.undo} onPress={undo} testID="undo" />
           <View style={{ flex: 1 }}>
-            <Press wide label={t.sendNow} onPress={now} testID="send-now" />
+            <Press wide label={t.sendNow} onPress={send} testID="send-now" />
           </View>
         </View>
       ) : (

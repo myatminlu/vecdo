@@ -11,6 +11,7 @@ import { Card, Line } from '@/parts/card'
 import { DemoTag } from '@/parts/chips'
 import { Choice } from '@/parts/choice'
 import { Floor } from '@/parts/floor'
+import { useClose } from '@/parts/page'
 import { Press } from '@/parts/press'
 import { Say } from '@/parts/say'
 import { Segments } from '@/parts/segments'
@@ -34,6 +35,7 @@ export default function New() {
   const look = useLook()
   const t = useWords()
   const router = useRouter()
+  const close = useClose()
   const source = useSource()
   const here = useIsHere()
   const { projects } = useWorld()
@@ -75,9 +77,9 @@ export default function New() {
     else if (kind === 'task') source.add({ kind, id, text: words, project, files, idea: null })
     else source.add({ kind, id, text: words, project, when, may })
     setUnsent(draft, { text: '', files: [] })
-    router.back()
+    close()
     // It shows what was made, which says more than a word that it was. Whoever noted an idea beside a task stays there.
-    if (kind === 'task') router.push(`/task/${id}`)
+    if (kind === 'task') router.navigate(`/task/${id}`)
     else if (!only || kind !== 'idea') router.navigate(PLACES[kind])
   }
   const main = { task: t.add.start, idea: t.add.keep, automation: t.add.turnOn, project: t.add.addIt }[kind]
@@ -87,7 +89,7 @@ export default function New() {
       <Stack.Title>{only ? t.add.names[only] : t.add.title}</Stack.Title>
       {IOS && (
         <Stack.Toolbar placement="left" tintColor={look.text}>
-          <Stack.Toolbar.Button icon={BAR.close} accessibilityLabel={t.close} onPress={() => router.back()} />
+          <Stack.Toolbar.Button icon={BAR.close} accessibilityLabel={t.close} onPress={close} />
         </Stack.Toolbar>
       )}
       <Stack.Toolbar placement="right">

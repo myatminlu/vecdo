@@ -33,19 +33,15 @@ export function TaskName({ task, size = 'strong', lines = 1 }: { task: Task; siz
   )
 }
 
-/** A task in one row, in lists. `before`: what has to be done before its page opens, like closing a sheet. */
-export function TaskRow({ task, before }: { task: Task; before?: () => void }) {
+/** A task in one row, in lists. */
+export function TaskRow({ task }: { task: Task }) {
   const t = useWords()
   const router = useRouter()
   const mark = markOf(task)
   return (
     <Tap
       testID={`task-${task.id}`}
-      onPress={() => {
-        if (!before) return router.navigate(`/task/${task.id}`)
-        before()
-        router.push(`/task/${task.id}`)
-      }}
+      onPress={() => router.navigate(`/task/${task.id}`)}
       accessibilityLabel={heard(task, t)}
       style={{ flexDirection: 'row', alignItems: 'center', gap: 13, paddingHorizontal: 14, paddingVertical: 11 }}
     >

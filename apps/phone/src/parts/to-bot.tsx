@@ -1,5 +1,5 @@
 import { useRouter } from 'expo-router'
-import { View } from 'react-native'
+import { Keyboard, View } from 'react-native'
 import { BOT } from '@/data/drafts'
 import { useSource, useWorld } from '@/data/source'
 import { useLook } from '@/look/look'
@@ -7,6 +7,7 @@ import { useWords } from '@/words'
 import { standing } from './bot-page'
 import { Composer } from './composer'
 import { Doll } from './doll'
+import { shield } from './shield'
 import { Tap } from './tap'
 
 /**
@@ -29,7 +30,10 @@ export function ToBot({ chat }: { chat: '/bot' | '/board/bot' | '/library/bot' }
       to={
         <Tap
           testID="open-bot"
-          onPress={() => router.navigate(chat)}
+          onPress={() => {
+            shield()
+            router.navigate(chat)
+          }}
           accessibilityLabel={unread ? `${t.bot.name}, ${t.isNew}` : t.bot.name}
           style={{
             ...{ width: '100%', height: '100%', borderRadius: 28 },
@@ -50,6 +54,8 @@ export function ToBot({ chat }: { chat: '/bot' | '/board/bot' | '/library/bot' }
       speaks
       onSend={(text, files) => {
         source.say(text, files)
+        // An iPhone would bring it back with the page, which waits without light as long as somebody writes.
+        Keyboard.dismiss()
         router.navigate(chat)
       }}
     />

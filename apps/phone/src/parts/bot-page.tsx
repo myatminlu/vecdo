@@ -1,9 +1,9 @@
 import { Stack, useIsFocused, useNavigation } from 'expo-router'
 import { StackActions } from 'expo-router/react-navigation'
-import { useEffect, useLayoutEffect, useRef } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { AccessibilityInfo, View } from 'react-native'
 import { useStopAll } from '@/data/act'
-import { askNothing, BOT } from '@/data/drafts'
+import { BOT, moveUnsent } from '@/data/drafts'
 import { useSource, useWorld } from '@/data/source'
 import { countsOf, isAllStopped } from '@/data/views'
 import type { World } from '@/data/world'
@@ -37,36 +37,40 @@ export function standing({ computer, bot, tasks }: World, t: Words, now: number)
   return ['quiet', working > 0 ? t.home.working(working) : t.bot.idle, null]
 }
 
-/** In a tab the chat goes when the user opens another tab, so that each tab shows what it is called after. */
+/** In a tab the chat goes when another tab opens, also by a link, so that each tab shows what it is called after. */
 function useGoesWithTab() {
   const navigation = useNavigation()
   useEffect(() => {
     const tabs = navigation.getParent()
-    return tabs?.addListener('blur', () => {
+    return tabs?.addListener('state', () => {
       const { routes, index } = tabs.getState()
-      // A page over all of them takes the focus too, and the user comes back to the chat from there.
-      if (routes[index]?.state?.key !== navigation.getState()?.key) navigation.dispatch(StackActions.popToTop())
+      // What only these pages are meant to do, so that none of those over the tabs closes with them.
+      const target = navigation.getState()?.key
+      const own = routes.findIndex(({ state }) => state?.key === target)
+      if (own >= 0 && own !== index) navigation.dispatch({ ...StackActions.popToTop(), target })
     })
   }, [navigation])
 }
 
 /**
- * The chat of the bot, over the page from which the user opened it. `asks`: they want to ask something about what that
- * page shows, so they write at once.
+ * The chat of the bot, over the page from which the user opened it. `about`: the task about which they ask it, so they
+ * write at once. What they write about that waits apart from what they write to the bot elsewhere.
  */
-export function BotPage({ asks = false }: { asks?: boolean }) {
+export function BotPage({ about }: { about?: string }) {
   const look = useLook()
   const t = useWords()
   const source = useSource()
   const world = useWorld()
   const stopAll = useStopAll()
   const focused = useIsFocused()
-  const { bot, computer } = world
+  const { bot, computer, tasks } = world
   const { items, drafts } = bot
+  const [asksAbout, setAsksAbout] = useState(about)
+  const task = tasks.find(({ id }) => id === asksAbout)
+  const place = task ? `about-${task.id}` : BOT
   const here = computer.is === 'here'
   const { moves, below, toEnd, stayAtEnd } = useStaysAtEnd()
   useGoesWithTab()
-  useEffect(() => askNothing, [])
   const now = Date.now()
   const [mood, stands, why] = standing(world, t, now)
 
@@ -142,13 +146,21 @@ export function BotPage({ asks = false }: { asks?: boolean }) {
               </View>
             )}
             <Composer
-              place={BOT}
+              place={place}
               testID="say"
               hint={t.bot.say}
+              about={task && t.task.about(task.name)}
+              onNotAbout={() => {
+                moveUnsent(place, BOT)
+                setAsksAbout(undefined)
+              }}
               speaks
-              autoFocus={asks}
-              quick={bot.is === 'working' || !here ? [] : t.bot.quick}
-              onSend={(text, files) => source.say(text, files)}
+              autoFocus={about !== undefined}
+              quick={task || bot.is === 'working' || !here ? [] : t.bot.quick}
+              onSend={(text, files) => {
+                source.say([task && t.task.about(task.name), text].filter(Boolean).join(': '), files)
+                setAsksAbout(undefined)
+              }}
             />
           </View>
         }

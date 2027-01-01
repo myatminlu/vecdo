@@ -10,7 +10,6 @@ import macAway from '@expo/material-symbols/desktop_access_disabled.xml'
 import file from '@expo/material-symbols/draft.xml'
 import filter from '@expo/material-symbols/filter_list.xml'
 import project from '@expo/material-symbols/folder.xml'
-import library from '@expo/material-symbols/grid_view.xml'
 import idea from '@expo/material-symbols/lightbulb.xml'
 import link from '@expo/material-symbols/link.xml'
 import list from '@expo/material-symbols/list.xml'
@@ -25,6 +24,6 @@ import type { ImageSourcePropType } from 'react-native'
 import type { BarIcon } from './bar-icons'
 
 export const BAR: Record<BarIcon, ImageSourcePropType> = {
-  ...{ add, bot, close, columns, day, done, file, filter, goOn, idea, leave, library, link, list, lock },
+  ...{ add, bot, close, columns, day, done, file, filter, goOn, idea, leave, link, list, lock },
   ...{ mac, macAway, photo, project, remove, settings, state, stop },
 }

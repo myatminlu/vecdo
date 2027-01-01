@@ -8,6 +8,7 @@ import { Doll } from '@/parts/doll'
 import { CHAT, NO_TITLE, useStackLook } from '@/parts/page'
 import { Press } from '@/parts/press'
 import { Say } from '@/parts/say'
+import { Shield } from '@/parts/shield'
 import { Speaks, useWords } from '@/words'
 import { WORDS } from '@/words/all'
 
@@ -73,6 +74,7 @@ function App() {
         importantForAccessibility={closed ? 'no-hide-descendants' : 'auto'}
       >
         <Pages />
+        <Shield />
       </View>
       {closed && <Closed onOpen={is === 'locked' ? open : undefined} />}
     </View>

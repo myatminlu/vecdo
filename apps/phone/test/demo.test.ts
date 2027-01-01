@@ -190,6 +190,32 @@ describe('the bot of the demo', () => {
     expect(demo.now().tasks[0]?.at).toBeGreaterThan(now() - 10_000)
     expect(demo.now().tasks[0]?.said[0]?.files).toEqual([photo])
   })
+  test('passes on what is about a task, and never answers what one asks the user', () => {
+    for (const language of ['en', 'my'] as const) {
+      const { demo, goOn, task } = begin()
+      demo.speak(language)
+      const words = DEMO[language]
+      const before = demo.now().tasks.length
+      const say = (to: 'find' | 'pay', text: string) =>
+        demo.say(`${WORDS[language].task.about(words.tasks[to].name)}: ${text}`, [])
+      const wish = say('find', 'Faster')
+      const question = say('find', language === 'en' ? 'How is it going?' : 'ဘယ်လိုလဲ')
+      const waits = say('pay', 'Why it failed')
+      goOn(40)
+      const answers = [wish, question, waits].map((id) => answerTo(id, demo.now().bot.items))
+      expect(answers.map((answer) => [answer?.text, answer?.taskId])).toEqual([
+        [words.bot.passedOn(words.tasks.find.name), 'find'],
+        [words.bot.stands(words.tasks.find.name), 'find'],
+        [words.bot.stands(words.tasks.pay.name), 'pay'],
+      ])
+      expect(task('find').said).toContainEqual(expect.objectContaining({ by: 'you', text: 'Faster' }))
+      expect(task('pay').state).toBe('you')
+      expect(demo.now().tasks).toHaveLength(before)
+      goOn(300)
+      const ready = { text: words.bot.ready(words.tasks.find.name), taskId: 'find' }
+      expect(demo.now().bot.items.at(-1)).toMatchObject(ready)
+    }
+  })
   test('makes no task of a question, and says what it can answer', () => {
     for (const language of ['en', 'my'] as const) {
       const { demo, goOn } = begin()

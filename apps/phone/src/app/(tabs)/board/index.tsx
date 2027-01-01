@@ -1,6 +1,13 @@
 import { Stack, useRouter } from 'expo-router'
 import { type ComponentRef, useEffect, useRef, useState } from 'react'
-import { type NativeScrollEvent, type NativeSyntheticEvent, ScrollView, useWindowDimensions, View } from 'react-native'
+import {
+  Keyboard,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
+  ScrollView,
+  useWindowDimensions,
+  View,
+} from 'react-native'
 import type { SearchBarCommands } from 'react-native-screens'
 import { setBoard, setFilter, useBoard } from '@/data/board'
 import { keep, useKept } from '@/data/kept'
@@ -324,6 +331,12 @@ export default function Board() {
   useEffect(() => {
     if (filter.words === '' && typed.current !== '') search.current?.cancelSearch()
   }, [filter.words])
+  // Back sends the keyboard of Android away and leaves the cursor in the search, which would keep the strip away.
+  useEffect(() => {
+    if (IOS || !searches) return
+    const gone = Keyboard.addListener('keyboardDidHide', () => search.current?.blur())
+    return () => gone.remove()
+  }, [searches])
   // Columns that come anew stand at the first one.
   useEffect(() => {
     if (columns && !none) setAt('you')

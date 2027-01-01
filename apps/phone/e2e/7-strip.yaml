@@ -53,8 +53,7 @@ name: The strip over the bar leads to the bot from every page, and back to the s
     visible:
       id: sentence
     timeout: 10000
-# From a task the chat opens over its page, with the beginning written, and back leads to the task. Who wrote nothing to
-# it does not find it again in the strip.
+# From a task the chat opens over its page and says what is asked about, and what is written about that stays there.
 - tapOn: Test the search.*
 - extendedWaitUntil:
     visible:
@@ -62,17 +61,48 @@ name: The strip over the bar leads to the bot from every page, and back to the s
     timeout: 10000
 - tapOn: Ask Vecdo Bot about this
 - extendedWaitUntil:
-    visible: .*Test the search.*
+    visible:
+      id: about
     timeout: 10000
-- assertVisible:
-    id: say
-- takeScreenshot: 7-ask-bot
-# Back first takes the keyboard away on Android.
 - runFlow:
-    when:
-      platform: Android
-    commands:
-      - hideKeyboard
+    file: parts/write.yaml
+    env:
+      FIELD: say
+      WORDS: Show the newest first
+- takeScreenshot: 7-ask-bot
+- tapOn:
+    id: send
+- extendedWaitUntil:
+    visible: I told “Test the search”.*
+    timeout: 15000
+- assertNotVisible:
+    id: about
+- waitForAnimationToEnd:
+    timeout: 8000
+- takeScreenshot: 7-told
+# It is the same out of the chat, and back leads through each page once more.
+- tapOn:
+    id: task-find
+- extendedWaitUntil:
+    visible:
+      id: tell
+    timeout: 10000
+- tapOn: Ask Vecdo Bot about this
+- extendedWaitUntil:
+    visible:
+      id: about
+    timeout: 10000
+- runFlow: parts/keyboard-down.yaml
+- runFlow: parts/back.yaml
+- extendedWaitUntil:
+    visible:
+      id: tell
+    timeout: 10000
+- runFlow: parts/back.yaml
+- extendedWaitUntil:
+    visible:
+      id: bot-stands
+    timeout: 10000
 - runFlow: parts/back.yaml
 - extendedWaitUntil:
     visible:

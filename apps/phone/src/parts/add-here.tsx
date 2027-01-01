@@ -14,7 +14,7 @@ interface AddHereProps {
   named?: boolean
 }
 
-/** The button for something new, at the same place of every page that has one. Without `kind` the user chooses what it is. */
+/** The button for something new, at the upper right of a page. Without `kind` the user chooses what it is. */
 export function AddHere({ kind, project, named = false, ...own }: AddHereProps) {
   const look = useLook()
   const t = useWords()

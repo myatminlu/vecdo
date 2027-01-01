@@ -1,7 +1,6 @@
 import { Stack, useRouter } from 'expo-router'
 import { type PropsWithChildren, useEffect, useRef, useState } from 'react'
 import { Animated, View } from 'react-native'
-import { useAskBot } from '@/data/act'
 import { useWorld } from '@/data/source'
 import { countsOf } from '@/data/views'
 import { projectColour, useLook } from '@/look/look'
@@ -11,7 +10,7 @@ import { Answers } from '@/parts/answers'
 import { Card } from '@/parts/card'
 import { DemoTag } from '@/parts/chips'
 import { Doll } from '@/parts/doll'
-import { NO_TITLE, Page } from '@/parts/page'
+import { NO_TITLE, Page, useClose } from '@/parts/page'
 import { Press } from '@/parts/press'
 import { Say } from '@/parts/say'
 import { Sign } from '@/parts/sign'
@@ -43,7 +42,7 @@ export default function Asks() {
   const look = useLook()
   const t = useWords()
   const router = useRouter()
-  const askBot = useAskBot()
+  const close = useClose()
   const { asks, tasks, projects } = useWorld()
   const [id, setId] = useState<string | null>(null)
   const at = Math.max(
@@ -54,7 +53,7 @@ export default function Asks() {
   // It keeps the one that the user reads, however the others come, go and change their places.
   if (ask && ask.id !== id) setId(ask.id)
   const next = asks[(at + 1) % asks.length]
-  const later = () => (next && next.id !== ask?.id ? setId(next.id) : router.back())
+  const later = () => (next && next.id !== ask?.id ? setId(next.id) : close())
 
   if (!ask) {
     const { working } = countsOf(tasks, Date.now())
@@ -69,7 +68,7 @@ export default function Asks() {
           <Say soft centred>
             {t.ask.noneWhy(working)}
           </Say>
-          <Press label={t.done} onPress={() => router.back()} style={{ marginTop: 10 }} />
+          <Press label={t.done} onPress={close} style={{ marginTop: 10 }} />
         </Page>
       </>
     )
@@ -109,7 +108,7 @@ export default function Asks() {
                 <Press
                   kind="quiet"
                   label={t.ask.askBot}
-                  onPress={() => askBot(t.task.about(ask.task))}
+                  onPress={() => router.navigate({ pathname: '/ask-bot', params: { about: ask.taskId } })}
                   testID="ask-bot"
                 />
               </View>

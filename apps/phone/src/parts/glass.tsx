@@ -18,17 +18,17 @@ function useSolid(): boolean {
 }
 
 /** The ground of what floats over a page: Liquid Glass where the system has it. Never the ground of what is read. */
-export function Glass({ style, children, tint, ...rest }: ViewProps & { tint?: string }) {
+export function Glass({ style, children, ...rest }: ViewProps) {
   const look = useLook()
   if (useSolid()) {
     return (
-      <View {...rest} style={[{ backgroundColor: tint ?? look.control }, style]}>
+      <View {...rest} style={[{ backgroundColor: look.control }, style]}>
         {children}
       </View>
     )
   }
   return (
-    <GlassView {...rest} isInteractive tintColor={tint} colorScheme={look.dark ? 'dark' : 'light'} style={style}>
+    <GlassView {...rest} isInteractive colorScheme={look.dark ? 'dark' : 'light'} style={style}>
       {children}
     </GlassView>
   )

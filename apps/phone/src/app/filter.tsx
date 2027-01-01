@@ -1,4 +1,3 @@
-import { useRouter } from 'expo-router'
 import { useState } from 'react'
 import { View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
@@ -9,6 +8,7 @@ import { AGENTS, STATES } from '@/data/world'
 import { projectColour, SIDE, useLook } from '@/look/look'
 import { Form, row, Section, toggle } from '@/parts/form'
 import { Mark } from '@/parts/mark'
+import { useClose } from '@/parts/page'
 import { Press } from '@/parts/press'
 import { Square } from '@/parts/wordmark'
 import { feel } from '@/phone/feel'
@@ -21,7 +21,7 @@ const turned = <T,>(list: readonly T[], one: T): T[] =>
 export default function FilterPage() {
   const look = useLook()
   const t = useWords()
-  const router = useRouter()
+  const close = useClose()
   const { bottom } = useSafeAreaInsets()
   const { tasks, projects } = useWorld()
   const { filter } = useBoard()
@@ -88,7 +88,7 @@ export default function FilterPage() {
           ...{ paddingHorizontal: SIDE, paddingTop: 8, paddingBottom: bottom + 8 },
         }}
       >
-        <Press wide label={t.board.show(filtered(tasks, filter).length)} onPress={() => router.back()} testID="show" />
+        <Press wide label={t.board.show(filtered(tasks, filter).length)} onPress={close} testID="show" />
         {chosenIn(filter) > 0 && (
           <View style={{ alignItems: 'center' }}>
             <Press

@@ -162,7 +162,7 @@ export const en = {
     sent: 'Sent',
     minutes: (n: number) => `${n} min`,
     ended: (time: string) => `Done · ${time}`,
-    about: (name: string) => `About the task “${name}”: `,
+    about: (name: string) => `About the task “${name}”`,
     gone: 'This task is not here any more',
     way: 'How far it is',
     changed: 'What changed',

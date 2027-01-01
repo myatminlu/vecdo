@@ -152,7 +152,7 @@ export const my: Words = {
     sent: 'ပို့ပြီး',
     minutes: (n) => `${n} မိနစ်`,
     ended: (time) => `${time} မှာ ပြီးတယ်`,
-    about: (name) => `“${name}” task အကြောင်း: `,
+    about: (name) => `“${name}” task အကြောင်း`,
     gone: 'ဒီ task မရှိတော့ဘူး',
     way: 'ဘယ်အဆင့် ရောက်ပြီလဲ',
     changed: 'ပြောင်းထားတာ',

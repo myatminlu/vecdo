@@ -64,20 +64,6 @@ const NOTES: readonly string[] = [IDEAS, NEW_IDEA]
 /** Where they write to the bot: in its chat and in the strip that leads there. */
 export const BOT = 'bot'
 
-let about = ''
-/** Begins what the user writes to the bot with what it is about. What they wrote there before stays, behind it. */
-export function askAbout(words: string): void {
-  const { text } = unsentAt(BOT)
-  // An earlier beginning that they wrote nothing to is for something else.
-  setUnsent(BOT, { text: text === about ? words : text.startsWith(words) ? text : words + text })
-  about = words
-}
-/** Takes that beginning away again where they wrote nothing to it. It would stand in the strip of every page. */
-export function askNothing(): void {
-  const { text, files } = unsentAt(BOT)
-  if (text !== '' && text === about && files.length === 0) setUnsent(BOT, { text: '' })
-}
-
 export const drawer = new Drawer(safe, (lost) => {
   const { ideas } = WORDS[kept().language]
   if (lost === 'idea') tell(ideas.lost, ideas.lostWhy)

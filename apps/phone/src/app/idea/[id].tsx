@@ -10,7 +10,7 @@ import { SIDE, useLook } from '@/look/look'
 import { Card } from '@/parts/card'
 import { DemoTag } from '@/parts/chips'
 import { Floor } from '@/parts/floor'
-import { NO_TITLE, Page } from '@/parts/page'
+import { NO_TITLE, Page, useClose } from '@/parts/page'
 import { Press } from '@/parts/press'
 import { Say } from '@/parts/say'
 import { Along, InProject, Writing } from '@/parts/writing'
@@ -40,6 +40,7 @@ function Open({ idea }: { idea: Idea }) {
   const look = useLook()
   const t = useWords()
   const router = useRouter()
+  const close = useClose()
   const source = useSource()
   const here = useIsHere()
   const { projects, ideas } = useWorld()
@@ -70,8 +71,8 @@ function Open({ idea }: { idea: Idea }) {
     keep()
     kept.current = null
     source.add({ kind: 'task', id: taskId, text, project, files, idea: idea.id })
-    router.back()
-    router.push(`/task/${taskId}`)
+    close()
+    router.navigate(`/task/${taskId}`)
   }
   const remove = () =>
     ask({
@@ -79,7 +80,7 @@ function Open({ idea }: { idea: Idea }) {
       act() {
         kept.current = null
         source.dropIdea(idea.id)
-        router.back()
+        close()
       },
     })
   const why = here ? (isThere ? null : t.ideas.needs) : t.home.gone
@@ -88,7 +89,7 @@ function Open({ idea }: { idea: Idea }) {
       <Stack.Title>{t.ideas.from(brief(idea.at, Date.now()))}</Stack.Title>
       {IOS && (
         <Stack.Toolbar placement="left" tintColor={look.text}>
-          <Stack.Toolbar.Button icon={BAR.close} accessibilityLabel={t.close} onPress={() => router.back()} />
+          <Stack.Toolbar.Button icon={BAR.close} accessibilityLabel={t.close} onPress={close} />
         </Stack.Toolbar>
       )}
       <Stack.Toolbar placement="right" tintColor={look.text} backgroundColor={IOS ? undefined : look.card}>
