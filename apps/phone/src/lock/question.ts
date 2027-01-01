@@ -1,6 +1,7 @@
 import { Alert, type AlertButton, AppState } from 'react-native'
 import { kept } from '@/data/kept'
-import { firstTaps, SOON, ticks } from '@/look/meant'
+import { firstTaps, hears, SOON } from '@/look/meant'
+import { shield } from '@/parts/shield'
 import { since } from './ask'
 import { isLocked } from './when'
 
@@ -31,13 +32,15 @@ const isFirst = firstTaps()
 export function ask({ title, why, cancel, yes, severe = true, stops = false, act }: Question): void {
   // An iPhone would put a second one over the first.
   if (!isFirst()) return
-  const first = ticks()
+  // It takes a moment until it is there. Who presses where its answer will be means nothing on the page that is there yet.
+  shield()
+  const first = hears()
   const show = () => {
-    const since = ticks()
+    const since = hears()
     // The second tap of a double one was for the button that asks. Here it would be an answer, or on Android, beside the
     // question, a no to it, before anybody has read that.
     const read = (then?: () => void, from = since) => {
-      return () => (ticks() - from < SOON ? show() : then?.())
+      return () => (hears() - from < SOON ? show() : then?.())
     }
     // A press that came too early brings the question anew. Whoever taps and taps to stop something has read it by then.
     const onYes = read(() => isClosed() || act(), stops ? first : since)
@@ -71,10 +74,10 @@ export function tellUnread(): void {
   for (const notice of unread) {
     if (notice.stands) continue
     notice.stands = true
-    const since = ticks()
+    const since = hears()
     const onPress = () => {
       // A press that was meant for what stood there before it read nothing.
-      if (ticks() - since < SOON) notice.stands = false
+      if (hears() - since < SOON) notice.stands = false
       else unread.delete(notice)
       tellUnread()
     }

@@ -2,13 +2,40 @@ import { useCallback, useEffect, useState } from 'react'
 
 /**
  * So long after something came, or after the press before, a press was not meant for what it is on. Some fingers are slow
- * with the second tap of a double one, and a slow phone hears it later than it came. To read what came, or to think better
- * of what the first tap did, takes longer than that.
+ * with the second tap of a double one. To read what came, or to think better of what the first tap did, takes longer.
  */
 export const SOON = 800
 
 /** For how long something takes. Nobody puts this clock back, as they may that of the phone, after which no press counted. */
 export const ticks = (): number => performance.now()
+
+/** So often the clock of `hears` goes on, and by so much at most, however long the phone was busy. */
+const STEP = 50
+const MOST = 2 * STEP
+
+const clock = { heard: 0, at: 0, until: 0, timer: undefined as ReturnType<typeof setTimeout> | undefined }
+
+function goOn(most: number): void {
+  const now = ticks()
+  clock.heard += Math.min(now - clock.at, most)
+  clock.at = now
+}
+function step(): void {
+  goOn(MOST)
+  clock.timer = clock.heard < clock.until ? setTimeout(step, STEP) : undefined
+}
+
+/**
+ * For how long the app could hear what is pressed. A busy phone hears that late and all at once, so by `ticks` the second
+ * tap of a double one may come seconds after the first and look like a new press. This clock stands still for that time. It
+ * goes on by steps only as long as somebody may ask how short ago something was, and after that it is as good as `ticks`.
+ */
+export function hears(): number {
+  goOn(clock.timer === undefined ? Number.POSITIVE_INFINITY : MOST)
+  clock.until = clock.heard + 2 * SOON
+  clock.timer ??= setTimeout(step, STEP)
+  return clock.heard
+}
 
 /**
  * Says of each press whether it is a new one, and not the second tap of the one before. That comes before the page knows
@@ -18,7 +45,7 @@ export const ticks = (): number => performance.now()
 export function firstTaps(): () => boolean {
   let last = Number.NEGATIVE_INFINITY
   return () => {
-    const now = ticks()
+    const now = hears()
     const isFirst = now - last >= SOON
     last = now
     return isFirst
@@ -37,10 +64,10 @@ export function place() {
   let now: { what: string | undefined; at: number } | null = null
   return {
     came(what?: string): void {
-      now = { what, at: ticks() }
+      now = { what, at: hears() }
     },
     isMeant(what?: string, kind?: 'stops'): boolean {
-      const at = ticks()
+      const at = hears()
       const again = at - last < SOON
       const stood = now !== null && now.what === what ? at - now.at : 0
       if (!again && stood < SOON) return false

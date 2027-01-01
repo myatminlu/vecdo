@@ -1,10 +1,18 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { firstTaps, place, SOON } from '@/look/meant'
 
+/** So long the phone was busy: time went on, and nothing of the app ran. */
+let busy = 0
 beforeEach(() => {
   vi.useFakeTimers()
+  busy = 0
+  const now = performance.now.bind(performance)
+  vi.spyOn(performance, 'now').mockImplementation(() => now() + busy)
 })
 afterEach(() => {
+  // The clock of the app ends, so that the next test begins with one that stands.
+  vi.runAllTimers()
+  vi.restoreAllMocks()
   vi.useRealTimers()
 })
 const wait = (ms: number) => vi.advanceTimersByTime(ms)
@@ -20,6 +28,42 @@ test('the second tap of a double one is no new press, also by a slow finger or o
   expect(isFirst()).toBe(false)
   wait(SOON)
   expect(isFirst()).toBe(true)
+})
+
+test('what a busy phone hears late is no new press either', () => {
+  const isFirst = firstTaps()
+  expect(isFirst()).toBe(true)
+  // Two more taps came meanwhile, and it hears of them only now.
+  busy += 3000
+  expect(isFirst()).toBe(false)
+  expect(isFirst()).toBe(false)
+  wait(300)
+  busy += 3000
+  expect(isFirst()).toBe(false)
+  // Once it hears again, the next one counts as always.
+  wait(SOON + 100)
+  expect(isFirst()).toBe(true)
+})
+
+test('on a busy phone a double tap on "Stop" stops it and does not let it go on again', () => {
+  const button = place()
+  button.came('working')
+  wait(5000)
+  expect(button.isMeant('working', 'stops')).toBe(true)
+  button.came('paused')
+  busy += 2500
+  expect(button.isMeant('paused')).toBe(false)
+})
+
+test('its clock goes only as long as somebody may ask how short ago something was', () => {
+  const button = place()
+  button.came('working')
+  expect(vi.getTimerCount()).toBe(1)
+  wait(2 * SOON + 100)
+  expect(vi.getTimerCount()).toBe(0)
+  // After that nothing was short ago, also where the phone was busy for all of that time.
+  busy += 3000
+  expect(button.isMeant('working')).toBe(true)
 })
 
 test.each([150, 300, 450, 530, 700])('who taps "Stop" every %i ms does not let the task go on again', (gap) => {
