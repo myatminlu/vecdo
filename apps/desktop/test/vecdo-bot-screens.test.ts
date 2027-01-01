@@ -561,7 +561,7 @@ test('beside its chat stands a main chat with its numbered tasks, and the user s
   // What needs someone first is the colour of the whole, although the main chat itself works.
   const marks = [...part.querySelectorAll('[role="img"]')].map((one) => one.getAttribute('aria-label'))
   expect(marks.filter((one) => one !== 'Led by Vecdo Bot')).toEqual([
-    One of its tasks: ...['Stopped by a problem', 'Done', 'Stopped by a problem'],
+    ...['One of its tasks: stopped by a problem', 'Done', 'Stopped by a problem'],
   ])
   expect(button('Main chat', part).getAttribute('aria-pressed')).toBe('true')
   expect(button('Main chat', part).title).toContain('may change this until you choose')
