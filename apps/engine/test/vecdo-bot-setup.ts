@@ -55,8 +55,10 @@ import {
 export const MINUTE = 60_000
 export const HOUR = 60 * MINUTE
 export const DAY = 24 * HOUR
-// A Mac of GitHub was ten times slower than usual on 2026-12-27, and tests of many turns came to a minute there.
-vi.setConfig({ testTimeout: 180_000 })
+// The tests of many turns take up to 100 s on a Mac of GitHub, and more than three times as long while that is slow: on
+// 2027-01-01 one that usually takes 56 s was cut off after 180 s there. Elsewhere they have less, because a wait for what
+// never comes lasts as long as its test may take.
+vi.setConfig({ testTimeout: process.env.CI ? 360_000 : 180_000 })
 const left = timeLeft()
 /** As long as the test may still take: a Mac of GitHub needed more than 20 s for a turn that asks sixteen times. */
 export const PATIENTLY = {

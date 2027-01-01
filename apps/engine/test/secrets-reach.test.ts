@@ -303,7 +303,7 @@ test('Vecdo Bot gets no secret, keeps none, reads names of its tasks and writes 
   expect((await client().request('chat.list', {})).map(({ title }) => title)).not.toContain('Two')
   const said = JSON.stringify([await log(), await client().request('bot.get', {})])
   for (const value of [PASSWORD, token]) expect(said).not.toContain(value)
-}, 120_000)
+})
 
 test('every row of the database about a chat has the name of a secret where an agent, the Decider or a bot wrote its value', () => {
   const file = join(temporaryFolder(), 'data.db')

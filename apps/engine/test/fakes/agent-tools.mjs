@@ -3,11 +3,7 @@ import { readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 
-/**
- * What the user asks for in a message. It stands behind what Vecdo tells the agent of work that they had stopped, and
- * before that of a turn which only answered them then.
- */
-export const askedFor = (said) => said.replace(/^(\(The user had [^)]*\)\n\n)?(\(Vecdo, the app: at [^)]*\)\n\n)?/, '')
+export { askedFor } from './asked-for.mjs'
 
 /** The names of the tools of the hub, as an agent sees them. */
 export async function hubTools(url, headers) {

@@ -625,7 +625,7 @@ test('one sentence without a name: the green pull request goes live, then the de
   // The bot sees all of it when it asks how things stand, also in a turn without words of the user.
   github({})
   expect(await write(world, 'How far is it?', tool('finish_everything', {}))).toContain('Went on by it so far:')
-}, 180_000)
+})
 
 test('the next pull request of the same task goes in by it too, once the one before is live', async () => {
   const files = { 'vercel.json': '{}' }
@@ -651,7 +651,7 @@ test('the next pull request of the same task goes in by it too, once the one bef
     ['words', ALL],
     ['words', ALL],
   ])
-}, 180_000)
+})
 
 test('without that sentence, words to the bot that name it do the same: the merge that goes live, then the deploy', async () => {
   const world = await ordered()
@@ -670,7 +670,7 @@ test('without that sentence, words to the bot that name it do the same: the merg
     { detail: 'gh workflow run deploy.yml', by: 'words', words: text },
   ])
   expect(merged()).toEqual([])
-}, 180_000)
+})
 
 test('in every project that the bot leads, and nowhere after they took it back', async () => {
   const world = await ordered()
@@ -699,7 +699,7 @@ test('in every project that the bot leads, and nowhere after they took it back',
   expect(world.merged()).toEqual([])
   expect(client()).toBeDefined()
   expect(own.id).not.toBe(second.id)
-}, 180_000)
+})
 
 test('once the order is over its words ask for no more than while it stood, whatever ended it and whatever came after', async () => {
   const world = await ordered()
@@ -730,7 +730,7 @@ test('once the order is over its words ask for no more than while it stood, what
     plan.checks.length = 0
   }
   expect(await logOf(world, world.own.id)).toEqual([])
-}, 180_000)
+})
 
 test('what goes into the main branch while the check looks holds a deploy back', async () => {
   const world = await ordered()
@@ -748,7 +748,7 @@ test('what goes into the main branch while the check looks holds a deploy back',
   // As it is then, it goes.
   plan.checks.push(agreed(ALL))
   expect(await does(`run ${DEPLOY}`)).toContain(RAN)
-}, 180_000)
+})
 
 test('what is not an order, or is not clear, changes nothing', async () => {
   const world = await ordered()
@@ -765,7 +765,7 @@ test('what is not an order, or is not clear, changes nothing', async () => {
   }
   expect(await does(`run ${world.whole()}`)).toContain(LEFT_OUT)
   expect(merged()).toEqual([])
-}, 180_000)
+})
 
 test('a "yes" into a turn answers what the bot had just asked there, and not what it asked in the turn before', async () => {
   const world = await ordered()
@@ -788,7 +788,7 @@ test('a "yes" into a turn answers what the bot had just asked there, and not wha
   plan.checks.push(check)
   expect(await write(world, 'And shorter names', yes(seq))).toContain(GIVEN)
   expect(checks().at(-1)?.text).not.toContain(names)
-}, 180_000)
+})
 
 test('the sentence counts too when Vecdo wakes the bot in that moment, up to the end of that turn', async () => {
   const world = await ordered()
@@ -824,7 +824,7 @@ test('the sentence counts too when Vecdo wakes the bot in that moment, up to the
   })
   onTestFinished(() => settles.mockRestore())
   await given()
-}, 180_000)
+})
 
 test('with it too a red CI, a pull request of somebody else, and a new commit after the check do not go in', async () => {
   const world = await ordered()
@@ -848,7 +848,7 @@ test('with it too a red CI, a pull request of somebody else, and a new commit af
   expect(await does(`run ${whole()}`)).toContain(LEFT_OUT)
   expect((await leftRows(world)).map(({ why }) => why).join()).toContain('They left the shop out.')
   expect(merged()).toEqual([])
-}, 180_000)
+})
 
 test('after a merge that broke the main branch only what was opened later goes live there', async () => {
   const world = await ordered()
@@ -865,7 +865,7 @@ test('after a merge that broke the main branch only what was opened later goes l
   plan.checks.push(says('yes'), says('yes'))
   expect(await does(`run ${MERGE} --merge`)).toContain(DONE)
   expect(checks().at(-1)?.text).toMatch(/has checks that failed: deploy\. It goes in all the same only because/)
-}, 180_000)
+})
 
 test('a merge that takes data away stays theirs, and Stop in the task counts more than the order', async () => {
   const world = await ordered()
@@ -890,4 +890,4 @@ test('a merge that takes data away stays theirs, and Stop in the task counts mor
     PATIENTLY,
   )
   expect(merged()).toEqual([])
-}, 180_000)
+})
