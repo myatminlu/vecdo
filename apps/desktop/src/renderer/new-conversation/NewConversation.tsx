@@ -49,6 +49,7 @@ import {
   cloneFolder,
   defaultProject,
   FROM_CURRENT,
+  isEmpty,
   isPicked,
   isProject,
   mergedLabel,
@@ -60,6 +61,7 @@ import {
   relativeDay,
   repositoriesLabel,
   toggleAlso,
+  usageAge,
   usageLeft,
 } from './plan.ts'
 
@@ -356,7 +358,7 @@ export const NewConversation = memo(function NewConversation({
             : 'Connect an account to send a message.',
       )
     }
-    if (!other && left !== null && left <= 0) return setBounces(bounces + 1)
+    if (!other && choice && isEmpty(choice.account, choice.model)) return setBounces(bounces + 1)
     if (other) setPicked(pickedOf(sendWith))
     const these = ids.current ?? {
       workspaceId: crypto.randomUUID(),
@@ -649,6 +651,7 @@ export const NewConversation = memo(function NewConversation({
       model={account && choice && !isSimple ? modelName(account, choice.model) : null}
       effort={choice?.effort && !isSimple ? EFFORT_NAMES[choice.effort] : null}
       left={left}
+      age={choice ? usageAge(choice.account, choice.model) : null}
       low={choice ? isLow(choice.account, choice.model) : false}
       sending={sending}
       onSend={() => void send()}

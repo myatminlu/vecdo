@@ -26,6 +26,7 @@ import {
   type Effort,
   efforts,
   type Job,
+  type LimitsProblem,
   type LimitWindow,
   RequestError,
   type SignInState,
@@ -40,6 +41,7 @@ import {
   contextUpdated,
   type DirectServer,
   inGuard,
+  type SaidLimit,
   type SkillSource,
   type TurnInput,
 } from '../adapter.ts'
@@ -66,7 +68,7 @@ import { secretInToolInput } from '../secret-paths.ts'
 import { type Dialect, withoutWay } from '../shell.ts'
 import type { SkillFolders } from '../skills.ts'
 import { mayLeave } from '../steps.ts'
-import { kindOf } from './failures.ts'
+import { kindOf, limitsProblemOf } from './failures.ts'
 import { onlyReads, readJson, serversOf } from './servers.ts'
 import { TextBlocks } from './text.ts'
 
@@ -307,7 +309,8 @@ export class ClaudeAdapter implements AgentAdapter {
         },
       )
       // A conversation also counts what it has cost before, so the cost of this run starts from there.
-      if (input.key || known) process.send(COST_SO_FAR)
+      if (input.key) process.send(COST_SO_FAR)
+      else if (known) process.send(SESSION_COST)
       // With an id the CLI says what becomes of a message. So it shows early whether it does that, and the run waits while
       // the message is in its queue.
       const text = known ? input.text : input.withoutConversation + input.text
@@ -357,19 +360,27 @@ export class ClaudeAdapter implements AgentAdapter {
     }
   }
 
-  async check(account: Account, keyCommand: string | null): Promise<AccountInfo> {
+  async check(account: Account, keyCommand: string | null, { limits = true } = {}): Promise<AccountInfo> {
     const command = [
       ...this.#command(),
       '-p',
       ...['--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'],
       ...['--no-session-persistence', '--setting-sources', 'project', '--strict-mcp-config'],
       ...['--settings', JSON.stringify({ ...SAFE, ...CHECKING, ...keySetting(keyCommand) })],
+      // Only there the CLI says why it has no limits (`UsageRefusal`). It writes none of it into a file.
+      '--debug-to-stderr',
     ]
     const process = new AgentProcess(command, { cwd: this.#checkFolder(), env: this.#env(account) })
-    const timer = setTimeout(() => process.kill(), CHECK_TIMEOUT_MS)
+    const refusal = new UsageRefusal()
+    process.hear((said, from) => from === 'stderr' && refusal.read(said))
+    let late = false
+    const timer = setTimeout(() => {
+      late = true
+      process.kill()
+    }, CHECK_TIMEOUT_MS)
     // biome-ignore lint/suspicious/noExplicitAny: the format belongs to the CLI and changes between versions
     const answers = new Map<string, any>()
-    const questions = ['initialize', 'get_usage', 'get_settings']
+    const questions = ['initialize', ...(limits ? ['get_usage'] : []), 'get_settings']
     for (const subtype of questions)
       process.send({ type: 'control_request', request_id: subtype, request: { subtype } })
     for await (const line of process.lines) {
@@ -380,8 +391,13 @@ export class ClaudeAdapter implements AgentAdapter {
       if (answers.size === questions.length) await process.finish(2_000)
     }
     clearTimeout(timer)
-    if (!answers.get('initialize')) throw process.ended('Claude did not answer')
-    return claudeInfo(answers.get('initialize'), answers.get('get_usage'), answers.get('get_settings'))
+    if (!answers.get('initialize')) {
+      process.stderr = refusal.words
+      throw process.ended('Claude did not answer')
+    }
+    const info = claudeInfo(answers.get('initialize'), answers.get('get_usage'), answers.get('get_settings'))
+    if (!limits || !info.signedIn || info.limitsAt !== null) return info
+    return { ...info, limitsProblem: refusal.problem(late && !answers.has('get_usage')) }
   }
 
   /**
@@ -807,6 +823,12 @@ export class ClaudeAdapter implements AgentAdapter {
 }
 
 const COST_SO_FAR = { type: 'control_request', request_id: 'cost', request: { subtype: 'get_usage' } }
+/**
+ * The same for a login. "get_usage" makes the CLI ask Anthropic for the limits of the plan, each time in a new process,
+ * and with many tasks that was often enough for Anthropic to refuse the question for everybody (429, 2026-12-31). This one
+ * the CLI answers itself, in words (2.1.358). One that does not know it is asked as before.
+ */
+const SESSION_COST = { type: 'control_request', request_id: 'cost', request: { subtype: 'get_session_cost' } }
 
 /** The start of a conversation is enough for its folder and title, and the files can be large. */
 const START_BYTES = 128 * 1024
@@ -1284,6 +1306,11 @@ async function* follow(
     }
     shell.read(line)
     yield* usage.read(line)
+    if (!input.key) {
+      const said = limitsIn(line)
+      if (said.length > 0) input.limitsSaid?.(said)
+      if (isUnknownCost(line)) process.send(COST_SO_FAR)
+    }
     if (costs) {
       yield* costs.read(line)
       // After every answer of the model that used a tool.
@@ -1377,6 +1404,7 @@ export class UsageMeter {
   }
 
   read(line: string): AgentEvent[] {
+    if (this.#total === null && line.startsWith('{"type":"control_response"')) this.#total = costInWords(line)
     if (!line.includes('"total_cost_usd"')) return []
     const message = JSON.parse(line)
     if (message.type !== 'result') {
@@ -1398,6 +1426,89 @@ export class UsageMeter {
       output: count(used.output_tokens),
     }
     return [{ type: 'usage', tokens, usd }]
+  }
+}
+
+/** What a conversation has cost so far, from the words that answer `SESSION_COST`: "Estimated cost:  $0.0041". */
+function costInWords(line: string): number | null {
+  const { response } = JSON.parse(line)
+  if (response?.request_id !== SESSION_COST.request_id) return null
+  const [, usd] =
+    /^\s*(?:Estimated|Total) cost:\s*\$([\d,]+(?:\.\d+)?)/m.exec(String(response.response?.text ?? '')) ?? []
+  return usd === undefined ? null : Number(usd.replaceAll(',', ''))
+}
+
+/** The answer of a CLI that does not know `SESSION_COST`. To `COST_SO_FAR` it has what it costs, or nothing knows it. */
+function isUnknownCost(line: string): boolean {
+  if (!line.startsWith('{"type":"control_response"') || !line.includes('get_session_cost')) return false
+  const { response } = JSON.parse(line)
+  return response?.request_id === SESSION_COST.request_id && response.subtype === 'error'
+}
+
+/** The windows of Anthropic that count every model, by their names beside an answer. */
+const SAID_WINDOWS: Record<string, LimitWindow['period']> = { five_hour: 'session', seven_day: 'week' }
+
+/**
+ * How full the limits are, which Anthropic says with each answer of the model and the CLI passes on when it changes
+ * (`rate_limit_event`, 2.1.358). Those of one model are left out: nothing there says of which model they are.
+ */
+export function limitsIn(line: string): SaidLimit[] {
+  if (!line.startsWith('{"type":"rate_limit_event"')) return []
+  const windows = JSON.parse(line).rate_limit_info?.unifiedWindows
+  if (!windows || typeof windows !== 'object') return []
+  return Object.entries(SAID_WINDOWS).flatMap(([name, period]) => {
+    const { utilization, resetsAt } = windows[name] ?? {}
+    if (typeof utilization !== 'number' || !(utilization >= 0)) return []
+    if (!Number.isSafeInteger(resetsAt) || resetsAt <= 0) return []
+    return [{ period, usedPercent: Math.round(utilization * 1_000) / 10, resetsAt: resetsAt * 1_000 }]
+  })
+}
+
+/**
+ * Why Claude Code has no limits of a login. Its answer to "get_usage" does not say it: when Anthropic refuses the
+ * question, the CLI answers with the figures that it had before, as if nothing was (measured with 2.1.358 on 2027-01-01
+ * against a pretended Anthropic). Only what it says for finding mistakes names the error, and for how long it will not ask
+ * again. That holds for its own process alone, so Vecdo has to keep it. Only these numbers are read, nothing is kept.
+ */
+export class UsageRefusal {
+  #rest = ''
+  #status: number | null = null
+  #waitMs: number | null = null
+  #error = ''
+  #words = ''
+
+  /** What it said to people, without all that is for finding mistakes. */
+  get words(): string {
+    return this.#words.slice(-2_000)
+  }
+
+  read(said: string): void {
+    const lines = (this.#rest + said).split('\n')
+    this.#rest = lines.pop() ?? ''
+    for (const line of lines) this.#line(line)
+  }
+
+  #line(line: string): void {
+    if (!/^\d{4}-\d{2}-\d{2}T\S+ \[[A-Z]+\]/.test(line)) {
+      if (line.trim() && !/^\s/.test(line)) this.#words += `${line}\n`
+      return
+    }
+    const wait = /fetchUtilization: (\d{3}) remembered .*not asking again for (\d+)s/.exec(line)
+    if (wait) {
+      this.#status = Number(wait[1])
+      this.#waitMs = Number(wait[2]) * 1_000
+      return
+    }
+    if (!/usage data|\/api\/oauth\/usage/.test(line)) return
+    const status = /status(?: code |=)(\d{3})/.exec(line)
+    if (status) this.#status = Number(status[1])
+    else this.#error = line
+  }
+
+  /** `late`: the CLI did not answer in time. */
+  problem(late: boolean, now = Date.now()): LimitsProblem {
+    if (this.#rest) this.read('\n')
+    return limitsProblemOf({ status: this.#status, text: this.#error, waitMs: this.#waitMs, late }, now)
   }
 }
 
