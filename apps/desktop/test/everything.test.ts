@@ -4,6 +4,7 @@ import { MOST_HANDED_MS, type Project, type Settings, type VecdoBot, type Worksp
 import { act, type ComponentProps, createElement, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest'
+import { DEFAULT_SIDE, setSideView } from '../src/renderer/board/side-view.ts'
 import type { BotActions } from '../src/renderer/bot/actions.tsx'
 import {
   allOfIt,
@@ -76,6 +77,7 @@ const unmounts: (() => void)[] = []
 afterEach(() => {
   for (const unmount of unmounts.splice(0)) unmount()
   document.body.replaceChildren()
+  setSideView(DEFAULT_SIDE)
   localStorage.clear()
   vi.restoreAllMocks()
   vi.useRealTimers()
@@ -258,9 +260,9 @@ test('before the press the card says what is in the way now, and that a bot whic
   // Both are so, and the press takes only the first of them away.
   await says({ stopped: { at: EVENING, by: 'user', tasks: 2, kept: 0, events: 0 } })
   expect(said()).toContain(`${again} The bot is stopped. Until you resume it, its tasks ask you as always.What`)
-  await says({ stopped: null, halted: null, problem: 'It has no login to work on now: Saya is used up.' })
+  await says({ stopped: null, halted: null, problem: 'It has no account to work on now: Saya is used up.' })
   expect(said()).toContain(
-    'Right nowThe bot has no login to work on. Until it has one, Vecdo answers what its tasks ask',
+    'Right nowThe bot has no account to work on. Until it has one, Vecdo answers what its tasks ask',
   )
   await says({ problem: null })
   expect(said()).not.toContain('Right now')
@@ -743,7 +745,7 @@ test('the banner is true when the bot is stopped, paused, answers nothing any mo
   await says({ stopped: null, halted: { at: EVENING, why: 'It allowed 15 things within 10 minutes.' } })
   expect(said()).toContain(`Everything is still handed over ${left}`)
   expect(said()).not.toContain('does not ask you')
-  await says({ halted: null, problem: 'No Claude login is ticked for it.' })
+  await says({ halted: null, problem: 'No Claude account is ticked for it.' })
   expect(said()).toContain(
     'Vecdo Bot leads everything, but cannot work now You are not asked: Vecdo answers what its tasks ask, or leaves it undone',
   )
@@ -804,20 +806,22 @@ test('the banner says that it merges, deploys and releases too while the user to
     expect(words(more as object).strong).not.toContain('finishes')
 })
 
-test('the board begins it and takes it back too, with until when', async () => {
-  const board = (bot: VecdoBot) =>
+test('beside its chat the user begins it and takes it back too, with until when', async () => {
+  // It stands in what is about the bot itself, which is one line until they open it.
+  setSideView({ open: ['bot'], groups: {} })
+  const beside = (bot: VecdoBot) =>
     createElement(app.Board, {
       ...{ bot, own: { keep: 20 } as never, picker: null, notes: [], handed: [] },
-      ...{ onOpenLink: () => {}, onOpenTask: () => {}, onOpenProject: () => {}, onManage: () => {} },
+      ...{ onOpenTask: () => {}, onOpenProject: () => {}, onManage: () => {} },
     })
-  const { holder, asked, says } = await open(board)
-  const part = () => holder.querySelector<HTMLElement>('section[aria-label="HANDED OVER"]')
-  expect(part()?.textContent).toBe('HANDED OVERHand over everything…')
+  const { holder, asked, says } = await open(beside)
+  const part = () => holder.querySelector<HTMLElement>('section[aria-label="Handed over"]')
+  expect(part()?.textContent).toBe('Handed overHand over everything…')
   await press('Hand over everything…', part() as HTMLElement)
   expect(dialog()?.getAttribute('aria-label')).toBe(TITLE)
   await press('Not now')
   await says({ everything: handed(MORNING) })
-  expect(part()?.textContent).toBe('HANDED OVEREverythinguntil Dec 24, 8:00 amTake back')
+  expect(part()?.textContent).toBe('Handed overEverythinguntil Dec 24, 8:00 amTake back')
   await press('Take back', part() as HTMLElement)
   expect(asked).toEqual([{ to: false }])
   await says({ on: false })

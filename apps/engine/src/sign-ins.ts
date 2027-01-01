@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises'
-import { type Account, AGENT_NAMES, type Family, RequestError } from '@vecdo/protocol'
+import { type Account, AGENT_NAMES, type Family, RequestError, SIGN_IN_CANCELLED } from '@vecdo/protocol'
 import type { AgentAdapter } from './adapter.ts'
 import { sealPrivate } from './windows-helper.ts'
 
@@ -130,7 +130,7 @@ export class SignIns {
 
   /** Lets everybody who waits for the sign-in of this account go at once, and ends its program. */
   stop(accountId: string): void {
-    this.#open.get(accountId)?.stop(new RequestError('busy', 'The sign-in was cancelled.'))
+    this.#open.get(accountId)?.stop(new RequestError('busy', SIGN_IN_CANCELLED))
   }
 
   /** Who asked for sign-ins is gone, like an app that was closed: those that nobody else waits for end. */
@@ -161,7 +161,7 @@ export class SignIns {
       await signOut.call(adapter, account)
       await signedOut?.()
     } catch (error) {
-      console.error(`Whether a stopped sign-in left a login could not be looked at`, error)
+      console.error(`Whether a stopped sign-in left an account signed in could not be looked at`, error)
     }
   }
 }

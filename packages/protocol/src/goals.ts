@@ -1,9 +1,10 @@
 import { z } from 'zod'
+import { GoalStands, StepStands } from './goal-stands.ts'
 
-// How a goal goes on that the user gave Vecdo Bot, as the owner asked on 2026-12-26: a card in its chat that changes in
-// its place, a line when a step is done, and a report at the end. The steps are the todo list of the bot, and how each
-// stands is what the engine knows from its own database and from GitHub (apps/engine/src/bot-goals.ts), never what an
-// agent says of its work. There is no percent and no guess of when it is done, because nobody knows either.
+// How a goal goes on that the user gave Vecdo Bot, as the owner asked on 2026-12-26: beside its chat, where it changes in its
+// place, and a report in it at the end. The steps are the todo list of the bot, and how each stands is what the engine
+// knows from its own database and from GitHub (apps/engine/src/bot-goals.ts), never what an agent says of its work. There
+// is no percent and no guess of when it is done, because nobody knows either.
 
 /**
  * How a step stands. `done`: the bot ticked it, its task ended well, checks passed, and nothing speaks against it.
@@ -27,11 +28,15 @@ export const StepNow = z.object({
   is: StepIs,
   /** How it stands, in the words of the engine. */
   what: z.string(),
+  /** Who or what has to do something next. Missing for one that is over, and of an older engine. */
+  stands: StepStands.optional().catch(undefined),
   /** Since when it is so. `null`: nobody knows. */
   at: z.int().nullable(),
   /** When it goes on by itself, like at the reset of a limit. */
   until: z.int().nullable(),
   pull: GoalPull.nullable(),
+  /** The user ended its task themselves (enough.ts): it is over as it is, neither failed nor given up. */
+  ended: z.literal(true).optional().catch(undefined),
 })
 export type StepNow = z.infer<typeof StepNow>
 
@@ -42,7 +47,12 @@ export const GoalNow = z.object({
   since: z.int(),
   /** Why it takes long, the first reason that counts, in the words of the engine. */
   why: z.object({ what: z.string(), at: z.int().nullable(), until: z.int().nullable() }).nullable(),
-  /** Nothing goes on in it by itself any more, since when, with what is in the way. */
+  /** Its line: what it waits for, who has to do something, and what goes on meanwhile. Of an older engine there is none. */
+  stands: GoalStands.nullish().catch(undefined),
+  /**
+   * It needs a look, and nothing goes on in it by itself any more: since when, with what is in the way. Only for clients
+   * that do not know `stands`.
+   */
   stuck: z.object({ at: z.int(), what: z.string() }).nullable(),
   /** Every step is over, and the chat has its report. */
   reported: z.boolean(),
@@ -55,7 +65,9 @@ const Place = z.uuid().nullable()
 export const GoalReport = z.object({
   from: z.int(),
   to: z.int(),
-  steps: z.array(StepNow.pick({ is: true, what: true, pull: true }).extend({ text: z.string(), workspaceId: Place })),
+  steps: z.array(
+    StepNow.pick({ is: true, what: true, pull: true, ended: true }).extend({ text: z.string(), workspaceId: Place }),
+  ),
   /** Pictures that its tasks showed, kept with the files of their chats (`attachment.read`). */
   pictures: z.array(
     z.object({
@@ -88,7 +100,7 @@ export const GoalReport = z.object({
 })
 export type GoalReport = z.infer<typeof GoalReport>
 
-type Steps = readonly { now?: Pick<StepNow, 'is'> | undefined }[]
+type Steps = readonly { now?: Pick<StepNow, 'is' | 'ended'> | undefined }[]
 
 /** Whether a step needs nothing any more. */
 export const isStepOver = (is: StepIs | undefined): boolean => is === 'done' || is === 'untested'
@@ -97,34 +109,30 @@ export interface GoalCounts {
   of: number
   done: number
   untested: number
+  /** What the user ended themselves before it was tested, which is not `untested`: they wanted it so. */
+  ended: number
 }
 
 export function goalCounts(steps: Steps): GoalCounts {
   const number = (is: StepIs) => steps.filter(({ now }) => now?.is === is).length
-  return { of: steps.length, done: number('done'), untested: number('untested') }
+  const ended = steps.filter(({ now }) => now?.is === 'untested' && now.ended).length
+  return { of: steps.length, done: number('done'), untested: number('untested') - ended, ended }
 }
 
-/** The steps in numbers, like "2 of 5 steps done · 1 not tested". Never more than the engine knows. */
-export function goalWords({ of, done, untested }: GoalCounts): string {
+/**
+ * How far a goal is, like "5 of 8": how many of its steps need nothing any more. How many nobody tested, and how many the
+ * user ended themselves, is in `goalWords`.
+ */
+export const goalProgress = ({ of, done, untested, ended }: GoalCounts): string => `${done + untested + ended} of ${of}`
+
+/** The same in words, like "5 of 8 steps done, 1 of them not tested". Never more than the engine knows. */
+export function goalWords(counts: GoalCounts): string {
+  const { of, untested, ended } = counts
   if (of === 0) return 'No steps yet'
-  const all =
-    done === of
-      ? of === 1
-        ? 'Its step is done'
-        : `All ${of} steps done`
-      : `${done} of ${of} ${of === 1 ? 'step' : 'steps'} done`
-  return untested > 0 ? `${all} · ${untested} not tested` : all
+  const words = `${goalProgress(counts)} ${of === 1 ? 'step' : 'steps'} done`
+  const some = [ended > 0 && `${ended} ended by you`, untested > 0 && `${untested} of them not tested`]
+  return [words, ...some].filter(Boolean).join(', ')
 }
-
-const GOES_ON: readonly StepIs[] = ['works', 'checks', 'waits', 'look', 'stuck']
-
-/** The steps that something is happening with now, or should be, those that work first. */
-export const stepsNow = <T extends Steps[number]>(steps: readonly T[]): T[] =>
-  GOES_ON.flatMap((is) => steps.filter(({ now }) => now?.is === is))
-
-/** The first step that nobody has begun. */
-export const stepNext = <T extends Steps[number]>(steps: readonly T[]): T | null =>
-  steps.find(({ now }) => now?.is === 'open') ?? null
 
 /** How to take back what a goal changed, by what the engine knows of it. */
 export function goalBack({ steps, decided }: Pick<GoalReport, 'steps' | 'decided'>): string[] {

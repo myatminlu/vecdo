@@ -85,23 +85,25 @@
   outline-offset: 2px;
 }
 
+/* Shows the branch, the other repositories and the model, or hides them again, before the first message. */
+.more {
+  composes: place;
+  margin-left: auto;
+  padding: 0 8px;
+}
+
+.more[aria-expanded="true"] {
+  background: transparent;
+}
+
+.more:hover .placeLabel {
+  color: var(--text-main);
+}
+
 .noGit {
   composes: meta quiet from "../type.module.css";
   padding-left: 6px;
   white-space: nowrap;
-}
-
-/* Nobody can work on it yet, and the way to a login. Not in the design. */
-.noLogin {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 0 0 0 8px;
-}
-
-.noLoginText {
-  composes: meta soft from "../type.module.css";
-  flex: 1;
 }
 
 /* Why the task could not start. Not in the design. */

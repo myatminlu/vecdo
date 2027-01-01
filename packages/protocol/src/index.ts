@@ -3,12 +3,20 @@ import { BotAway, BotTold } from './away.ts'
 import { BotCard, CardWords } from './cards.ts'
 import { ComputerLook, ComputerNow } from './computer.ts'
 import { MOST_DELIVERED } from './delivered.ts'
-import { Confirmation, Device, DeviceKind, Level, Proof, Subject, Unproven } from './devices.ts'
+import { ClientKind, Confirmation, Device, Level, Proof, Subject, Unproven } from './devices.ts'
+import { DockerSettings, ServiceNote } from './docker.ts'
+import { DocsAnswer, DocsOffer, DocsSetting, docsNames } from './docs.ts'
+import { Enough, EnoughNote, GoOn } from './enough.ts'
+import { FullAccess } from './full-access.ts'
+import { type GoalStands, goalStandsWords, type SaysWhen, type StepStands, stepStandsWords } from './goal-stands.ts'
 import { GoalNow, GoalReport, StepNow } from './goals.ts'
+import { WentOn } from './goes-on.ts'
 import { NotYet } from './holding.ts'
 import { LeftOption, LeftToYou } from './left.ts'
+import { DidStep, DoneBy, LeftStep } from './left-out.ts'
 import { DAILY_DAY_RE, MemoryDay } from './memory.ts'
 import { TIME_OF_DAY } from './schedule.ts'
+import { PULL_NAMES, type TaskIs, TaskPull, TaskState } from './state.ts'
 import { VoiceEvent, VoiceHere, VoiceKeyState, VoiceKind, VoiceSettings } from './voice.ts'
 
 export const APP = { name: 'Vecdo', id: 'vecdo' } as const
@@ -85,6 +93,11 @@ export const Quote = z.object({
   part: z.boolean().optional(),
   /** It was longer than `MOST_QUOTED`. */
   cut: z.boolean().optional(),
+  /**
+   * It is what Vecdo showed the user there as left out (left-out.ts), or one step of it: those that a yes to it gets
+   * done, by their ids. Not there where nobody can tell which of them the selected words are.
+   */
+  steps: z.array(Id).optional(),
 })
 export type Quote = z.infer<typeof Quote>
 
@@ -94,10 +107,13 @@ export type Quote = z.infer<typeof Quote>
 export const ATTACHMENT_BYTES = 10 * 1024 * 1024
 /** All the files of one message together. */
 export const MESSAGE_ATTACHMENT_BYTES = 25 * 1024 * 1024
-/** At most this many files go with one message, ten until the owner asked for more on 2026-12-23. */
+/** At most this many files come with one message, ten until the owner asked for more on 2026-12-23. */
 export const MESSAGE_FILES = 20
-/** At most this many folders go with one message. */
-export const MESSAGE_FOLDERS = 10
+/**
+ * At most this many folders, and files that are too large or too many to come with it, go with one message by their
+ * places, as the owner asked on 2026-12-28 instead of an error.
+ */
+export const MESSAGE_PLACES = 100
 
 /** A file that comes with a message, like a screenshot, with its content. It travels once, with `turn.start`. */
 export const AttachmentUpload = z.object({
@@ -116,11 +132,13 @@ export type Attachment = z.infer<typeof Attachment>
 
 /**
  * A folder that the user added to a message, which the agent reads where it is, as the owner chose on 2026-12-08.
- * Nothing of it is copied.
+ * Nothing of it is copied. Or a file (`file`) that is too large, or one too many, to come with the message.
  */
 export const SharedFolder = z.object({
   path: z.string(),
   name: z.string(),
+  /** It is one file, of `bytes`. */
+  file: z.literal(true).optional(),
   /** How many files it holds and how big they are together, without git and installed packages. */
   files: z.int().min(0),
   bytes: z.int().min(0),
@@ -166,9 +184,9 @@ export type Reference = z.infer<typeof Reference>
 /**
  * A file, a folder or a secret of a message that its words name in their place, which clients draw as a chip, as the
  * owner chose on 2026-12-10: `text.slice(at, at + length)` are its words for the agent, the name of a file, the whole
- * path of a folder or "🔑 name". Exactly one of `attachment`, a file of the message by its id, `folder`, one of its
- * folders by its path, `secret`, a secret of the task by its name, and `ref`, what the user chose from a list, which only
- * a message to Vecdo Bot has: its words are "@name" or "/name".
+ * path of a folder or of a file that stays where it is, or "🔑 name". Exactly one of `attachment`, a file of the message
+ * by its id, `folder`, one of its folders, or such a file, by its path, `secret`, a secret of the task by its name, and
+ * `ref`, what the user chose from a list, which only a message to Vecdo Bot has: its words are "@name" or "/name".
  */
 export const TextChip = z.object({
   at: z.int().min(0),
@@ -253,6 +271,9 @@ export function retriesOf(reason: FailureReason): number {
   return reason === 'other' ? RETRIES_UNKNOWN : 0
 }
 
+/** Whether "Continue" can help after a turn failed this way: with an error that passes, and once a limit has reset. */
+export const mayContinue = (reason: FailureReason): boolean => reason === 'limit' || retriesOf(reason) > 0
+
 /** Why Vecdo tries a turn again, as every client says it. */
 const RETRY_WHY: Partial<Record<FailureReason, string>> = {
   network: 'The connection to the provider was lost',
@@ -275,18 +296,29 @@ export function retryLine(
   }: { attempt: number; of: number; reason: FailureReason; message: string; at: number | null },
   since: number,
 ): string {
-  const why = RETRY_WHY[reason] ?? 'An error stopped the agent'
   const [first = ''] = message.trim().split('\n')
-  const said = first ? `: ${first.length > 200 ? `${first.slice(0, 200)}…` : first.replace(/[.:]$/, '')}` : ''
+  const said = first.length > 200 ? `${first.slice(0, 200)}…` : first.replace(/[.:]$/, '')
+  // What Vecdo itself saw of an agent is no error, like that it ended without a word, so it stands alone.
+  const own = reason === 'other' && said.startsWith('The agent ')
+  const why = own ? said : [RETRY_WHY[reason] ?? 'An error stopped the agent', said].filter(Boolean).join(': ')
   if (at === null)
-    return `${why}${said}. There is no internet now, so Vecdo waits for it and tries then. That uses none of the ${of} tries.`
+    return `${why}. There is no internet now, so Vecdo waits for it and tries then. That uses none of the ${of} tries.`
   const seconds = Math.max(1, Math.round((at - since) / 1000))
   const wait = seconds < 90 ? `${seconds} s` : `${Math.round(seconds / 60)} min`
-  return `${why}${said}. Trying again in ${wait}, try ${attempt} of ${of}.`
+  return `${why}. Trying again in ${wait}, try ${attempt} of ${of}.`
 }
 
-/** Who paused a turn, as a chat says it. `why`: Vecdo itself did, and why. */
-export function pausedBy({ by, why }: { by: 'user' | 'account'; why?: string | undefined }): string {
+/** What a chat says of a turn that ended as paused (`turn.paused`). */
+export interface PausedAs {
+  by: 'user' | 'account'
+  why?: string | undefined
+  said?: string | undefined
+  still?: 'paused' | 'stopped' | undefined
+}
+
+/** Who paused a turn, as a chat says it. `why`: Vecdo itself did, and why. `still`: the user had done it before. */
+export function pausedBy({ by, why, still }: PausedAs): string {
+  if (still) return still === 'stopped' ? 'Still stopped by you' : 'Still paused by you'
   if (why) return 'Paused by Vecdo'
   return by === 'user' ? 'Paused by you' : 'Paused, because its account is paused'
 }
@@ -298,10 +330,12 @@ export function stoppedBy({ byTask, byBot }: { byTask?: boolean | undefined; byB
 }
 
 /** What it says of that after `pausedBy` and the time. */
-export function pausedDetail(paused: { kept: number; cut?: boolean | undefined; why?: string | undefined }): string {
-  const { kept, cut, why } = paused
+export function pausedDetail(paused: Omit<PausedAs, 'by'> & { kept: number; cut?: boolean | undefined }): string {
+  const { kept, cut, why, said, still } = paused
   return [
     why ?? '',
+    said ? `As you wrote: “${said}”.` : '',
+    still ? 'Nothing goes on here by itself.' : '',
     kept === 1 ? 'Its question is kept and comes back when it goes on.' : '',
     kept > 1 ? `Its ${kept} questions are kept and come back when it goes on.` : '',
     cut ? 'A step ran longer than two minutes and was cut off, so the agent looks at it first.' : '',
@@ -358,8 +392,13 @@ export const AgentEvent = z.discriminatedUnion('type', [
   // Something the user should know, while the work goes on. What only they can decide or do is shown open, in the
   // colour of what waits for them: `left`, what the Decider leaves to them, with everything they need to decide, or
   // `needsYou`, a note that asks them to act, like a task that waits for them. `text` says all of it in words. `stays`:
-  // why the task did not go on with another login when its account was paused, or that the user paused it themselves
-  // before it did. It is said once, and the task then waits for the user.
+  // why the task did not go on with another login when its account was paused, or why it does not go on after a limit, or
+  // that the user paused it themselves before it did. It is said once, and the task then waits for the user. `steps`: what
+  // was left out with full permission, each with its real command, why, and what gets it done (`LeftStep`). `asks`: those
+  // of them that a yes of the user in this chat lets go on, by the ids of their questions: what they answer here counts
+  // for exactly these. `did`: what went on because they asked for it, as the engine saw it itself (`DidStep`).
+  // `service`: how it is with the Docker that the work waits for, for a client that shows that by an icon and a few
+  // words.
   z.object({
     type: z.literal('notice'),
     text: z.string(),
@@ -367,6 +406,15 @@ export const AgentEvent = z.discriminatedUnion('type', [
     left: LeftToYou.optional().catch(undefined),
     needsYou: z.literal(true).optional().catch(undefined),
     stays: z.literal(true).optional().catch(undefined),
+    steps: z.array(LeftStep).optional().catch(undefined),
+    asks: z.array(Id).optional().catch(undefined),
+    did: z.array(DidStep).optional().catch(undefined),
+    service: ServiceNote.optional().catch(undefined),
+    // What the answer before it asked and does not wait for the user any more, each in its words: the pull request that it
+    // was about is over, as GitHub says, or they put it away. Only the engine writes it, by what it measured itself.
+    settles: z.array(z.string()).min(1).optional().catch(undefined),
+    // The user ended the work here, or lets it rest, or took that back, with what stayed as it was.
+    enough: EnoughNote.optional().catch(undefined),
   }),
   // A page that an agent shows the user, like a plan or a report, kept in the notes of the project (`artifact.read`).
   z.object({ type: z.literal('artifact'), name: ArtifactName, title: z.string(), kind: ArtifactKind }),
@@ -385,13 +433,15 @@ export const AgentEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('turn.finished') }),
   /**
    * `kept`: its agent did not begin, because its login had less by then than the user keeps of it for themselves. It goes
-   * on when that limit resets, like after any other.
+   * on when that limit resets, like after any other. `resetsAt`: when the limit resets that stopped it, where its CLI
+   * said so with the refusal itself. Older engines do not say it.
    */
   z.object({
     type: z.literal('turn.failed'),
     reason: FailureReason,
     message: z.string(),
     kept: z.literal(true).optional(),
+    resetsAt: z.int().optional().catch(undefined),
   }),
 ])
 export type AgentEvent = z.infer<typeof AgentEvent>
@@ -635,7 +685,10 @@ export function wokeTasks({ tasks, waited = [] }: Woke): string {
  * what the engine tells the agent.
  */
 export const LetDo = z.object({
-  decisionId: Id,
+  /** Missing for what was no step of their list (`docs`). */
+  decisionId: Id.optional(),
+  /** The documents that they let it bring up to date (`chat.docs`), and nothing else. */
+  docs: z.array(z.string()).min(1).optional(),
   /** The command, or what the step is, in a line. */
   what: z.string(),
   /** They are asked when the task comes to it, like how much it may spend, so nothing is allowed yet. */
@@ -644,8 +697,10 @@ export const LetDo = z.object({
 export type LetDo = z.infer<typeof LetDo>
 
 /** What clients show instead of the words that Vecdo wrote for the agent, the same in every client. */
-export const letDoLine = ({ what, asks }: LetDo): string =>
-  asks ? `You let this task ask you about this now: ${what}` : `You let this task do this, once: ${what}`
+export const letDoLine = ({ what, asks, docs }: LetDo): string => {
+  if (docs) return `You let this task bring ${docsNames(docs)} up to date`
+  return asks ? `You let this task ask you about this now: ${what}` : `You let this task do this, once: ${what}`
+}
 
 /**
  * What clients say of a question that nobody answered, because the user is not asked now or let the task do it before
@@ -694,7 +749,10 @@ export type DecisionCategory = z.infer<typeof DecisionCategory>
  * not read it first, and the data guard held it. `settings`: they do not want to be asked about it, like about a push of
  * its own branch. `kept`: Vecdo kept first what it took away of the git history. `here`: it is data of this computer.
  * `green`: Vecdo itself merged the pull request of a task, by the Decider or while the user is not asked (`DeciderMerge`).
- * `words`: only the user decides it, and they asked for it in their own words, which stand beside it.
+ * `words`: only the user decides it, and they asked for it in their own words, which stand beside it. `budget`: it spends
+ * with an API key, as far as the budget that the user set for it. Of what the rules of Vecdo cannot read, `read`: two
+ * models of the login of its agent read all that it runs and found nothing that only the user decides, `looks`: each word
+ * of it is known to only look, and `own`: it takes away only what the same answer of its agent made on another computer.
  */
 export const PassedBy = z.enum([
   'fullPermission',
@@ -708,6 +766,10 @@ export const PassedBy = z.enum([
   'kept',
   'here',
   'green',
+  'budget',
+  'read',
+  'looks',
+  'own',
 ])
 export type PassedBy = z.infer<typeof PassedBy>
 
@@ -718,8 +780,11 @@ export const SETTINGS_PLACES = [
 ] as const
 export type SettingsPlace = (typeof SETTINGS_PLACES)[number]
 
-/** The places of an app that need nothing named. `aside`: the list of what was set aside, `done`: the log. */
-export const APP_PLACES = ['new', 'accounts', 'decisions', 'aside', 'done', 'automations', 'ideas'] as const
+/**
+ * The places of an app that need nothing named. `board`: all tasks by whose turn it is, `aside`: the list of what was set
+ * aside, `done`: the log.
+ */
+export const APP_PLACES = ['new', 'board', 'accounts', 'decisions', 'aside', 'done', 'automations', 'ideas'] as const
 
 /** A place of an app. */
 export const AppPlace = z.discriminatedUnion('kind', [
@@ -773,6 +838,18 @@ export type AppAsk = z.infer<typeof AppAsk>
 /** A chat that got another title, see `tasks.renamed`. */
 const Renamed = z.object({ chatId: Id, from: z.string(), to: z.string() })
 
+/**
+ * A message of the user in the chat of Vecdo Bot that it passes on to a task with one of its own, by where it stands. What
+ * they wrote there counts in that task as if they had written it there: the engine reads it at its place itself, so the
+ * bot can only point to it, and nothing that the bot writes becomes a word of theirs. `at` and `text`, its beginning
+ * without secrets, are only to show it. `to`: what of an agent it answers, like the question of a card, which is not theirs.
+ */
+export const PassedOn = z.object({
+  ...{ chatId: Id, seq: z.int(), at: z.int(), text: z.string() },
+  to: z.string().optional(),
+})
+export type PassedOn = z.infer<typeof PassedOn>
+
 /** Agent events plus the ones only the engine writes. */
 export const TurnEvent = z.discriminatedUnion('type', [
   ...AgentEvent.options,
@@ -800,10 +877,17 @@ export const TurnEvent = z.discriminatedUnion('type', [
     woke: Woke.optional().catch(undefined),
     /** Vecdo tells the task that the user lets it do a step of their list. The turn is `byVecdo` too. */
     letDo: LetDo.optional().catch(undefined),
+    /**
+     * Nobody had answered what the turn before it asked, so Vecdo lets the task go on with what its agent recommended. The
+     * turn is `byVecdo` too, and its `text` is what the agent was told: clients show this instead.
+     */
+    wentOn: WentOn.optional().catch(undefined),
     /** Written by the agent of another task, like the one that split this task off. */
     byTask: z.boolean().optional(),
     /** Written by Vecdo Bot, which leads this task. `byTask` is set then too: these are not the words of the user. */
     byBot: z.boolean().optional(),
+    /** With `byBot`: the messages of the user that it passes on with it. */
+    passes: z.array(PassedOn).optional().catch(undefined),
     /**
      * What the user said to Talk (`voice.start`), as Google heard it. `byTask` is set then too, because a word of it may be
      * wrong: nothing takes it for words that the user wrote.
@@ -811,6 +895,10 @@ export const TurnEvent = z.discriminatedUnion('type', [
     byVoice: z.boolean().optional(),
     /** What the user wants instead of an answer of the Decider, with words of Vecdo and of the question around it. */
     byCorrection: z.boolean().optional(),
+    /** The user wrote it on this phone of theirs, by the name that it had then (`phone.ts`). Only to Vecdo Bot. */
+    fromPhone: z.string().optional(),
+    /** Which of their phones that is, by which the engine knows whether it is still theirs: two can have one name. */
+    phoneId: Id.optional(),
     /** The words of this automation of the user, which Vecdo sent at one of its times or at "Run now". */
     automationId: Id.optional(),
     /** The follow-up that an agent planned in this chat, which Vecdo sent at its time. */
@@ -823,7 +911,7 @@ export const TurnEvent = z.discriminatedUnion('type', [
     quote: Quote.optional().catch(undefined),
     /** The files that came with the message. */
     attachments: z.array(Attachment).optional(),
-    /** The folders that came with the message, which the agent reads where they are. */
+    /** The folders that came with the message, and the files by their places, which the agent reads where they are. */
     folders: z.array(SharedFolder).optional(),
     /** Where its words name its files and folders, which clients draw as chips. */
     chips: z.array(TextChip).optional(),
@@ -902,8 +990,9 @@ export const TurnEvent = z.discriminatedUnion('type', [
     by: PassedBy,
     unread: z.literal(true).optional(),
     backupId: Id.nullable().optional(),
-    /** The words of the user that asked for it, of `words`. */
+    /** The words of the user that asked for it, of `words`, and what of an agent these answer (`SaidSo`). */
     words: z.string().optional(),
+    wordsTo: z.string().optional(),
   }),
   /**
    * In the chat of Vecdo Bot: the user asked it to lead these tasks of theirs, or whole projects, so the engine shows a
@@ -985,12 +1074,13 @@ export const TurnEvent = z.discriminatedUnion('type', [
     everything: z.literal(true).optional(),
   }),
   // In the chat of Vecdo Bot, how a goal of the user goes on (`BotGoal`), as the engine knows it, in its words: `step`,
-  // some of its steps are done; `done`, all of them are over; `stuck`, nothing goes on in it any more; `dropped`, the bot
-  // took it off its list before all of it was done. `title`: that of the goal, in the words of the bot. `report`: what
-  // came out of it, with `done` and `dropped`.
+  // some of its steps are done; `done`, all of them are over; `stuck`, nothing goes on in it any more, and it needs a look
+  // or, with `needs`, waits for the user; `dropped`, the bot took it off its list before all of it was done. `title`: that
+  // of the goal, in the words of the bot. `report`: what came out of it, with `done` and `dropped`.
   z.object({
     type: z.literal('goal'),
     did: z.enum(['step', 'done', 'stuck', 'dropped']),
+    needs: z.literal(true).optional().catch(undefined),
     goalId: Id,
     title: z.string(),
     text: z.string(),
@@ -1006,6 +1096,7 @@ export const TurnEvent = z.discriminatedUnion('type', [
     byTask: z.boolean().optional(),
     /** Written by Vecdo Bot, which leads this task, see `turn.started`. */
     byBot: z.boolean().optional(),
+    passes: z.array(PassedOn).optional().catch(undefined),
     /** What the user said to Talk, see `turn.started`. */
     byVoice: z.boolean().optional(),
     /** Written by Vecdo, with what the user lets the task do. `byTask` is set then too: these are not their words. */
@@ -1013,6 +1104,9 @@ export const TurnEvent = z.discriminatedUnion('type', [
     letDo: LetDo.optional().catch(undefined),
     /** What the user wants instead of an answer of the Decider, with words of Vecdo and of the question around it. */
     byCorrection: z.boolean().optional(),
+    /** Written on this phone of the user, see `turn.started`. */
+    fromPhone: z.string().optional(),
+    phoneId: Id.optional(),
     about: About.nullable().optional(),
     quote: Quote.optional().catch(undefined),
     attachments: z.array(Attachment).optional(),
@@ -1055,6 +1149,10 @@ export const TurnEvent = z.discriminatedUnion('type', [
     // Vecdo itself paused it, and why, in words for the user. Only they let it go on, as after a pause of theirs, so `by`
     // is `user`. Older engines do not say it.
     why: z.string().optional(),
+    // They paused it with these words of theirs, like "hold on", and not with a press.
+    said: z.string().optional(),
+    // They had paused or stopped the work here before this turn, which only answered what they asked: that stays so.
+    still: z.enum(['paused', 'stopped']).optional().catch(undefined),
   }),
   // The agent stopped for a reason that passes, like a lost connection, and Vecdo tries again in the same turn: try
   // `attempt` of `of`, after `message`, the error. `at`: when it tries. `null`: the internet is not there, so it waits
@@ -1081,11 +1179,14 @@ export const TurnEvent = z.discriminatedUnion('type', [
     effort: Effort.nullable().optional(),
   }),
   // A limit stopped the turn. Vecdo goes on with the same login when it resets, at `until`, or when it has checked
-  // again without a time. `waitsFor`: the limit has reset, but as many agents of Vecdo Bot work as the user allows, so it
-  // waits for a place among them. Older engines do not say it.
+  // again without a time. `waitsFor`: for something else than that reset. Older engines do not say it. `agents`: the limit
+  // has reset, but as many agents of Vecdo Bot work as the user allows, so it waits for a place among them. `kept`: Vecdo
+  // Bot leads the task, and the login has only left what the user keeps for themselves, until `until`. `signIn`: the login
+  // is signed out, and the task goes on once the user has signed in again. `soon`: another account was chosen for it since,
+  // like an API key, so it waits for no reset. The last one of a turn is how it stands now.
   z.object({
     ...{ type: z.literal('turn.waits'), accountId: Id, until: z.int().nullable() },
-    waitsFor: z.literal('agents').optional().catch(undefined),
+    waitsFor: z.enum(['agents', 'kept', 'signIn', 'soon']).optional().catch(undefined),
   }),
   /** The files are again what they were before the turn. */
   z.object({ type: z.literal('turn.undone') }),
@@ -1148,6 +1249,11 @@ export const TurnEvent = z.discriminatedUnion('type', [
      * user, whatever this review found.
      */
     unseen: z.string().optional(),
+    /**
+     * Those of the problems that lose data, open something to others, cost money or keep the app from working, as the
+     * reviewer marked them, each without its place in the list. Missing where there is none, and from older engines.
+     */
+    serious: z.array(z.string()).optional().catch(undefined),
   }),
   // The agent kept a secret of the task with save_secret, or wrote one in the chat, where Vecdo kept and hid it. Only
   // its name and a note: the value never is in the chat (`secret.reveal`).
@@ -1172,6 +1278,13 @@ export const TurnEvent = z.discriminatedUnion('type', [
     seconds: z.number(),
     /** The end of what it printed, when it failed. */
     output: z.string(),
+    /**
+     * It failed because a service that it needs was not there, like Docker or the database of the project, as the engine
+     * found itself: what was missing, in words after "it needs". That says nothing of the code, and is no failure of it.
+     * Where the engine knows that only once others lacked the same, it says so in one more event of the run that has
+     * ended, without seconds and output.
+     */
+    needs: z.string().optional(),
   }),
 ])
 export type TurnEvent = z.infer<typeof TurnEvent>
@@ -1186,6 +1299,31 @@ export const ChatEvent = z.object({
   event: TurnEvent,
 })
 export type ChatEvent = z.infer<typeof ChatEvent>
+
+/** How much of a chat a client wants, see `Wanted`. */
+export const PartWanted = z.object({
+  messages: z.int().min(1).max(500),
+  seq: z.int().positive().optional(),
+  lines: z.boolean().optional(),
+})
+
+/** Without those that this client does not know, like of a newer engine: one of them is not all of the part. */
+const KnownEvents = z
+  .array(ChatEvent.nullable().catch(null))
+  .transform((events) => events.filter((event) => event !== null))
+
+/**
+ * A part of a chat, which begins with a message: its events in order, with the pieces of each text joined
+ * (`withTextsJoined`), so that there are gaps in their `seq` where a text was. `start`: the event before the part, 0
+ * where it has the beginning of the chat. `before`: what the turn in which it begins had before it, but for the bulk
+ * (`ONLY_THERE`), which a client does not show, but needs to say how that turn goes on.
+ */
+export const ChatPart = z.object({
+  start: z.int().min(0),
+  events: KnownEvents,
+  before: KnownEvents,
+})
+export type ChatPart = z.infer<typeof ChatPart>
 
 // ---- Decisions ----
 
@@ -1463,9 +1601,10 @@ export const Decision = z.object({
   suggestion: z.object({ answer: z.string(), why: z.string(), at: z.int() }).nullable().optional(),
   /**
    * What Vecdo Bot may do about it, with why, as the engine told it from the command itself when it was asked. `null`:
-   * nothing, because nobody told it, so it is the user's. Older engines do not say it.
+   * nothing, because nobody told it, so it is the user's. Older engines do not say it. `theirs`: with full permission, why
+   * it is not done without anybody, like what the user's own words do not say, where Vecdo Bot may allow it.
    */
-  authority: z.object({ class: AuthorityClass, why: z.string() }).nullable().optional(),
+  authority: z.object({ class: AuthorityClass, why: z.string(), theirs: z.string().optional() }).nullable().optional(),
   /** Answered by Vecdo Bot. Never counted as an answer of the user, for nothing that Vecdo learns or allows. */
   byBot: z.boolean().optional(),
   /** What Vecdo Bot did with it, in a task that it leads while it may answer. Older engines do not say it. */
@@ -1482,6 +1621,11 @@ export const Decision = z.object({
    * like the Simulator, where somebody said no to it in the guard, and from older engines.
    */
   tried: TriedInGuard.optional(),
+  /**
+   * A permission that is not given with full permission: what gets it done all the same, as the engine found it itself
+   * (`LeftStep`). Older engines do not say it.
+   */
+  doneBy: DoneBy.optional().catch(undefined),
 })
 export type Decision = z.infer<typeof Decision>
 
@@ -1562,8 +1706,11 @@ export const Passed = z.object({
   unread: z.literal(true).optional(),
   /** What Vecdo kept first of what it took away, which `backup.undo` puts back. */
   backupId: Id.nullable(),
-  /** The words of the user that asked for it, of `words`. */
+  /** The words of the user that asked for it, of `words`, and what of an agent these answer (`SaidSo`). */
   words: z.string().optional(),
+  wordsTo: z.string().optional(),
+  /** How it ended, of what ran outside the guard, which the engine saw itself. */
+  ended: z.enum(['well', 'failed']).optional(),
 })
 export type Passed = z.infer<typeof Passed>
 
@@ -1690,8 +1837,46 @@ export type ProjectAccess = z.infer<typeof ProjectAccess>
 /** The answer to a `spend` decision that allows nothing. */
 export const DONT_SPEND = "Don't spend"
 
-/** "$5", or "$4.50". */
-export const dollars = (usd: number) => `$${Number.isInteger(usd) ? usd : usd.toFixed(2)}`
+/** "$5", "$4.50", or "$1,250", so that nobody reads a nought too many or too few in a budget. */
+export const dollars = (usd: number) =>
+  `$${(Number.isInteger(usd) ? String(usd) : usd.toFixed(2)).replace(/\B(?=(\d{3})+(?!\d))/g, ',')}`
+
+/** Less than half a cent is nothing. */
+export const NOTHING_USD = 0.005
+
+/** Dollars in whole cents, rounded down, so that what is left never looks like more than it is. */
+export const wholeCents = (usd: number): number => Math.max(0, Math.floor(usd * 100 + 1e-6) / 100)
+
+/** What is left of a budget, like "$12.40 of $20". */
+export const budgetWords = (left: number, budget: number): string =>
+  `${dollars(wholeCents(left))} of ${dollars(budget)}`
+
+/**
+ * What is left of the budget of an API key for this month, in US dollars. `null` for a key that has none, which asks
+ * before each task, and for a login.
+ */
+export const budgetLeft = ({ budget, spent }: Pick<Account, 'budget' | 'spent'>): number | null =>
+  budget === null ? null : budget - spent < NOTHING_USD ? 0 : budget - spent
+
+/** The same in words, like "$12.40 of $20". `null`: it has no budget. */
+export function leftOfBudget(account: Pick<Account, 'budget' | 'spent'>): string | null {
+  const left = budgetLeft(account)
+  return left === null || account.budget === null ? null : budgetWords(left, account.budget)
+}
+
+/**
+ * Whether the budget of an API key for this month is used up: nothing of it is left, or an agent had to stop because one
+ * more step could have passed it. Never for a login, nor for a key without a budget.
+ */
+export const isUsedUp = (account: Pick<Account, 'budget' | 'spent' | 'budgetTold'>): boolean =>
+  budgetLeft(account) === 0 || account.budgetTold?.part === 100
+
+/**
+ * Whether nobody has to be asked for money when an agent works on an account: with a login, which its plan pays, or with
+ * a key as far as the budget that the user set for it. Only then something goes on there by itself.
+ */
+export const isPaidFor = (account: Pick<Account, 'kind' | 'budget' | 'spent' | 'budgetTold'>): boolean =>
+  account.kind === 'login' || (account.budget !== null && !isUsedUp(account))
 
 /** The amount in an answer about spending, also in the user's own words and with Burmese digits. `null`: nothing. */
 export function amountIn(answer: string): number | null {
@@ -1819,6 +2004,9 @@ export const SignInState = z.object({
 })
 export type SignInState = z.infer<typeof SignInState>
 
+/** What `account.login` answers when `account.stopLogin` ended it: the user did, maybe in another window, and nothing failed. */
+export const SIGN_IN_CANCELLED = 'The sign-in was cancelled.'
+
 /** What the CLI gave for a sign-in by `device`. Whoever has the code can sign the CLI in with an account of their own. */
 export const DeviceCode = z.object({
   code: z.string(),
@@ -1828,6 +2016,19 @@ export const DeviceCode = z.object({
   left: z.number(),
 })
 export type DeviceCode = z.infer<typeof DeviceCode>
+
+/**
+ * What the user was told of the budget of an API key: that 80% of it is spent, or that it is used up (100), so that what
+ * worked with the key has ended. The engine says each once for a month and a budget, and each app tells it once, by `at`.
+ */
+export const BudgetTold = z.object({
+  part: z.union([z.literal(80), z.literal(100)]),
+  at: z.int(),
+  /** When that month began, and the budget then: with another one it is told anew. */
+  month: z.int(),
+  budget: z.number(),
+})
+export type BudgetTold = z.infer<typeof BudgetTold>
 
 export const Account = z.object({
   id: Id,
@@ -1841,6 +2042,8 @@ export const Account = z.object({
   budget: z.number().nullable(),
   /** What was spent with it in this month. */
   spent: z.number(),
+  /** What was told of its budget in this month, `null` before that. Older engines do not say it. */
+  budgetTold: BudgetTold.nullable().optional(),
   /** The last 4 letters of an API key, for "ends in 7Qx2". Never more of it. `null` for a login, and for keys of older versions. */
   keyHint: z.string().nullable(),
   createdAt: z.int(),
@@ -1874,19 +2077,58 @@ export function ago(at: number, now = Date.now()): string {
 /** What is left of a plan or a budget is low from here down, in percent, and shows in amber. */
 export const LOW_LEFT = 10
 
-/** The words of `turn.waits`: for the limit, or for a place among the agents of Vecdo Bot once that has reset. */
-export function waitsWords({ until, waitsFor }: Pick<TurnEventOf<'turn.waits'>, 'until' | 'waitsFor'>): string {
-  if (waitsFor !== 'agents') return goesOnAt(until)
-  return 'Its limit has reset, but as many agents of Vecdo Bot work as you allow. It goes on by itself when one of them has ended. Vecdo looks again every half hour.'
+/** So long after the reset of a limit a task goes on, so that the provider has reset it too. */
+export const AFTER_RESET_MS = 60_000
+/** For so long a chat whose time has come goes on "in a moment", like while others go on before it. */
+const SOON_MS = 10 * 60_000
+
+/**
+ * The words of `turn.waits`, in one line and the same in every client: for which login the task waits, and when it goes on
+ * by itself, or what the user does so that it can. `account`: the name of that login.
+ */
+export function waitsWords(
+  { until, waitsFor }: Pick<TurnEventOf<'turn.waits'>, 'until' | 'waitsFor'>,
+  account = 'The account',
+  now = Date.now(),
+): string {
+  switch (waitsFor) {
+    case 'agents':
+      return `The limit of ${account} has reset, but as many agents of Vecdo Bot work as you allow. This chat goes on by itself when one of them has ended.`
+    case 'signIn':
+      return `${account} is signed out. Sign in again in Accounts, and this chat goes on by itself.`
+    case 'kept':
+      return `${account} has only left what you keep for yourself in Settings › Vecdo Bot. ${goesOnAt(until, now)} To go on now, press Continue.`
+    case 'soon':
+      return `This chat goes on with ${account} in a moment.`
+    default:
+      return `${account} is at its limit. ${goesOnAt(until, now)}`
+  }
 }
 
-/** Like "It goes on by itself at 15:00, when the limit resets." */
+/** Like "at 3:01 pm", "tomorrow at 3:01 pm", "on Friday at 3:01 pm" or "on Jan 8 at 3:01 pm", where the user is. */
+export function atTime(at: number, now = Date.now()): string {
+  const date = new Date(at)
+  // Never with a format that is made once: it keeps the time zone of that moment, also after the user has travelled.
+  const says = (options: Intl.DateTimeFormatOptions) => date.toLocaleString('en-US', options)
+  const time = `at ${says({ hour: 'numeric', minute: '2-digit', hour12: true }).toLowerCase()}`
+  const isDay = (day: number) => date.toDateString() === new Date(day).toDateString()
+  if (isDay(now)) return time
+  if (isDay(now + DAY_MS)) return `tomorrow ${time}`
+  // The name of a day says which one only within a week, and for one that is over it would mean the next.
+  const isNear = at > now && at - now < 6 * DAY_MS
+  return `on ${says(isNear ? { weekday: 'long' } : { month: 'short', day: 'numeric' })} ${time}`
+}
+
+/** The same without the time, like "today", "tomorrow", "on Friday" or "on Jan 8". */
+export const onDay = (at: number, now = Date.now()): string => atTime(at, now).replace(/(?:^| )at \d.*$/, '') || 'today'
+
+/** Like "This chat goes on by itself at 3:01 pm.", for a limit that resets at `until`. */
 export function goesOnAt(until: number | null, now = Date.now()): string {
-  if (until === null) return 'It goes on by itself when the limit has reset. Vecdo asks again every half hour.'
-  const time = new Date(until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-  const day = new Date(until).toDateString() === new Date(now).toDateString()
-  const when = day ? time : `${new Date(until).toLocaleDateString([], { weekday: 'long' })} at ${time}`
-  return `It goes on by itself ${day ? 'at ' : 'on '}${when}, when the limit resets.`
+  if (until === null)
+    return 'It does not say until when, so Vecdo asks it again and again, and this chat goes on by itself once that is over.'
+  const at = until + AFTER_RESET_MS
+  // Of one that was to go on long ago, like while Vecdo was closed, the time says more.
+  return `This chat goes on by itself ${at <= now && now - at < SOON_MS ? 'in a moment' : atTime(at, now)}.`
 }
 
 /** What a task is called that waits for its turn to go on by itself (`Lined`), where there is room for a word or two. */
@@ -2162,18 +2404,24 @@ export function loginsByLeft(accounts: Account[], family: Family, model: string 
 }
 
 /**
- * The accounts that can go on with a model in the place of `from`, by the one rule of Vecdo: the logins of the same
- * family that have something left and were not tried yet, the one with the most left first. Never another family, never
- * an API key, and never one that the user paused.
+ * The logins that may go on with a model in the place of `from`, whatever they have left now: of the same family and not
+ * tried yet, the one with the most left first. Never another family, never an API key, and never one that the user paused.
  */
-export function nextAccounts(accounts: Account[], from: Account, model: string, tried = new Set([from.id])): Account[] {
+export function loginsBeside(accounts: Account[], from: Account, model: string, tried = new Set([from.id])): Account[] {
   // A model that the first account does not list either is one the CLI knows under another name.
   const listed = from.info?.models.some((m) => m.id === model) ?? false
   return loginsByLeft(accounts, from.family, model)
     .filter((a) => !tried.has(a.id))
     .filter((a) => !listed || a.info?.models.some((m) => m.id === model))
-    .filter((a) => percentLeft(a.info?.limits ?? [], model) > 0)
 }
+
+/** The accounts that can go on with a model in the place of `from`, by the one rule of Vecdo: those that have something left. */
+export const nextAccounts = (
+  accounts: Account[],
+  from: Account,
+  model: string,
+  tried = new Set([from.id]),
+): Account[] => loginsBeside(accounts, from, model, tried).filter((a) => percentLeft(a.info?.limits ?? [], model) > 0)
 
 /**
  * The account that goes on with a model when `from` reaches its limit: the first of `nextAccounts`. Whether it goes on by
@@ -2420,6 +2668,11 @@ export const DeciderItem = z.object({
   evidence: DeciderTrace.shape.evidence,
   /** Why the user answers this one. `null` when the Decider may. */
   leftToUser: z.string().nullable(),
+  /**
+   * It is left to them only because the Decider was not sure enough, and not because it is theirs, so that it does not hold
+   * its task up for good (apps/engine/src/late-asks.ts). Older engines do not say it.
+   */
+  unsure: z.literal(true).optional().catch(undefined),
   /** What the user answered to it, and whether that is the same. `null` when they did not answer it. */
   user: z.string().nullable(),
   agreed: z.boolean().nullable(),
@@ -2576,9 +2829,21 @@ export const BotSettings = z.object({
   on: z.boolean(),
   /**
    * The logins that it may use, which the user ticked: of those of Claude it works itself on the one with the most left,
-   * and its tasks start, and move at a limit, only on these. Never an API key.
+   * and its tasks start, and move at a limit, only on these. The API keys have a list of their own (`keys`).
    */
   logins: z.array(Id).max(100),
+  /**
+   * The API keys that its tasks may use as far as their budget, which the user ticked, as the owner decided on
+   * 2026-12-28. It never works on one itself, and it names one for a task only when the user wrote so in that turn: a
+   * login always comes first. Only the user changes this, in Settings, and no words of theirs let the bot do it. Older
+   * engines do not say it.
+   */
+  keys: z.array(Id).max(100).optional(),
+  /**
+   * Whether its tasks also go on with a ticked key by themselves, where no ticked login has anything left for them. Off
+   * until the user turns it on, and like `keys` only they do.
+   */
+  keysAtLimit: z.boolean().optional(),
   /**
    * How many agents of its tasks work at once at most, also those that wait for the user. `null`, as Vecdo begins: no
    * number, as the owner asked on 2026-12-26. Each starts when this computer has room for it (`Lined`).
@@ -2657,6 +2922,11 @@ export const Settings = z.object({
     .object({ at: z.number(), told: z.boolean(), asks: z.array(Id), time: z.boolean().optional() })
     .nullable()
     .optional(),
+  /**
+   * Full access for every project at once, and what stays the user's own however freely agents work (full-access.ts), as
+   * the owner asked on 2026-12-29. `all` counts only with the signature of an app. Older engines do not say it.
+   */
+  fullAccess: FullAccess.optional(),
   /** When an account reaches its limit, go on with the account of the same family that has the most left. */
   autoSwitch: z.boolean(),
   /** After a turn that changed more than documentation and passed the checks, an agent in a clean session reviews it. */
@@ -2671,8 +2941,8 @@ export const Settings = z.object({
   learnPreferences: z.boolean(),
   /**
    * A chat that split off tasks is told when one of them finishes, asks or fails: Vecdo wakes it once for all that
-   * happened meanwhile, with its own login and model, never with an API key (`Woke`). On at first, as the owner chose on
-   * 2026-12-19. Older engines do not say it.
+   * happened meanwhile, with its own account and model, with an API key only as far as its budget (`Woke`). On at first,
+   * as the owner chose on 2026-12-19. Older engines do not say it.
    */
   wakeLeads: z.boolean().optional(),
   /**
@@ -2691,7 +2961,7 @@ export const Settings = z.object({
   cliPaths: z.partialRecord(Family, z.string().min(1)),
   /** Whether Vecdo updates supported native CLIs while they are idle. */
   cliAutoUpdate: z.boolean().optional(),
-  /** The desktop setup was completed, even when the user continued without an account. */
+  /** The desktop setup was finished, with Start, which needs an account. Before 0.1.11 it ended without one too. */
   cliSetupDone: z.boolean().optional(),
   /**
    * Whether agents ask before `push`ing to other branches, merging or deploying, before they `publish` something, and
@@ -2756,6 +3026,8 @@ export const Settings = z.object({
   vecdoBot: BotSettings.optional(),
   /** Speaking to Vecdo. Older engines cannot listen and do not say it. */
   voice: VoiceSettings.optional(),
+  /** Whether Vecdo opens Docker by itself, and closes it again. Older engines do neither and do not say it. */
+  docker: DockerSettings.optional(),
 })
 export type Settings = z.infer<typeof Settings>
 
@@ -2781,8 +3053,13 @@ export const Project = z.object({
   repositories: z.array(z.string()),
   /** Since when the sidebar leaves it out (`project.hide`). Its tasks go on, and their questions still come. */
   hiddenAt: z.int().nullable(),
-  /** How freely its agents work, see `ProjectAccess`. `guarded` at first. */
+  /** How freely its agents work, see `ProjectAccess`: by itself, or because every project has it (`FullAccess.all`). */
   access: ProjectAccess,
+  /**
+   * The user chose the data guard for it themselves, so it is left out when every project gets Full access. Older engines
+   * do not say it.
+   */
+  keptGuarded: z.boolean().optional(),
   /**
    * Full permission in this project alone (`project.fullPermission`). `null`: as in the settings
    * (`Settings.fullPermission`), but off in This computer. Older engines do not say it.
@@ -2802,8 +3079,81 @@ export const Project = z.object({
   handedAt: z.int().nullable().optional(),
   /** Until when, `null`: until the user takes it back. */
   handedUntil: z.int().nullable().optional(),
+  /** Whether its documents are brought up to date with what its tasks change (`project.docs`). Older engines do not say it. */
+  docs: DocsSetting.optional().catch(undefined),
 })
 export type Project = z.infer<typeof Project>
+
+/** The name and the address of the user that git writes beside each version. */
+export const GitAuthor = z.object({
+  name: z
+    .string()
+    .trim()
+    .min(1)
+    .max(100)
+    .regex(/^[^<>\p{Cc}]+$/u),
+  email: z
+    .string()
+    .trim()
+    .max(200)
+    .regex(/^[^\s<>@]+@[^\s<>@]+$/),
+})
+export type GitAuthor = z.infer<typeof GitAuthor>
+
+/** A folder in one that `folder.look` looked at. */
+export const FolderInside = z.object({
+  name: z.string(),
+  path: z.string(),
+  /** It has git. */
+  git: z.boolean(),
+  /** There is code in it, or it is a page. */
+  hasCode: z.boolean(),
+  /** When something at its top last changed. */
+  changedAt: z.int(),
+})
+export type FolderInside = z.infer<typeof FolderInside>
+
+/** What a folder is that the user chose for their work, before it is a project. */
+export const LookedFolder = z.object({
+  /** Its whole path as the disk has it. Of a folder in a repository, that of the repository, which is the project then. */
+  path: z.string(),
+  name: z.string(),
+  /** Why Vecdo takes it for no project, as the end of a sentence. `null` when it may be one. */
+  closed: z.string().nullable(),
+  /**
+   * It is no folder of one project: `all`, like the home folder, which is never taken as a whole, or `many`, a place for
+   * many things like Downloads, where one of the folders in it is meant most of the time.
+   */
+  holds: z.enum(['all', 'many']).nullable(),
+  git: z.boolean(),
+  hasCode: z.boolean(),
+  empty: z.boolean(),
+  /** The folders in it, those with git or code first, then the last changed, and how many more there are. */
+  folders: z.array(FolderInside),
+  more: z.int(),
+})
+export type LookedFolder = z.infer<typeof LookedFolder>
+
+/**
+ * Whether GitHub is connected, with the sign-in of the GitHub CLI, `gh`, which keeps it: Vecdo never sees it. And how far
+ * connecting it is, which one window begins and every window sees.
+ */
+export const GithubState = z.object({
+  /** Who is signed in there, `null` when nobody is. */
+  name: z.string().nullable(),
+  /** The GitHub CLI: `there`, it `comes` once the user connects GitHub, or it is `missing` and Vecdo has none for this system. */
+  tool: z.enum(['there', 'comes', 'missing']),
+  /**
+   * Vecdo `gets` the GitHub CLI (`part`, from 0 to 1), it `begins` the sign-in, or it `waits` for the user, who enters the
+   * code of `github.code`. For how many milliseconds.
+   */
+  connecting: z
+    .object({ step: z.enum(['gets', 'begins', 'waits']), ms: z.number(), part: z.number().nullable() })
+    .nullable(),
+  /** Why nobody knows who is signed in, like without the internet. */
+  problem: z.string().nullable(),
+})
+export type GithubState = z.infer<typeof GithubState>
 
 /** A repository that the user's GitHub account can reach, to clone. */
 export const GithubRepo = z.object({
@@ -3007,8 +3357,24 @@ export const Workspace = z.object({
    * branches and what was not committed kept, until `workspace.restore`. `null` while it is in use.
    */
   archivedAt: z.int().nullable(),
+  /**
+   * Since when the lists leave it out, as the user asked (`workspace.hide`): nothing of it stops, moves or goes, and what
+   * needs them in it after that still comes up (`isOutOfSight`). `null` while they show it. Nothing from an engine that
+   * does not know it.
+   */
+  hiddenAt: z.int().nullable().optional(),
+  /** Whether it needed the user when they hid it, or a problem had stopped it: they knew, so only what is newer comes up. */
+  hiddenNeeds: z.boolean().optional(),
 })
 export type Workspace = z.infer<typeof Workspace>
+
+/** How a task was hidden, for an Undo to give back: since when, `null` not at all, and what the user knew of it then. */
+export const WasHidden = z.object({
+  workspaceId: Id,
+  hiddenAt: Workspace.shape.hiddenAt.unwrap(),
+  hiddenNeeds: Workspace.shape.hiddenNeeds,
+})
+export type WasHidden = z.infer<typeof WasHidden>
 
 /**
  * When an automation runs: days of the week, 0 = Sunday to 6 = Saturday, and times of the day, "HH:MM" in 24 hours, in the
@@ -3211,15 +3577,20 @@ export const FinishedTask = z.object({
   workspaceId: Id,
   /** What its folders take on the disk. */
   bytes: z.int(),
-  /** Nothing is missed when its folders go: all it did is in the main branch, or in the folder it works on. */
+  /**
+   * It is done, with nothing open in it (`TaskState`), and nothing is missed when its folders go: all it did is in the main
+   * branch, or in the folder it works on.
+   */
   finished: z.boolean(),
+  /** What is open in it, in a few words, like "checks run on #12". Missing for nothing, and from older engines. */
+  open: z.string().optional(),
   /** It did something at all. A task that did nothing counts as finished after a few days. */
   changed: z.boolean(),
   /** Its commits whose work is not in the main branch. They stay on its branch. */
   commits: z.int(),
   /** The files it changed without a commit, which are kept too and come back with it. */
   files: z.int(),
-  /** What only its folders have and what goes for good, like `.env` or `data/`: what git ignores and no build makes. */
+  /** What only its folders have and what goes for good, like `.env` or `data/`, see `TaskLosses.names`. */
   onlyHere: z.array(z.string()),
   /** A program runs in one of its terminals, which would end. */
   terminal: z.boolean(),
@@ -3233,6 +3604,66 @@ export const FinishedTask = z.object({
   usedAt: z.int(),
 })
 export type FinishedTask = z.infer<typeof FinishedTask>
+
+/** What goes for good when a task is archived, because only its folders have it (`workspace.losses`). */
+export const TaskLosses = z.object({
+  workspaceId: Id,
+  /**
+   * What git ignores there and nothing makes again, like `.env` or `data/`, and each repository of its own in them, like
+   * one that an agent cloned or a submodule: names, and never what is in them.
+   */
+  names: z.array(z.string()),
+  /** `false` when one of its folders could not be read, so that nobody takes no names for no files. */
+  known: z.boolean(),
+})
+export type TaskLosses = z.infer<typeof TaskLosses>
+
+/** So many tasks fit into one request that takes folders away, makes them again or reads all of them. */
+export const MANY_FOLDERS = 100
+
+/** A task that a request for many left as it is, like `workspace.archiveMany`. The others went on without it. */
+export const LeftAsItIs = z.object({
+  workspaceId: Id,
+  /** Why, as sentences without the name of the task, so that the same reason is the same for each. */
+  why: z.string(),
+  /**
+   * What the user can say about it. `open`: something in it is not done. `loses`: files would go for good, which `losses`
+   * names. `changed`: it is not as they saw it any more. Without it only something else helps, like to stop it first.
+   */
+  for: z.enum(['open', 'loses', 'changed']).optional(),
+  losses: TaskLosses.optional(),
+})
+export type LeftAsItIs = z.infer<typeof LeftAsItIs>
+
+/** What a request for many tasks did: those that are now as it asked, also when they were before, and the others. */
+export const DoneToMany = z.object({ done: z.array(Id), left: z.array(LeftAsItIs) })
+export type DoneToMany = z.infer<typeof DoneToMany>
+
+/** What goes for good when a task is deleted now, and what becomes of its branches (`workspace.look`). */
+export const TaskLook = z.object({
+  workspaceId: Id,
+  /** Its files that no commit has, or in a copy of a folder without git, those that the folder does not have like it. */
+  files: z.int(),
+  /** What of its folders has no copy anywhere, see `TaskLosses.names`. */
+  onlyHere: z.array(z.string()),
+  /** Its commits that no branch, no tag and no server has, and whose work is not in the main branch either. */
+  commits: z.int(),
+  /**
+   * What becomes of its branches. `stays`: with commits that are merged nowhere, or because it is the user's own.
+   * `pushed`: it goes here, and its server has all of its commits. `goes`: nothing is lost by it. `commits`: how many of
+   * its commits have work that is not in the main branch.
+   */
+  branches: z.array(z.object({ name: z.string(), becomes: z.enum(['stays', 'pushed', 'goes']), commits: z.int() })),
+  /** `false` when not all of it could be read, so that nobody takes what was found for all that there is. */
+  known: z.boolean(),
+  /**
+   * How it was found, which `workspace.deleteMany` takes, so that nothing goes but what was looked at: which files and
+   * commits, and the last turn. Not what is in each file, because a program that writes its log there would keep the task
+   * for ever.
+   */
+  mark: z.string(),
+})
+export type TaskLook = z.infer<typeof TaskLook>
 
 /** Who did the work in the usage: the logins of an agent, or the API keys, which cost money. */
 export const UsageGroup = z.enum(['claude', 'codex', 'antigravity', 'echo', 'key'])
@@ -3531,6 +3962,13 @@ export const Chat = z.object({
   rests: Rests.nullable().optional(),
   /** While it waits for its turn to go on by itself. Older engines do not say it. */
   lined: Lined.optional(),
+  /**
+   * While the agent of its last turn works that began with Full access, so without the data guard. What holds an agent is
+   * chosen when its turn begins: it goes on that way until its answer ends, also where Full access is off by now, and one
+   * that began in the guard stays in it. Also after the turn was stopped, as long as its agent has not ended. Older
+   * engines do not say it.
+   */
+  unguarded: z.literal(true).optional(),
   /** When a turn last started or ended, or a decision was asked or answered. For "2m ago" in a list. */
   updatedAt: z.int(),
   /**
@@ -3542,6 +3980,31 @@ export const Chat = z.object({
   context: z.object({ usedTokens: z.int(), windowTokens: z.int().nullable(), at: z.int() }).nullable(),
   /** The chat of a CLI that this one continues. */
   continues: FoundChat.pick({ family: true, title: true, path: true, updatedAt: true }).nullable(),
+  /**
+   * How its task stands, see `TaskState` and `stateOf`. Not for a chat of an archived task, nor for that of Vecdo Bot.
+   * Older engines do not say it, and one that a client does not know counts as not said.
+   */
+  state: TaskState.optional().catch(undefined),
+  /**
+   * The pull requests of its task that Vecdo knows, the one that its state goes by first, so that a client can show how one
+   * is wherever something links to it. Also of an archived task, for some days after it was merged or closed. Missing for
+   * none, and from older engines.
+   */
+  pulls: z.array(TaskPull).optional().catch(undefined),
+  /**
+   * The user ended the work in it, or lets it rest where nothing worked (`now`), and nothing goes on there by itself.
+   * Missing where they did not, and where its last turn says it, like one that they stopped or paused.
+   */
+  enough: Enough.optional().catch(undefined),
+  /** What the user is asked about work that they stopped, because it would have to go on. Missing while nothing is. */
+  goOn: GoOn.optional().catch(undefined),
+  /** Its last turn answered the user although the work rests (`turn.paused.still`), so it has something new to read. */
+  answered: z.literal(true).optional().catch(undefined),
+  /**
+   * Its finished work left documents of the project behind, and the user may let it bring them up to date (`chat.docs`).
+   * One line under its last answer: nothing waits for it. Missing while nothing is offered, and from older engines.
+   */
+  docs: DocsOffer.optional().catch(undefined),
 })
 export type Chat = z.infer<typeof Chat>
 
@@ -3549,9 +4012,122 @@ export type Chat = z.infer<typeof Chat>
 export const todoOf = ({ status, rests }: Pick<Chat, 'status' | 'rests'>): Rests['todo'] =>
   status === 'running' ? (rests?.todo ?? null) : null
 
-/** Whether a chat waits for the user: for an answer to a decision, or for something that they have to do. */
+/**
+ * Whether an agent waits for the user in the middle of its work: for an answer to a decision, or for something that they
+ * have to do. What else needs them, like a question at the end of an answer, is in the state of the task (`stateOf`).
+ */
 export const waitsForUser = (chat: Pick<Chat, 'status' | 'rests'>): boolean =>
   chat.status === 'waiting' || todoOf(chat) !== null
+
+/** What the status of a chat says of its task, where no engine says more. */
+const IS_OF: Record<ChatStatus, TaskIs> = {
+  ...{ new: 'new', running: 'works', waiting: 'needs', finished: 'done', failed: 'problem' },
+  ...{ stopped: 'stopped', interrupted: 'problem', paused: 'paused' },
+}
+
+/** What says how the task of a chat stands. */
+export type Stood = Pick<Chat, 'status' | 'lastTurn' | 'waitingFor' | 'rests' | 'lined' | 'updatedAt' | 'state'>
+
+/**
+ * How the task of a chat stands, as the engine says it (task-states.ts). Of one of which it says nothing, like a task that
+ * was put away, only what its status shows: what its last answer asked waits for nobody any more.
+ */
+export function stateOf({ status, lastTurn, waitingFor, rests, lined, updatedAt: at, state }: Stood): TaskState {
+  if (state) return state
+  const is = (now: TaskIs, what: string | null = null, more: Partial<TaskState> = {}): TaskState => {
+    return { is: now, what, detail: null, at, ...more }
+  }
+  if (lined) return is('works', GOES_ON_SOON)
+  if (status === 'waiting')
+    return is('needs', 'Waits for your answer', { waitsFor: 'answer', detail: waitingFor?.title ?? null })
+  if (status === 'running' && rests) {
+    const { todo, since } = rests
+    if (!todo) return is('watches', 'A command still runs', { waitsFor: 'command', at: since })
+    const { count, text: detail, at } = todo
+    return is('needs', 'Waits for something that only you can do', { waitsFor: 'you', detail, asks: { count, at }, at })
+  }
+  if (status === 'interrupted') return is('problem', 'Cut off when Vecdo ended')
+  return is(IS_OF[status], null, { detail: status === 'failed' ? (lastTurn?.failure?.message ?? null) : null })
+}
+
+/**
+ * Whether the lists leave a task out, the same in every client: the user hid it. One that came to need them after that, or
+ * that a problem stopped since, is there all the same, because hiding it neither answers nor mends anything. When it came
+ * to that is not always known, like of a turn in which nothing moves any more, so what counts is how it stood when it was
+ * hidden: only of one that needed them then already the time says whether this is something new.
+ */
+export function isOutOfSight({ hiddenAt, hiddenNeeds }: Pick<Workspace, 'hiddenAt' | 'hiddenNeeds'>, chat: Stood) {
+  if (!hiddenAt) return false
+  const { is, at } = stateOf(chat)
+  return (is !== 'needs' && is !== 'problem') || (hiddenNeeds === true && at <= hiddenAt)
+}
+
+/** What a task is called that asks something at the end of its answer. */
+export const asksWords = (count: number): string => (count === 1 ? 'Asks you something' : `Asks you ${count} things`)
+
+/** What says in one line why a task stands as it does. */
+export type StateLine = Pick<TaskState, 'what' | 'until' | 'asOf' | 'waitsFor'>
+
+/**
+ * Why a task stands as it does, in one line for a list, the same in every client, like "Checks run on #12" or "Goes on at
+ * 3:01 pm · At its limit": what matters most is first, because a list may have no room for the rest. `null`: the name of
+ * its state says all.
+ */
+export function stateLine({ what, until, asOf, waitsFor }: StateLine, now = Date.now()): string | null {
+  const when = until !== undefined && until > now ? atTime(until, now).replace(/^on /, '') : null
+  const said = asOf === undefined ? '' : `as GitHub said ${atTime(asOf, now)}`
+  // Until it looks again there is nothing more to say of it.
+  if (when && waitsFor === 'time') return `Looks again ${when}`
+  return [when && `Goes on ${when}`, what, said].filter(Boolean).join(' · ') || null
+}
+
+/** What is left of a task: the first thing in one line, and how many more there are of it. */
+export interface WhatIsLeft {
+  text: string
+  more: number
+}
+
+/**
+ * What is left of a task, the same in every client: what it needs from the user, what Vecdo waits for, or what stopped it.
+ * `null` where the name of its state says all: of one that works, is done, is paused or was stopped.
+ */
+export function whatIsLeft(chat: Stood, now = Date.now()): WhatIsLeft | null {
+  const state = stateOf(chat)
+  const { is, what, detail, asks, waitsFor } = state
+  const line = stateLine(state, now)
+  if (is === 'needs') {
+    // Its question says more than that it asks one. Of the tasks of a main chat, how many ask says more than the first.
+    const own = asks !== undefined || waitsFor === 'step' || chat.status === 'waiting'
+    const text = (own ? detail : null) ?? line
+    return text === null ? null : { text, more: (asks?.count ?? 1) - 1 }
+  }
+  if (is === 'watches') return line === null ? null : { text: line, more: 0 }
+  if (is !== 'problem') return null
+  const text = [line, what === detail ? null : detail].filter(Boolean).join(' · ')
+  return text === '' ? null : { text, more: 0 }
+}
+
+const goesOnWhen =
+  (now: number): SaysWhen =>
+  (at, isDay) =>
+    isDay ? (at + DAY_MS > now ? onDay(at, now) : null) : at > now ? atTime(at, now) : null
+
+/** What a goal of Vecdo Bot waits for, and what goes on there meanwhile, with the times where the user is. */
+export const goalStandsLine = (stands: GoalStands, now = Date.now()): { line: string; rest: string | null } =>
+  goalStandsWords(stands, goesOnWhen(now))
+
+/** The same of one of its steps, in the list of them. */
+export const stepStandsLine = (stands: StepStands, now = Date.now()): string => stepStandsWords(stands, goesOnWhen(now))
+
+/**
+ * How a pull request stands in one line, for the mark of one, which only shows it: like "#12 · Checks run · since 3:01 pm".
+ */
+export function pullSays({ number, is, at, asOf }: Omit<TaskPull, 'url' | 'title'>, now = Date.now()): string {
+  const when = atTime(at, now)
+  const since = is === 'merged' || is === 'closed' ? when : `since ${when.replace(/^(?:at|on) /, '')}`
+  const said = asOf === undefined ? '' : `as GitHub said ${atTime(asOf, now)}`
+  return [`#${number}`, PULL_NAMES[is], since, said].filter(Boolean).join(' · ')
+}
 
 /** A CLI on this computer, and the login it has without Vecdo. */
 export const Agent = z.object({
@@ -3584,6 +4160,10 @@ export const Agent = z.object({
     .optional(),
 })
 export type Agent = z.infer<typeof Agent>
+
+/** A CLI, or git, that the engine installs or updates now. */
+export const InstallNow = z.object({ what: z.enum(['git', 'claude', 'codex', 'antigravity']), update: z.boolean() })
+export type InstallNow = z.infer<typeof InstallNow>
 
 /** A git repository with chats of the CLIs. Its worktrees belong to it. */
 export const FoundProject = z.object({
@@ -3775,6 +4355,11 @@ export const McpServer = z.object({
    * for the others, which the engine signs in to once for every login.
    */
   logins: z.array(McpLogin),
+  /**
+   * The sign-in of the engine to it is open in the browser now, and `mcp.stopLogin` ends it. For a server with the
+   * status `direct`, its `logins` say it. Older engines do not say it.
+   */
+  signingIn: z.boolean().optional(),
   /**
    * It brings a browser of its own, which is chrome-devtools-mcp with its Chrome. Agents get its tools only while no app
    * of Vecdo is open, as the owner decided on 2026-12-11: while one is, the browser of the task is the browser for
@@ -3971,6 +4556,14 @@ export const Idea = z.object({
 })
 export type Idea = z.infer<typeof Idea>
 
+/** The words of an idea, with its files, which travel once, and its folders, each in its place. */
+const IdeaWords = z.object({
+  text: z.string().min(1).max(100_000),
+  chips: z.array(TextChip).max(MESSAGE_FILES + MESSAGE_PLACES),
+  attachments: z.array(AttachmentUpload).max(MESSAGE_FILES),
+  folders: z.array(z.string().min(1).max(4096)).max(MESSAGE_PLACES),
+})
+
 /** How many follow-ups of one chat may wait at once. */
 export const MOST_FOLLOW_UPS = 5
 
@@ -4015,6 +4608,11 @@ export const PauseState = z.object({
   pausing: z.array(Id),
   /** How many questions and permissions of paused tasks are kept until they go on. */
   kept: z.int().min(0),
+  /**
+   * The paused chats that the user paused or stopped by themselves, with a press or in words. "Resume all" leaves them:
+   * they go on only when the user names them. Older engines do not say it.
+   */
+  own: z.array(Id).optional().catch(undefined),
 })
 export type PauseState = z.infer<typeof PauseState>
 
@@ -4057,8 +4655,8 @@ export const Resumed = z.object({
    */
   offline: z.boolean(),
   /**
-   * Paused tasks that work with an API key, which costs money: nothing went on until the request says whether they go
-   * on too (`keys`). Empty when the request said it, or when there are none.
+   * Paused tasks that work with an API key that has no budget for a month: nothing went on until the request says whether
+   * they go on too (`keys`). Empty when the request said it, or when there are none.
    */
   keys: z.array(z.object({ chatId: Id, title: z.string(), account: z.string() })),
   /**
@@ -4083,6 +4681,8 @@ export const BotTask = z.object({
   name: z.string(),
   project: z.string(),
   status: ChatStatus,
+  /** How it stands, by which it is in the lists of the board (`taskIs`). Older engines do not say it. */
+  state: TaskState.optional().catch(undefined),
   /** Vecdo Bot leads it: it started it, also through another task, or the user handed it over. */
   led: z.boolean(),
   /** The question that waits or why it failed, in a line. */
@@ -4093,10 +4693,19 @@ export const BotTask = z.object({
   stoppedBy: z.enum(['task', 'bot']).optional(),
   /** While it waits for its turn to go on by itself, see `Lined`. */
   lined: Lined.optional(),
+  /** The user ended the work in it for good (`Chat.enough`), so nobody goes on with it. */
+  enough: z.literal(true).optional().catch(undefined),
+  /** The user stopped or paused it by itself, so nobody goes on with it before they say so. Older engines do not say it. */
+  rests: z.literal(true).optional().catch(undefined),
+  /** The user took it out of their lists (`workspace.hide`). It goes on, and is led, as before. */
+  hidden: z.literal(true).optional(),
   /** When something of it last changed. */
   at: z.int(),
 })
 export type BotTask = z.infer<typeof BotTask>
+
+/** How a task on the board stands, of an older engine by its status alone. */
+export const taskIs = ({ state, status }: Pick<BotTask, 'state' | 'status'>): TaskIs => state?.is ?? IS_OF[status]
 
 /** A main chat that Vecdo Bot leads, with the tasks that belong to it, while something of them is on the board. */
 export const BotFamily = z.object({
@@ -4104,7 +4713,7 @@ export const BotFamily = z.object({
   /** The first of them, numbered from 1 in the order they were made, as in the sidebar. `of` counts all. */
   tasks: z.array(BotTask.extend({ number: z.int().min(1) })),
   of: z.int().min(0),
-  /** How many of them have finished. */
+  /** How many of them are done. */
   done: z.int().min(0),
   /** Who manages them now, and whether the user chose it, which Vecdo Bot does not change. */
   manages: Manages,
@@ -4139,6 +4748,8 @@ export const BotPull = z.object({
   base: z.string().optional(),
   /** In which order the open ones of that branch go in best, as advice. Older engines do not say it. */
   line: PullPlace.optional(),
+  /** The user ended the work in its task (`Chat.enough`), so it stays open as it is until they say otherwise. */
+  enough: z.literal(true).optional().catch(undefined),
   /** The commit it was looked at. */
   sha: z.string(),
   at: z.int(),
@@ -4163,6 +4774,19 @@ export const BotLogin = z.object({
   lentUntil: z.int().nullable().optional(),
 })
 export type BotLogin = z.infer<typeof BotLogin>
+
+/** An API key that the user ticked for the tasks of Vecdo Bot, with what is left of its budget for this month. */
+export const BotKey = z.object({
+  accountId: Id,
+  label: z.string(),
+  family: Family,
+  /** US dollars. `null`: it has no budget, so nothing starts on it. */
+  left: z.number().nullable(),
+  budget: z.number().nullable(),
+  /** Why nothing new starts on it now, like that its budget is used up. `null`: it may be used. */
+  closed: z.string().nullable(),
+})
+export type BotKey = z.infer<typeof BotKey>
 
 /**
  * A goal of the todo list of Vecdo Bot, with the steps that the bot wrote below it. `done`: the bot ticked it, which
@@ -4260,16 +4884,21 @@ export const BotBoard = z.object({
   working: z.array(BotTask),
   /** They go on by themselves, one after the other (`Lined`), in that order. Older engines do not say it. */
   lined: z.array(BotTask).optional(),
+  /** They wait for something that nobody has to do, like the checks of a pull request. Older engines do not say it. */
+  watching: z.array(BotTask).optional(),
   paused: z.array(BotTask),
+  /** They cannot go on without the user. */
   waiting: z.array(BotTask),
-  /** Since midnight. */
+  /** Done since midnight. */
   finished: z.array(BotTask),
-  /** Failed, or cut off, and nobody went on with it. */
+  /** Stopped by a problem, like one that failed or was cut off, and nobody went on with it. */
   failed: z.array(BotTask),
   /** The main chats that it leads with their tasks, which are in the lists above too. Older engines do not say it. */
   families: z.array(BotFamily).optional(),
   pulls: z.array(BotPull),
   logins: z.array(BotLogin),
+  /** The API keys that the user ticked for its tasks. Older engines do not say it. */
+  keys: z.array(BotKey).optional(),
   /** `wakes` is only a count and holds nothing: its `of` is always `null`, for windows that expect it. */
   brakes: z.object({ agents: Used, tasks: Used, wakes: Used }),
   goals: z.array(BotGoal),
@@ -4368,8 +4997,8 @@ export const VecdoBot = z.object({
   /** The last summary of a day, for clients to tell once. Older engines do not say it. */
   told: BotTold.nullable().optional(),
   /**
-   * The last time that goals were done or stuck, for clients to tell once, like `told`. `stuck`: one of them needs the
-   * user. Older engines do not say it.
+   * The last time that goals were done, waited for the user or needed a look, for clients to tell once, like `told`.
+   * `stuck`: one of them needs the user. Older engines do not say it.
    */
   goalNews: BotTold.extend({ stuck: z.boolean() }).nullable().optional(),
 })
@@ -4387,7 +5016,8 @@ export const BotAction = z.object({
    * while the user is not asked `chose` for an answer of Vecdo itself, `way`, `aside`, `flood` when a task was paused for
    * wanting too much and `merged` for a pull request that Vecdo merged, of what was set aside for them `letDo`, `done`,
    * `notDone`, `dropped` and `unwanted` when its task wanted that once more, and of what it learned: `learned`, `offered`,
-   * `handedOver`, `kept`, `takenBack`, `week`. Open, for more to come.
+   * `handedOver`, `kept`, `takenBack`, `week`. `docker` when it asked for Docker, `enough` when the user ended the work in
+   * a task. Open, for more to come.
    */
   kind: z.string(),
   /**
@@ -4457,12 +5087,12 @@ export const methods = {
    * Without it a connection only reads. An app that the engine does not know comes in with `introduction`, the signature
    * of the key of the terminal over `introductionText`: accepted when it is the first app, else `pending` until an
    * accepted app says it is the user's. `level`: what this connection may do now. `standsIn`: the terminal where the
-   * engine knows no app, like on a server, which may do what an app may.
+   * engine knows no app, like on a server, which may do what an app may. Never for a phone, which has a door of its own.
    */
   'device.prove': {
     params: z.object({
       id: Id,
-      kind: DeviceKind,
+      kind: ClientKind,
       name: Name,
       publicKey: z.string().min(1).max(1_000),
       tied: z.boolean(),
@@ -4475,9 +5105,18 @@ export const methods = {
   'device.list': { params: z.object({}), result: z.array(Device) },
   /** Says that a pending app is the user's, from an accepted app, which signs it with the key it saw. */
   'device.accept': { params: z.object({ id: Id, publicKey: z.string().min(1).max(1_000) }), result: Device },
-  /** Adds an app that proved nothing to the engine yet, like a phone, from an accepted app, which signs it. */
+  /**
+   * Adds a phone of the user, from an accepted app, which signs it with the key that it saw, a P-256 one. The phone then
+   * comes in by its own door and may do only what `phone.ts` has. `tied`: its key is kept in the hardware of the phone.
+   */
   'device.add': {
-    params: z.object({ id: Id, name: Name, publicKey: z.string().min(1).max(1_000), tied: z.boolean() }),
+    params: z.object({
+      id: Id,
+      kind: z.literal('phone'),
+      name: Name,
+      publicKey: z.string().min(1).max(1_000),
+      tied: z.boolean(),
+    }),
     result: Device,
   },
   /** Forgets a device, and with it everything that only it had granted. Never the device that asks. */
@@ -4515,9 +5154,13 @@ export const methods = {
   'engine.watch': { params: z.object({}), result: z.object({}) },
   /**
    * How many turns run now, also those that wait for a decision. Every version answers it the same way, so that a client
-   * of another version can ask whether restarting the engine would stop work.
+   * of another version can ask whether restarting the engine would stop work. `installing`: what else a restart would cut
+   * off, whoever began it, which older engines do not say. Not there while there is nothing.
    */
-  'engine.status': { params: z.object({}), result: z.object({ running: z.int().min(0) }) },
+  'engine.status': {
+    params: z.object({}),
+    result: z.object({ running: z.int().min(0), installing: z.array(InstallNow).optional() }),
+  },
   /**
    * Ends the engine and everything it runs, after the answer, like the signal SIGTERM does on macOS and Linux. Windows
    * has no such signal: there ending a process from outside gives it no time to stop its agents.
@@ -4545,8 +5188,8 @@ export const methods = {
     result: z.object({ supported: z.boolean(), on: z.boolean() }),
   },
   /**
-   * Only what changes. Of the Decider and Vecdo Bot too, so that one choice leaves the others as they are. Vecdo Bot is
-   * turned on and off with `bot.switch`, never here.
+   * Only what changes. Of the Decider, Vecdo Bot and Full access for every project too, so that one choice leaves the
+   * others as they are. Vecdo Bot is turned on and off with `bot.switch`, never here.
    */
   'settings.set': {
     params: Settings.omit({ fullPermissionBegan: true })
@@ -4555,6 +5198,8 @@ export const methods = {
         decider: DeciderSettings.partial().optional(),
         vecdoBot: BotSettings.omit({ on: true }).partial().optional(),
         voice: VoiceSettings.partial().optional(),
+        fullAccess: FullAccess.partial().optional(),
+        docker: DockerSettings.partial().optional(),
       }),
     result: Settings,
   },
@@ -4659,15 +5304,17 @@ export const methods = {
   'project.computer': { params: z.object({ id: Id }), result: Project },
   /**
    * Clones a repository from its address, like `https://github.com/me/shop.git` or `git@github.com:me/shop.git`, into a
-   * new folder `path`, and adds it as a project. It takes as long as the download. The same `id` again returns the
-   * project, when the first try has made it. With `repositoryOf` it becomes another repository of that project instead,
-   * like the backend of an app, and the result is that project; the same `path` again returns it as well.
+   * new folder `path`, and adds it as a project. It takes as long as the download. The same `id` again waits for the one
+   * that runs, or returns the project, when the first try has made it. With `create` the folder that it goes into is made
+   * where it is missing. With `repositoryOf` it becomes another repository of that project instead, like the backend of
+   * an app, and the result is that project; the same `path` again returns it as well.
    */
   'project.clone': {
     params: z.object({
       id: Id,
       url: z.string().trim().min(1).max(2_000),
       path: z.string().min(1),
+      create: z.boolean().optional(),
       repositoryOf: Id.optional(),
     }),
     result: Project,
@@ -4679,6 +5326,23 @@ export const methods = {
    * \`unauthorized\` when gh is not signed in, \`not_found\` when it is not installed.
    */
   'github.repos': { params: z.object({ refresh: z.boolean().optional() }), result: z.array(GithubRepo) },
+  /** Whether GitHub is connected, and how far connecting it is. Asks GitHub who is signed in, so it takes a moment. */
+  'github.state': { params: z.object({}), result: GithubState },
+  /**
+   * Connects GitHub: the user pressed the button and signs in themselves, in their own browser. Vecdo gets the GitHub CLI
+   * first where there is none. Ends with who is signed in, or with `null` when it was cancelled (`github.stop`). Another
+   * request joins one that runs, and one for somebody who is signed in already ends at once.
+   */
+  'github.connect': { params: z.object({}), result: z.object({ name: z.string().nullable() }) },
+  /**
+   * The code that the user enters on the page of GitHub while it waits, `null` when none does. Whoever has it can sign the
+   * GitHub CLI in with an account of their own, so only an app gets it.
+   */
+  'github.code': { params: z.object({}), result: DeviceCode.nullable() },
+  /** Opens that page in the browser of the user. */
+  'github.openPage': { params: z.object({}), result: z.object({}) },
+  /** Ends connecting GitHub, like when the user cancels it. Nothing happens when none runs. */
+  'github.stop': { params: z.object({}), result: z.object({}) },
   /**
    * Gives a project another name, like the name of its product when it has several repositories. Its folder, its notes
    * and its tasks stay as they are.
@@ -4728,13 +5392,15 @@ export const methods = {
    * name, without packages like `node_modules`. New tasks then get branches; those of before stay copies, which
    * `workspace.apply` can still put into the folder. Nothing happens while a task of the folder runs. Nothing happens
    * either while tasks have changes that are not in the folder yet: `left` names them and their files, so that a client can
-   * ask to put them in first, or to connect `anyway`.
+   * ask to put them in first, or to connect `anyway`. Nor while git does not know whom its versions are by
+   * (`needsAuthor`): then a client asks for the `author`, which only this folder gets.
    */
   'project.connectGit': {
-    params: z.object({ id: Id, anyway: z.boolean().optional() }),
+    params: z.object({ id: Id, anyway: z.boolean().optional(), author: GitAuthor.optional() }),
     result: z.object({
       project: Project,
       left: z.array(z.object({ workspaceId: Id, files: z.array(z.string()) })),
+      needsAuthor: z.literal(true).optional(),
     }),
   },
   /**
@@ -4745,6 +5411,11 @@ export const methods = {
    */
   'project.access': { params: z.object({ id: Id, access: ProjectAccess }), result: Project },
   /**
+   * The projects that have a web frontend, for what the user keeps for themselves there (`Settings.fullAccess`), each
+   * with what says so, like "it has index.html". The engine finds it in their files, which takes a moment the first time.
+   */
+  'project.frontends': { params: z.object({}), result: z.array(z.object({ projectId: Id, by: z.string() })) },
+  /**
    * Turns full permission on or off in one project (`Settings.fullPermission`), or takes it from the settings again with
    * `null`. It counts at once, also in a turn that runs: the next permission goes by it. A question that waits already
    * stays, until someone answers it. Turning it off grants nothing, so a terminal may do it without a yes in an app.
@@ -4752,6 +5423,8 @@ export const methods = {
   'project.fullPermission': { params: z.object({ project: Id, on: z.boolean().nullable() }), result: Project },
   /** Leaves a project out of the sidebar, or shows it again. Its tasks go on, and their questions still come. */
   'project.hide': { params: z.object({ id: Id, hidden: z.boolean() }), result: Project },
+  /** Whether the documents of a project are brought up to date with what its tasks change: ask, always or never. */
+  'project.docs': { params: z.object({ id: Id, docs: DocsSetting }), result: Project },
   /**
    * Vecdo forgets a project and deletes its tasks like `workspace.delete`, with Vecdo's own copies of the folder. The
    * folder itself, and the rules of the project, stay as they are: adding the folder again brings the project back without
@@ -4788,16 +5461,93 @@ export const methods = {
   /**
    * Archives a task: it leaves the sidebar and its folders are removed, which frees the disk. Its chats, its branches and
    * what was not committed are kept, and `workspace.restore` brings them back. Refused while it works or waits for the user.
+   *
+   * Refused as `invalid` where files would go for good with it (`workspace.losses`), so that nobody loses one without a
+   * word. `losing`: the names of those that the user was shown and let go, or `null` where they were told that Vecdo cannot
+   * see which there are, and archived it all the same. Any other file keeps the task.
    */
-  'workspace.archive': { params: z.object({ id: Id }), result: Workspace },
-  /** Brings an archived task back: its folders on their branches again, with what was not committed when it was archived. */
+  'workspace.archive': {
+    params: z.object({ id: Id, losing: z.array(z.string()).nullable().optional() }),
+    result: Workspace,
+  },
+  /** What would go for good if these tasks were archived now. It only looks. */
+  'workspace.losses': { params: z.object({ workspaceIds: z.array(Id).min(1).max(200) }), result: z.array(TaskLosses) },
+  /**
+   * Brings an archived task back: its folders on their branches again, with what was not committed when it was archived.
+   * One that was hidden before that is in the lists again too.
+   */
   'workspace.restore': { params: z.object({ id: Id }), result: Workspace },
+  /**
+   * Leaves tasks out of the lists, or shows them there again. Nothing else changes: what works goes on, and their folders,
+   * branches and chats stay. The tasks that a main chat split off go with it, and come back with it. One that is hidden
+   * already is hidden anew, for what came up in it meanwhile. An archived one is in no list and stays as it is, and one
+   * that is gone is left out. Returns all tasks that it was done to, as they are now. When the user writes in a hidden
+   * task themselves, it shows again.
+   *
+   * `was`: for an Undo. Each of these tasks gets back exactly how it was hidden, by which it comes back with its main chat
+   * or stays by itself, and nothing goes along with it. An engine that does not know it only hides or shows them.
+   */
+  'workspace.hide': {
+    params: z.object({
+      workspaceIds: z.array(Id).min(1).max(1_000),
+      hidden: z.boolean(),
+      was: z.array(WasHidden).max(1_000).optional(),
+    }),
+    result: z.array(Workspace),
+  },
   /**
    * Deletes a task for good: its chats, its folders and Vecdo's copies of them. A branch that Vecdo made for it goes too,
    * unless it has commits that are merged nowhere: then it stays, and `kept` names it. What its turns cost stays in the
    * usage. Refused while it works or waits for the user.
    */
   'workspace.delete': { params: z.object({ id: Id }), result: z.object({ kept: z.array(z.string()) }) },
+  /**
+   * Archives many tasks, each as `workspace.archive` does. Each is looked at anew when its turn comes: one that began to
+   * work, in which something is open or that would lose a file stays, with why, and the others go on. One that is archived
+   * already counts as done, so the same request again does nothing twice.
+   *
+   * `open`: the user was told that this task is not done, and archives it all the same. `losing`: as of
+   * `workspace.archive`.
+   */
+  'workspace.archiveMany': {
+    params: z.object({
+      tasks: z
+        .array(
+          z.object({
+            workspaceId: Id,
+            open: z.boolean().optional(),
+            losing: z.array(z.string()).nullable().optional(),
+          }),
+        )
+        .min(1)
+        .max(MANY_FOLDERS),
+    }),
+    result: DoneToMany,
+  },
+  /** Brings many archived tasks back, each as `workspace.restore` does. One that is there already counts as done. */
+  'workspace.restoreMany': {
+    params: z.object({ workspaceIds: z.array(Id).min(1).max(MANY_FOLDERS) }),
+    result: DoneToMany,
+  },
+  /** What would go for good if these tasks were deleted now, also archived ones. It only looks. Without those that are gone. */
+  'workspace.look': {
+    params: z.object({ workspaceIds: z.array(Id).min(1).max(MANY_FOLDERS) }),
+    result: z.array(TaskLook),
+  },
+  /**
+   * Deletes many tasks for good, each as `workspace.delete` does. `mark`: how the task was when it was looked at
+   * (`workspace.look`), which is what the user agreed to. One that is not like that any more stays, with why, and so does
+   * one that works or waits for the user. One that is gone already counts as done. `kept`: the branches that stay.
+   */
+  'workspace.deleteMany': {
+    params: z.object({
+      tasks: z
+        .array(z.object({ workspaceId: Id, mark: z.string() }))
+        .min(1)
+        .max(MANY_FOLDERS),
+    }),
+    result: DoneToMany.extend({ kept: z.array(z.string()) }),
+  },
   /**
    * Moves a task to another project, like a chat that was started in the wrong one: it gets a new folder there on a new
    * branch, and its chats, its notes and the pages that it showed go along. Only a task without work of its own in its
@@ -4845,18 +5595,24 @@ export const methods = {
    * of tasks that do not work or wait now, all or those of `workspaceIds`. `copies`: copies of the database that Vecdo
    * does not read. `logs`: logs older than a week. `backups`: what the backups and the histories of folders without git
    * keep a second time, and never the only copy of anything, also not of what no branch names. `unused`: archives the
-   * tasks that nobody has used for 30 days, all or those of `workspaceIds`. Returns how much was freed, and for
-   * `backups` also what was left as it was, with why. Older engines do not say that.
+   * tasks that nobody has used for 30 days and in which nothing is open, all or those of `workspaceIds`, but none that is
+   * hidden. Returns how much was freed, and what was left as it was, with why: `left` for `backups`, and `stayed` for
+   * `unused`, like a task with files that would go for good. Older engines do not say that.
    */
   'storage.clean': {
     params: z.object({ what: StorageClean, workspaceIds: z.array(Id).optional() }),
-    result: z.object({ freed: z.int(), left: z.array(StorageLeft).optional() }),
+    result: z.object({
+      freed: z.int(),
+      left: z.array(StorageLeft).optional(),
+      stayed: z.array(z.object({ workspaceId: Id, why: z.string() })).optional(),
+    }),
   },
   /**
    * What agents did between the edges, which the client makes in its own time zone, like the days of a month: column i
    * counts from edges[i] up to edges[i + 1]. A turn, a decision of the Decider, tokens and costs count in the column in
-   * which they began or were said, a review with its turn. With `accountId`, only what that account did. Reads only
-   * what Vecdo has kept, nothing is asked of a CLI.
+   * which they began or were said, a review with its turn. With `accountId`, only what that account did. With `columns`,
+   * only what was done in these of them, by their places from 0, like in two days of a month: the others are empty then.
+   * Reads only what Vecdo has kept, nothing is asked of a CLI.
    */
   'usage.get': {
     params: z.object({
@@ -4866,6 +5622,7 @@ export const methods = {
         .max(400)
         .refine((edges) => edges.every((edge, index) => index === 0 || edge > (edges[index - 1] ?? 0)), 'Ascending'),
       accountId: Id.optional(),
+      columns: z.array(z.int().min(0)).min(1).max(400).optional(),
     }),
     result: Usage,
   },
@@ -5016,6 +5773,11 @@ export const methods = {
     result: Applied,
   },
   /**
+   * The files that such a task changed and that the folder does not have yet, so that a client can offer to put them in.
+   * Not what was put in before and changed there since, which is the user's own.
+   */
+  'workspace.leftToApply': { params: z.object({ id: Id }), result: z.object({ files: z.array(z.string()) }) },
+  /**
    * Takes the last `workspace.apply` of a task out of the folder again: the files it wrote or removed get back what they
    * were before. A file that was changed in the folder after it was put in is a conflict, and nothing is written while one
    * is open: `keep` says for each which version stays, the one in the folder or the one from `before`.
@@ -5057,6 +5819,13 @@ export const methods = {
     params: z.object({ query: z.string().trim().min(1).max(200), projectId: Id.optional() }),
     result: z.array(FoundMessage),
   },
+  /**
+   * The part of a chat that ends with the event `until`: its newest one with the `lastSeq` of the chat, which
+   * `chat.watch` after that event goes on with, and what is before a part with its `start`.
+   */
+  'chat.part': { params: z.object({ chatId: Id, until: z.int().min(0), wanted: PartWanted }), result: ChatPart },
+  /** The pages that agents showed in a chat up to the event `until`, for the list of them beside a part of the chat. */
+  'chat.pages': { params: z.object({ chatId: Id, until: z.int().min(0) }), result: KnownEvents },
   /** Sends every event after `afterSeq`, then keeps sending new ones. */
   'chat.watch': { params: z.object({ chatId: Id, afterSeq: z.int().min(0) }), result: z.object({}) },
   /**
@@ -5085,15 +5854,18 @@ export const methods = {
       replyTo: ReplyTo.optional(),
       /** Files that come with the message, like screenshots. Together at most `MESSAGE_ATTACHMENT_BYTES`. */
       attachments: z.array(AttachmentUpload).max(MESSAGE_FILES).optional(),
-      /** Folders on this computer that the agent reads where they are, by their whole paths. */
-      folders: z.array(z.string().min(1).max(4096)).max(MESSAGE_FOLDERS).optional(),
+      /**
+       * Folders on this computer that the agent reads where they are, by their whole paths, and files that are too large
+       * or too many to come with the message. It gets no more rights by that: only where they are.
+       */
+      folders: z.array(z.string().min(1).max(4096)).max(MESSAGE_PLACES).optional(),
       /**
        * Where the words name these files and folders, a folder by the path it is given with here. One that is not of
        * this message, outside the words, or over another, is left out.
        */
       chips: z
         .array(TextChip)
-        .max(MESSAGE_FILES + MESSAGE_FOLDERS)
+        .max(MESSAGE_FILES + MESSAGE_PLACES)
         .optional(),
       /**
        * The earlier message that this one is, sent once more, by its id, like with /retry of the terminal. Only then an
@@ -5106,14 +5878,30 @@ export const methods = {
     }),
     result: Turn,
   },
-  /** What is in a folder that the user adds to a message, before it is sent. */
+  /** What is in a folder that the user adds to a message, or how large a file is that goes by its place, before Send. */
   'folder.describe': { params: z.object({ path: z.string().min(1).max(4096) }), result: SharedFolder },
+  /**
+   * What a folder is that the user chose for their work, before it is added as a project: whether it may be one, and the
+   * folders in it when it is a place for many things. `null` when it is not there. It only looks.
+   */
+  'folder.look': { params: z.object({ path: z.string().min(1).max(4096) }), result: LookedFolder.nullable() },
   /** The content of a file that came with a message, like for a picture in the chat. */
   'attachment.read': {
     params: z.object({ id: Id }),
     result: z.object({ name: z.string(), mediaType: z.string(), data: z.string(), path: z.string().optional() }),
   },
   'turn.stop': { params: z.object({ id: Id }), result: Turn },
+  /**
+   * The user is satisfied with a chat, or wants nothing more of it: its checks, its review and its fixes end, and nobody
+   * is woken for what is left. `on`: false takes that back. Gives the chat, whose turn ends in a moment. `asked`: only
+   * the answer "Leave it as it is" to the question of that time (`Chat.goOn`), which changes nothing else.
+   */
+  'chat.enough': { params: z.object({ id: Id, on: z.boolean(), asked: z.int().optional() }), result: Chat },
+  /**
+   * What the user says to the offer of a chat (`Chat.docs`), with the time of that offer. `yes` and `always` begin a turn
+   * that does only that, `no` ends the offers in this chat, and `always` is kept for its project as well (`project.docs`).
+   */
+  'chat.docs': { params: z.object({ id: Id, answer: DocsAnswer, asked: z.int() }), result: Chat },
   /** What is paused now. Its changes come as a `change` of the kind `pause`. */
   'pause.get': { params: z.object({}), result: PauseState },
   /**
@@ -5139,14 +5927,14 @@ export const methods = {
   /**
    * Goes on with paused tasks, each with the account, model and effort it had: of `chatIds`, or of all with `null`, which
    * also ends the hold of "Pause all". It first looks whether the internet is there (`Resumed.offline`), and asks once
-   * before tasks with an API key go on (`Resumed.keys`): until the request says `offline` and `keys`, nothing happens,
-   * and the same `id` can be sent again with them. The same `id` resumes once.
+   * before tasks go on with an API key that has no budget for a month (`Resumed.keys`): until the request says `offline`
+   * and `keys`, nothing happens, and the same `id` can be sent again with them. The same `id` resumes once.
    */
   'pause.resume': {
     params: z.object({
       id: Id,
       chatIds: z.array(Id).nullable(),
-      /** Whether the tasks with an API key go on too. Without it, they are asked about first. */
+      /** Whether the tasks go on too whose API key has no budget. Without it, they are asked about first. */
       keys: z.boolean().optional(),
       /** Go on although the internet does not seem to be there. */
       offline: z.boolean().optional(),
@@ -5272,6 +6060,16 @@ export const methods = {
    * so that nothing goes that came there since. Not listed again until they write in that chat.
    */
   'bot.dropLeft': { params: z.object({ chatId: Id, at: z.int() }), result: VecdoBot },
+  /**
+   * What the last answer of a chat asks waits for the user until they answer it: nothing of it goes on with what its agent
+   * recommends (`TaskState.goesOn`). `turnId`: of the answer that they saw. It only holds back, so nothing asks for more.
+   */
+  'asks.wait': { params: z.object({ chatId: Id, turnId: Id }), result: Chat },
+  /**
+   * The same goes on now, and not only at its time: as if that had come, so it answers nothing and allows nothing. What
+   * waits for the user keeps waiting. Asked again, or once that answer is not the last any more, it does nothing.
+   */
+  'asks.goOn': { params: z.object({ chatId: Id, turnId: Id }), result: Chat },
   /** The notes that Vecdo Bot wrote for itself, which the user can read, change and empty. */
   'bot.notes': { params: z.object({}), result: z.array(BotNote) },
   /** Changes a note. An empty `text` deletes it. */
@@ -5286,6 +6084,28 @@ export const methods = {
   'turn.switch': {
     params: z.object({ id: Id, accountId: Id, model: z.string().min(1), effort: Effort.nullable() }),
     result: Turn,
+  },
+  /**
+   * The same for many tasks at once, also for those that rest, as their user chose it: a task that works goes on with it
+   * once the step that runs there is done, and one that rests with its next message. It starts none. `from`: what the task
+   * goes on with now, as the user saw it. One that has something else by then stays, and so does one whose account does
+   * not have the model. With `from` and `to` the other way round it is taken back. What new tasks start with stays.
+   *
+   * `when`: as in `tasks.switched`. `same`: had it already. `warning`: what it means for the accounts, as far as known.
+   */
+  'chat.switchMany': {
+    params: z.object({
+      chats: z
+        .array(z.object({ chatId: Id, from: WorksWith, to: WorksWith }))
+        .min(1)
+        .max(1_000),
+    }),
+    result: z.object({
+      switched: z.array(z.object({ chatId: Id, when: z.enum(['step', 'kept', 'soon', 'next']) })),
+      same: z.array(Id),
+      left: z.array(z.object({ chatId: Id, why: z.string() })),
+      warning: z.string().nullable(),
+    }),
   },
   /** "Undo" of `tasks.switched`: each task gets back what it had, but those that were changed again since. */
   'bot.switchBack': { params: z.object({ id: Id, switchId: Id }), result: z.object({}) },
@@ -5314,8 +6134,8 @@ export const methods = {
   /** The CLIs on this computer, with the login each one has in its own folder. Asks each CLI, so it takes a moment. */
   'agent.list': { params: z.object({ programsOnly: z.boolean().optional() }), result: z.array(Agent) },
   /**
-   * Installs a CLI, or git on Windows, which has none of its own, with the installer of its maker, as the owner chose on
-   * 2026-12-10 for the first launch: the user clicked Install. Signing in stays in the CLI. `ok: false` with the end of
+   * Installs a CLI, or git where the computer has none, from its maker, as the owner chose on 2026-12-10 for the first
+   * launch: the user clicked Install. Signing in stays in the CLI. `ok: false` with the end of
    * what the installer printed when it did not work, and in `help` what the user can do then, like the maker's command
    * to run in PowerShell themselves. An update (`update`) begins only while nothing runs that CLI: while its agents work,
    * it waits for them (`waiting`), and new turns of the CLI wait while it runs.
@@ -5326,20 +6146,34 @@ export const methods = {
       ...{ ok: z.boolean(), output: z.string(), help: z.string().optional() },
       /** The update was not done yet: it waits until nothing runs this CLI (`Agent.update`), and then runs by itself. */
       waiting: z.boolean().optional(),
+      /** The user cancelled it (`agent.cancelUpdate`): nothing failed, and the CLI is as it was before. */
+      cancelled: z.boolean().optional(),
     }),
   },
-  /** Takes back an update of a CLI that waits. One that runs already goes on. */
+  /**
+   * Takes back an update of a CLI that waits, and ends an installation or an update of it that runs, with all that its
+   * installer started. It answers once that has ended and the CLI is as it was before, so that the next one can begin at
+   * once. What was done already in that moment stays, and `agent.install` says so.
+   */
   'agent.cancelUpdate': {
     params: z.object({ what: z.enum(['claude', 'codex', 'antigravity']) }),
     result: z.object({}),
   },
   /**
-   * Where git is. `null` when this computer has none, like a new Windows. `getting`: how far Vecdo is with getting one
-   * by itself, from 0 to 1, where 1 is the unpacking, and `null` when none comes.
+   * Where git is. `null` when this computer has none, like a new Windows. `getting`: how far Vecdo is with getting one,
+   * from 0 to 1, where 1 is the unpacking, and `null` when none comes. `offer`: the one that Vecdo gets once the user
+   * says so (`agent.install`), with who it is from and how large the download is. Without it, one comes by itself, as on
+   * Windows, or Vecdo has none for this system. `author`: also whose name git writes beside each version, as the user set
+   * it or GitHub has it, `null` when nobody said it.
    */
   'git.find': {
-    params: z.object({}),
-    result: z.object({ path: z.string().nullable(), getting: z.number().nullable().optional() }),
+    params: z.object({ author: z.boolean().optional() }),
+    result: z.object({
+      path: z.string().nullable(),
+      getting: z.number().nullable().optional(),
+      offer: z.object({ from: z.string(), bytes: z.int() }).optional(),
+      author: z.string().nullable().optional(),
+    }),
   },
   /** The git repositories that have chats of Claude Code or Codex, the most recent first. */
   'import.scan': { params: z.object({}), result: z.array(FoundProject) },
@@ -5462,12 +6296,13 @@ export const methods = {
   /**
    * Opens the sign-in page of the server in the browser and answers when the user is done. For a server that the CLIs
    * connect to themselves, like Figma: the sign-in of the login `accountId`, or else of each login that is not signed in
-   * yet, one after the other. `logins` of the server says which one signs in now.
+   * yet, one after the other. `logins` of the server says which one signs in now. One that `mcp.stopLogin` ends, or a
+   * newer one to the same server, is no error: the answer has the server as it is then.
    */
   'mcp.login': { params: z.object({ id: Id, accountId: Id.optional() }), result: McpServer },
   /**
-   * Stops waiting for the sign-in that is open in the browser, for a server that the CLIs connect to themselves. With
-   * `all`, the logins after it do not sign in either; without it, the next one signs in.
+   * Stops waiting for the sign-in that is open in the browser, whose page counts no more then. For a server that the CLIs
+   * connect to themselves with `all`, the logins after it do not sign in either; without it, the next one signs in.
    */
   'mcp.stopLogin': { params: z.object({ id: Id, all: z.boolean() }), result: z.object({}) },
   /**
@@ -5487,14 +6322,15 @@ export const methods = {
     result: z.array(Decision),
   },
   /**
-   * What went on without a question, the newest first: in one project, in one chat or in all. `before`: only what was done
-   * before that time, which is the `at` of the last one that the client has. `search`: only what has all of these words,
-   * in its title, its command or its folder. What was done in the same moment is never torn apart, so there can be a few
-   * more than `limit` (100 at first).
+   * What went on without a question, the newest first: in one project, in any of several (`projectIds`), in one chat or
+   * in all. `before`: only what was done before that time, which is the `at` of the last one that the client has.
+   * `search`: only what has all of these words, in its title, its command or its folder. What was done in the same moment
+   * is never torn apart, so there can be a few more than `limit` (100 at first).
    */
   'passed.list': {
     params: z.object({
       projectId: Id.optional(),
+      projectIds: z.array(Id).min(1).max(1_000).optional(),
       chatId: Id.optional(),
       before: z.int().optional(),
       search: z.string().trim().max(200).optional(),
@@ -5572,18 +6408,27 @@ export const methods = {
   },
   /** What the user keeps for later, the newest first. */
   'idea.list': { params: z.object({}), result: z.array(Idea) },
-  /** Keeps an idea, or changes the one with this id, with the files and folders that it has now. */
+  /**
+   * Keeps an idea, or changes the one with this id, with the files and folders that it has now. `since`: its `changedAt`
+   * as whoever changes it read it, or 0 from who makes it, for when that comes once more because the answer was lost. What
+   * was only added at its end since then stays there. When anything else was changed in it, nothing is written and the
+   * error is `conflict`, so that nobody writes over the words of somebody else.
+   */
   'idea.save': {
-    params: z.object({
-      id: Id,
-      text: z.string().min(1).max(100_000),
-      chips: z.array(TextChip).max(MESSAGE_FILES + MESSAGE_FOLDERS),
-      attachments: z.array(AttachmentUpload).max(MESSAGE_FILES),
-      folders: z.array(z.string().min(1).max(4096)).max(MESSAGE_FOLDERS),
-      projectId: Id.nullable(),
-    }),
+    params: IdeaWords.extend({ id: Id, projectId: Id.nullable(), since: z.int().optional() }),
     result: Idea,
   },
+  /**
+   * Adds to the end of an idea as it is at that moment, so that nothing of it is lost, whoever changes it meanwhile.
+   * `id`: of what is added, made by the client: the same request adds it once, and once more after it was taken out. An
+   * idea that had gone into a message waits again, because there is something new in it.
+   */
+  'idea.append': { params: IdeaWords.extend({ id: Id, ideaId: Id }), result: Idea },
+  /**
+   * Takes out again what was added, with the files and folders that came with it, and nothing else. Once its words were
+   * changed there it stays, and the error is `conflict`.
+   */
+  'idea.undoAppend': { params: z.object({ id: Id, ideaId: Id }), result: Idea },
   /** It went into a message, or waits again. */
   'idea.use': { params: z.object({ id: Id, used: z.boolean() }), result: Idea },
   /** Deletes an idea with its files. */
@@ -5679,15 +6524,31 @@ export type Result<M extends Method> = z.infer<(typeof methods)[M]['result']>
 
 // ---- Wire format: one JSON object per WebSocket message ----
 
-export const ErrorCode = z.enum(['invalid', 'unauthorized', 'protocol_mismatch', 'not_found', 'busy', 'internal'])
+/** `conflict`: somebody else changed the same thing meanwhile, so nothing was written over it. */
+export const ErrorCode = z.enum([
+  'invalid',
+  'unauthorized',
+  'protocol_mismatch',
+  'not_found',
+  'busy',
+  'conflict',
+  'internal',
+])
 export type ErrorCode = z.infer<typeof ErrorCode>
 
-/** `proof`: the signature of the device of this connection over `requestText`, with a request that grants something. */
+/**
+ * `proof`: the signature of the device of this connection over `requestText`, with a request that grants something.
+ *
+ * `once`: what makes it the same request when a client asks again, because its connection ended before the answer came. It
+ * is done once, and the same answer comes again. An engine that does not know it does it once more, so it is only for what
+ * does nothing twice.
+ */
 export const ClientMessage = z.object({
   id: z.int(),
   method: z.string(),
   params: z.unknown(),
   proof: Proof.optional(),
+  once: Id.optional(),
 })
 export type ClientMessage = z.infer<typeof ClientMessage>
 
@@ -5729,15 +6590,25 @@ export * from './clean-up.ts'
 export * from './computer.ts'
 export * from './delivered.ts'
 export * from './devices.ts'
+export * from './docker.ts'
+export * from './docs.ts'
+export * from './enough.ts'
+export * from './full-access.ts'
+export * from './goal-stands.ts'
 export * from './goals.ts'
+export * from './goes-on.ts'
 export * from './holding.ts'
 export * from './leading.ts'
 export * from './left.ts'
+export * from './left-out.ts'
 export * from './memory.ts'
+export * from './part.ts'
 export * from './permission.ts'
+export * from './phone.ts'
 export * from './replies.ts'
 export * from './review.ts'
 export * from './schedule.ts'
 export * from './secrets.ts'
+export * from './state.ts'
 export * from './status.ts'
 export * from './voice.ts'

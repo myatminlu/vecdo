@@ -1,5 +1,15 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, lstatSync, readdirSync, realpathSync, renameSync, rmSync, type Stats, statSync } from 'node:fs'
+import {
+  existsSync,
+  lstatSync,
+  readdirSync,
+  readlinkSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  type Stats,
+  statSync,
+} from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
@@ -31,6 +41,7 @@ import { copyOwn, readOwn, removeTree, writeOwn } from './own-files.ts'
 import { freeOn, isInside, serverEnv } from './platform.ts'
 import { type Goes, isTemporary, SHARED, sharedWhy } from './policy.ts'
 import { execFile } from './processes.ts'
+import { areHarmless } from './repository-settings.ts'
 import { backupOf, type KeptRow, type Store } from './store.ts'
 import { bytesInWords } from './trash.ts'
 import { refsWayIsOwn, stashEntry, vecdoChanges, writeRefs } from './turn-git.ts'
@@ -52,6 +63,30 @@ async function git(cwd: string, args: string[], env: Record<string, string> = {}
   })
   return stdout.trim()
 }
+
+/**
+ * The environment of git where it talks to a server: with the settings of the system, as every fetch of the engine has
+ * them (`gitEnv`). Often only those name the program that knows the sign-in of the user, like the git of Xcode with
+ * osxkeychain, and without it nothing of a private repository could be kept.
+ */
+const toServer = (): NodeJS.ProcessEnv => ({ ...process.env, ...serverEnv(), GIT_NO_REPLACE_OBJECTS: '1' })
+
+/** Git that talks to a server, not longer than Vecdo waits for one. */
+async function gitOnServer(cwd: string, args: string[]): Promise<string> {
+  const options = { env: toServer(), timeout: SERVER_MS }
+  const { stdout } = await exec(gitProgram(), [...unguardedGit(cwd), ...args], options)
+  return stdout.trim()
+}
+
+/**
+ * Git that only reads, in a repository whose settings an agent may write (`KeptRepository.inside`): for commands that
+ * start no program, whatever the settings say, once git does not fetch what is missing there either.
+ */
+const reads: typeof git = (cwd, args, env = {}, timeout = SERVER_MS) =>
+  git(cwd, args, { ...env, GIT_NO_LAZY_FETCH: '1', GIT_OPTIONAL_LOCKS: '0' }, timeout)
+
+/** The git that looks into a repository of a task. */
+const readerOf = ({ inside }: Pick<KeptRepository, 'inside'>) => (inside ? reads : git)
 
 /**
  * Git as the git of an agent reads its settings: with those of the system too, which the engine's own git leaves out on
@@ -199,14 +234,54 @@ async function hashesOf(cwd: string, paths: string[]): Promise<string[]> {
  * With the files that git was told not to look at, when they are there: what changed in one is in no commit, and nobody
  * is told of it. `env` names an index of the engine's own, so that the one of the folder still leaves them alone. And with
  * those that a sparse checkout leaves out and that are there all the same, which `add` passes over without a word.
+ *
+ * Another repository in the folder is only the commit that it is at. One that has none yet git does not add, and then
+ * nothing else either: so such ones are left out, and all else is added. `exact`: it fails there and says so, for where
+ * nothing may be in the folder that the index does not say, like before a merge, and in the folder of the user itself.
  */
-export async function addAll(cwd: string, env: { GIT_INDEX_FILE: string } & Record<string, string>): Promise<void> {
+export async function addAll(
+  cwd: string,
+  env: { GIT_INDEX_FILE: string } & Record<string, string>,
+  { exact = false }: { exact?: boolean } = {},
+): Promise<void> {
   const listed = await listedIn(cwd, env)
   const unlooked = listed.filter((file) => file.unlooked.length > 0 && isThere(cwd, file))
   await tellToLook(cwd, unlooked, true, env)
-  const submodules = listed.filter(({ submodule }) => submodule)
-  const paths = ['.', ...submodules.map(({ path }) => `:(exclude,literal)${path}`)].map((path) => `${path}\0`).join('')
-  await gitWith(cwd, ['add', '--all', '--sparse', '--pathspec-from-file=-', '--pathspec-file-nul'], paths, env)
+  const add = (without: string[]) => {
+    const paths = ['.', ...without.map((path) => `:(exclude,literal)${path}`)].map((path) => `${path}\0`).join('')
+    return gitWith(cwd, ['add', '--all', '--sparse', '--pathspec-from-file=-', '--pathspec-file-nul'], paths, env)
+  }
+  const submodules = listed.filter(({ submodule }) => submodule).map(({ path }) => path)
+  try {
+    await add(submodules)
+  } catch (error) {
+    const others = exact ? [] : await unnamedIn(cwd, env)
+    if (others.length === 0) throw error
+    await add([...submodules, ...others.map((path) => path.replace(/\/$/, ''))])
+  }
+}
+
+/** The repositories in a folder that its index does not name, like one that was cloned there, as in `repositoriesIn`. */
+async function unnamedIn(cwd: string, env: Record<string, string> = {}): Promise<string[]> {
+  const args = ['--no-optional-locks', 'ls-files', '--others', '--exclude-standard', '-z']
+  // Git goes into every other folder, and names what is in it.
+  return (await gitWith(cwd, args, '', env)).split('\0').filter((path) => path.endsWith('/'))
+}
+
+/**
+ * The repositories in a folder that are not its own, like `vendor/lib/`: those that somebody cloned or began there, another
+ * worktree, and the submodules that are set up. No copy of the folder has what is in one, only at which commit it is,
+ * because the git that makes it goes into none (`UNGUARDED_GIT`), and nobody can say what of it is elsewhere too, because an
+ * agent can write what one says of its servers. Not those in what git ignores, and not one that was begun in a folder of
+ * which the project has files: these are kept like all others.
+ */
+export async function repositoriesIn(cwd: string): Promise<string[]> {
+  const isSetUp = ({ path }: Listed) => {
+    const found = foundAt(cwd, path)
+    return found !== null && !(found.isDirectory() && readdirSync(join(cwd, path)).length === 0)
+  }
+  const submodules = (await listedIn(cwd)).filter((file) => file.submodule && isSetUp(file))
+  return [...(await unnamedIn(cwd)), ...submodules.map(({ path }) => `${path}/`)]
 }
 
 /** Has an index look at these files again, or leave them alone as it did before. */
@@ -279,19 +354,22 @@ export async function keepPlain(repository: string): Promise<void> {
  * `whole`: every file is read, for the last copy of a folder that goes. Git takes a file whose size and time are those in
  * its index for the one that the index names, and an index can say so of a file that is another one. One that is as git
  * checked it out stays as it was committed, see `asCheckedOut`.
+ *
+ * `exact`: it fails where `addAll` would leave out a part of the folder, for whoever takes the tree for all that is there.
  */
 export async function currentTree(
   path: string,
   index: string,
-  { keep = false, whole = false }: { keep?: boolean; whole?: boolean } = {},
+  { keep = false, whole = false, exact = false }: { keep?: boolean; whole?: boolean; exact?: boolean } = {},
 ): Promise<string> {
+  const how = { keep, whole, exact }
   try {
     if (whole) forgetTree(index)
-    return await treeOf(path, index, keep, whole)
+    return await treeOf(path, index, how)
   } catch (error) {
     if (!keep) throw error
     forgetTree(index) // made afresh, as the next copy would be
-    return treeOf(path, index, keep, whole)
+    return treeOf(path, index, how)
   }
 }
 
@@ -305,7 +383,7 @@ export async function treeAfresh(path: string, index: string): Promise<string> {
   rmSync(index, { force: true })
   try {
     await git(path, ['read-tree', 'HEAD'], own)
-    await addAll(path, own)
+    await addAll(path, own, { exact: true })
     return await git(path, ['write-tree'], own)
   } finally {
     rmSync(index, { force: true })
@@ -318,7 +396,11 @@ export async function treeAfresh(path: string, index: string): Promise<string> {
  */
 const INDEX_LIMIT = 256 * 1024 * 1024
 
-async function treeOf(path: string, index: string, keep: boolean, whole: boolean): Promise<string> {
+async function treeOf(
+  path: string,
+  index: string,
+  { keep, whole, exact }: { keep: boolean; whole: boolean; exact: boolean },
+): Promise<string> {
   const current = resolve(path, await git(path, ['rev-parse', '--git-path', 'index']))
   const tracked = keep ? await gitWith(path, ['ls-files', '--stage', '-z'], '') : ''
   const seed = `${index}.tracked`
@@ -338,7 +420,7 @@ async function treeOf(path: string, index: string, keep: boolean, whole: boolean
   const own = { ...US, GIT_INDEX_FILE: index }
   const named = whole ? await listedIn(path, own) : []
   try {
-    await addAll(path, own)
+    await addAll(path, own, { exact })
     if (whole) await asCheckedOut(path, index, named)
     if (keep) await leaveOutIgnored(path, index, tracked)
     const tree = await git(path, ['write-tree'], own)
@@ -504,6 +586,14 @@ async function putBack(path: string, branch: string, commit: string): Promise<vo
   }
 }
 
+/** The files of a commit of `save` for a folder that is on the one before it. No branch is changed or moved. */
+async function layOut(path: string, commit: string): Promise<void> {
+  await git(path, ['read-tree', '--reset', '-u', commit])
+  await writeLeftOut(path, commit)
+  // What was not committed then is not committed now.
+  await git(path, ['reset', '--quiet', '--', '.'])
+}
+
 /**
  * Writes what a commit of `save` has beyond the one before it where a sparse checkout leaves it out: git passes over it
  * without a word, and nothing would say that work of the task is not back.
@@ -577,18 +667,25 @@ export class Backups {
   }
 
   /**
-   * Keeps all branches, and the files of the folder as they are now, also the ones that were never committed. Returns
-   * the tree of the files. `whole`: see `currentTree`.
+   * Keeps all branches, where the folder stands (`stoodOn`), and its files as they are now, also the ones that were never
+   * committed. Returns the tree of the files. `whole`: see `currentTree`.
    */
   async save(kept: Kept, name: string, { whole = false }: { whole?: boolean } = {}): Promise<string> {
     const backup = await this.#repository(kept)
     const { path } = kept
     const tree = await currentTree(path, this.#indexOf(kept), { keep: kept.plain, whole })
-    // The copy before, as a second parent: git then sends the backup only what is new. Else it sent every file that the
-    // worktree does not track again each time, like all the videos an agent had made. Undo goes by the first parent.
-    const before = await this.#latest(kept, backup, path)
-    const parents = ['-p', 'HEAD', ...(before ? ['-p', before] : [])]
-    const commit = await git(path, ['commit-tree', tree, ...parents, '-m', `Before ${name}`], US)
+    const [before, on] = await Promise.all([
+      // The copy before, as a second parent: git then sends the backup only what is new. Else it sent every file that the
+      // worktree does not track again each time, like all the videos an agent had made. Undo goes by the first parent.
+      this.#latest(kept, backup, path),
+      git(path, ['symbolic-ref', '--quiet', 'HEAD']).catch(() => NO_BRANCH),
+    ])
+    // The commit of its own branch goes along where the folder is not on that, because it may be deleted since.
+    const itsOwn = `${BRANCHES}${kept.branch}`
+    const own = on === itsOwn ? '' : await git(path, ['rev-parse', '--verify', '--quiet', itsOwn]).catch(() => '')
+    const parents = ['HEAD', before, own].flatMap((parent) => (parent ? ['-p', parent] : []))
+    const stood = [`${STOOD_ON}${on}`, ...(own ? [`${OWN_AT}${own}`] : [])].join('\n')
+    const commit = await git(path, ['commit-tree', tree, ...parents, '-m', `Before ${name}`, '-m', stood], US)
     // The hooks of the project are for real pushes.
     const branches = '+refs/heads/*:refs/heads/*'
     await git(path, ['push', '--quiet', '--no-verify', backup, `+${commit}:${refOf(kept, name)}`, branches])
@@ -618,8 +715,11 @@ export class Backups {
     )
   }
 
-  /** Puts the branch and the files of the folder back to what `save` has kept under this name. */
-  async restore(kept: Kept, name: string): Promise<void> {
+  /**
+   * Puts the branch and the files of the folder back to what `save` has kept under this name. `there`: the folder is on
+   * the commit already that it was on then, wherever that is, and gets only the files.
+   */
+  async restore(kept: Kept, name: string, there = false): Promise<void> {
     const { path } = kept
     const backup = await this.#repository(kept)
     try {
@@ -636,7 +736,7 @@ export class Backups {
     )
     try {
       await tellToLook(path, unlooked, true)
-      await putBack(path, kept.branch, commit)
+      await (there ? layOut(path, commit) : putBack(path, kept.branch, commit))
     } finally {
       await leaveAlone(path, unlooked)
     }
@@ -650,17 +750,40 @@ export class Backups {
   }
 
   /**
+   * Where the folder stood when `save` kept this name. `on`: its branch, `null` when it was on a commit without one, like
+   * after `git checkout --detach`, or on one with a name that a program would read as an option. `own`: the commit of the
+   * branch of the task itself, where the folder was on another one. `null`: nobody knows it, like of what an older Vecdo
+   * kept.
+   */
+  async stoodOn(kept: Kept, name: string): Promise<{ on: string | null; own: string | null } | null> {
+    const backup = join(this.#root, `${kept.backup}.git`)
+    if (!existsSync(backup)) return null
+    const said = await git(backup, ['log', '-1', '--format=%b', refOf(kept, name), '--']).catch(() => '')
+    const [where = '', own = ''] = said.split('\n')
+    if (!where.startsWith(STOOD_ON)) return null
+    const ref = where.slice(STOOD_ON.length)
+    const branch = ref.startsWith(BRANCHES) ? ref.slice(BRANCHES.length) : ''
+    return {
+      on: branch && !branch.startsWith('-') ? branch : null,
+      own: own.startsWith(OWN_AT) ? own.slice(OWN_AT.length) : null,
+    }
+  }
+
+  /**
    * Brings the commits of what `save` kept under this name into `repository` when git has cleaned them up there, like
    * those of a branch that was deleted since, so that the branch can start there again.
    */
   async bring(kept: Kept, name: string, repository: string): Promise<void> {
     const head = await this.headOf(kept, name)
     if (!head) return
-    const there = await git(repository, ['cat-file', '-e', `${head}^{commit}`]).then(
-      () => true,
-      () => false,
-    )
-    if (!there) await git(repository, ['fetch', '--quiet', '--no-tags', this.folderOf(kept.backup), refOf(kept, name)])
+    const { own } = (await this.stoodOn(kept, name)) ?? { own: null }
+    const isThere = (commit: string) =>
+      git(repository, ['cat-file', '-e', `${commit}^{commit}`]).then(
+        () => true,
+        () => false,
+      )
+    if ((await isThere(head)) && (own === null || (await isThere(own)))) return
+    await git(repository, ['fetch', '--quiet', '--no-tags', this.folderOf(kept.backup), refOf(kept, name)])
   }
 
   /**
@@ -684,6 +807,16 @@ export class Backups {
     // The folder has cleaned it up: it comes back from the backup, without changing a branch or a file.
     await git(path, ['fetch', '--quiet', '--no-tags', backup, refOf(kept, name)]).catch(() => null)
     return (await there()) ? tree : null
+  }
+
+  /**
+   * The files that `save` kept under this name and that are not like this in the commit `since`, as git lists the
+   * differences of two trees. Without it in the one that the folder was on, so those that no commit had then. Read in the
+   * copy itself, so also when the folder is gone.
+   */
+  changedIn(kept: Kept, name: string, since?: string): Promise<string> {
+    const ref = refOf(kept, name)
+    return gitWith(this.folderOf(kept.backup), ['diff-tree', '-r', '-z', '--no-renames', since ?? `${ref}^`, ref], '')
   }
 
   /** Forgets what was kept of a task that is deleted. Its commits go when git cleans up. */
@@ -999,16 +1132,17 @@ export class Backups {
     const items = row.items as Items
     if (row.status !== 'kept') return []
     if (items.kind === 'files') {
-      return items.tops
-        .filter(({ path }) => lstatSync(path, { throwIfNoEntry: false }))
-        .map(({ path }) => `${path} is there again`)
+      // What the command made goes, and nobody has to hear of the files that it wrote over: that is what the Undo is for.
+      const isThere = (path: string) => lstatSync(path, { throwIfNoEntry: false }) !== undefined
+      if (items.made) return items.made.filter(isThere).map((path) => `${path} goes again`)
+      return items.tops.filter(({ path }) => isThere(path)).map(({ path }) => `${path} is there again`)
     }
     if (items.kind === 'database') return databaseInTheWay(items, this.#find)
     const cwd = cwdOf(items)
     if (items.kind === 'branches') {
       const lines: string[] = []
       for (const { name, sha } of branchesOf(items)) {
-        const now = await shaOf(cwd, `refs/heads/${name}`)
+        const now = await shaOf(cwd, `refs/heads/${name}`, readerOf(items.repository))
         if (now && now !== sha && !movedOver(items, name, now)) {
           lines.push(`The branch ${name} is there again, on other commits (${now.slice(0, 7)})`)
         }
@@ -1057,6 +1191,7 @@ export class Backups {
         )
       }
       try {
+        if ('repository' in items) await this.#mayWriteIn(row, items.repository)
         if (items.kind === 'files') await this.#filesBack(row, items, async (goes) => void (await first(goes)))
         else if (items.kind === 'database') await this.#databaseBack(row, items, first)
         else if (items.kind === 'branches')
@@ -1249,7 +1384,7 @@ export class Backups {
     const began = Date.now()
     try {
       await exec(gitProgram(), [...unguardedGit(backup), 'fetch', ...args], {
-        env: gitEnv({ ...process.env, ...serverEnv() }),
+        env: toServer(),
         timeout: SERVER_MS,
         signal: stop.signal,
       })
@@ -1297,15 +1432,32 @@ export class Backups {
     const found = taking.workspaceId
       ? await this.#keeping?.repositoryOf(taking.workspaceId, folder).catch(() => null)
       : null
-    if (!found) throw new NotKept('this folder is of no repository of the task')
+    if (!found) throw new NotKept(OF_NONE)
     return found
   }
 
   /**
+   * Before git writes into a repository that a task has in its own folder: it is still there, and Vecdo knows each of
+   * its settings as harmless (`repository-settings.ts`). An agent can write them, and git would start what they name
+   * outside the guard, like the filter of a file that it puts back.
+   */
+  async #mayWriteIn(row: KeptRow, { source, inside }: RepositoryRef): Promise<void> {
+    if (!inside) return
+    const top = dirname(source)
+    const still = row.workspaceId ? await this.#keeping?.repositoryOf(row.workspaceId, source).catch(() => null) : null
+    if (!still?.inside) throw new NotKept(`the repository ${top} is not there any more as it was`)
+    if (!areHarmless(await reads(source, ['config', '--list', '--show-scope', '--includes', '-z']))) {
+      throw new NotKept(`the git settings of ${top} have something that Vecdo does not know as harmless`)
+    }
+  }
+
+  /**
    * The commits that the copy of a repository surely has, which a backup need not hold again: its main branch, as the
-   * copy has it since the last turn began.
+   * copy has it since the last turn began. None of one that a task has in its own folder: what a server has only its
+   * branches of servers say there, which an agent can write, and no server is asked with its settings.
    */
   async #known(repository: KeptRepository, cwd: string): Promise<string[]> {
+    if (repository.inside) return []
     const backup = join(this.#root, `${repository.backup}.git`)
     if (!repository.main || !existsSync(backup)) return []
     const sha = await shaOf(backup, `refs/heads/${repository.main}`)
@@ -1325,23 +1477,41 @@ export class Backups {
     from: string | null,
     shas: readonly string[],
   ): Promise<{ bundle: boolean; bytes: number }> {
-    const backup = await this.#repository(repository)
+    const inside = repository.inside ? await this.#lookInto(folder, repository) : null
+    const backup = inside ?? (await this.#repository(repository))
     const refs = shas.map((_, n) => `${KEPT_REFS}${id}/${n}`)
+    if (inside) for (const [n, sha] of shas.entries()) await git(inside, ['update-ref', refs[n] ?? '', sha])
     // The hooks of the project are for real pushes.
-    if (from) await git(from, ['push', '--quiet', '--no-verify', backup, ...shas.map((sha, n) => `${sha}:${refs[n]}`)])
+    else if (from)
+      await git(from, ['push', '--quiet', '--no-verify', backup, ...shas.map((sha, n) => `${sha}:${refs[n]}`)])
     for (const [n, sha] of shas.entries()) {
       const there = await git(backup, ['rev-parse', '--verify', '--quiet', `${refs[n]}^{commit}`]).catch(() => '')
       if (there !== sha) throw new NotKept('the copy does not have the commit that was there')
     }
-    const main = repository.main ? await shaOf(backup, `refs/heads/${repository.main}`) : ''
+    const main = repository.main && !inside ? await shaOf(backup, `refs/heads/${repository.main}`) : ''
     const known = main ? [`^${main}`] : []
     await git(backup, ['rev-list', '--objects', '--verify-objects', '--quiet', ...shas, ...known])
     const only = Number(await git(backup, ['rev-list', '--count', ...shas, ...known]))
-    if (only === 0) return { bundle: false, bytes: 0 } // every commit is on the main branch of the copy too
     const bundle = join(folder, 'git.bundle')
-    await git(backup, ['bundle', 'create', '--quiet', bundle, ...refs, ...known])
-    await git(backup, ['bundle', 'verify', '--quiet', bundle])
-    return { bundle: true, bytes: statSync(bundle).size }
+    if (only > 0) {
+      await git(backup, ['bundle', 'create', '--quiet', bundle, ...refs, ...known])
+      await git(backup, ['bundle', 'verify', '--quiet', bundle])
+    }
+    if (inside) await removeTree(inside)
+    // None when every commit is on the main branch of the copy too, or on a server.
+    return only > 0 ? { bundle: true, bytes: statSync(bundle).size } : { bundle: false, bytes: 0 }
+  }
+
+  /**
+   * A repository of Vecdo's own in the folder of a backup, which reads the objects of one that a task has in its own
+   * folder and nothing else of it: neither its settings nor its hooks, which an agent can write.
+   */
+  async #lookInto(folder: string, { source }: KeptRepository): Promise<string> {
+    const look = join(folder, 'look.git')
+    const format = await reads(source, ['rev-parse', '--show-object-format'])
+    await git(folder, ['init', '--quiet', '--bare', `--object-format=${format}`, look])
+    writeOwn(join(look, 'objects', 'info', 'alternates'), `${join(source, 'objects')}\n`)
+    return look
   }
 
   /** Brings a kept commit into the repository it was in, from the copy, or from the bundle when the copy lost it. */
@@ -1362,13 +1532,14 @@ export class Backups {
     const roots = keeping.foldersOf(taking.projectId).flatMap((folder) => realOf(folder) ?? [])
     if (roots.length === 0) throw new NotKept('it is in no folder of a project on this computer')
     const data = realOf(dirname(this.#root)) ?? dirname(this.#root)
+    const made = this.#madeBy(goes, data)
     const named: { path: string; type: TreeEntry['type'] }[] = []
     for (const word of goes.paths) {
       const parent = realOf(dirname(resolve(word)))
       const path = parent && join(parent, basename(resolve(word)))
       const seen = path ? lstatSync(path, { throwIfNoEntry: false }) : undefined
       if (!path || !seen) continue // not there, so it does not go
-      const root = roots.find((folder) => isInside(folder, path))
+      const root = roots.find((folder) => isInside(folder, path)) ?? (goes.anywhere ? parent : undefined)
       if (!root) throw new NotKept(`it is in no folder of this project (${word})`)
       // The folder of a task may be in the folder of Vecdo's data: what is in it is the task's, not Vecdo's own.
       const inTask = roots.some((folder) => isInside(folder, path) && isInside(data, folder) && folder !== data)
@@ -1386,7 +1557,7 @@ export class Backups {
       ({ path }, n) =>
         !named.some((other, m) => m !== n && isInside(other.path, path) && (other.path !== path || m < n)),
     )
-    if (tops.length === 0) throw new NothingThere('nothing of it is there')
+    if (tops.length === 0 && !made) throw new NothingThere('nothing of it is there')
     let bytes = 0
     let entries = 0
     let folders = 0
@@ -1399,12 +1570,14 @@ export class Backups {
     }
     const [only] = tops
     const files = folders === 0 ? plural(entries, 'file') : `${entries.toLocaleString('en')} files and folders`
+    const words = made && { ...madeInWords(made, tops), makes: true }
     return {
       kind: 'files',
       what: tops.length === 1 && only ? `${only.type === 'folder' ? 'Folder' : 'File'} ${basename(only.path)}` : files,
       // Without its size, which every backup has beside this (`bytes`): what is in a folder, or the names of several.
       detail: tops.length > 1 ? namesOf(tops.map(({ path }) => basename(path))) : only?.type === 'folder' ? files : '',
       where: tops.length === 1 && only ? dirname(only.path) : commonFolder(tops.map(({ path }) => path)),
+      ...words,
       bytes,
       make: async (_id, folder) => {
         const all: TreeEntry[] = []
@@ -1419,9 +1592,21 @@ export class Backups {
           took += read.reduce((sum, { size }) => sum + size, 0)
           all.push(...read.map((entry) => ({ ...entry, path: `${n}/${entry.path}` })))
         }
-        return { items: { kind: 'files', tops, entries: all.length, digest: digestOf(all) }, bytes: took }
+        const items: FilesItems = { kind: 'files', tops, entries: all.length, digest: digestOf(all) }
+        const more = { ...(made ? { made } : {}), ...(goes.anywhere ? { anywhere: true as const } : {}) }
+        return { items: { ...items, ...more }, bytes: took }
       },
     }
+  }
+
+  /** What a command makes that is not there yet, by its real paths, which an Undo takes away again. `null`: nothing. */
+  #madeBy({ made = [] }: Extract<Goes, { kind: 'files' }>, data: string): string[] | null {
+    if (made.length === 0) return null
+    for (const path of made) {
+      if (isInside(data, path) || isInside(path, data)) throw new NotKept("it holds Vecdo's own files")
+      if (lstatSync(path, { throwIfNoEntry: false })) throw new NotKept(`something is at ${path} already`)
+    }
+    return made
   }
 
   async #filesBack(row: KeptRow, items: FilesItems, first: (goes: Goes) => Promise<void>): Promise<void> {
@@ -1435,15 +1620,18 @@ export class Backups {
     // What was kept is still what was proven, before anything is written over.
     const all = kept.flatMap(({ list }, n) => list.map((entry) => ({ ...entry, path: `${n}/${entry.path}` })))
     if (all.length !== items.entries || digestOf(all) !== items.digest) throw new NotKept('what was kept has changed')
-    for (const { path } of kept) {
+    const isThere = (path: string) => lstatSync(path, { throwIfNoEntry: false }) !== undefined
+    // What the command made goes again. Its folder may be gone by now, and then there is nothing of it.
+    const made = (items.made ?? []).filter(isThere)
+    for (const path of [...kept.map(({ path }) => path), ...made]) {
       // Only where it was, in a folder of the project that is still itself: a link put on the way leads nowhere else.
-      if (realOf(dirname(path)) !== dirname(path) || !roots.some((root) => isInside(root, path))) {
+      const isPlace = items.anywhere || roots.some((root) => isInside(root, path))
+      if (realOf(dirname(path)) !== dirname(path) || !isPlace)
         throw new NotKept(`the folder ${dirname(path)} is not there as it was`)
-      }
     }
-    const inTheWay = kept.filter(({ path }) => lstatSync(path, { throwIfNoEntry: false })).map(({ path }) => path)
+    const inTheWay = [...kept.map(({ path }) => path).filter(isThere), ...made]
     if (inTheWay.length > 0) {
-      await first({ kind: 'files', paths: inTheWay })
+      await first({ kind: 'files', paths: inTheWay, ...(items.anywhere ? { anywhere: true } : {}) })
       for (const path of inTheWay) await removeTree(path)
     }
     for (const { path, copy, list } of kept) {
@@ -1492,23 +1680,24 @@ export class Backups {
       if (!ours && isShared(name, repository)) throw new NotKept(sharedWhy(name))
     }
     const branches: KeptBranch[] = []
+    const run = readerOf(repository)
     for (const name of names) {
-      const sha = await shaOf(folder, `refs/heads/${name}`)
-      if (sha) branches.push({ name, sha, ...(await upstreamOf(folder, name)) })
+      const sha = await shaOf(folder, `refs/heads/${name}`, run)
+      if (sha) branches.push({ name, sha, ...(await upstreamOf(folder, name, run)) })
     }
     let renamed: (KeptBranch & { to: string }) | null = null
     if (goes.renamed) {
-      const sha = await shaOf(folder, `refs/heads/${goes.renamed}`)
+      const sha = await shaOf(folder, `refs/heads/${goes.renamed}`, run)
       if (!sha) throw new NotKept(`there is no branch ${goes.renamed}`)
-      renamed = { name: goes.renamed, sha, to: names[0] ?? '', ...(await upstreamOf(folder, goes.renamed)) }
+      renamed = { name: goes.renamed, sha, to: names[0] ?? '', ...(await upstreamOf(folder, goes.renamed, run)) }
     }
     if (branches.length === 0 && !renamed) throw new NothingThere('there is no such branch')
     const shas = [...branches, ...(renamed ? [renamed] : [])].map(({ sha }) => sha)
-    const bytes = await onlyBytes(folder, shas, await this.#known(repository, folder))
+    const bytes = await onlyBytes(folder, shas, await this.#known(repository, folder), run)
     // What is on no other branch here and on no server: only that would be lost.
     const others = [...names, ...(renamed ? [renamed.name] : [])].map((name) => `--exclude=${name}`)
     const only = Number(
-      await git(folder, ['rev-list', '--count', ...shas, '--not', ...others, '--branches', '--remotes']),
+      await run(folder, ['rev-list', '--count', ...shas, '--not', ...others, '--branches', '--remotes']),
     )
     const [one] = branches
     return {
@@ -1591,6 +1780,7 @@ export class Backups {
   async #stash(goes: Extract<Goes, { kind: 'stash' }>, taking: Taking): Promise<Prepared> {
     const { folder } = goes
     const repository = await this.#repositoryOf(folder, taking)
+    if (repository.inside) throw new NotKept(OF_NONE)
     const list = await stashOf(folder)
     if (list.length === 0) throw new NothingThere('nothing is stashed')
     const taken = goes.entries === 'all' ? list.map((_, n) => n) : goes.entries
@@ -1637,7 +1827,8 @@ export class Backups {
     const repository = await this.#repositoryOf(goes.folder, taking)
     const path = realOf(goes.path)
     if (!path) throw new NotKept('its folder is not there')
-    const listed = await worktreesOf(goes.folder)
+    const run = readerOf(repository)
+    const listed = await worktreesOf(goes.folder, run)
     const found = listed.find((worktree) => realOf(worktree.path) === path)
     if (!found) throw new NotKept('it is no worktree of this repository')
     if (found === listed[0]) throw new NotKept('it is your own checkout of the project, and that is always asked')
@@ -1649,21 +1840,30 @@ export class Backups {
     if (lstatSync(join(path, '.gitmodules'), { throwIfNoEntry: false })) {
       throw new NotKept('it has submodules, and what is not committed in them cannot be kept')
     }
+    // Nor can what any other repository in it has, like one that was cloned there: the copy says only at which commit that
+    // is. Where an agent may write the settings, a worktree with such a one counts as open below (`isOpen`).
+    if (!repository.inside && (await repositoriesIn(path)).length > 0) {
+      throw new NotKept('it has another repository in it, and what is in that cannot be kept')
+    }
     // Only a worktree that the task surely made itself goes without a question: one in its own folder, or in a
     // temporary one. Any other may be one that the user made, with work of theirs in it.
     const own = isInside(realOf(repository.path) ?? repository.path, path) || isTemporary(path)
     const { head, branch } = found
-    const changed = (await notCommitted(path, 'all')).map((file) => file.path)
-    const ignored = (
-      await gitWith(path, ['ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z'], '')
-    )
+    const changed = repository.inside ? [] : (await notCommitted(path, 'all')).map((file) => file.path)
+    if (repository.inside && (await isOpen(path))) {
+      throw new NotKept(
+        'it has files that are not committed, which git would read as the settings of its repository say',
+      )
+    }
+    const leaves = ['ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z']
+    const ignored = (repository.inside ? await reads(path, leaves) : await gitWith(path, leaves, ''))
       .split('\0')
       .filter(Boolean)
       .map((name) => name.replace(/\/$/, ''))
       .filter((name) => !name.split('/').some((part) => keeping.madeAgain(part)))
     // The commits that it is on, as far as the copy does not have them, and the files that are not committed: those
     // become objects of git in the repository first, which is what making it writes besides.
-    let bytes = await onlyBytes(path, [head], await this.#known(repository, path))
+    let bytes = await onlyBytes(path, [head], await this.#known(repository, path), run)
     let besides = 0
     let entries = 0
     for (const [n, name] of [...changed, ...ignored].entries()) {
@@ -1694,8 +1894,12 @@ export class Backups {
       ...(own ? {} : { asked: 'it is a worktree outside the folder of this task, which may be yours, so it is asked' }),
       make: async (id, kept) => {
         // The files as they are now, also those that were never committed, as a commit after the one it is on.
-        const tree = await currentTree(path, join(kept, 'index'))
-        const snapshot = await git(path, ['commit-tree', tree, '-p', head, '-m', 'Before the worktree was removed'], US)
+        const { inside } = repository
+        const tree = inside
+          ? await run(path, ['rev-parse', `${head}^{tree}`])
+          : await currentTree(path, join(kept, 'index'), { exact: true })
+        const made = ['commit-tree', tree, '-p', head, '-m', 'Before the worktree was removed']
+        const snapshot = inside ? head : await git(path, made, US)
         const { bundle, bytes: commits } = await this.#commits(id, kept, repository, path, [snapshot])
         let took = commits
         const lists: TreeEntry[] = []
@@ -1758,6 +1962,7 @@ export class Backups {
     const keeping = this.#keeping as Keeping
     const { folder, deletes } = goes
     const repository = await this.#repositoryOf(folder, taking)
+    if (repository.inside) throw new NotKept(OF_NONE)
     let { remote, branches } = goes
     if (remote === null || branches === null) {
       // Without a remote or a branch in its words, git takes those that the branch of the folder pushes to.
@@ -1907,7 +2112,7 @@ export class Backups {
         ])
       // Only over what was just looked at and kept: what someone pushes in this moment is not written over.
       const push = ['push', '--quiet', '--no-verify', `--force-with-lease=refs/heads/${name}:${now}`]
-      await git(backup, [...push, address, `${sha}:refs/heads/${name}`], serverEnv(), SERVER_MS)
+      await gitOnServer(backup, [...push, address, `${sha}:refs/heads/${name}`])
     }
     const after = await onServer(cwd, address, names)
     for (const { name, sha } of items.branches) {
@@ -1944,6 +2149,15 @@ export class Backups {
 
 const refOf = (kept: Kept, name: string) => `refs/vecdo/${kept.workspaceId}/${name}`
 
+/**
+ * How a commit of `save` says where the folder stood: on a branch, by its full name, or on none. And where the branch of the
+ * task itself was when that was another one.
+ */
+const STOOD_ON = 'The folder was on '
+const NO_BRANCH = 'no branch'
+const OWN_AT = 'The branch of the task was at '
+const BRANCHES = 'refs/heads/'
+
 /** The refs of what commands took away, in the copy of a repository: `refs/vecdo/kept/<backup>/<n>`. */
 const KEPT_REFS = 'refs/vecdo/kept/'
 
@@ -1973,6 +2187,12 @@ export const KEEP_LIMITS: KeepLimits = {
 export interface KeptRepository extends Pick<Kept, 'backup' | 'source' | 'plain' | 'path' | 'branch'> {
   /** The name of its main branch, `null` when it has none. */
   main: string | null
+  /**
+   * One that the task has in its own folder `path`, like a clone of a repository of a folder without git. The guard
+   * leaves its settings and hooks open there, so an agent can write them, and the engine reads it only with `reads`.
+   * Nothing of it is in a copy (`backup` is empty): each backup has all of its history in its bundle.
+   */
+  inside?: true
 }
 
 /** What the engine tells the backups, from its own database and from git, never from what an agent says. */
@@ -2057,6 +2277,8 @@ interface Prepared extends Sized {
   what: string
   detail: string
   where: string
+  /** The command makes something new there, which an Undo takes away. */
+  makes?: boolean
   /** Why it is the user's to answer although it is kept, like for a worktree that no task made. */
   asked?: string
   /** The repository whose copy gets its commits, which go again when it cannot be proven. */
@@ -2067,7 +2289,7 @@ interface Prepared extends Sized {
   make: (id: string, folder: string) => Promise<{ items: Items; bytes: number; detail?: string } | { same: string }>
 }
 
-type RepositoryRef = Pick<KeptRepository, 'backup' | 'source'>
+type RepositoryRef = Pick<KeptRepository, 'backup' | 'source' | 'inside'>
 type KeptBranch = { name: string; sha: string; remote: string | null; merge: string | null }
 
 /** What a backup holds, which only the engine reads (`KeptRow.items`). */
@@ -2081,6 +2303,10 @@ interface FilesItems {
   digest: string
   /** The turn that began when an env file was kept (`keepEnv`), until `settleEnv` knows whether it changed. */
   turnId?: string
+  /** What the command made, which the Undo takes away again: kept first like all that is in its way. */
+  made?: string[]
+  /** It may be outside the folders of the project, where the user asked for it in their own words. */
+  anywhere?: true
 }
 interface BranchItems {
   kind: 'branches'
@@ -2125,7 +2351,46 @@ interface PushItems {
   bundle: boolean
 }
 
-const refOfRepository = ({ backup, source }: KeptRepository): RepositoryRef => ({ backup, source })
+const refOfRepository = ({ backup, source, inside }: KeptRepository): RepositoryRef => ({
+  ...{ backup, source },
+  ...(inside ? { inside } : {}),
+})
+
+/** Why nothing is kept of a repository that the engine does not know as one of the task. */
+const OF_NONE = 'this folder is of no repository of the task'
+
+/**
+ * Whether a worktree of a repository whose settings an agent may write has files that are not as its commit has them:
+ * by the bytes that are on the disk, without git, which would start the filters that its settings name to compare them.
+ * So a file that a filter changes, like one of git-lfs, counts as one that is not committed.
+ */
+async function isOpen(path: string): Promise<boolean> {
+  const besides = await Promise.all([
+    reads(path, ['ls-files', '--others', '--exclude-standard', '-z']),
+    reads(path, ['diff-index', '--cached', '--raw', '--ignore-submodules=all', '-z', 'HEAD']),
+  ])
+  if (besides.some((listed) => listed !== '')) return true
+  const files: Listed[] = []
+  for (const file of await listedIn(path, { GIT_NO_LAZY_FETCH: '1' })) {
+    const found = foundAt(path, file.path)
+    if (!found || file.submodule || file.unlooked.length > 0) return true
+    if (file.mode === '120000') {
+      if (!found.isSymbolicLink() || hashOf(readlinkSync(join(path, file.path)), file.sha) !== file.sha) return true
+    } else if (!found.isFile() || !isOneLine(file.path)) return true
+    else files.push(file)
+  }
+  if (files.length === 0) return false
+  const names = files.map((file) => file.path)
+  const hashes = await hashesOf(path, names)
+  return files.some(({ sha }, n) => hashes[n] !== sha)
+}
+
+/** What git calls the bytes of a file, by the length of another of its names. */
+const hashOf = (text: string, like: string): string =>
+  createHash(like.length === 64 ? 'sha256' : 'sha1')
+    .update(`blob ${Buffer.byteLength(text)}\0`)
+    .update(text)
+    .digest('hex')
 
 /** Where git runs for what a backup holds: the folder the command ran in, or the repository when that is gone. */
 const cwdOf = (items: Exclude<Items, FilesItems | DatabaseItems>): string =>
@@ -2139,22 +2404,26 @@ const movedOver = (items: BranchItems, name: string, now: string): boolean =>
   items.renamed !== null && items.renamed.to === name && items.renamed.sha === now
 
 /** The commit that a name stands for in a repository, `''` when it has none. */
-const shaOf = (cwd: string, name: string): Promise<string> =>
-  git(cwd, ['rev-parse', '--verify', '--quiet', `${name}^{commit}`]).catch(() => '')
+const shaOf = (cwd: string, name: string, run = git): Promise<string> =>
+  run(cwd, ['rev-parse', '--verify', '--quiet', `${name}^{commit}`]).catch(() => '')
 
 /** Main, release and other branches that others work on too: what goes of them is always asked, never kept instead. */
 const isShared = (name: string, { main }: KeptRepository): boolean => SHARED.test(name) || name === main
 
 /** What a branch follows on a server, which goes with it when it is deleted. */
-async function upstreamOf(cwd: string, name: string): Promise<{ remote: string | null; merge: string | null }> {
-  const setting = (key: string) => git(cwd, ['config', '--get', `branch.${name}.${key}`]).catch(() => '')
+async function upstreamOf(
+  cwd: string,
+  name: string,
+  run = git,
+): Promise<{ remote: string | null; merge: string | null }> {
+  const setting = (key: string) => run(cwd, ['config', '--get', `branch.${name}.${key}`]).catch(() => '')
   return { remote: (await setting('remote')) || null, merge: (await setting('merge')) || null }
 }
 
 /** The bytes that git takes for what only these commits have, besides `known`. */
-async function onlyBytes(cwd: string, shas: readonly string[], known: readonly string[]): Promise<number> {
+async function onlyBytes(cwd: string, shas: readonly string[], known: readonly string[], run = git): Promise<number> {
   const not = known.map((sha) => `^${sha}`)
-  return Number(await git(cwd, ['rev-list', '--objects', '--disk-usage', ...shas, ...not]))
+  return Number(await run(cwd, ['rev-list', '--objects', '--disk-usage', ...shas, ...not]))
 }
 
 /** The entries of the stash of a repository, the newest first. */
@@ -2167,8 +2436,8 @@ async function stashOf(cwd: string): Promise<{ sha: string; message: string }[]>
 }
 
 /** The worktrees of a repository, its own folder first. */
-async function worktreesOf(cwd: string): Promise<{ path: string; head: string; branch: string | null }[]> {
-  const listed = await git(cwd, ['worktree', 'list', '--porcelain'])
+async function worktreesOf(cwd: string, run = git): Promise<{ path: string; head: string; branch: string | null }[]> {
+  const listed = await run(cwd, ['worktree', 'list', '--porcelain'])
   return listed.split(/\n\n+/).flatMap((block) => {
     const value = (key: string) => new RegExp(`^${key} (.+)$`, 'm').exec(block)?.[1] ?? ''
     const path = value('worktree')
@@ -2184,7 +2453,7 @@ const checkedOutIn = async (cwd: string, branch: string): Promise<string | null>
 /** What branches are on a server now, as the server itself says. */
 async function onServer(cwd: string, address: string, names: readonly string[]): Promise<Map<string, string>> {
   const refs = names.map((name) => `refs/heads/${name}`)
-  const listed = await git(cwd, ['ls-remote', address, ...refs], serverEnv(), SERVER_MS)
+  const listed = await gitOnServer(cwd, ['ls-remote', address, ...refs])
   const there = new Map<string, string>()
   for (const line of listed.split('\n')) {
     const [sha = '', ref = ''] = line.split('\t')
@@ -2213,11 +2482,11 @@ const onDisk = (kind: Backup['kind'], bytes: number): number =>
   kind === 'files' || kind === 'database' ? bytes : bytes * 2
 
 /** What is kept and for how long, in the words of a question. */
-function wordsOf({ kind, what, detail, bytes }: Prepared): string {
+function wordsOf({ kind, what, detail, bytes, makes }: Prepared): string {
   // The size of files is what the user weighs; of git history it is small and says little.
-  const size = kind === 'files' || kind === 'database' ? bytesInWords(bytes) : ''
+  const size = (kind === 'files' && !(makes && bytes === 0)) || kind === 'database' ? bytesInWords(bytes) : ''
   const about = [detail, size].filter(Boolean).join(', ')
-  return `${what}: ${about}. Undo puts it back, for ${BACKUP_DAYS} days.`
+  return `${what}: ${about}. Undo ${makes ? 'takes' : 'puts'} it back, for ${BACKUP_DAYS} days.`
 }
 
 /** How often the room of the disk is looked at while a server sends. */
@@ -2243,6 +2512,22 @@ function realOf(path: string): string | null {
     return realpathSync(path)
   } catch {
     return null
+  }
+}
+
+/** What an Undo takes back of a command that makes files, and may write over some that are there (`over`). */
+function madeInWords(
+  made: readonly string[],
+  over: readonly { path: string }[],
+): Pick<Prepared, 'what' | 'detail' | 'where'> {
+  const paths = [...made, ...over.map(({ path }) => path)]
+  const [only] = paths
+  const some = (count: number, how: string) =>
+    count === 0 ? [] : [paths.length === 1 ? how : `${count.toLocaleString('en')} ${how}`]
+  return {
+    what: paths.length === 1 && only ? basename(only) : `${paths.length.toLocaleString('en')} files and folders`,
+    detail: [...some(over.length, 'written over'), ...some(made.length, 'new there')].join(', '),
+    where: paths.length === 1 && only ? dirname(only) : commonFolder(paths),
   }
 }
 

@@ -22,13 +22,21 @@ function placeOf(kept: unknown): Place {
   return FROM_CURRENT
 }
 
-/** What was chosen last, while its project is there and was not hidden since, else `null`. */
-export function readPlace(projects: readonly Project[]): KeptPlace | null {
+/**
+ * What was chosen last, while its project is there and was not hidden since, else `null`. `coming`: repositories that are
+ * still on their way, which become the projects with these ids.
+ */
+export function readPlace(
+  projects: readonly Pick<Project, 'id' | 'hiddenAt'>[],
+  coming: readonly Pick<Project, 'id'>[] = [],
+): KeptPlace | null {
   try {
     const kept: unknown = JSON.parse(localStorage.getItem(KEY) ?? 'null')
     if (typeof kept !== 'object' || kept === null) return null
     const { projectId, place, also, at } = kept as Record<string, unknown>
-    const project = projects.find(({ id }) => id === projectId)
+    const project =
+      projects.find(({ id }) => id === projectId) ??
+      coming.map(({ id }) => ({ id, hiddenAt: null })).find(({ id }) => id === projectId)
     const chosenAt = typeof at === 'number' ? at : 0
     if (!project || (project.hiddenAt !== null && project.hiddenAt > chosenAt)) return null
     return {

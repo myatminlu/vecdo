@@ -115,6 +115,32 @@ test('a kept question and what was set aside for the user keep a task', async ()
   expect(await why(aside.workspace)).toBe('Something that it wanted to do is set aside')
 })
 
+test('a task that is not done keeps its folder, also when all its work is in the main branch', async () => {
+  const { here, cleanUp, storage, addProject, finished, gone, there, why } = setup()
+  const { id: projectId } = await addProject()
+  const { workspace } = await finished('Shop', projectId)
+  here.open = 'checks run on #12'
+  const [seen] = (await storage.finished(projectId)).tasks
+  expect(seen).toMatchObject({ finished: false, commits: 0, files: 0, open: 'checks run on #12' })
+  // Nobody finds it by itself, and who names it hears why.
+  expect((await cleanUp.find(null)).items).toEqual([])
+  expect(await why(workspace)).toBe('It is not done: checks run on #12')
+  expect(await cleanUp.goes(workspace.id)).toEqual({ went: false, why: 'It is not done: checks run on #12' })
+
+  // Its agent asks something after the card was made.
+  here.open = null
+  const { items } = await cleanUp.find([workspace.id])
+  expect(items).toHaveLength(1)
+  here.open = 'asks you something'
+  expect((await cleanUp.clean(items, [workspace.id])).tasks).toEqual([
+    { workspaceId: workspace.id, state: 'stays', why: 'It is not done: asks you something' },
+  ])
+  expect(there(workspace)).toBe(true)
+  here.open = null
+  await cleanUp.clean(items, [workspace.id])
+  expect(gone(workspace)).toBe(true)
+})
+
 test('who works in a folder keeps it: programs, containers, another task, and never what the engine itself has there', async () => {
   const { store, here, addProject, make, turn, finished, why, account } = setup({
     running: [program(900, 1, '/usr/bin/dockerd', { own: false })],
@@ -267,14 +293,15 @@ test('what only git has of a folder keeps it: stashes of its own, a rebase, comm
   mkdirSync(join(own, 'modules', 'library'), { recursive: true })
   expect(await why(rebase.workspace)).toBe('It has submodules')
 
-  // A repository that was cloned into it, of which the main branch only names a commit: git says nothing of its files.
+  // A repository that was cloned into it, of which the main branch only names a commit: git says nothing of its files. So
+  // the user reads which one it is.
   const nested = await finished('Nested', projectId)
   const library = join(nested.workspace.path, 'vendor', 'library')
   git(repository, 'clone', '--quiet', repository, library)
   merged(nested.workspace, 'uses.txt')
   write(join(library, 'fix.txt'), 'Nobody has this\n')
   expect(git(nested.workspace.path, '-c', 'diff.ignoreSubmodules=dirty', 'status', '--porcelain')).toBe('')
-  expect(await why(nested.workspace)).toBe('It has submodules')
+  expect(await why(nested.workspace)).toBe('Only its folder has vendor/library/')
 
   // What git keeps for each worktree by itself: a lock, a ref, and the log of what was done in it.
   const marked = await finished('Marked', projectId)

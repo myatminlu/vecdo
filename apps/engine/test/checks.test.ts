@@ -7,6 +7,7 @@ import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { detectChecks, isChecking, runCheck, scriptsOf, setupFor } from '../src/checks.ts'
 import { startEngine } from '../src/engine.ts'
+import { ENOUGH_INSTRUCTIONS } from '../src/enough-words.ts'
 import { CHECKS_AGAIN, CHECKS_STOP } from '../src/instructions.ts'
 import {
   addAccount,
@@ -21,6 +22,7 @@ import {
   temporaryRepository,
   textOf,
 } from './helpers.ts'
+import { says } from './vecdo-bot-setup.ts'
 
 const files = (root: string, all: Record<string, string>) => {
   for (const [name, text] of Object.entries(all)) {
@@ -140,6 +142,11 @@ function writer(plan: (text: string) => Record<string, string> | null) {
       return {
         stop() {},
         events: (async function* () {
+          // Who reads whether they stop the work finds nothing of that here. One that says nothing is asked once more.
+          if (input.instructions === ENOUGH_INSTRUCTIONS) {
+            yield { type: 'text.delta' as const, text: says('no', 'They stop nothing.') }
+            return yield { type: 'turn.finished' as const }
+          }
           const all = plan(input.text)
           if (all) files(input.cwd, all)
           yield { type: 'text.delta' as const, text: all ? `wrote ${Object.keys(all).join(', ')}` : 'nothing to do' }
@@ -234,11 +241,16 @@ test('after three tries the user decides, also in their own words and with a not
   await ended(events)
   expect(events.at(-1)?.event).toEqual({ type: 'turn.failed', reason: 'checks', message: 'These checks fail: test' })
   expect(kinds(events).filter((kind) => kind === 'test failed')).toHaveLength(10) // the first and after each fix
-  expect(told).toHaveLength(10)
-  expect(told[4]?.text).toContain('The user says: Try a smaller change')
-  expect(told[5]?.text).not.toContain('The user says')
-  expect(told[7]?.text).toContain('The user says: Only the first line')
-  expect(told[7]?.text).not.toContain(CHECKS_AGAIN)
+  // Whether their own words end the work an independent check reads as well (enough-rounds.test.ts).
+  const [reads, fixes] = [true, false].map((is) =>
+    told.filter(({ instructions }) => (instructions === ENOUGH_INSTRUCTIONS) === is),
+  )
+  expect(reads).toHaveLength(2)
+  expect(fixes).toHaveLength(10)
+  expect(fixes?.[4]?.text).toContain('The user says: Try a smaller change')
+  expect(fixes?.[5]?.text).not.toContain('The user says')
+  expect(fixes?.[7]?.text).toContain('The user says: Only the first line')
+  expect(fixes?.[7]?.text).not.toContain(CHECKS_AGAIN)
 })
 
 test('nothing is checked when nothing has changed, or when the user has turned the checks off', async () => {

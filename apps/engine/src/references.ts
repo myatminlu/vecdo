@@ -4,16 +4,19 @@ import {
   type ChatStatus,
   FAMILY_NAMES,
   leftNow,
+  leftOfBudget,
   type Project,
   type Reference,
   type Skill,
   type TextChip,
+  type Turn,
   type Workspace,
 } from '@vecdo/protocol'
 import { textChips } from './attachments.ts'
 import { GOES_ON_ITSELF } from './managing.ts'
 import type { Skills } from './skills.ts'
 import type { Store } from './store.ts'
+import { clock } from './vecdo-bot-board.ts'
 import { inLine, shortId } from './vecdo-bot-lines.ts'
 import { botRules, closedFor, taskModelOf } from './vecdo-bot-rules.ts'
 
@@ -26,7 +29,7 @@ import { botRules, closedFor, taskModelOf } from './vecdo-bot-rules.ts'
 /** What a reference is now. `gone`: nothing has this id any more, or it was put away for good. */
 export type Referred =
   | { kind: 'project'; project: Project; led: boolean }
-  | { kind: 'login'; account: Account; left: number | null; closed: string | null }
+  | { kind: 'login'; account: Account; left: string | null; closed: string | null }
   | { kind: 'task'; workspace: Workspace; chat: Chat; project: string; led: boolean }
   | { kind: 'skill'; skill: Skill; project: Project | null; off: boolean }
   | { kind: Reference['kind']; gone: true }
@@ -37,6 +40,31 @@ export type Named = { words: string; ref: Reference } & Referred
 /** A login as it is told apart from others of the same name. */
 export const loginName = ({ label, family }: Pick<Account, 'label' | 'family'>): string =>
   `${inLine(label, 80)} (${FAMILY_NAMES[family]})`
+
+/** With what a turn works, told apart from a login where it costs money. */
+export const worksOn = (account: Pick<Account, 'label' | 'family' | 'kind'>): string =>
+  `${account.kind === 'key' ? 'the API key ' : ''}${loginName(account)}`
+
+/**
+ * By what the user means some tasks and names none, like "all that I started today", "only mine" or "what runs on YEC": who
+ * leads it, since when it is there and with which login it works. Whoever reads such words has to know that of a task, or
+ * they would take in one that is not meant, or keep out one that is (in-their-place.ts, their-words.ts, standing-order.ts).
+ */
+export const goesBy = (
+  store: Pick<Store, 'getAccount'>,
+  { createdAt, led, turn }: Pick<Chat, 'createdAt'> & { led: boolean; turn: Pick<Turn, 'accountId' | 'model'> | null },
+): string[] => [
+  `led by ${led ? 'Vecdo Bot' : 'the owner'}`,
+  `begun ${clock(createdAt)}`,
+  ...(turn ? [`with ${worksOn(store.getAccount(turn.accountId))}, ${turn.model}`] : []),
+]
+
+/** The same of the one task in which something is to be done, for a check that reads the words of the user about it. */
+export function taskGoesBy(store: Pick<Store, 'getAccount' | 'getChat' | 'ledByBot'>, chatId: string): string {
+  const { createdAt, lastTurn: turn } = store.getChat(chatId)
+  const is = goesBy(store, { createdAt, led: store.ledByBot(chatId), turn }).join(', ')
+  return `This task is ${is}. Words of the owner that mean only some of their tasks, like "all that I started today", go by that.`
+}
 
 /** What the user chose in the words of a message, each once, in order. */
 export function namedIn(
@@ -65,7 +93,9 @@ function refer(ref: Reference, store: Store, skills: Pick<Skills, 'list'>): Refe
     if (!account || account.removedAt !== null) return { kind, gone: true }
     const model = taskModelOf(store, account)
     const closed = closedFor(account, model, botRules(store))
-    return { kind, account, left: account.kind === 'key' ? null : leftNow(account, model).left, closed }
+    const { left: percent } = leftNow(account, model)
+    const left = account.kind === 'key' ? leftOfBudget(account) : percent === null ? null : `${Math.floor(percent)}%`
+    return { kind, account, left, closed }
   }
   if (kind === 'task') {
     const chat = store.findChat(id)
@@ -93,7 +123,7 @@ const STATUS: Record<ChatStatus, string> = {
 
 const WHAT: Record<Reference['kind'], string> = {
   project: 'a project',
-  login: 'a login',
+  login: 'an account or API key',
   task: 'a task',
   skill: 'a skill',
 }
@@ -110,12 +140,15 @@ function lineOf(named: Named, short: boolean): string {
   }
   if (named.kind === 'login') {
     const { account, left, closed } = named
-    const is = `${words} is the login ${loginName(account)}, id ${account.id}`
+    const isKey = account.kind === 'key'
+    const is = `${words} is the ${isKey ? 'API key' : 'account'} ${loginName(account)}, id ${account.id}`
     if (short) return `${is}.`
-    const has = left === null ? '' : `, ${Math.floor(left)}% left`
-    return closed === null
-      ? `${is}${has}. Your tasks may start on it now.`
-      : `${is}. Nothing of yours may start on it now: it ${closed}. That the owner named it changes nothing about that.`
+    const has = left === null ? '' : `, ${left} left${isKey ? ' of its budget for this month' : ''}`
+    if (closed !== null)
+      return `${is}. Nothing of yours may start on it now: it ${closed}. That the owner named it changes nothing about that.`
+    return isKey
+      ? `${is}${has}. It costs money, so your tasks may work with it when the words of the owner in this turn ask for that.`
+      : `${is}${has}. Your tasks may start on it now.`
   }
   if (named.kind === 'task') {
     const { chat, workspace, project, led } = named
@@ -123,7 +156,8 @@ function lineOf(named: Named, short: boolean): string {
     if (short) return `${is}.`
     const state =
       workspace.archivedAt !== null ? 'it is archived' : chat.lined ? `it ${GOES_ON_ITSELF}` : STATUS[chat.status]
-    return `${is}: ${state}. ${led ? 'You lead it.' : "It is the owner's own: you only see it."}`
+    const hidden = workspace.archivedAt === null && workspace.hiddenAt ? ', and hidden from their lists' : ''
+    return `${is}: ${state}${hidden}. ${led ? 'You lead it.' : "It is the owner's own: you only see it."}`
   }
   const { skill, project, off } = named
   const is = `${words} is the skill "${inLine(skill.name, 80)}"${project ? ` of the project "${inLine(project.name, 80)}"` : ''}`

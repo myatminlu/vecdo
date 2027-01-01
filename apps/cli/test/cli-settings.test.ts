@@ -144,12 +144,20 @@ test('when agents ask, and what is always allowed', async () => {
 test('work goes on while the user is away, until the user says otherwise', async () => {
   const { vecdo } = setup()
   const at = (await vecdo('nonstop')).output
-  expect(at).toContain('goes on with the same login when the limit resets. Never with an API key.')
+  expect(at).toContain(
+    'goes on with the same account when the limit resets. At the end of the budget of an API key it waits',
+  )
   expect(at).toContain('goes on when Vecdo runs again.')
   expect(at).toContain('The computer stays awake while agents work or wait for a limit')
   expect((await vecdo('nonstop', 'reset', 'off')).output).toContain('A task that a limit stopped waits for you.')
   expect((await vecdo('nonstop', 'restart', 'off')).output).toContain('waits for you: vecdo continue')
   expect((await vecdo('nonstop', 'awake', 'off')).output).toContain('The computer may go to sleep while agents work.')
+  // Docker, as the owner asked on 2026-12-29: opened when work needs it, and closed again only when the user wants that.
+  expect(at).toContain('Docker that is closed is opened when work needs it, with what the project uses in it.')
+  expect((await vecdo('nonstop', 'docker', 'close')).output).toContain(', and closed again after the work.')
+  expect((await vecdo('nonstop', 'docker', 'off')).output).toContain('Docker that is closed stays closed')
+  expect((await vecdo('nonstop', 'docker', 'on')).output).toContain('with what the project uses in it.')
+  expect((await vecdo('nonstop', 'docker', 'maybe')).output).toContain('"docker off"')
   expect((await vecdo('nonstop', 'sometimes')).output).toContain('Say "vecdo nonstop reset off"')
 }, 150_000)
 
@@ -193,7 +201,7 @@ test('the Decider is off at first, learns or is on when the user says, and keeps
   expect((await vecdo('decider', 'limit', 'unlimited')).output).toContain('It has no limit a day.')
   const others = (await vecdo('decider', 'second', 'others')).output
   expect(others).toContain('The agent that asked thinks.')
-  expect(others).toContain('The second opinion: an agent of another family, with your logins.')
+  expect(others).toContain('The second opinion: an agent of another family, with your accounts.')
   expect((await vecdo('decider', 'depth', 'deep')).output).toContain(
     'A council questions every answer it gives itself.',
   )
@@ -212,7 +220,7 @@ test('an account gets another name and is removed, and an old task still names i
   expect((await vecdo('accounts', 'rename', 'Magpie')).output).toContain('Say the new name')
   const removed = (await vecdo('accounts', 'remove', 'Magpie')).output
   expect(removed).toContain('Removed echo Magpie from Vecdo. Its old chats still name it.')
-  expect(removed).toContain('Its login stays in the folder of echo itself')
+  expect(removed).toContain('Its sign-in stays in the folder of echo itself')
   expect((await vecdo('accounts')).output).toContain('No accounts yet')
   expect((await vecdo('watch', 'fix-the-login')).output).toContain('> Fix the login\necho Magpie, echo')
   expect((await vecdo('say', 'fix-the-login', 'More')).output).toContain('No account is signed in')

@@ -1,4 +1,5 @@
 import { type Chat, type FinishedTask, namesText, type Project, tasksText, type Workspace } from '@vecdo/protocol'
+import { hasNothingOpen } from '../parts/task-marks.ts'
 
 // The card with which Vecdo Bot offers to clean up says the same of a task, in the same words.
 export { finishedText, reasonOf, tasksText } from '@vecdo/protocol'
@@ -10,15 +11,23 @@ export const OFFERED_FROM = 3
 export const goesForGood = ({ onlyHere }: Pick<FinishedTask, 'onlyHere'>) =>
   onlyHere.length > 0 ? `Only here, goes for good: ${namesText(onlyHere)}` : ''
 
-/** The finished tasks that are still there and do not work, from what an earlier look found. */
+/** Whether the user hid a task: they keep it, so it is never offered to clean up as one of the finished. */
+export const isKept = (workspaces: readonly Workspace[], id: string): boolean =>
+  !!workspaces.find((workspace) => workspace.id === id)?.hiddenAt
+
+/**
+ * The finished tasks that are still there, that nobody hid and in which nothing has opened since, from what an earlier
+ * look found.
+ */
 export function stillFinished(
   found: readonly string[],
   workspaces: readonly Workspace[],
   chats: readonly Chat[],
 ): string[] {
-  const live = new Set(workspaces.filter(({ archivedAt }) => archivedAt === null).map(({ id }) => id))
-  for (const { workspaceId, status } of chats)
-    if (status === 'running' || status === 'waiting') live.delete(workspaceId)
+  const live = new Set(
+    workspaces.filter(({ archivedAt, hiddenAt }) => archivedAt === null && !hiddenAt).map(({ id }) => id),
+  )
+  for (const chat of chats) if (!hasNothingOpen(chat)) live.delete(chat.workspaceId)
   return found.filter((id) => live.has(id))
 }
 
@@ -56,6 +65,7 @@ export function cleanUpScope(
 export const mayBeMerged = (task: FinishedTask) =>
   !task.finished &&
   !task.unknown &&
+  !task.open &&
   task.commits > 0 &&
   task.files === 0 &&
   task.onlyHere.length === 0 &&

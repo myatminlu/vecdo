@@ -3,9 +3,11 @@ import type { EngineClient } from '@vecdo/client'
 import {
   type Account,
   type Attachment,
+  type BotGoal,
   type Chat,
   type ChatEvent,
   type Decision,
+  type GoalStands,
   type Project,
   type VecdoBot,
   VOICE_DEFAULTS,
@@ -14,13 +16,14 @@ import {
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeAll, beforeEach, expect, onTestFinished, test, vi } from 'vitest'
-import { BOARD, type BotPages, COMPUTER, closeTabs, tabOfPage } from '../src/renderer/bot/panel.ts'
+import { openPart } from '../src/renderer/board/side-view.ts'
+import { type BotPages, COMPUTER, closeTabs, TASKS, tabOfPage } from '../src/renderer/bot/panel.ts'
 import { NO_PAGES, openPage, showPage } from '../src/renderer/panel/pages.ts'
 import type { Voice } from '../src/renderer/voice/context.ts'
 import * as made from './voice-setup.ts'
 
 // What a task showed for its question is looked at on the page of Vecdo Bot like in the chat of the task, as the owner
-// asked on 2026-12-23: the page with Preview, which opens beside the chat as a tab after the board, and the pictures.
+// asked on 2026-12-23: the page with Preview, which opens beside the chat as a tab after the tasks, and the pictures.
 
 let Shell: typeof import('../src/renderer/shell/Shell.tsx').Shell
 
@@ -95,7 +98,7 @@ const picture: Attachment = { id: crypto.randomUUID(), name: 'one.png', mediaTyp
  * The window with Vecdo Bot, which leads a task of two projects that each ask something and have shown a page of the
  * same name for it, the first with a picture.
  */
-async function shown() {
+async function shown(goals: BotGoal[] = []) {
   const [computer, shop, bakery] = [project('This computer', true), project('ဆိုင်'), project('မုန့်တိုက်')]
   const own = task(computer, 'Vecdo Bot', { lastSeq: 9, readSeq: 2 })
   const first = task(shop, 'Character', { status: 'waiting' }, own.chat.id)
@@ -121,7 +124,7 @@ async function shown() {
     ...{ worksOn: { accountId: 'a', model: 'opus' }, problem: null },
     board: {
       ...{ at: 0, tasks: 2, projects: 2, working: [], paused: [], waiting: [], finished: [], failed: [], pulls: [] },
-      ...{ logins: [], goals: [] },
+      ...{ logins: [], goals },
       brakes: { agents: { used: 0, of: 6 }, tasks: { used: 0, of: 40 }, wakes: { used: 0, of: null } },
     },
   } as unknown as VecdoBot
@@ -188,7 +191,9 @@ async function shown() {
     })
   await click('Vecdo Bot.')
   const of = (method: string) => asked.filter((one) => one.method === method).map(({ params }) => params)
-  return { holder, find, click, tabs, press, flush, of, notes, shop, bakery, own, first, second }
+  /** Where the user writes to the bot. */
+  const composer = () => holder.querySelector('[aria-label^="Tell Vecdo Bot anything"]')
+  return { holder, find, click, tabs, press, flush, of, notes, shop, bakery, own, first, second, composer }
 }
 
 test('the question of a task has its page with Preview here too, which opens beside the chat after the board', async () => {
@@ -198,10 +203,10 @@ test('the question of a task has its page with Preview here too, which opens bes
   expect(holder.textContent).toContain(`${PAGE}Document · shown for this questionPreview`)
   expect(holder.textContent).toContain('Shown for this question')
   expect(tabs()).toEqual([])
-  expect(holder.querySelector('[aria-label="Board of Vecdo Bot"]')).not.toBeNull()
+  expect(holder.querySelector('[aria-label="Tasks and Vecdo Bot"]')).not.toBeNull()
 
   await click('Preview')
-  expect(tabs()).toEqual(['Board', `[${PAGE}]`])
+  expect(tabs()).toEqual(['Tasks', `[${PAGE}]`])
   // From the chat that showed it: one that came from another project keeps its own page under a name that is taken.
   expect(of('artifact.read')).toEqual([{ projectId: shop.id, name: 'options', chatId: first.chat.id }])
   expect(holder.textContent).toContain('ဗီဗီ ပုံ')
@@ -213,35 +218,35 @@ test('the question of a task has its page with Preview here too, which opens bes
   expect(holder.textContent).toContain('Which logo?')
   expect(holder.textContent).not.toContain('Shown for this question')
   await click('Preview')
-  expect(tabs()).toEqual(['Board', PAGE, `[${PAGE}]`])
+  expect(tabs()).toEqual(['Tasks', PAGE, `[${PAGE}]`])
   expect(of('artifact.read').at(-1)).toEqual({ projectId: bakery.id, name: 'options', chatId: second.chat.id })
   expect(holder.textContent).toContain('မုန့်ပုံ')
 
   // The task showed a new version under the same name: opened again, the tab that is there has it.
   notes[bakery.id] = '# မုန့်ပုံ အသစ်'
   await click('Preview')
-  expect(tabs()).toEqual(['Board', PAGE, `[${PAGE}]`])
+  expect(tabs()).toEqual(['Tasks', PAGE, `[${PAGE}]`])
   expect(holder.textContent).toContain('မုန့်ပုံ အသစ်')
 
   // Without tabs it is the board alone again.
   await click(`Close ${PAGE}`)
   await click(`Close ${PAGE}`)
   expect(tabs()).toEqual([])
-  expect(holder.querySelector('[aria-label="Board of Vecdo Bot"]')).not.toBeNull()
+  expect(holder.querySelector('[aria-label="Tasks and Vecdo Bot"]')).not.toBeNull()
 })
 
 test('a picture of a question opens beside the chat too, and what is opened is still there after another page', async () => {
   const { holder, find, click, tabs } = await shown()
   await click('Preview')
   await click('Preview One')
-  expect(tabs()).toEqual(['Board', PAGE, '[one.png]'])
+  expect(tabs()).toEqual(['Tasks', PAGE, '[one.png]'])
   await click('Ideas')
   expect(tabs()).toEqual([])
   await click('Vecdo Bot.')
-  expect(tabs()).toEqual(['Board', PAGE, '[one.png]'])
+  expect(tabs()).toEqual(['Tasks', PAGE, '[one.png]'])
   const board = holder.querySelector<HTMLButtonElement>('[role="tab"]')
   await act(async () => board?.click())
-  expect(tabs()).toEqual(['[Board]', PAGE, 'one.png'])
+  expect(tabs()).toEqual(['[Tasks]', PAGE, 'one.png'])
   // It is always the first tab, and never closes.
   expect(find('Close')).toBeUndefined()
 })
@@ -260,7 +265,7 @@ test('the tabs lie over the whole window and go back with Esc, and what comes in
   await press('Escape')
   expect(find('Back to the chat')).toBeUndefined()
   expect(holder.querySelector('[data-covered]')).toBeNull()
-  expect(tabs()).toEqual(['Board', `[${PAGE}]`])
+  expect(tabs()).toEqual(['Tasks', `[${PAGE}]`])
   // The key of the panel of a task does the same here, and nothing without tabs.
   const whole = { metaKey: true, shiftKey: true, code: 'Enter' }
   await press('Enter', whole)
@@ -276,9 +281,9 @@ test('in a narrow window the page lies over the chat, with a way back to the que
   room = 600
   const { holder, find, click, tabs } = await shown()
   // The chat comes first: the board is not over it before it is opened.
-  expect(holder.querySelector('[aria-label="Board of Vecdo Bot"]')).toBeNull()
+  expect(holder.querySelector('[aria-label="Tasks and Vecdo Bot"]')).toBeNull()
   await click('Preview')
-  expect(tabs()).toEqual(['Board', `[${PAGE}]`])
+  expect(tabs()).toEqual(['Tasks', `[${PAGE}]`])
   expect(holder.querySelector('[data-covered] > [aria-hidden="true"]')).not.toBeNull()
   expect(find('Over the whole window')).toBeUndefined()
   await click('Back to the chat')
@@ -287,7 +292,7 @@ test('in a narrow window the page lies over the chat, with a way back to the que
   // Closing the last tab leaves nothing over the chat either.
   await click('Preview')
   await click(`Close ${PAGE}`)
-  expect(holder.querySelector('[aria-label="Board of Vecdo Bot"]')).toBeNull()
+  expect(holder.querySelector('[aria-label="Tasks and Vecdo Bot"]')).toBeNull()
 })
 
 test('⌘L and ⌘↓ bring the chat back from under the tabs first, and then do what they do there', async () => {
@@ -297,19 +302,20 @@ test('⌘L and ⌘↓ bring the chat back from under the tabs first, and then do
   // In a wide window and in a narrow one, where the tabs lie over the chat without being asked to.
   for (const width of [1200, 600]) {
     room = width
-    const { holder, click, press, flush } = await shown()
+    const { holder, click, press, flush, composer } = await shown()
     const covered = () => holder.querySelector('[data-covered]') !== null
     const cover = async () => {
       await click('Preview')
       if (width === 1200) await click('Over the whole window')
       expect(covered()).toBe(true)
-      expect(holder.querySelector('[data-composer]')).not.toBe(document.activeElement)
+      expect(document.activeElement).not.toBe(composer())
     }
     await cover()
     await press('l', { ...command, code: 'KeyL' })
     await flush()
     expect(covered()).toBe(false)
-    expect(document.activeElement).toBe(holder.querySelector('[data-composer]'))
+    // What is written goes to the bot, and never into the answer to the question of a task, which waits above it.
+    expect(document.activeElement).toBe(holder.querySelector('[data-composer][contenteditable]'))
 
     await cover()
     scrolled.mockClear()
@@ -380,5 +386,37 @@ test('tabs that close together leave the one shown, else the one whose menu it w
   })
   // The board shown stays shown.
   expect(closeTabs(showPage(pages, null), ['computer'], null).shown).toBeNull()
-  expect(BOARD).not.toMatch(/^(page|attachments?):/)
+  expect(TASKS).not.toMatch(/^(page|attachments?):/)
+})
+
+test('what the user goes to write to the bot is never an answer to the question of a task above it', async () => {
+  const stands: GoalStands = {
+    ...{ is: 'look', step: 'Open it', what: 'Not begun yet, and Vecdo Bot has not said why', detail: null, at: 0 },
+    ...{ until: null, opens: { kind: 'chat' }, works: null, also: null, next: null, still: true },
+  }
+  const goal: BotGoal = {
+    ...{ title: 'Sale', steps: [{ text: 'Open it', done: false, task: null }] },
+    now: { id: 'g', since: 0, why: null, stuck: null, reported: false, stands },
+  }
+  // The goals are one line beside the chat until the user opens them.
+  openPart('goals', true)
+  const { holder, click, press, flush, composer } = await shown([goal])
+  const answer = () => holder.querySelector('textarea[data-composer]')
+  expect(answer()).not.toBeNull()
+  const goes = async (how: () => Promise<void>) => {
+    ;(document.activeElement as HTMLElement | null)?.blur()
+    await how()
+    await flush()
+    expect(composer()).not.toBeNull()
+    expect(document.activeElement).toBe(composer())
+  }
+  const toBot = () => click('Write to Vecdo Bot')
+  const withKeys = () => press('l', { metaKey: true, code: 'KeyL' })
+  await goes(toBot)
+  await goes(withKeys)
+  // Folded, the question keeps its field in the page, where nobody sees it.
+  await click('Fold while you read')
+  expect(answer()).not.toBeNull()
+  await goes(toBot)
+  await goes(withKeys)
 })

@@ -2,6 +2,7 @@ import type { Account, AccountInfo, AgentEvent, Decision, DeviceCode, Effort, Si
 import { fullAccessGuard, type Guard, throughProxy, withDocker, withReadable } from './guard.ts'
 import type { Dialect } from './shell.ts'
 import type { SkillFolders } from './skills.ts'
+import { givesTemporary } from './temporaries.ts'
 
 export type Question = Pick<Decision, 'title' | 'detail' | 'options' | 'multiple'>
 /**
@@ -65,6 +66,11 @@ export interface TurnInput {
    * file and no web that it could reach, whatever a text asks it to do.
    */
   onlyHub?: boolean
+  /**
+   * It answers this once and nobody goes on with it, like who reads a command line: its CLI keeps nothing of it, where it
+   * can do so, because there would be a file for each.
+   */
+  once?: boolean
   /**
    * The project has Full access, as the user chose: the agent runs without the data guard. Never for one that may only
    * look, like a reviewer or the Decider.
@@ -203,6 +209,12 @@ export interface AgentAdapter {
    * installs in its own way.
    */
   installScript?(): { address: string; hosts: string[]; interpreter?: 'sh' | 'bash' } | null
+  /**
+   * Takes away the half of a program that this installer left when it was cut off, where the installer itself would take
+   * it for an installed one and do nothing. Only what does not start, and nothing else there. Without it, the installer
+   * puts a whole one in the place of a half one by itself.
+   */
+  removeHalf?(): Promise<void>
   /** Whether the native installer owns this particular binary. Custom and package-manager paths are left alone. */
   canUpdateCli?(path: string): boolean
   /** The native updater when it is a CLI command. Otherwise use the native installation script again. */
@@ -253,6 +265,13 @@ export interface AgentAdapter {
    * Runs when the engine starts, before any turn, and never fails.
    */
   tidy?(): Promise<void>
+  /**
+   * The two models of a login that read what a command line runs before anybody is asked about it (line-judge.ts), by
+   * their ids: only those of which it was measured on real lines that together they overlook nothing. Without it nobody
+   * reads for the agents of this CLI, and all is asked as the policy says, but what Vecdo itself knows without a model
+   * (lines-read.ts).
+   */
+  readers?(account: Account): readonly [string, string] | null
   /** The chats the CLI keeps for a login, as far as it shows them. Only reads. */
   chats?(account: Account): Promise<CliChat[]>
   /** Gets a chat of the CLI ready to be continued by a turn in `cwd`. The chat itself stays where it is. */
@@ -386,6 +405,17 @@ export function guardFor(
     ? fullAccessGuard(input.led === true)
     : withDocker(throughProxy(guard, input.network, input.cwd), input.docker)
   return withReadable(open, input.readable)
+}
+
+/** How the CLI of a turn is started in its guard (`guardFor`), of which the policy learns its temporary folder. */
+export function inGuard(
+  guard: Guard,
+  input: Parameters<typeof guardFor>[1],
+  ...given: Parameters<Guard>
+): ReturnType<Guard> {
+  const command = guardFor(guard, input)(...given)
+  if (!input.readOnly) givesTemporary(input.cwd, command)
+  return command
 }
 
 /**

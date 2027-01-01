@@ -1,0 +1,89 @@
+/*
+ * The box of a task (SelectBox), in the place of what its row begins with (Lead). The line that holds both says where that
+ * is: `--box-middle`, how far in its middle is, and `--box-height`, how high the part of the row is that begins with it.
+ * It takes presses in all of that corner, because 14 px are too small to hit.
+ *
+ * It shows while the pointer or the keyboard is on its line, and as long as its task is chosen. That is said once, here,
+ * and what stands in its place goes by it: the lead is out of sight meanwhile, and a row that begins with words makes as
+ * much room as `--box-room` says.
+ */
+.line {
+  --box-shown: 0;
+  --box-lead: visible;
+  --box-room: 0px;
+  position: relative;
+  border-radius: var(--box-line-radius, 8px);
+}
+
+.line:has(> .box):hover,
+.line:has(> .box):has(> :focus-visible),
+.line:has(> .box[data-there]) {
+  --box-shown: 1;
+  --box-lead: hidden;
+  --box-room: 20px;
+}
+
+.lead {
+  flex: none;
+  display: flex;
+  visibility: var(--box-lead, visible);
+}
+
+/* Under what the row says itself, like that it is pointed at or on the screen. */
+.line:has(> .box[aria-checked="true"]) {
+  background: color-mix(in srgb, var(--text-main) 7%, transparent);
+}
+
+/* The lists have a look for each of their buttons, also for one that is pointed at. These count more. */
+.box.box {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: calc(var(--box-middle, 14px) * 2);
+  height: var(--box-height, 32px);
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  opacity: var(--box-shown);
+}
+
+.box.box:hover {
+  background: transparent;
+}
+
+.box::before {
+  content: "";
+  grid-area: 1 / 1;
+  width: 14px;
+  height: 14px;
+  border: 1px solid var(--line-focus);
+  border-radius: 4px;
+  background: var(--bg-window);
+}
+
+.box:hover::before {
+  border-color: var(--text-soft);
+}
+
+.box[aria-checked="true"]::before {
+  border-color: var(--action-fill);
+  background: var(--action-fill);
+}
+
+.box[aria-checked="true"]::after {
+  content: "";
+  grid-area: 1 / 1;
+  width: 10px;
+  height: 10px;
+  background: var(--action-text);
+  mask: url("../assets/icon-check.svg") no-repeat center / contain;
+}
+
+.box:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: -4px;
+}

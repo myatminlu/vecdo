@@ -2,6 +2,7 @@ import { expect, test } from 'vitest'
 import { inserted, typedAt } from '../src/renderer/composer/mentions.ts'
 import type { Member } from '../src/renderer/shell/lead.ts'
 import { addressedIn, stateOf, taskRows, withTasks } from '../src/renderer/task/addressed.ts'
+import { asking, stands, stood } from './states.ts'
 
 // "@4" in a main chat, as the owner chose on 2026-12-23: at the start of a message it goes straight to that task, and
 // anywhere else it names the task for the agent of the main chat.
@@ -32,11 +33,15 @@ test('"@" offers the tasks by number and title, not one that is archived, and sa
   ])
   expect(rows('@1').rows.map(({ name }) => name)).toEqual(['1 · Plan and design', '12 · Order form screens'])
   expect(rows('@ဝင်').rows.map(({ name }) => name)).toEqual(['3 · ဝင်ရောက်မှု မျက်နှာပြင်'])
-  expect(rows('@api').rows[0]?.detail).toBe('Send it straight to this task · works now')
-  expect(rows('Look at @api').rows[0]?.detail).toBe('works now')
-  // One that Vecdo goes on with in a while neither failed nor is it left to anyone.
-  expect(stateOf({ status: 'failed' })).toBe('failed')
-  expect(stateOf({ status: 'failed', lined: { since: 0, before: 1, waitsFor: 'turn' } })).toBe('goes on soon')
+  expect(rows('@api').rows[0]?.detail).toBe('Send it straight to this task · working')
+  expect(rows('Look at @api').rows[0]?.detail).toBe('working')
+  // As its mark says it, and nothing of one that is over. One that Vecdo goes on with in a while neither stopped nor is it
+  // left to anyone.
+  expect(stateOf(stood('failed'))).toBe('stopped by a problem')
+  expect(stateOf(stood('failed', { lined: { since: 0, before: 1, waitsFor: 'turn' } }))).toBe('goes on soon')
+  expect(stateOf(stood('finished', { state: asking('Which green?') }))).toBe('needs you')
+  expect(stateOf(stood('finished', { state: stands('watches') }))).toBe('watching')
+  expect(stateOf(stood('finished', { state: stands('done') }))).toBe('')
 })
 
 test('at the start a pick is the number alone, elsewhere the number with its title for the agent of the main chat', () => {

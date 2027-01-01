@@ -10,8 +10,10 @@ import {
   type VecdoBot,
 } from '@vecdo/protocol'
 import { shortPath } from '../../shared/paths.ts'
+import { keyState } from '../accounts/plan.ts'
 import { type Chip, partsOf } from '../composer/chips.ts'
 import { commandRows, fitting, MOST_ROWS, type Suggestion, type Typed } from '../composer/mentions.ts'
+import { isAway, isHidden } from '../shell/hiding.ts'
 import { type Task, tasksOf } from '../shell/plan.ts'
 import type { EngineData } from '../state/engine-state.ts'
 import { loginDetail } from './plan.ts'
@@ -33,9 +35,19 @@ export const loginName = ({ label, family }: Pick<Account, 'label' | 'family'>) 
 /** `home`: the home folder of the user, which paths show as ~. */
 type Rows = Pick<EngineData, 'accounts' | 'projects' | 'workspaces' | 'chats' | 'bot'> & { home?: string | null }
 
+/** What the user ticked for it, and what stays for them of every login. */
+type Rules = Pick<BotSettings, 'logins' | 'keys' | 'keep'>
+
 /** Why nothing of the bot starts on an account now, and what is left of it. */
-function loginState(account: Account, bot: VecdoBot, { logins, keep }: Pick<BotSettings, 'logins' | 'keep'>) {
-  if (account.kind === 'key') return { detail: 'An API key, which Vecdo Bot never uses', closed: true }
+function loginState(account: Account, bot: VecdoBot, { logins, keys, keep }: Rules) {
+  if (account.kind === 'key') {
+    // An engine from before the owner let its tasks use them.
+    if (keys === undefined) return { detail: 'An API key, which Vecdo Bot never uses', closed: true }
+    const { text, closed, why } = keyState(account)
+    return keys.includes(account.id)
+      ? { detail: ['API key', text, why].filter(Boolean).join(' · '), closed }
+      : { detail: 'An API key that is not ticked in Settings › Vecdo Bot, so no task starts on it', closed: true }
+  }
   if (!logins.includes(account.id))
     return { detail: 'Not ticked in Settings › Vecdo Bot, so no task starts on it', closed: true }
   const closed = bot.board.logins.find(({ accountId }) => accountId === account.id)?.closed ?? null
@@ -52,18 +64,20 @@ const STATUS: Partial<Record<Chat['status'], string>> = {
   paused: 'paused',
 }
 
-const projectsOf = ({ projects }: Rows): Project[] =>
+/** The projects to choose from, the one that was used last first. */
+export const projectsOf = ({ projects }: Pick<Rows, 'projects'>): Project[] =>
   projects
     .filter(({ hiddenAt, computer }) => hiddenAt === null && !computer)
     .toSorted((a, b) => (b.usedAt ?? 0) - (a.usedAt ?? 0))
 
-const openTasks = ({ workspaces, chats, bot }: Rows): Task[] =>
+/** The tasks that are not put away, the one in which something happened last first. */
+export const openTasks = ({ workspaces, chats, bot }: Pick<Rows, 'workspaces' | 'chats' | 'bot'>): Task[] =>
   tasksOf(workspaces, chats)
     .filter(({ workspace }) => workspace.archivedAt === null && workspace.id !== bot?.workspaceId)
     .toSorted((a, b) => b.chat.updatedAt - a.chat.updatedAt)
 
 /** The rows of "@", by group. */
-export function atBotRows(data: Rows, rules: Pick<BotSettings, 'logins' | 'keep'>, words: string): Suggestion[] {
+export function atBotRows(data: Rows, rules: Rules, words: string): Suggestion[] {
   const { bot } = data
   if (!bot) return []
   const projects = projectsOf(data).map(
@@ -86,18 +100,22 @@ export function atBotRows(data: Rows, rules: Pick<BotSettings, 'logins' | 'keep'
       }
     })
     .toSorted((a, b) => Number(a.closed) - Number(b.closed))
-  const tasks = openTasks(data).map(
-    ({ workspace, chat }): Suggestion => ({
+  // One that the user hid is there once they type something, like in Search.
+  const offered = openTasks(data).filter((task) => words.trim() !== '' || !isAway(task))
+  const tasks = offered.map((task): Suggestion => {
+    const { workspace, chat } = task
+    return {
       ...{ kind: 'task', group: 'Tasks', name: workspace.name },
       detail: [
         data.projects.find(({ id }) => id === workspace.projectId)?.name,
+        isHidden(task) && 'hidden',
         chat.lined ? 'goes on soon' : STATUS[chat.status],
       ]
         .filter(Boolean)
         .join(' · '),
       ref: { kind: 'task', id: chat.id },
-    }),
-  )
+    }
+  })
   const most = (group: keyof typeof FIRST) => (words.trim() ? MOST_FOUND : FIRST[group])
   return [
     ...fitting(projects, words).slice(0, most('project')),
@@ -121,7 +139,7 @@ export function slashBotRows(skills: readonly Skill[], off: readonly string[], p
 
 export const botRows = (
   data: Rows,
-  rules: Pick<BotSettings, 'logins' | 'keep'>,
+  rules: Rules,
   skills: { all: readonly Skill[]; off: readonly string[]; project: string | null },
   { sign, words }: Typed,
 ): Suggestion[] =>

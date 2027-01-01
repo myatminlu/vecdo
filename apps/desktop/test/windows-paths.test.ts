@@ -2,7 +2,6 @@ import type { Account } from '@vecdo/protocol'
 import { afterEach, expect, test, vi } from 'vitest'
 import { plainOf } from '../src/renderer/composer/chips.ts'
 import { fitting } from '../src/renderer/composer/mentions.ts'
-import { withPicked } from '../src/renderer/first-launch/plan.ts'
 import { cloneFolder, isProject } from '../src/renderer/new-conversation/plan.ts'
 import { shortCommand } from '../src/renderer/settings/kept.ts'
 import { pathOfCode, pathOfHref, pathsIn, whereOf } from '../src/renderer/task/paths.ts'
@@ -68,19 +67,9 @@ test('a repository of GitHub that is a project already is not offered again', ()
   expect(isSamePath('/Users/me/Api', '/Users/me/api')).toBe(false)
 })
 
-test('a project is found by a folder that it is in, and is the same one in other letters', () => {
+test('a project is found by a folder that it is in', () => {
   const web = { kind: 'project' as const, name: 'Web shop', detail: '~\\Work\\client\\web' }
   expect(fitting([web], 'client')).toEqual([web])
-  const found = { name: 'web', path: 'c:\\Work\\web', git: true, worktrees: 2, families: [], chats: 1, lastUsedAt: 1 }
-  const picked = { id: crypto.randomUUID(), name: 'web', path: 'C:\\Work\\Web', git: true, branch: null }
-  const rest = { usedAt: null, createdAt: 0, repositories: [], hiddenAt: null, access: 'guarded' as const }
-  const projects = withPicked([{ ...found, id: crypto.randomUUID(), use: false, added: false }], {
-    ...picked,
-    ...rest,
-    computer: false,
-  })
-  expect(projects).toHaveLength(1)
-  expect(projects[0]).toMatchObject({ use: true, added: true, worktrees: 2 })
 })
 
 test('a command is shown without the folder of its task, however an agent writes that on Windows', () => {

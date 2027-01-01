@@ -55,6 +55,8 @@ async function setup({
 } = {}) {
   const plan = {
     ...{ limit: false, fail: false, decide: null as string | null, decideAfterMs: 0, held: false },
+    /** The name of a login that is signed out. */
+    signedOut: null as string | null,
     /** All that the Decider says about the end of a turn. */
     decideSays: null as string | null,
     /** What the agent of a chat does with the next wake-up, once: else it repeats it. */
@@ -77,6 +79,10 @@ async function setup({
     })()
   const adapter: AgentAdapter = {
     ...echo,
+    check: async (account, key) => ({
+      ...(await echo.check(account, key)),
+      ...(account.label === plan.signedOut ? { signedIn: false } : {}),
+    }),
     run(input) {
       plan.inputs.push(input)
       if (input.instructions === REVIEW_INSTRUCTIONS) return { events: said('VERDICT: OK\nAll fine.'), stop() {} }
@@ -313,8 +319,8 @@ test('a lead that the user stopped is not woken, until the user goes on with it'
   await say(child, 'Done')
   await settled()
   expect(wakes(lead)).toEqual([])
-  // The user writes there again: when that turn has ended, the lead hears what it missed.
-  await say(lead, 'Go on')
+  // The user presses Continue there: when that turn has ended, the lead hears what it missed.
+  await say(lead, CONTINUE)
   await woken(lead, 1)
   expect(wakes(lead)[0]?.tasks.map(({ name }) => name)).toEqual(['One'])
 })
@@ -473,17 +479,27 @@ test('a task that failed is told, and one at a limit only when Vecdo does not go
   await settled()
   expect(wakes(lead)).toHaveLength(1)
 
+  // With a login that is signed out it goes on only after a new sign-in, so there is something to do.
+  const second = await addAccount(client(), 'echo', 'Second', temporaryFolder())
+  plan.signedOut = 'Second'
+  const out = await task('Out', lead.id)
+  await say(out, 'Here at the limit', second)
+  await woken(lead, 2)
+  const signIn = 'Second is signed out. Sign in again in Accounts, and this chat goes on by itself.'
+  expect(wakes(lead)[1]?.tasks).toMatchObject([{ name: 'Out', kind: 'task.waits', detail: signIn }])
+
   // The user turned that off: the task waits for them, and its lead hears of it.
   await client().request('settings.set', { goOnAtReset: false })
   const stuck = await task('Stuck', lead.id)
   await say(stuck, 'Also at the limit')
-  await woken(lead, 2)
-  expect(wakes(lead)[1]?.tasks).toMatchObject([
-    { name: 'Stuck', kind: 'task.waits', detail: 'It stopped at a limit of its account.' },
-  ])
+  await woken(lead, 3)
+  // With why, and what the user can press, as its chat says it.
+  const why = expect.stringMatching(/^Going on after a limit is turned off in Settings, so this chat waits for you\./)
+  expect(wakes(lead)[2]?.tasks).toMatchObject([{ name: 'Stuck', kind: 'task.waits', detail: why }])
 })
 
 test('nothing limits how often a lead is woken, and what an engine before that held back is told', async () => {
+  // 31 of them, each two turns, one after the other: together 120 to 182 s on the Windows of GitHub.
   const data = join(temporaryFolder(), 'data')
   const { task, say, wakes, woken, restart } = await setup({ data, delays: { soonMs: 10, finishedMs: 20 } })
   const lead = await task('Lead')
@@ -505,7 +521,7 @@ test('nothing limits how often a lead is woken, and what an engine before that h
   await woken(lead, many + 1)
   expect(wakes(lead).at(-1)?.tasks).toMatchObject([{ name: 'Child', kind: 'task.finished' }])
   expect(lead.events.map(({ seq }) => seq)).toEqual(lead.events.map((_, n) => n + 1))
-}, 180_000)
+}, 360_000)
 
 test('the words of a wake-up are never counted as words of the user', async () => {
   const { task, say, wakes, woken, client } = await setup()

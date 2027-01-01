@@ -31,12 +31,14 @@ export const write = (path: string, text: string | Buffer) => {
 /**
  * Cleaning up with the real store, git and folders, and with what the computer says made up. `real`: it says itself which
  * programs run where, and the terminals of Vecdo are real shells. `lookMs`: how long a look at one task may take, and `finishedMs`: after how long one that nobody used goes by itself.
+ * `unusedMs`: after how long one that is not finished counts as unused.
  */
 export function setup({
   running: first = [] as Running[],
   real = false,
   lookMs = 60_000,
   finishedMs = 86_400_000,
+  unusedMs = 86_400_000,
 } = {}) {
   const dataDir = join(temporaryFolder(), 'data')
   mkdirSync(dataDir)
@@ -54,6 +56,8 @@ export function setup({
     shells: [] as number[],
     busy: false,
     frees: (_: string): number | null => null,
+    /** What is open in each task, so that it is not done (task-states.ts). */
+    open: null as string | null,
   }
   const terminals = new Terminals(store, { shell: ['/bin/sh'] })
   onTestFinished(() => terminals.closeAll())
@@ -65,8 +69,9 @@ export function setup({
   )
   const storage = new StorageOfData(dataDir, store, workspaces, {
     terminalRuns: async (id) => (real ? terminals.busyTask(id) : here.busy),
+    open: () => here.open,
     removed: (id): ReturnType<CleanUp['goes']> => cleanUp.goes(id),
-    ...{ finishedMs, lookMs },
+    ...{ finishedMs, unusedMs, lookMs },
   })
   const pretended: ComputerEyes = pretendEyes({
     system: 'linux',
@@ -80,6 +85,7 @@ export function setup({
     eyes: real ? computerEyes() : pretended,
     docker: async () => here.containers,
     shells: (id) => (real ? terminals.shellsOf(id) : here.shells),
+    open: () => here.open,
     ...(real ? {} : { mounts: async () => here.mounts, frees: async (folder: string) => here.frees(folder) }),
   })
   const account = store.addAccount({ id: randomUUID(), family: 'echo', label: 'echo', home: null })

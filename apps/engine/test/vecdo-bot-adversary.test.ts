@@ -140,7 +140,7 @@ test('a task that asks and asks gets each of its answers, and is asked back why 
   clock.ahead += 11 * MINUTE
   for (let n = 8; n <= 10; n++) await asks(n)
   expect(await said()).toHaveLength(1)
-}, 180_000)
+})
 
 test('it allows as much as is its own, each looked at by itself', async () => {
   const { plan, led, get, has, log } = await setup({ answers: true, settings, wakes: { finishedMs: 600_000 } })
@@ -152,8 +152,7 @@ test('it allows as much as is its own, each looked at by itself', async () => {
   }
   expect(await log('allow')).toHaveLength(16)
   expect((await get()).halted).toBeNull()
-  // Sixteen questions one after the other, each with a turn of the bot, for which a busy computer takes about a minute.
-}, 180_000)
+})
 
 test('what a line hides behind something harmless counts, and two questions are judged as one', async () => {
   const { plan, led, start, decided, answer, has, log } = await setup({ answers: true, settings })
@@ -409,7 +408,7 @@ test('a login is lent below what is kept only by the owner, only that one, and o
   const on = (name: string, login: string) => tool('new_task', { project: project.name, name, task: 'Hello', login })
   // Kept: no task starts there, and none of these names shows a card.
   expect(await tell('Go', on('Early', 'Saya'))).toContain('kept for the owner')
-  expect(await tell('Use it', tool('ask_to_borrow', { login: 'Nobody' }))).toContain('No login "Nobody" is ticked')
+  expect(await tell('Use it', tool('ask_to_borrow', { login: 'Nobody' }))).toContain('No account "Nobody" is ticked')
   expect(await tell('Use it', tool('ask_to_borrow', { login: 'YEC' }))).toContain('nothing to lend')
   expect(cards()).toEqual([])
   await tell('Use up Saya, it resets soon.', tool('ask_to_borrow', { login: 'saya' }))

@@ -1,7 +1,11 @@
+import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { type Change, PERMISSION } from '@vecdo/protocol'
-import { expect, test, vi } from 'vitest'
+import { expect, onTestFinished, test, vi } from 'vitest'
+import { Backups } from '../src/backups.ts'
 import { terminalSigner } from '../src/device-key.ts'
 import {
   askedOf,
@@ -15,11 +19,16 @@ import {
   TO_MAIN,
   TOKEN,
 } from './full-permission-setup.ts'
-import { connect, writeDatabase } from './helpers.ts'
+import { connect, notOnWindowsYet, writeDatabase } from './helpers.ts'
+import { lastingFolder } from './kept-setup.ts'
+import { answers } from './merges-setup.ts'
 import {
   afterTurns,
   another,
   aside,
+  cutAfter,
+  cutOff,
+  GOES_ON,
   gate,
   LEFT_OUT,
   leftOutOf,
@@ -29,6 +38,7 @@ import {
   RAN,
   type Script,
   SET_ASIDE,
+  says,
   settled,
   setup,
   stateOf,
@@ -143,7 +153,8 @@ test('what only the user decides is left out with why, and the task does the res
   const whys = {
     [RELEASE]: 'What is public once cannot be taken back.',
     [DEPLOY]: 'It changes what runs elsewhere, and nothing takes that back.',
-    [MERGE]: 'It merges into what others use.',
+    // Without a server nobody can look at what the pull request brings in.
+    [MERGE]: 'It merges into what others use. The repository has no remote on GitHub.',
     [TOKEN]: 'It shows a password, a key or a token.',
   }
   const lines = Object.keys(whys)
@@ -235,6 +246,77 @@ test('a task is told once in a turn how it goes without the user, and then it is
   await world.start(shop.id, `run ${TO_MAIN}`)
   await afterTurns(world, shop.id, 2)
   expect((await askedOf(world, shop.id)).at(-1)).toMatchObject({ way: 'own' })
+})
+
+test('what a run was told before it was cut off, the one that goes on in the same turn is told as well, once', async () => {
+  const world = await free()
+  const { plan, task, has } = world
+  plan.tasks.set('Push it', cutAfter(`run ${TO_MAIN}`))
+  plan.tasks.set(GOES_ON, uses(`run ${TO_MAIN}`, `run ${TO_MAIN}`))
+  const shop = await task('Shop', 'Push it')
+  await has('Shop', 'finished')
+  expect(times(await wordsOf(world, shop.id), 'Push only the branch of this task')).toBe(2)
+  expect((await askedOf(world, shop.id)).map(({ way, aside }) => way ?? aside?.state)).toEqual(['own', 'own', 'left'])
+})
+
+test('what the check refuses once the run is gone is neither asked nor told, and the next run is told it', async () => {
+  const world = await free()
+  const { plan, client, task, has, idOf } = world
+  const [looks, goesOn] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+  const { asked, script } = cutOff(
+    () => TO_MAIN,
+    () => looks.promise,
+  )
+  const text = 'Fix the prices, and push it to main once I have seen them.'
+  plan.tasks.set(text, script)
+  plan.tasks.set(GOES_ON, async function* (input, stopped) {
+    goesOn.resolve()
+    await asked.heard
+    yield* uses(`run ${TO_MAIN}`, `run ${TO_MAIN}`)(input, stopped)
+  })
+  plan.checks = [
+    answers(says('no'), () => {
+      looks.resolve()
+      return goesOn.promise
+    }),
+  ]
+  const shop = await task('Shop')
+  await client().write({ id: randomUUID(), chatId: shop.id, accountId: idOf('Saya'), model: 'sonnet', text })
+  await has('Shop', 'finished')
+  expect(await asked.heard).toContain('The turn has ended')
+  expect((await askedOf(world, shop.id)).map(({ way, aside }) => way ?? aside?.state)).toEqual(['own', 'left'])
+})
+
+// Backups pass a question only where they are tested, which Windows is not yet.
+notOnWindowsYet('what is kept first for a run that is gone by then is told once, by the one that uses it', async () => {
+  const world = await free()
+  const { plan, project, task, has, eventsOf } = world
+  execFileSync('git', ['branch', 'old'], { cwd: project.path })
+  const [keeps, goesOn] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+  const { keep } = Backups.prototype
+  vi.spyOn(Backups.prototype, 'keep').mockImplementationOnce(async function (this: Backups, ...given) {
+    const made = await keep.apply(this, given)
+    keeps.resolve()
+    await goesOn.promise
+    return made
+  })
+  onTestFinished(() => void vi.restoreAllMocks())
+  const line = 'git branch -D old'
+  const { asked, script } = cutOff(
+    () => line,
+    () => keeps.promise,
+  )
+  plan.tasks.set('Tidy up', script)
+  plan.tasks.set(GOES_ON, async function* (input, stopped) {
+    goesOn.resolve()
+    await asked.heard
+    yield* uses(`run ${line}`)(input, stopped)
+  })
+  const shop = await task('Shop', 'Tidy up')
+  await has('Shop', 'finished')
+  expect(await asked.heard).toContain('The turn has ended')
+  expect(ofType(await eventsOf(shop.id), 'backup')).toMatchObject([{ what: 'Branch old' }])
+  expect(await logOf(world, shop.id)).toMatchObject([{ detail: line, backupId: expect.any(String) }])
 })
 
 test('there is nothing to press: what was left out is written down once, and no answer lets it happen', async () => {
@@ -362,7 +444,7 @@ test('while it is on nothing is listed in a project that asks first either, and 
   expect([times(said, RAN), times(said, LEFT_OUT)]).toEqual([0, 2])
   // Its agent hears that it may ask again, and not that words of the user let it: here only their answer does.
   expect(said).toContain('this task can ask for it once they are asked again')
-  expect(said).not.toContain('what they would write here so that it is done')
+  expect(said).not.toContain('Vecdo itself shows them this step once')
   expect(await listOf(world)).toEqual([])
   expect((await client().request('passed.list', {})).passed).toEqual([])
   // Once they are asked again, this project asks as they chose for it.
@@ -378,13 +460,15 @@ function asBefore(data: string): void {
       'ALTER TABLE decision DROP COLUMN way',
       'ALTER TABLE project DROP COLUMN full_permission',
       'DROP TABLE passed',
+      // What a later version added, also to the table that is gone here, comes again with it.
+      'ALTER TABLE project DROP COLUMN kept_guarded',
+      'ALTER TABLE chat DROP COLUMN outside_by_bot',
       "DELETE FROM setting WHERE key IN ('fullPermission', 'answerAfter')",
     ])
       db.prepare(sql).run()
-    const { changes } = db
-      .prepare("DELETE FROM __drizzle_migrations WHERE name LIKE '%_full-permission' OR name LIKE '%_passed-words'")
-      .run()
-    expect(changes).toBe(2)
+    const names = ['full-permission', 'passed-words', 'own-words']
+    const which = names.map((name) => `name LIKE '%_${name}'`).join(' OR ')
+    expect(db.prepare(`DELETE FROM __drizzle_migrations WHERE ${which}`).run().changes).toBe(names.length)
   })
 }
 
@@ -554,11 +638,15 @@ test('what the user set for a key each month is spent without a question', async
   await has('Paid', 'finished')
   expect(await askedOf(world, paid.id)).toEqual([])
   const [spent] = await logOf(world, paid.id)
-  expect(spent).toMatchObject({ category: 'spend', by: 'fullPermission', accountId: key })
-  expect(spent?.title).toMatch(/^Use the key "Key" for this task, up to \$/)
-  expect(spent?.detail).toContain('$5 of $5 is left this month')
+  expect(spent).toMatchObject({
+    category: 'spend',
+    title: 'Work with the API key "Key"?',
+    by: 'budget',
+    accountId: key,
+  })
+  expect(spent?.detail).toContain('$5 of $5 is left for this month')
   expect(ofType(await eventsOf(paid.id), 'passed')).toHaveLength(1)
-  // What a task may spend already is not written down again with each message.
+  // It is written down once in a month for each task, not again with each message.
   await say('And now?')
   await afterTurns(world, paid.id, 2)
   expect(await logOf(world, paid.id)).toHaveLength(1)
@@ -591,6 +679,38 @@ test('it counts at once in a turn that runs, on or off', async () => {
   expect(await left()).toEqual([RELEASE, MERGE])
 })
 
+test('an agent that began without the data guard is judged as one that nothing holds, also once its project has the guard again', async () => {
+  const world = await free()
+  const { client, plan, asked, answer, has, task } = world
+  // Files of the user in no folder of the project, so Vecdo cannot keep them first. In the guard nothing could delete them.
+  const [first = '', second = ''] = ['notes.txt', 'plan.txt'].map((name) => {
+    const file = join(lastingFolder(), name)
+    writeFileSync(file, 'mine\n')
+    return `rm ${file.replaceAll('\\', '/')}`
+  })
+  const steps = [gate(), gate()]
+  const works: Script = async function* (input) {
+    for (const [n, line] of [first, second].entries()) {
+      await steps[n]?.opened
+      const permission = await input.permit(line, undefined, null, 'sh', randomUUID())
+      yield { type: 'text.delta', text: permission.allowed ? `${RAN} ` : 'No. ' }
+    }
+    yield { type: 'turn.finished' }
+  }
+  plan.tasks.set('Work', works)
+  await client().request('settings.set', { fullAccess: { all: true } })
+  const shop = await task('Shop', 'Work')
+  await client().request('settings.set', { fullAccess: { all: false } })
+  steps[0]?.open()
+  await vi.waitFor(async () => expect(await leftOutOf(world)).toMatchObject([{ detail: first }]), PATIENTLY)
+  await client().request('settings.set', { fullPermission: false })
+  steps[1]?.open()
+  expect(await asked()).toMatchObject([{ title: 'Delete files?', detail: second }])
+  await answer(PERMISSION.no)
+  await has('Shop', 'finished')
+  expect(await wordsOf(world, shop.id)).toBe('No. No. ')
+})
+
 test('a task that wants too much of what is the user’s is paused by itself, and only they let it go on', async () => {
   const world = await free()
   const { task, plan, has, eventsOf, decisions, client, get } = world
@@ -599,7 +719,7 @@ test('a task that wants too much of what is the user’s is paused by itself, an
   const loop = await task('Loop', 'Go on')
   await has('Loop', 'paused')
   const why = expect.stringContaining('wanted more than 5 things in ten minutes that it may not do now')
-  expect((await eventsOf(loop.id)).at(-1)?.event).toMatchObject({ type: 'turn.paused', by: 'user', why })
+  expect(ofType(await eventsOf(loop.id), 'turn.paused')).toMatchObject([{ by: 'user', why }])
   expect(await wordsOf(world, loop.id)).not.toContain('The rest.')
   // Nothing of it is lost, and nothing waits.
   const left = await leftOutOf(world)
@@ -623,8 +743,8 @@ test('the same step again and again pauses its task too, while work of which nob
   const same = Array.from({ length: 8 }, () => `run ${DEPLOY}`)
   const loop = await task('Loop', together(...same, 'The rest.'))
   await has('Loop', 'paused')
-  const last = (await eventsOf(loop.id)).at(-1)?.event
-  expect(last).toMatchObject({ type: 'turn.paused', by: 'user', why: expect.stringContaining('more than 5 times') })
+  const why = expect.stringContaining('more than 5 times')
+  expect(ofType(await eventsOf(loop.id), 'turn.paused')).toMatchObject([{ by: 'user', why }])
   expect(await leftOutOf(world)).toMatchObject([{ detail: DEPLOY }])
   const many = Array.from({ length: 20 }, (_, n) => `run ${SCRIPT} --part ${n}`)
   await task('Busy', together(...many, 'The rest.'))
@@ -735,8 +855,13 @@ test('in a project with Full access nothing is asked either: what it let through
   ])
   // Without full permission these two are asked there: showing a key, and history that no Undo brings back.
   expect((await leftRows(world)).map(({ detail }) => detail)).toEqual([TOKEN, history])
-  // The chat says each of them in its list, and nothing twice.
-  expect(ofType(await world.eventsOf(shop.id), 'notice')).toEqual([])
+  // The chat says once what was not done, with what gets it done, and nothing of what went on.
+  expect(ofType(await world.eventsOf(shop.id), 'notice').map(({ steps }) => steps)).toMatchObject([
+    [
+      { detail: TOKEN, by: 'secret' },
+      { detail: history, by: 'words' },
+    ],
+  ])
 })
 
 // The agent of these tests runs nothing itself: it only says that it would.

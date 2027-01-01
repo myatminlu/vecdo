@@ -53,6 +53,7 @@ export function useBotActions({
   paused = false,
   answering = bot?.answering === true,
   deciderMerges = false,
+  stays = '',
   onProblem,
 }: {
   client: EngineClient
@@ -67,6 +68,8 @@ export function useBotActions({
   answering?: boolean
   /** Whether the user let the Decider merge green pull requests (`Settings.decider`). */
   deciderMerges?: boolean
+  /** What stays the user's own however freely agents work, in a sentence (`staysWords`). */
+  stays?: string
   onProblem: (problem: string | null) => void
 }): BotActions {
   const [busy, setBusy] = useState(false)
@@ -113,7 +116,7 @@ export function useBotActions({
       : {
           ...all,
           ...{ on: bot.on && bot.chatId !== null, handed, merges: bot.merges === true, deciderMerges },
-          ...{ way: inTheWay(bot, paused), asks: asksAnyway(bot, paused) },
+          ...{ way: inTheWay(bot, paused), asks: asksAnyway(bot, paused), stays },
           taken: handed && takenWords(handed, projects, workspaces),
           hand: (until) => client.request('bot.handEverything', { to: true, until }),
           takeBack: () => client.request('bot.handEverything', { to: false }),
@@ -159,8 +162,8 @@ export function useBotActions({
             void resume(id, { keys: false, offline: true }).catch((error: unknown) => onProblem(messageOf(error))),
         }}
       >
-        An API key costs money for what the agent uses. Vecdo Bot itself never works with one.{' '}
-        {tasks.map(({ title, account }) => `${title}: ${account}`).join(', ')}
+        An API key costs money for what the agent uses. With a monthly budget, in Settings › Accounts, Vecdo does not
+        ask this. {tasks.map(({ title, account }) => `${title}: ${account}`).join(', ')}
       </Confirm>
     )
   } else if (asking?.kind === 'project') {

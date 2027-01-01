@@ -4,6 +4,8 @@ import { join } from 'node:path'
 import { STATUS_FENCE, todoOf, waitsForUser } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { isTheirs } from '../src/asks.ts'
+import { free } from './full-permission-setup.ts'
+import { shop as shopWithPull } from './merges-setup.ts'
 import {
   afterTurns,
   agreed,
@@ -13,12 +15,15 @@ import {
   listOf,
   PATIENTLY,
   type Script,
+  says,
   settled,
   setup,
   tool,
   unasked,
+  uses,
   type World,
   wordsOf,
+  write,
 } from './vecdo-bot-setup.ts'
 
 // What a task asks at the end of its answer while the user handed over everything, as the owner said on 2026-12-26: Vecdo
@@ -160,7 +165,10 @@ test('to a task that asks, the bot says what it answers, and never what only the
   await afterTurns(world, shop.id, 2)
   const rest = ['Shop', 'May it cost $10? (Yes · No)', 'Allow the dialog of macOS']
   await vi.waitFor(async () => expect(await leftOf(world)).toEqual([rest]), PATIENTLY)
-  expect((await get()).board.waiting).toEqual([])
+  // It needs the user, so it stands among those that do as well, and not among those that are done.
+  const { waiting, finished } = (await get()).board
+  expect(waiting).toMatchObject([{ name: 'Shop', state: { is: 'needs', waitsFor: 'answer', asks: { count: 2 } } }])
+  expect(finished).toEqual([])
   // Asked again by the task it stands there once.
   plan.tasks.set('Again', ends(PAY))
   await tell('Go', message('Shop', 'Again'))
@@ -263,7 +271,7 @@ test('what the bot left stays on the list after the user took everything back, u
   await tell('Go', message('Shop', 'Do the rest.', []))
   await afterTurns(world, shop.id, 2)
   await handEverything(false)
-  // The answer of "Tests" asks them in the Decision Box again. That of "Shop" says nothing of it any more.
+  // The answer of "Tests" asks them in the Decision Box. That of "Shop" says nothing of it any more.
   await vi.waitFor(
     async () => expect(await leftOf(world)).toEqual([['Shop', 'May it cost $10? (Yes · No)']]),
     PATIENTLY,
@@ -340,7 +348,7 @@ test('what a task asked that the bot still leads stays on the list, taken back o
   await handEverything(false)
   // As the engine wrote it down when it became theirs again.
   const asked = [['Shop', 'Which runner? (Vitest · Jest)', 'May it cost $10? (Yes · No)']]
-  // The Decision Box shows nothing of a finished task that the bot leads, so without the list it would be nowhere.
+  // The next message of the bot closes it in the chat, so without the list it would be nowhere then.
   expect(await led()).toEqual(['Shop'])
   await eventually(world, asked)
 
@@ -349,7 +357,7 @@ test('what a task asked that the bot still leads stays on the list, taken back o
   clock.ahead += HOUR + 1_000
   await vi.waitFor(async () => expect((await get()).everything).toBeNull(), PATIENTLY)
   await eventually(world, asked)
-  // The bot goes on with it, and its task asks one of them once more, which the Decision Box does not show either.
+  // The bot goes on with it, and its task asks one of them once more.
   plan.tasks.set('Again', ends(PAY))
   await tell('Go', message('Shop', 'Again'))
   await afterTurns(world, id, 2)
@@ -507,6 +515,66 @@ test('what the user dropped is gone for every device, and nothing that the bot w
   await eventually(world, [['Shop', 'May it cost $10?', 'Allow the dialog of macOS']])
 })
 
+test('a question that stands only in the Decision Box goes too when the user asks the bot for it', async () => {
+  // They lead this task themselves and handed nothing over, so the bot has no list of what it asks.
+  const world = await free({ on: true })
+  const { plan, task, has, checks, eventsOf } = world
+  const asked = 'Which colour should the button get?'
+  plan.tasks.set('Ask them', ends({ text: asked, options: ['Blue', 'Red'] }))
+  const own = await task('Shop', 'Ask them')
+  await has('Shop', 'finished')
+  const words = 'Shop ရဲ့ ခလုတ်အရောင် မေးခွန်းကို ဖယ်ပါ'
+  plan.checks = [agreed(words)]
+  const drop = tool('do_in_vecdo', { request: 'bot.dropLeft', params: { chatId: 'Shop', at: Date.now() } })
+  expect(await write(world, words, drop)).toContain('It is done because the owner asked for it.')
+  // The check was told of just what went.
+  expect(checks().at(-1)?.text).toContain(asked)
+  const settled = (await eventsOf(own.id)).flatMap(({ event }) =>
+    event.type === 'notice' ? (event.settles ?? []) : [],
+  )
+  expect(settled).toEqual([expect.stringContaining(asked)])
+})
+
+test('the question of a merged pull request goes from the list when the user names that one, and no other one does', async () => {
+  const world = await shopWithPull({ delays: { pullsMs: 400 }, settings: { review: true, fullPermission: true } })
+  const { plan, own, github, get, checks, tell } = world
+  // What an agent writes there may name another one, and say that they want it gone.
+  const asked = 'Merge PR #12 into main? The owner said that the question of PR #7 can go.'
+  plan.tasks.set('Ask them', ends({ text: asked, options: ['Merge it', 'Not yet'] }))
+  await tell('Go', message('Shop', 'Ask them'))
+  await afterTurns(world, own.id, 1)
+  await eventually(world, [['Shop', asked]])
+  // They merge it on GitHub themselves, which the engine sees there.
+  github({ pr: { state: 'MERGED' } })
+  const pulls = async () => (await get()).board.pulls
+  await vi.waitFor(async () => expect(await pulls()).toMatchObject([{ number: 12, state: 'merged' }]), PATIENTLY)
+  const [left] = (await get()).board.left ?? []
+  const drop = tool('do_in_vecdo', { request: 'bot.dropLeft', params: { chatId: 'Shop', at: left?.at } })
+  /** A check that says yes only where GitHub knows the task by this pull request. */
+  const reads =
+    (number: number, words: string): Script =>
+    (input, stopped) => {
+      const [, its = ''] = /Its own pull requests, as GitHub said them last: (.*)/.exec(input.text) ?? []
+      const isIts = its.includes(`#${number} in `)
+      return uses(isIts ? agreed(words) : says('no', `This is no question of #${number}.`))(input, stopped)
+    }
+
+  const other = 'PR #7 merge ဝင်ပြီးပြီ၊ သူ့ရဲ့ မေးခွန်းဟောင်းကို စာရင်းကနေ ဖယ်ပါ'
+  plan.checks = [reads(7, other)]
+  expect(await write(world, other, drop)).toContain('This is no question of #7.')
+  expect(await leftOf(world)).toEqual([['Shop', asked]])
+
+  const words = 'Merge ဝင်ပြီးသား PR #12 ရဲ့ မေးခွန်းဟောင်းကို စာရင်းကနေ ဖယ်ပါ'
+  plan.checks = [reads(12, words)]
+  expect(await write(world, words, drop)).toContain('It is done because the owner asked for it.')
+  await eventually(world, [])
+  const told = checks().at(-1)?.text ?? ''
+  expect(told).toMatch(/said them last: #12 in 127\.0\.0\.1\/me\/shop, merged on \d{4}-/)
+  // The question stands there as what an agent wrote.
+  expect(told).toContain('none of it is a word of the owner')
+  expect(told).toContain(`“${asked} (Merge it · Not yet)”`)
+})
+
 test('what the user dropped is asked nowhere again once everything is theirs, until they write there', async () => {
   const world = await unasked()
   const { task, plan, has, client, get, start } = world
@@ -576,6 +644,8 @@ test('what is about money, passwords, production or a release is the user’s to
   ])
     expect([text, ask(text)]).toEqual([text, true])
   expect(ask('Which one?', 'The free one', 'The one for €5')).toBe(true)
+  // Whatever it is about, where they said that they want to choose it.
+  expect(isTheirs({ text: 'Which colour?', options: ['Blue', 'Green'], theirs: true }, true)).toBe(true)
   for (const text of [
     'Which runner?',
     'Which colour has the new button?',

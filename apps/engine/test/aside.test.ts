@@ -1,6 +1,6 @@
 import { type BotAnswer, Decision, DONT_SPEND, PERMISSION, trashOnly } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
-import { allows, isUndecided, noOf, ownAnswer, recommendedIn } from '../src/aside.ts'
+import { allows, isUndecided, noOf, ownAnswer, recommendedIn, WaysTold } from '../src/aside.ts'
 import { answeredFor, CHECKS_STOP, checksStillFail, DECIDE_YOURSELF } from '../src/instructions.ts'
 import { brief, decisionLog, notTheirs } from '../src/reports.ts'
 
@@ -113,13 +113,25 @@ test('what answered a question is told as it was, and never as a word of the use
   }
 })
 
+test('how to do it so that nobody is asked is told once in a turn, and to the next run of its agent anew', () => {
+  const ways = new WaysTold()
+  const isNew = () => [ways.isNew('one', 'plain'), ways.isNew('one', 'alone'), ways.isNew('other', 'plain')]
+  expect(isNew()).toEqual([true, true, true])
+  expect(isNew()).toEqual([false, false, false])
+  ways.forget('one')
+  expect(ways.has('one', 'plain')).toBe(false)
+  expect(isNew()).toEqual([true, true, false])
+})
+
 test('only what Vecdo Bot could have allowed, and said nothing about, was decided by nobody', () => {
   const of = (name: 'A' | 'B' | 'C' | 'N') => ({ class: name, why: '' })
   expect((['A', 'B', 'C', 'N'] as const).map((name) => isUndecided({ bot: null, authority: of(name) }))).toEqual([
     ...[true, true, false, false],
   ])
   // It has no login, which Vecdo says and not the bot.
-  expect(isUndecided({ bot: said({ left: 'Vecdo Bot has no login to work on now.' }), authority: of('A') })).toBe(true)
+  expect(isUndecided({ bot: said({ left: 'Vecdo Bot has no account to work on now.' }), authority: of('A') })).toBe(
+    true,
+  )
   // It said no, or yes before a check or a backup did not let that through.
   expect(isUndecided({ bot: said({ why: 'Not now.' }), authority: of('A') })).toBe(false)
   expect(isUndecided({ bot: null, authority: null })).toBe(false)

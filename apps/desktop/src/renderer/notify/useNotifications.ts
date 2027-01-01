@@ -6,10 +6,12 @@ import { openAway } from '../bot/useWhileAway.ts'
 import { bridge } from '../engine.ts'
 import type { Route } from '../shell/plan.ts'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
+import { answerOnce } from '../task/answering.ts'
 import {
   answerOf,
   badgeOf,
   botNotes,
+  budgetNotes,
   changesOf,
   decidedNote,
   placeOf,
@@ -17,7 +19,7 @@ import {
   together,
   waitingFor,
 } from './plan.ts'
-import { botToldLast, keepBotTold, useNotePrefs } from './prefs.ts'
+import { botToldLast, budgetsTold, keepBotTold, keepBudgetsTold, useNotePrefs } from './prefs.ts'
 
 /** How long a notification waits for others that come with it, like the decisions of several tasks at once. */
 const TOGETHER_MS = 1_500
@@ -66,6 +68,9 @@ export function useNotifications(state: EngineState, data: EngineData, go: (rout
     const told = botNotes(data.bot, botToldLast(), prefs)
     keepBotTold(told.last)
     queue(told.show)
+    const spent = budgetNotes(data.accounts, budgetsTold(), prefs, now.unasked !== null)
+    keepBudgetsTold(spent.last)
+    queue(spent.show)
     const before = seen.current
     seen.current = now
     // Said to the app only when the number is another one: this runs for every change that the engine says.
@@ -75,6 +80,8 @@ export function useNotifications(state: EngineState, data: EngineData, go: (rout
     if (!before) return
     const { show, close } = changesOf(before, now, prefs)
     for (const id of close) bridge.unnotify(id)
+    // One that is over before it was shown, like a question that the Decider looks at first after all, is not shown then.
+    pending.current = pending.current.filter(({ id }) => !close.includes(id))
     queue(show)
   }, [data, prefs, queue])
 
@@ -95,13 +102,16 @@ export function useNotifications(state: EngineState, data: EngineData, go: (rout
     return bridge.onNote((response) => {
       const { data: now, prefs: wanted, go: open } = latest.current
       const place = placeOf(response.id, now.chats)
-      // What it is about is on the card, which opens again for that. That of a goal stands at the end of the chat.
+      // What it is about is on the card, which opens again for that. What came out of a goal the chat has.
       if (place?.kind === 'bot' && !response.id.startsWith('bot:goals:')) openAway()
       const show = () => place && open(place.kind === 'accounts' ? { kind: 'accounts', adding: false } : place)
       const answer = answerOf(response, now.waiting, wanted)
       if (!answer) return show()
+      // Its card says that this answer is on its way, too, and sends no other one.
+      const send = () =>
+        state.client.request('decision.answer', { id: answer.decisionId, answer: answer.answer }).then(() => true)
       // Answered in the window in the meantime, or the task has ended: then it shows the task.
-      state.client.request('decision.answer', { id: answer.decisionId, answer: answer.answer }).catch(show)
+      void answerOnce(answer.decisionId, answer.answer, send).then((went) => went || show())
     })
   }, [state])
 }

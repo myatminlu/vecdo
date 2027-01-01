@@ -12,9 +12,11 @@ import {
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeAll, expect, test, vi } from 'vitest'
+import { DEFAULT_SIDE, setSideView } from '../src/renderer/board/side-view.ts'
 import { botAccounts, botPicker, choiceNotes, choiceWords } from '../src/renderer/bot/choice.ts'
 import { botRows, chipOfRef, firstProject, goneIn } from '../src/renderer/bot/mentions.ts'
 import { type Chip, forChat, outgoing, partsOf, textOf } from '../src/renderer/composer/chips.ts'
+import { rememberEffort, rememberedEffort } from '../src/renderer/composer/efforts.ts'
 import { chipParts, rowKey, typedAt } from '../src/renderer/composer/mentions.ts'
 import { type EngineData, EngineState, NO_DATA } from '../src/renderer/state/engine-state.ts'
 
@@ -127,6 +129,42 @@ test('"@" lists projects, accounts and tasks by group, with the provider and why
   expect(new Set(rows.map(rowKey)).size).toBe(rows.length)
 })
 
+test('"@" has a task that the user hid only once they type something, and says then that it is hidden', () => {
+  const all = world()
+  const hidden = { id: 'w3', projectId: all.stf.id, name: 'Offline map', archivedAt: null, hiddenAt: 5 }
+  const chat = { id: 'c3', workspaceId: 'w3', title: 'z', createdAt: 0, updatedAt: 4, status: 'finished', lastSeq: 0 }
+  Object.assign(all.data, { workspaces: [...all.data.workspaces, hidden], chats: [...all.data.chats, chat] })
+  const found = (words: string) =>
+    rowsOf(all, '@', words).flatMap(({ group, name, detail }) => (group === 'Tasks' ? [[name, detail]] : []))
+  expect(found('')).toEqual([['Offline ဖတ်ရန် ပြင်', 'STF Mobile · works now']])
+  expect(found('offline')).toEqual([
+    ['Offline map', 'STF Mobile · hidden'],
+    ['Offline ဖတ်ရန် ပြင်', 'STF Mobile · works now'],
+  ])
+})
+
+test('"@" has an API key as one of its tasks can start on it: ticked, with room in its budget, and not paused', () => {
+  const all = world()
+  const [ticked, none, used, paused, other] = [
+    account('Work key', { kind: 'key', budget: 20, spent: 7.6, info: null }),
+    account('Old key', { kind: 'key', budget: null, spent: 3, info: null }),
+    account('Shop key', { kind: 'key', budget: 5, spent: 5, info: null }),
+    account('Night key', { kind: 'key', budget: 5, spent: 0, info: null, pause: { from: 1, until: null } }),
+    account('Other key', { kind: 'key', budget: 50, spent: 0, info: null }),
+  ]
+  const accounts = [ticked, none, used, paused, other]
+  const rules = { ...all.rules, keys: [ticked.id, none.id, used.id, paused.id] }
+  const rows = rowsOf({ ...all, rules, data: { ...all.data, accounts } }, '@', 'key')
+  const of = ({ id }: Account) => rows.find(({ ref }) => ref?.id === id)
+  expect(of(ticked)).toMatchObject({ detail: 'Claude · API key · $12.40 of $20 left this month', closed: false })
+  expect(of(none)).toMatchObject({ detail: 'Claude · API key · No monthly budget', closed: true })
+  expect(of(used)?.detail).toMatch(/^Claude · API key · \$0 of \$5 left this month · Used up until 1 \w+$/)
+  expect(of(used)?.closed).toBe(true)
+  expect(of(paused)).toMatchObject({ detail: 'Claude · API key · $5 of $5 left this month · Paused', closed: true })
+  expect(of(other)).toMatchObject({ closed: true })
+  expect(of(other)?.detail).toContain('not ticked in Settings › Vecdo Bot')
+})
+
 test('names with spaces, Burmese and a provider are found, and a sentence after a name finds nothing', () => {
   const all = world()
   const found = (words: string) => rowsOf(all, '@', words).map(({ chip, name }) => chip ?? name)
@@ -180,7 +218,7 @@ test('pasted into another chat it is only words, and into this one it is looked 
   expect(find({ kind: 'task', id: 'bot-chat' })).toBeNull()
 })
 
-test('the bot itself is offered only ticked logins of Claude with an Opus, and the choice goes to its settings', () => {
+test('the bot itself is offered only ticked accounts of Claude with an Opus, and the choice goes to its settings', () => {
   const all = world()
   const offered = botAccounts(all.data.accounts, all.rules.logins)
   expect(offered.map(({ label }) => label)).toEqual(['Saya', 'YEC Employee'])
@@ -223,53 +261,83 @@ test.each([
   ['on', {}],
   ['off', { on: false }],
   ['stopped', { stopped: { at: 0, by: 'user', tasks: 0, kept: 0, events: 0 } }],
-])('its board shows the default and changes the one setting while the bot is %s', async (_, more) => {
+])(
+  'beside its chat stands the default, where the user changes the one setting, while the bot is %s',
+  async (_, more) => {
+    setSideView({ open: ['bot'], groups: {} })
+    const all = world()
+    const asked: unknown[] = []
+    const client = {
+      ...{ onTerminal: () => {}, watch: async () => {}, unwatch: async () => {} },
+      request: async (method: string, params: unknown) => {
+        if (method === 'settings.set') asked.push(params)
+        return null
+      },
+    } as unknown as EngineClient
+    const holder = document.createElement('div')
+    document.body.append(holder)
+    const root = createRoot(holder)
+    unmounts.push(() => act(() => root.unmount()))
+    const nothing = () => {}
+    const bot = { ...all.bot, ...more, instead: 'YEC Employee is paused.' } as VecdoBot
+    await act(async () =>
+      root.render(
+        createElement(BotPage, {
+          ...{ state: new EngineState(client), data: { ...all.data, bot }, bot, board: true, room: true, busy: false },
+          ...{
+            onRoom: nothing,
+            onResume: nothing,
+            onOpenTask: nothing,
+            onManage: nothing,
+            onOpenSkill: nothing,
+            onOpenProject: nothing,
+          },
+          onSettings: nothing,
+        }),
+      ),
+    )
+    const beside = holder.querySelector('aside')
+    expect(beside?.textContent).toContain('Saya now · Opus 5.6 · High')
+    expect(beside?.textContent).toContain('YEC Employee is paused.')
+    const click = (find: (text: string) => boolean) =>
+      act(async () => {
+        const all = [...document.querySelectorAll<HTMLButtonElement>('button')]
+        all.find((one) => find(one.getAttribute('aria-label') ?? one.textContent ?? ''))?.click()
+      })
+    await click((text) => text.startsWith('Works on'))
+    await click((text) => text.startsWith('Effort'))
+    await click((text) => text.startsWith('Low'))
+    expect(asked).toEqual([{ vecdoBot: { worksOn: { accountId: all.saya.id, model: 'opus', effort: 'low' } } }])
+  },
+)
+
+test('each account and model that the bot itself cannot use says why, in a few words and in a sentence', () => {
   const all = world()
-  const asked: unknown[] = []
-  const client = {
-    ...{ onTerminal: () => {}, watch: async () => {}, unwatch: async () => {} },
-    request: async (method: string, params: unknown) => {
-      if (method === 'settings.set') asked.push(params)
-      return null
-    },
-  } as unknown as EngineClient
-  const holder = document.createElement('div')
-  document.body.append(holder)
-  const root = createRoot(holder)
-  unmounts.push(() => act(() => root.unmount()))
-  const nothing = () => {}
-  const bot = { ...all.bot, ...more, instead: 'YEC Employee is paused.' } as VecdoBot
-  await act(async () =>
-    root.render(
-      createElement(BotPage, {
-        ...{ state: new EngineState(client), data: { ...all.data, bot }, bot, board: true, room: true, busy: false },
-        ...{
-          onRoom: nothing,
-          onResume: nothing,
-          onOpenTask: nothing,
-          onManage: nothing,
-          onOpenSkill: nothing,
-          onOpenProject: nothing,
-        },
-        onSettings: nothing,
-      }),
-    ),
-  )
-  const board = holder.querySelector('aside')
-  expect(board?.textContent).toContain('Saya now · Opus 5.6 · High')
-  expect(board?.textContent).toContain('YEC Employee is paused.')
-  const click = (find: (text: string) => boolean) =>
-    act(async () => {
-      const all = [...document.querySelectorAll<HTMLButtonElement>('button')]
-      all.find((one) => find(one.getAttribute('aria-label') ?? one.textContent ?? ''))?.click()
-    })
-  await click((text) => text.startsWith('Works on'))
-  await click((text) => text.startsWith('Effort'))
-  await click((text) => text.startsWith('Low'))
-  expect(asked).toEqual([{ vecdoBot: { worksOn: { accountId: all.saya.id, model: 'opus', effort: 'low' } } }])
+  const { own } = botPicker({ bot: all.bot, accounts: all.data.accounts, settings: all.settings }, () => {})
+  const why = (one: Account) => own.notAccount(one)
+  expect(why(all.key)).toEqual({
+    short: 'Never an API key',
+    long: 'Vecdo Bot itself never works on an API key. Its tasks can use one that you tick in Settings › Vecdo Bot.',
+  })
+  expect(why(all.codex)).toMatchObject({ short: 'Claude only', long: expect.stringContaining('tasks can use Codex.') })
+  expect(why(all.claude)).toMatchObject({
+    short: 'Not ticked for the bot',
+    long: expect.stringContaining('Tick it in'),
+  })
+  const without = { ...all.saya.info, models: [model('sonnet', 'Sonnet 5.6')] } as Account['info']
+  expect(why({ ...all.saya, info: without })).toMatchObject({ short: 'Has no Opus' })
+  // Its row says itself that nobody is signed in.
+  expect(why({ ...all.claude, info: null })).toBeNull()
+  const no = (family: Account['family'], id: string, name: string) =>
+    own.notModel({ key: `${family}:${id}`, family, model: model(id, name) })
+  expect(no('codex', 'gpt', 'GPT-6 Sol')).toMatchObject({ short: 'Claude only' })
+  expect(no('claude', 'sonnet', 'Sonnet 5.6')).toMatchObject({ short: 'Opus only' })
+  expect(no('claude', 'claude-opus-4', 'Opus 4')).toMatchObject({ short: 'On no ticked account' })
 })
 
 let BotPage: typeof import('../src/renderer/bot/BotPage.tsx').BotPage
+let menus: typeof import('../src/renderer/composer/ModelMenu.tsx') &
+  typeof import('../src/renderer/composer/ConnectAccount.tsx')
 beforeAll(async () => {
   ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
   globalThis.ResizeObserver ??= class {
@@ -281,11 +349,16 @@ beforeAll(async () => {
     ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList
   Element.prototype.scrollIntoView = () => {}
   ;({ BotPage } = await import('../src/renderer/bot/BotPage.tsx'))
+  menus = {
+    ...(await import('../src/renderer/composer/ModelMenu.tsx')),
+    ...(await import('../src/renderer/composer/ConnectAccount.tsx')),
+  }
 }, 60_000)
 const unmounts: (() => void)[] = []
 afterEach(() => {
   for (const unmount of unmounts.splice(0)) unmount()
   document.body.replaceChildren()
+  setSideView(DEFAULT_SIDE)
   localStorage.clear()
 })
 
@@ -512,4 +585,184 @@ test('once its chat has messages its character sits on the box, and hides from w
   high = 340
   await read(560)
   expect(hides()).toBe(false)
+})
+
+const gpt = model('gpt', 'GPT-6 Sol')
+/** Its page, with the menus and the ways of the shell around it. `accounts` and `settings` in the place of the usual ones. */
+async function pageOf(
+  all: ReturnType<typeof world>,
+  more: { accounts?: Account[]; settings?: Partial<Settings>; bot?: Partial<VecdoBot> } = {},
+) {
+  const asked: { method: string; params: unknown }[] = []
+  const client = {
+    ...{ onTerminal: () => {}, watch: async () => {}, unwatch: async () => {} },
+    request: async (method: string, params: unknown) => {
+      asked.push({ method, params })
+      return method === 'agent.list' ? [] : null
+    },
+  } as unknown as EngineClient
+  const holder = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(holder)
+  unmounts.push(() => act(() => root.unmount()))
+  const nothing = () => {}
+  const [onSettings, openAccounts, editModels] = [vi.fn(), vi.fn(), vi.fn()]
+  const accounts = more.accounts ?? all.data.accounts
+  const bot = { ...all.bot, ...more.bot }
+  const settings = { ...all.settings, ...more.settings } as Settings
+  const data = { ...all.data, accounts, allAccounts: accounts, bot, settings }
+  const page = createElement(BotPage, {
+    ...{ state: new EngineState(client), data, bot, board: false, room: true, busy: false, onSettings },
+    ...{ onRoom: nothing, onResume: nothing, onOpenTask: nothing, onOpenSkill: nothing, onOpenProject: nothing },
+    onManage: nothing,
+  })
+  await act(async () =>
+    root.render(
+      createElement(
+        menus.Connecting,
+        { value: { client, accounts, openAccounts } },
+        createElement(menus.EditModels, { value: editModels }, page),
+      ),
+    ),
+  )
+  const settingsSet = () => asked.filter(({ method }) => method === 'settings.set').map(({ params }) => params)
+  return { holder, asked, settingsSet, onSettings, openAccounts, editModels, data }
+}
+const buttons = () => [...document.querySelectorAll<HTMLButtonElement>('button')]
+const press = (start: string) =>
+  act(async () => {
+    const found = buttons().find((one) => (one.getAttribute('aria-label') ?? one.textContent ?? '').startsWith(start))
+    if (!found) throw new Error(`no "${start}" in: ${buttons().map((one) => one.textContent)}`)
+    found.click()
+  })
+/** The rows of the menus that are open, by all that they say. */
+const menuRows = () => [...document.querySelectorAll('[role="menuitem"]')].map((row) => row.textContent ?? '')
+const rowNamed = (start: string) => {
+  const found = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
+  return found.find((row) => row.textContent?.startsWith(start))
+}
+
+test('the menu of the bot is that of a chat: the same models in the same places, those it cannot use greyed with why', async () => {
+  const all = world()
+  const accounts = all.data.accounts.map((one) =>
+    one.id === all.codex.id ? { ...one, info: { ...one.info, models: [gpt] } as Account['info'] } : one,
+  )
+  const modelOrder = ['codex:gpt', 'claude:sonnet']
+  // That of a chat with the same accounts and the same order.
+  const holder = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(holder)
+  await act(async () =>
+    root.render(
+      createElement(menus.ModelMenu, {
+        ...{ anchor: { current: holder }, accounts, settings: { ...all.settings, modelOrder }, choice: null },
+        ...{ onChoose: () => {}, onClose: () => {} },
+      }),
+    ),
+  )
+  expect(menuRows()).toEqual(['GPT-6 Sol⌃⌘1', 'Sonnet 5.6⌃⌘2', 'Opus 5.6⌃⌘3'])
+  await act(async () => root.unmount())
+
+  const { settingsSet, editModels } = await pageOf(all, { accounts, settings: { modelOrder } })
+  await press('Bot itself')
+  expect(menuRows()).toEqual([
+    'GPT-6 SolClaude only',
+    'Sonnet 5.6Opus only',
+    'Opus 5.6High',
+    'Let Vecdo chooseMost left',
+    'Edit default models',
+  ])
+  const greyed = rowNamed('Sonnet 5.6')
+  expect(greyed?.getAttribute('aria-disabled')).toBe('true')
+  expect(greyed?.title).toBe('Vecdo Bot itself works only with an Opus for now. Its tasks can use this model.')
+  // A press on it changes nothing, and the menu stays, with what it says.
+  await press('GPT-6 Sol')
+  await press('Sonnet 5.6')
+  expect(settingsSet()).toEqual([])
+  expect(menuRows()).toHaveLength(5)
+  await press('Edit default models')
+  expect(editModels).toHaveBeenCalledTimes(1)
+  expect(menuRows()).toEqual([])
+})
+
+test('what is chosen for the bot is for the bot alone, and what the chats remember does not count for it', async () => {
+  const all = world()
+  rememberEffort('claude:opus', 'low')
+  const { settingsSet } = await pageOf(all, {
+    settings: { lastUsed: { claude: { model: 'sonnet', effort: 'low' } } } as never,
+  })
+  await press('Bot itself')
+  // Not the effort that the chats used last with this model.
+  expect(rowNamed('Opus 5.6')?.textContent).toBe('Opus 5.6High')
+  await press('Effort')
+  await press('High')
+  await press('Bot itself')
+  await press('Let Vecdo choose')
+  const worksOn = { accountId: all.saya.id, model: 'opus', effort: 'high' }
+  expect(settingsSet()).toEqual([{ vecdoBot: { worksOn } }, { vecdoBot: { worksOn: null } }])
+  expect(rememberedEffort('claude:opus')).toBe('low')
+})
+
+test('the shortcuts of the models have the same places for the bot, and one that it cannot use opens the menu', async () => {
+  const all = world()
+  const { settingsSet } = await pageOf(all, { settings: { modelOrder: ['claude:sonnet', 'claude:opus'] } })
+  const shortcut = (key: string) =>
+    act(
+      async () =>
+        void window.dispatchEvent(
+          new KeyboardEvent('keydown', { key, ctrlKey: true, metaKey: true, bubbles: true, cancelable: true }),
+        ),
+    )
+  await shortcut('2')
+  expect(settingsSet()).toEqual([{ vecdoBot: { worksOn: { accountId: all.saya.id, model: 'opus', effort: null } } }])
+  expect(menuRows()).toEqual([])
+  await shortcut('1')
+  expect(settingsSet()).toHaveLength(1)
+  expect(menuRows()).toContain('Sonnet 5.6Opus only')
+})
+
+test('its accounts are those of the chats too, with why not, and the ways to one more and to the ticks', async () => {
+  const all = world()
+  const { onSettings, openAccounts, settingsSet } = await pageOf(all)
+  await press('Bot itself')
+  await press('Account')
+  const said = (one: Account) => menuRows().filter((row) => row.includes(one.label) && !row.startsWith('Let Vecdo'))
+  expect(said(all.saya)[0]).toContain('64%')
+  expect(said(all.codex).toSorted()).toEqual([
+    expect.stringContaining('Claude only'),
+    expect.stringContaining('Not ticked for the bot'),
+  ])
+  expect(said(all.key)[0]).toContain('Never an API key')
+  const row = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((one) =>
+    one.textContent?.includes('Not ticked for the bot'),
+  )
+  expect(row?.disabled).toBe(true)
+  await press('Add account')
+  expect(openAccounts).toHaveBeenCalledWith(true)
+  await press('Bot itself')
+  await press('Account')
+  await press('Tick accounts for the bot')
+  expect(onSettings).toHaveBeenCalledTimes(1)
+  expect(settingsSet()).toEqual([])
+})
+
+test('with accounts that are not ticked the menu says so, and with none of Claude its box connects one', async () => {
+  const all = world()
+  const none = { vecdoBot: { ...all.rules, logins: [], worksOn: null } }
+  const bot = { worksOn: null, next: null, problem: 'No Claude account is ticked in Settings › Vecdo Bot.' }
+  await pageOf(all, { settings: none, bot })
+  await press('Bot itself')
+  expect(rowNamed('Opus 5.6')?.textContent).toBe('Opus 5.6On no ticked account')
+  for (const unmount of unmounts.splice(0)) unmount()
+  document.body.replaceChildren()
+
+  // Codex is signed in, which the chats use. The bot itself needs one of Claude, and says so in its own box.
+  const { openAccounts } = await pageOf(all, { accounts: [all.codex], settings: none, bot })
+  await press('Connect an account')
+  expect(menuRows()).toEqual([
+    expect.stringMatching(/^ClaudeNeeds a paid Claude plan/),
+    'CodexVecdo Bot itself works only with Claude for now',
+    'AntigravityVecdo Bot itself works only with Claude for now',
+  ])
+  expect(rowNamed('Codex')?.disabled).toBe(true)
+  expect(document.body.textContent).toContain('Then tick it in Settings › Vecdo Bot.')
+  expect(openAccounts).not.toHaveBeenCalled()
 })

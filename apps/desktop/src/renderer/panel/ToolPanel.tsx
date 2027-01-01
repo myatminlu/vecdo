@@ -97,6 +97,7 @@ export function ToolPanel({
   whole = false,
   onWhole = () => {},
   news = null,
+  byUser = true,
 }: {
   state: EngineState
   workspaceId: string
@@ -135,6 +136,8 @@ export function ToolPanel({
   onWhole?: (whole: boolean) => void
   /** What the chat under it has that the user has not seen, like a new answer, on Back to the chat, and its words. */
   news?: { icon: ReactNode; label: string } | null
+  /** The user opened it as it came. Else it came with the page of its task, beside which it was open already. */
+  byUser?: boolean
 }) {
   /** The changes of each folder, by its repository, `''` for the task's own. */
   const [changes, setChanges] = useState<ReadonlyMap<string, Changes>>(new Map())
@@ -205,8 +208,8 @@ export function ToolPanel({
   const counted = groups.every(({ files }) => files !== null)
   const changed = counted ? groups.reduce((sum, { files }) => sum + (files?.length ?? 0), 0) : null
 
-  // The terminal takes the keys when the user opens it, not when it comes with another task.
-  const seen = useRef(workspaceId)
+  // The terminal and the browser take the keys when the user opens them, not when they come with a task.
+  const seen = useRef(byUser ? workspaceId : null)
   const switched = seen.current !== workspaceId
   useEffect(() => {
     seen.current = workspaceId
@@ -576,7 +579,13 @@ export function ToolPanel({
             <TerminalTool key={workspaceId} state={state} workspaceId={workspaceId} focus={!switched} />
           )}
           {shownTool === 'browser' && (
-            <BrowserTool key={workspaceId} task={workspaceId} pages={state.browsed} unread={browsed} />
+            <BrowserTool
+              key={workspaceId}
+              task={workspaceId}
+              pages={state.browsed}
+              unread={browsed}
+              focus={!switched}
+            />
           )}
           {shownTool === 'network' && <NetworkTool key={workspaceId} state={state} workspaceId={workspaceId} />}
           {shownTool === 'new' && (

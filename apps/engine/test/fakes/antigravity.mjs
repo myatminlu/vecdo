@@ -6,7 +6,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { createServer } from 'node:http'
 import { dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
-import { callHub, hubTools, skillsIn } from './agent-tools.mjs'
+import { askedFor, callHub, hubTools, skillsIn } from './agent-tools.mjs'
 
 const all = process.argv.slice(2)
 /** The value of a flag, as `--name=value` or `--name value`. */
@@ -139,7 +139,8 @@ async function acp() {
   let endPrompt
 
   /** Like the real one, the result of a prompt comes when the agent has ended. */
-  async function work(sessionId, request) {
+  async function work(sessionId, said) {
+    const request = askedFor(said)
     const text = (words) => update(sessionId, 'agent_message_chunk', { content: { type: 'text', text: words } })
     const tool = (toolCallId, status, more) => update(sessionId, 'tool_call_update', { toolCallId, status, ...more })
     // Like its protocol answers an error of its own: only with these two words, and what happened beside them.
@@ -183,11 +184,14 @@ async function acp() {
       const isAllowed = outcome.optionId === 'allow'
       tool('c', isAllowed ? 'completed' : 'failed')
       if (isAllowed) text('it ran') // after a refusal it ends without a word
-    } else if (request === 'limit') {
-      text('\n⚠ Individual quota reached. Resets in 126h59m49s.\n')
+    } else if (request === 'limit' || request.startsWith('limit: ')) {
+      // "limit: <words>", because what agy says of a limit changes with its updates of itself.
+      text(`\n⚠ ${request.slice(7) || 'Individual quota reached. Resets in 126h59m49s.'}\n`)
     } else if (request === 'warn') {
       text('\n⚠ This is dangerous.\n')
       text('But it is done.')
+    } else if (request === 'nothing') {
+      return 'end_turn'
     } else if (request === 'wait') {
       text('waiting')
       return new Promise((resolve) => (endPrompt = () => resolve('cancelled')))
@@ -218,10 +222,10 @@ async function acp() {
       text(
         Object.keys(process.env)
           .filter((name) => /^(GEMINI|AGY|OPENAI)/.test(name))
-          .join(),
+          .join() || 'none',
       )
     else {
-      appendFileSync(file(sessionId), `${request}\n`)
+      appendFileSync(file(sessionId), `${said}\n`)
       text(readFileSync(file(sessionId), 'utf8').trim().split('\n').join('|'))
     }
     return 'end_turn'

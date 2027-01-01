@@ -7,6 +7,11 @@
   overflow-y: auto;
 }
 
+/* What the keys go to is not left under the bar that sends several answers at once, which stands above the 40 px below. */
+.page:has([data-together]) {
+  scroll-padding-bottom: 100px;
+}
+
 .content {
   display: flex;
   flex-direction: column;

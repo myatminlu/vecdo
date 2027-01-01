@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { EngineClient } from '@vecdo/client'
@@ -8,6 +8,7 @@ import type { ChatEvent, DeviceSigner, EngineInfo, Family } from '@vecdo/protoco
 import Database from 'better-sqlite3'
 import { beforeEach, expect, onTestFinished, test, vi } from 'vitest'
 import { appSigner, makeKey } from '../src/device-key.ts'
+import { renameOver } from '../src/own-files.ts'
 import { realPath } from '../src/platform.ts'
 import type { Secrets } from '../src/secrets.ts'
 
@@ -46,6 +47,36 @@ export function temporaryFolder(): string {
   const folder = realPath(mkdtempSync(join(tmpdir(), 'vecdo-')))
   onTestFinished(() => rmSync(folder, { recursive: true, force: true, maxRetries: 5 }))
   return folder
+}
+
+/**
+ * Writes a file that another program may read at any moment, like the plan of a pretended GitHub: it finds all of what
+ * was there or all of this. Written in its place, the file is empty for a moment, and who reads it then fails.
+ */
+export function writeWhole(file: string, text: string): void {
+  writeFileSync(`${file}.new`, text)
+  renameOver(`${file}.new`, file)
+}
+
+/**
+ * Waits until a new file in `folder` gets a time of change after `than`, so that what a test writes there next is newer.
+ * That time comes from a clock of the system which may stand behind Date.now(): on Linux it moves only with the ticks of
+ * the kernel, which come late on a busy machine, and a file written 3 ms after a moment had a time that was not after it
+ * (run 52940050065). So the time of a file tells when it is so, and no number of milliseconds.
+ */
+export function untilFilesAreNewer(than: number, folder: string): void {
+  const ends = realNow() + 5_000
+  for (;;) {
+    // Looked at before the file is written, so that a machine that stood still for a while gets one more try.
+    const isLast = realNow() > ends
+    const file = join(folder, `.time-${randomUUID()}`)
+    writeFileSync(file, '')
+    const { ctimeMs } = statSync(file)
+    // Node tries again, where Windows still holds a new file for a moment, only with `recursive`.
+    rmSync(file, { recursive: true, force: true, maxRetries: 5 })
+    if (ctimeMs > than) return
+    if (isLast) throw new Error(`A new file in ${folder} still has the time ${ctimeMs}, which is not after ${than}`)
+  }
 }
 
 /** A git repository with one commit. `folder`: where, like outside the temporary folders, in which deleting is free. */
@@ -138,10 +169,14 @@ export async function addAccount(
   return (await client.request('account.add', { id: randomUUID(), family, label, home })).id
 }
 
-/** A chat in a new workspace of a new repository. */
-export async function newChat(client: EngineClient, repository = temporaryRepository()) {
+/** A chat in a new workspace of a new repository. `others`: repositories that its task may change too. */
+export async function newChat(client: EngineClient, repository = temporaryRepository(), others: string[] = []) {
   const project = await client.request('project.add', { id: randomUUID(), path: repository })
-  const workspace = await client.request('workspace.create', { id: randomUUID(), projectId: project.id, name: 'Test' })
+  if (others.length > 0) await client.request('project.repositories', { projectId: project.id, paths: others })
+  const workspace = await client.request('workspace.create', {
+    ...{ id: randomUUID(), projectId: project.id, name: 'Test' },
+    ...(others.length > 0 ? { repositories: others } : {}),
+  })
   const chat = await client.request('chat.create', { id: randomUUID(), workspaceId: workspace.id, title: 'Test' })
   return { project, workspace, chat }
 }
@@ -196,3 +231,7 @@ export function writeDatabase(dataDir: string, change: (db: Database.Database) =
     db.close()
   }
 }
+
+/** Leaves the API keys without a budget for a month, which only an older Vecdo could have made. While no engine runs. */
+export const withoutBudget = (dataDir: string): void =>
+  writeDatabase(dataDir, (db) => void db.prepare('update account set budget = null').run())

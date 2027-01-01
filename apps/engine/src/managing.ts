@@ -1,6 +1,8 @@
 import type { Account, Chat, Manages, Turn, Workspace } from '@vecdo/protocol'
 import type { StoppedByAgent, Store } from './store.ts'
 import { count, inLine, shortId } from './vecdo-bot-lines.ts'
+import { closedKeyIn, loginFirst } from './vecdo-bot-rules.ts'
+import { mayAsk } from './whose-words.ts'
 
 // Who manages the tasks of a main chat that Vecdo Bot leads, as the owner chose on 2026-12-23: both ways, one at a time.
 //
@@ -39,25 +41,25 @@ export function mainOf(
   return led.has(id) && led.has(workspace.id) ? { chat, workspace } : null
 }
 
-/** With what a chat works. */
-type With = Pick<Account, 'kind' | 'removedAt'>
-
 /**
  * Why Vecdo never wakes a chat for its tasks, so that nobody would hear of them there. `null`: it does. It is woken with
  * what it worked with last: `account`, when a turn begins there that the database does not have yet.
  */
-export function notWoken(store: Store, { chat, workspace }: Main, account?: With): string | null {
+export function notWoken(store: Store, { chat, workspace }: Main, account?: Account): string | null {
   if (store.getSettings().wakeLeads !== true) return 'the user turned off that Vecdo tells a chat about its tasks'
   if (workspace.archivedAt !== null) return 'it is archived'
-  const last = account ?? (chat.lastTurn ? store.getAccount(store.goesOnAs(chat.lastTurn).accountId) : null)
-  if (!last) return 'it never worked, so no login is known for it'
-  const { kind, removedAt } = last
-  if (kind === 'key') return 'it works with an API key, which Vecdo never uses by itself'
-  return removedAt === null ? null : 'it has no login any more'
+  // Its tasks go on where they were not meant with it (enough.ts). A turn that begins there is one that they want.
+  if (!account && store.isAtRest(chat.id)) return 'the user ended the work there'
+  const turn = chat.lastTurn && store.goesOnAs(chat.lastTurn)
+  const last = account ?? (turn ? store.getAccount(turn.accountId) : null)
+  if (!last) return 'it never worked, so no account is known for it'
+  if (last.removedAt !== null) return 'it has no account any more'
+  const closed = closedKeyIn(store, chat.id, last)
+  return closed && !(turn && loginFirst(store, chat.id, last, turn.model)) ? closed.why : null
 }
 
 /** Who manages the tasks of a main chat now. Where that chat cannot be woken, Vecdo Bot does, or nobody would. */
-export const managesOf = (store: Store, main: Main, account?: With): Manages =>
+export const managesOf = (store: Store, main: Main, account?: Account): Manages =>
   main.workspace.manager?.who === 'bot' || notWoken(store, main, account) !== null ? 'bot' : 'main'
 
 /** A task of a main chat, numbered from 1 in the order they were made, as the sidebar has it. */
@@ -103,15 +105,20 @@ export const STOPPED_BY: Record<StoppedByAgent, string> = {
   task: 'stopped by the agent of another task',
 }
 
+/** One in which the user ended the work themselves, or stopped it for now (enough.ts), as the bot reads it. */
+export const ENDED_BY_OWNER = 'ended by the owner'
+export const RESTS_FOR_OWNER = 'stopped by the owner until they go on with it'
+
 /** How the tasks of a main chat stand, in words, like "2 finished, 1 failed". `stops`: which an agent stopped. */
 function standing(members: readonly Member[], stops: ReadonlyMap<string, StoppedByAgent>): string {
-  const wordOf = ({ id, status, lined }: Chat) => {
+  const wordOf = ({ id, status, lined, enough }: Chat) => {
     if (lined) return GOES_ON_ITSELF
+    if (enough) return enough.now ? ENDED.paused : ENDED_BY_OWNER
     const by = stops.get(id)
     return by ? STOPPED_BY[by] : ENDED[status]
   }
   const words = members.map(({ chat }) => wordOf(chat))
-  return [...Object.values(ENDED), GOES_ON_ITSELF, ...Object.values(STOPPED_BY)]
+  return [...Object.values(ENDED), ENDED_BY_OWNER, GOES_ON_ITSELF, ...Object.values(STOPPED_BY)]
     .map((word) => ({ word, n: words.filter((one) => one === word).length }))
     .flatMap(({ word, n }) => (n > 0 ? [`${n} ${word}`] : []))
     .join(', ')
@@ -165,10 +172,12 @@ export function isUnderWay(store: Store, main: Main): boolean {
  * Why Vecdo Bot tells a task nothing itself: its main chat manages it. `null`: it may, because it manages the tasks
  * there, because the owner writes to it in this turn, or because it was told that nobody solved what stopped the task,
  * that nothing moves in it, or in this turn that it writes to others on and on. Then the main chat is told that it did.
+ * What they write on a phone only `stops` one (`mayAsk`): for all else the bot goes to the main chat, as by itself.
  */
-export function notByBot(store: Store, turn: Pick<Turn, 'id'>, task: Main): string | null {
+export function notByBot(store: Store, turn: Pick<Turn, 'id'>, task: Main, stops = false): string | null {
   const main = mainOf(store, task.workspace)
-  if (!main || managesOf(store, main) === 'bot' || store.userWroteIn(turn.id) !== null) return null
+  if (!main || managesOf(store, main) === 'bot') return null
+  if (stops ? store.userWroteIn(turn.id) !== null : store.readTurn(turn.id).some(mayAsk)) return null
   const last = task.chat.lastTurn?.id
   if (last && ['task.unsolved', 'task.stuck'].some((kind) => store.countWakes(kind, last) > 0)) return null
   const told = store.listWakes({ turnId: turn.id })
@@ -195,7 +204,7 @@ export function notByMain(store: Store, turn: Pick<Turn, 'id' | 'chatId'>, task:
  * What the agent of a main chat is told before each message while Vecdo Bot manages its tasks. `account`: with what the
  * turn that begins works.
  */
-export function managedNote(store: Store, chat: Chat, account: With): string {
+export function managedNote(store: Store, chat: Chat, account: Account): string {
   const main = { chat, workspace: store.getWorkspace(chat.workspaceId) }
   if (!store.ledByBot(chat.id) || managesOf(store, main, account) !== 'bot') return ''
   const led = store.handedOver()

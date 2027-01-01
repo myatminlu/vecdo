@@ -16,7 +16,7 @@ import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep 
 import { fileURLToPath } from 'node:url'
 import { hooksInSettings, settingsFrom } from './git-settings.ts'
 import { readItself, wayIsClear } from './own-files.ts'
-import { cliFolders, gitProgram, isInside, realPath, samePath, systemProgram } from './platform.ts'
+import { cliFolders, gitProgram, inAnyCapitals, isInside, realPath, samePath, systemProgram } from './platform.ts'
 import { execFile, execFileSync } from './processes.ts'
 import type { HeldKeys } from './ssh-keys.ts'
 import { cachesIn, cachesOf } from './task-caches.ts'
@@ -934,6 +934,33 @@ export function keepKnown(folders: () => string[]): void {
   known = folders
 }
 
+/**
+ * Why nothing in the data guard writes at a path also when one line has it open, like a copy that the user asked for
+ * (copies.ts), so that Vecdo can say it before it is tried: `vecdo` for Vecdo's own files, `starts` for a place from
+ * where something would be run or followed later, and what git and the CLIs take for theirs (`UNMADE`). `null`: it may.
+ * The profile of `macGuard` closes nearly all of it by itself, and this only says why.
+ */
+export function closedAnyway(home = homedir()): (path: string) => 'vecdo' | 'starts' | null {
+  const at = (places: Iterable<string>, below = '(/|$)') =>
+    [...new Set([...places].flatMap((place) => [place, real(place)]))].map(
+      (place) => new RegExp(`^${place.split('*').map(escaped).join('[^/]*')}${below}`, 'i'),
+    )
+  const own = at([...DATA, ...PROGRAMS, join(home, APP_DATA)])
+  const starts = at([
+    ...AUTORUN.map((place) => join(home, place)),
+    ...[...SYSTEM_AUTORUN, ...CLOSED, ...OUT, ...LOGINS, ...containerEngines().sockets],
+  ])
+  const programs = new Set([...programFolders()].map((folder) => folder.toLowerCase()))
+  const names = [new RegExp(unmadePattern(), 'i'), new RegExp(`${IN_GIT}(/|$)`), /^\/[^/]*$/]
+  // What starts with a dot there is of a program, which often reads it when it starts.
+  const dots = at([home], '/\\.[^/]+(/|$)')
+  return (path) => {
+    if (own.some((place) => place.test(path))) return 'vecdo'
+    const isProgram = programs.has(dirname(path).toLowerCase()) || programs.has(path.toLowerCase())
+    return isProgram || [...starts, ...names, ...dots].some((place) => place.test(path)) ? 'starts' : null
+  }
+}
+
 /** The pattern of a profile for a path that is, or lies below, a name of `UNMADE` right after `start`. */
 function unmadePattern(start = ''): string {
   const folders = [...UNMADE].filter((name) => name.endsWith('/')).map((name) => escaped(name.slice(0, -1)))
@@ -1425,6 +1452,15 @@ function reachKept(own: string[], open: string[]): string {
 }
 
 /**
+ * macOS: the cache in which xcrun keeps where each tool of Xcode is. /usr/bin/git, python3, make and the like are only
+ * names there, which run what it says, also for the engine and in the user's own terminal, and it is in the temporary
+ * folder of the system for the user, which the guards leave open. A cache with another path in it ran that program
+ * (measured on 2026-12-30). So nothing in a guard writes it or puts one in its place, and a command has a cache of its
+ * own in its temporary folder (`withTemporary`): what it writes there, only its own guard runs.
+ */
+const XCRUN_CACHE = `(deny ${WRITES} (regex ${JSON.stringify('^/private/var/folders/[^/]+/[^/]+/T/xcrun_db')}))`
+
+/**
  * A command with its own temporary folder, with Docker through the filter of its task, where it has one, and with `more`
  * variables: env takes a first word with `=` for a variable, so then it is run by sh.
  */
@@ -1435,7 +1471,7 @@ function withTemporary(
   more: Record<string, string> = {},
 ): string[] {
   const variables = [
-    ...(folder === null ? [] : [`TMPDIR=${folder}/`]),
+    ...(folder === null ? [] : [`TMPDIR=${folder}/`, `xcrun_db=${folder}/xcrun_db`]),
     ...(docker === null ? [] : dockerVariables(docker, folder)),
     ...Object.entries(more).map(([name, value]) => `${name}=${value}`),
   ]
@@ -1536,6 +1572,7 @@ export const macGuard: Guard = (
     closedData(opened),
     // The open folders themselves stay where they are, after the lines that open them.
     pinned(open, gits),
+    XCRUN_CACHE,
     // What the open git folders keep of the history of their repositories.
     ...keptHistory(gits, opened, branches),
     // Nor a socket of another app taken away, nor the folder of an app with its sockets, also in the temporary folders.
@@ -2649,6 +2686,17 @@ function dataFolderOf(path: string): string | null {
 }
 
 /**
+ * Where a real path is beside the data folders of the engine: `in` one, or `above` what is in one, as such a folder is
+ * itself. In any capitals, which a disk of macOS does not tell apart.
+ */
+export function besideData(path: string): 'in' | 'above' | null {
+  const at = inAnyCapitals(path)
+  const folders = [...DATA].flatMap((folder) => [folder, real(folder)]).map(inAnyCapitals)
+  if (folders.some((folder) => isInside(at, folder))) return 'above'
+  return folders.some((folder) => isInside(folder, at)) ? 'in' : null
+}
+
+/**
  * The start of a git command that the engine runs itself, outside the guard, in `cwd`: `engineGit`, and in a data
  * folder of the engine only in a folder of its own, with no link on the way, nor in the place of the admin folder of a
  * worktree. Through a link that something in the guard put there, git would take the settings of a repository of the
@@ -2892,6 +2940,7 @@ export const minimumGuard: Guard = (command, writable, more = [], logins = [], _
     // From here on as in the data guard, in the same order, so that each rule wins over the open folders as it does there.
     closedData(opened),
     pinned(open, gits),
+    XCRUN_CACHE,
     // Nor a socket of another app taken away, nor the folder of an app with its sockets, in the temporary folders.
     socketsKept(sockets, engines.sockets),
     // Nor its named pipe, nor a folder elsewhere moved into a place of the command's own, with what is in it.

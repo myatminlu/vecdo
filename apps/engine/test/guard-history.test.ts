@@ -17,7 +17,15 @@ import { fileURLToPath } from 'node:url'
 import { expect, onTestFinished, test } from 'vitest'
 import { macGuard, ownBranch, windowsGuard, windowsHasGuard, withoutUpkeep } from '../src/guard.ts'
 import { withLongPaths } from '../src/platform.ts'
-import { afterTurn, asTheUserLet, gitAtStart, onlyThere, toldAfterTurn, vecdoChanges } from '../src/turn-git.ts'
+import {
+  afterTurn,
+  asTheUserLet,
+  type GitAtStart,
+  gitAtStart,
+  onlyThere,
+  toldAfterTurn,
+  vecdoChanges,
+} from '../src/turn-git.ts'
 import { windowsHelper } from '../src/windows-helper.ts'
 import { temporaryFolder } from './helpers.ts'
 
@@ -294,7 +302,7 @@ test.runIf(process.platform === 'darwin')(
     const stashed = stash()
     const task = git('rev-parse', 'refs/heads/task').trim()
     const main = git('rev-parse', 'main').trim()
-    const start = gitAtStart(worktree, ['task'])
+    const start = await gitAtStart(worktree, ['task'])
     const writable = [worktree, common, ownBranch(common, 'task')]
     const turn = [
       'git stash --quiet; git stash pop --quiet',
@@ -331,7 +339,7 @@ test.runIf(process.platform === 'darwin')(
       )
     const writable = [worktree, common, ownBranch(common, 'task')]
     const turn = async (lines: string[], meanwhile = async () => {}) => {
-      const start = gitAtStart(worktree, ['task']) as NonNullable<ReturnType<typeof gitAtStart>>
+      const start = (await gitAtStart(worktree, ['task'])) as GitAtStart
       const did = inGuard(writable, lines, worktree, { G: common })
       await meanwhile()
       return { did, done: await afterTurn(start) }
@@ -386,7 +394,7 @@ test.runIf(process.platform === 'darwin')(
     const { worktree, common, git } = project()
     const writable = [worktree, common, ownBranch(common, 'task')]
     const turn = async (lines: string[]) => {
-      const start = gitAtStart(worktree, ['task']) as NonNullable<ReturnType<typeof gitAtStart>>
+      const start = (await gitAtStart(worktree, ['task'])) as GitAtStart
       const did = inGuard(writable, lines, worktree, { G: common })
       return { did, done: await afterTurn(start) }
     }
@@ -442,7 +450,7 @@ test.runIf(process.platform === 'darwin')('git of the engine that writes a ref w
 test('what the user let run outside the guard in a turn stays after it', async () => {
   const { worktree, git } = project()
   git('stash', 'push', '--quiet', '--message', 'user-wip')
-  const start = gitAtStart(worktree, ['task']) as NonNullable<ReturnType<typeof gitAtStart>>
+  const start = (await gitAtStart(worktree, ['task'])) as GitAtStart
   await asTheUserLet([worktree], async () => {
     git('tag', '--delete', 'v1')
     git('branch', '--delete', '--force', 'loose')
@@ -600,6 +608,7 @@ test.runIf(guarded)(
   'in the guard of Windows a task adds to the history of its project, and takes nothing away',
   () => {
     const { worktree, common, git } = project()
+    mkdirSync(join(common, 'hooks'), { recursive: true })
     const before = state(git, common)
     const guard = windowsGuard(helper as string, join(temporaryFolder(), 'policies'))
     const pack = readdirSync(join(common, 'objects', 'pack')).find((name) => name.endsWith('.pack')) ?? ''
@@ -634,6 +643,9 @@ test.runIf(guarded)(
       `tryTo('merge', () => fs.writeFileSync(${at('MERGE_HEAD')}, ${older}))`,
       `tryTo('rebase', () => fs.mkdirSync(${at('rebase-merge')}))`,
       `tryTo('large', () => fs.rmSync(${at(LARGE)}))`,
+      // Nor the settings and hooks of git, by which it would run something outside the guard later.
+      `tryTo('settings', () => fs.appendFileSync(${at('config')}, '[core]'))`,
+      `tryTo('hook', () => fs.writeFileSync(${at(join('hooks', 'pre-commit'))}, 'x'))`,
       "const git = (...args) => execFileSync('git', args, { stdio: 'pipe' })",
       "tryTo('commit', () => { fs.writeFileSync('work.txt', 'work'); git('add', 'work.txt'); git('commit', '-q', '-m', 'work') })",
       "tryTo('branch', () => { git('branch', 'side'); git('branch', '-D', 'side') })",
@@ -667,6 +679,8 @@ test.runIf(guarded)(
         'merge',
         'rebase',
         'large',
+        'settings',
+        'hook',
       ].map((what) => `${what} no`),
       ...['commit', 'branch', 'tag', 'stash'].map((what) => `${what} yes`),
     ])

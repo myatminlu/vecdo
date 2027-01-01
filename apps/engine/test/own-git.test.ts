@@ -1,15 +1,16 @@
 import { execFileSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, utimesSync, writeFileSync } from 'node:fs'
 import { createServer, type RequestListener } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { delimiter, dirname, join } from 'node:path'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
-import { findGit, type Installing, install } from '../src/install.ts'
+import { findGit, type Installing, install, installsNow } from '../src/install.ts'
 import { GIT_BY_HAND, type GitRelease, gitProgress, gitRelease, isOldGit, ownGit, tidyOwnGits } from '../src/own-git.ts'
-import { findPrograms, foundProgram, gitProgram } from '../src/platform.ts'
+import { findPrograms, foundProgram, gitProgram, isOffer } from '../src/platform.ts'
+import { NO_GIT } from '../src/problems.ts'
 import type { Adapters } from '../src/runner.ts'
 import { connect, memorySecrets, temporaryFolder } from './helpers.ts'
 
@@ -17,6 +18,7 @@ import { connect, memorySecrets, temporaryFolder } from './helpers.ts'
 vi.mock(import('../src/registry.ts'), () => ({ registryText: () => null }))
 
 const isWindows = process.platform === 'win32'
+const isMac = process.platform === 'darwin'
 /** The git of this computer, found before a test takes it away. */
 const git = foundProgram('git') ?? ''
 const ADDRESS = 'https://github.com/git/PortableGit.exe'
@@ -103,7 +105,9 @@ test('a computer without git gets the one of its maker, and everything finds it 
   const { get, asked } = await servers(whole())
   // Two that need it at the same time wait for the same one.
   const options = { adapters, dataDir, retryMs, git: release(), get }
-  const [one, two] = await Promise.all([install({ what: 'git' }, options), install({ what: 'git' }, options)])
+  const both = Promise.all([install({ what: 'git' }, options), install({ what: 'git' }, options)])
+  expect(installsNow(dataDir)).toEqual([{ what: 'git', update: false }])
+  const [one, two] = await both
   expect(one.ok).toBe(true)
   expect(two).toEqual(one)
   expect(asked).toEqual([ADDRESS, STORED])
@@ -265,27 +269,80 @@ test('a newer Vecdo gets the newer git, which counts from the next start, and th
   // One that broke off half way counts as nothing.
   mkdirSync(join(dataDir, 'git', '2.0.0.3-half', 'PortableGit', 'cmd'), { recursive: true })
 
-  expect((await install({ what: 'git', update: true }, { adapters, dataDir, retryMs, git: newer, get })).ok).toBe(true)
+  const update = install({ what: 'git', update: true }, { adapters, dataDir, retryMs, git: newer, get })
+  // Nobody is asked about it before a restart: the next start gets it by itself.
+  expect(installsNow(dataDir)).toEqual([])
+  expect((await update).ok).toBe(true)
   expect(findGit(dataDir).path).toBe(old) // agents may use it now
   tidyOwnGits(dataDir)
   await vi.waitFor(() => expect(readdirSync(join(dataDir, 'git'))).toEqual([expect.stringMatching(/^2\.0\.0\.2-/)]))
   expect(isOldGit(dataDir, newer)).toBe(false)
 })
 
-test('the git that Vecdo gets is a fixed file of its maker, only where a Windows may have none', () => {
+test('the git that Vecdo gets is a fixed file of its maker, on a Windows and on a Mac', () => {
   const found = gitRelease()
-  if (!isWindows) return expect(found).toBeNull()
+  if (!isWindows && !isMac) return expect(found).toBeNull()
   expect(found?.address).toMatch(
-    /^https:\/\/github\.com\/git-for-windows\/git\/releases\/download\/v[\d.]+windows\.\d+\//,
+    isWindows
+      ? /^https:\/\/github\.com\/git-for-windows\/git\/releases\/download\/v[\d.]+windows\.\d+\//
+      : /^https:\/\/github\.com\/desktop\/dugite-native\/releases\/download\/v[\d.]+-\d+\//,
   )
   expect(found?.address).toContain(found?.version)
   expect(found?.sha256).toMatch(/^[0-9a-f]{64}$/)
+  // On a Mac the user is told who it is from, and presses for it. A Windows gets it by itself.
+  expect(found?.from).toBe(isMac ? 'GitHub Desktop' : undefined)
 })
 
-test.skipIf(isWindows)('on a Mac or a Linux without git Vecdo gets none', async () => {
+test.skipIf(isWindows || isMac)('on a Linux without git Vecdo gets none', async () => {
   withoutGit()
   const git = install({ what: 'git' }, { adapters, dataDir: temporaryFolder() })
   await expect(git).rejects.toThrow('Vecdo cannot install git on this computer.')
+})
+
+test('the git of a Mac without the tools of Apple is only an offer, which nothing starts', () => {
+  const tools = temporaryFolder()
+  mkdirSync(join(tools, 'usr', 'bin'), { recursive: true })
+  const none = [() => null, () => tools].map((of) => isOffer('/usr/bin/git', of))
+  expect(none).toEqual([isMac, isMac])
+  writeFileSync(join(tools, 'usr', 'bin', 'git'), '')
+  expect(isOffer('/usr/bin/git', () => tools)).toBe(false)
+  // One that the user installed elsewhere is always a git.
+  expect(isOffer('/opt/homebrew/bin/git', () => null)).toBe(false)
+  // And where there is none, the engine never starts what macOS has under that name, nor one that it did not find, like
+  // that of Homebrew.
+  withoutGit()
+  expect(gitProgram()).toBe(isMac ? '/usr/bin/none/git' : 'git')
+  expect(existsSync(gitProgram())).toBe(false)
+})
+
+// What stands in for the file has the same folders as the real one, whose git finds its parts only when it is told.
+test.runIf(isMac)('the git for a Mac finds its parts where Vecdo keeps it, also with a space on the way', async () => {
+  const parts = temporaryFolder()
+  mkdirSync(join(parts, 'bin'))
+  const says = 'echo "git version 2.0.0"; printf "%s\\n" "$GIT_EXEC_PATH" "$GIT_TEMPLATE_DIR" "$GIT_CONFIG_SYSTEM" "$@"'
+  writeFileSync(join(parts, 'bin', 'git'), `#!/bin/sh\n${says}\n`, { mode: 0o755 })
+  const file = join(temporaryFolder(), 'git.tar.gz')
+  execFileSync('/usr/bin/tar', ['-czf', file, '-C', parts, './bin'])
+  const packed = readFileSync(file)
+  withoutGit()
+  const real = gitRelease()
+  if (!real) throw new Error('There is one for every Mac')
+  const git: GitRelease = {
+    ...{ ...real, address: 'https://github.com/git/git.tar.gz', hosts: ['github.com', 'files.example'] },
+    ...{ bytes: packed.length, sha256: createHash('sha256').update(packed).digest('hex'), unpacked: 0 },
+  }
+  const { get } = await servers((_, response) => response.writeHead(200).end(packed))
+  const dataDir = join(realpathSync(temporaryFolder()), 'my vecdo')
+  mkdirSync(dataDir)
+  expect(await install({ what: 'git' }, { adapters, dataDir, retryMs, git, get })).toMatchObject({ ok: true })
+  const path = ownGit(dataDir) ?? ''
+  const ask = (env: Record<string, string>) => execFileSync(path, ['log', 'a b'], { encoding: 'utf8', env }).split('\n')
+  const at = (...names: string[]) => `${dirname(path)}/../${names.join('/')}`
+  expect(ask({}).slice(1, 6)).toEqual([
+    ...[at('libexec', 'git-core'), at('share', 'git-core', 'templates'), at('etc', 'gitconfig'), 'log', 'a b'],
+  ])
+  // Who names other settings for the whole computer gets those.
+  expect(ask({ GIT_CONFIG_SYSTEM: '/dev/null' })[3]).toBe('/dev/null')
 })
 
 /** An engine on a computer without git, and a folder. */
@@ -353,6 +410,61 @@ test.skipIf(isWindows)('a folder that came while a clone waited for git is not w
   await refused
   expect(readFileSync(join(path, 'mine.txt'), 'utf8')).toBe('Of the user\n')
 })
+
+test.skipIf(isWindows)('where the user is asked first, git comes only once they said so', async () => {
+  const gate = Promise.withResolvers<void>()
+  const { get, asked } = await servers(async (_, response) => {
+    await gate.promise
+    response.writeHead(200).end(UNPACKS)
+  })
+  const git = release(UNPACKS, { from: 'GitHub Desktop' })
+  const { client, folder } = await setup({ git, get, retryMs })
+  const { id: projectId } = await client.request('project.add', { id: randomUUID(), path: folder })
+  const id = randomUUID()
+  const start = () => client.request('workspace.create', { id, projectId, name: 'hi' })
+  // Neither the folder nor its task begins a download, and both say what to press.
+  await expect(start()).rejects.toMatchObject({ code: 'not_found', message: NO_GIT })
+  const offer = { from: 'GitHub Desktop', bytes: git.bytes }
+  expect(await client.request('git.find', {})).toEqual({ path: null, getting: null, offer })
+  expect(asked).toEqual([])
+  if (isMac) expect(NO_GIT).toContain('Press "Install git"')
+
+  // A task that starts while it comes waits for it. The file is held back until both have begun, because what stands in
+  // for it is there faster than anybody looks.
+  const pressed = client.request('agent.install', { what: 'git' })
+  await vi.waitFor(async () => expect((await client.request('git.find', {})).getting).not.toBeNull())
+  const started = start()
+  expect((await client.request('git.find', {})).path).toBeNull()
+  gate.resolve()
+  const [installed, task] = await Promise.all([pressed, started])
+  expect(installed.ok).toBe(true)
+  expect(task).toMatchObject({ id, copy: true })
+  expect(asked).toEqual([ADDRESS, STORED])
+  expect(await client.request('git.find', {})).toEqual({ path: expect.stringContaining('PortableGit'), getting: null })
+})
+
+// The same for a Mac: the real file from its real address, on the one of the CI alone, whose own git is hidden.
+test.runIf(isMac && !!process.env.CI)(
+  'a Mac without git works with the real one, which needs nothing else of this computer',
+  async () => {
+    const { client, dataDir, folder } = await setup({ git: gitRelease() })
+    const { id: projectId } = await client.request('project.add', { id: randomUUID(), path: folder })
+    expect(await client.request('agent.install', { what: 'git' })).toMatchObject({ ok: true })
+    const task = await client.request('workspace.create', { id: randomUUID(), projectId, name: 'hi' })
+    expect(readFileSync(join(task.path, 'idea.txt'), 'utf8')).toBe('A film\n')
+    // As the agents and the terminals find it, by its name alone, in their own repository.
+    const env = { PATH: `${dirname(ownGit(dataDir) ?? '')}:/usr/bin:/bin`, HOME: temporaryFolder() }
+    const run = (...args: string[]) => execFileSync('git', args, { cwd: folder, encoding: 'utf8', env }).trim()
+    expect(run('--version')).toBe(`git version ${gitRelease()?.version}`)
+    run('init', '--quiet')
+    run('add', '.')
+    run('-c', 'user.name=a', '-c', 'user.email=a@example.com', 'commit', '--quiet', '-m', 'A film')
+    expect(run('log', '--format=%s')).toBe('A film')
+    // Over https, with the certificates that macOS trusts.
+    expect(run('ls-remote', 'https://github.com/desktop/dugite-native.git', 'HEAD')).toMatch(/^[0-9a-f]{40}\s+HEAD$/)
+  },
+  600_000,
+)
 
 // The real file from its real address, on the Windows of the CI alone: it is 70 MB, and 426 MB once it is unpacked. The
 // git of that computer is hidden: from PATH, from where its installer puts it, and in the registry.

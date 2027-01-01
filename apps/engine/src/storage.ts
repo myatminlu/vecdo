@@ -2,15 +2,17 @@ import { existsSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { lstat, readdir, statfs } from 'node:fs/promises'
 import { basename, join, relative, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
-import type {
-  Chat,
-  FinishedTask,
-  ProjectStorage,
-  Storage,
-  StorageClean,
-  StorageLeft,
-  TaskStorage,
-  Workspace,
+import {
+  type Chat,
+  type FinishedTask,
+  lossText,
+  type ProjectStorage,
+  type Result,
+  type Storage,
+  type StorageClean,
+  type StorageLeft,
+  type TaskStorage,
+  type Workspace,
 } from '@vecdo/protocol'
 import { doubledIn, freeDoubled } from './doubles.ts'
 import { gitEnv, gitProgram, unguardedGit } from './guard.ts'
@@ -57,6 +59,7 @@ export class StorageOfData {
   readonly #finishedMs: number
   readonly #fetchMs: number
   readonly #terminalRuns: (workspaceId: string) => Promise<boolean>
+  readonly #open: (workspaceId: string) => string | null
   readonly #removed: Removes
   readonly #lookMs: number
   #cleaning = false
@@ -74,8 +77,9 @@ export class StorageOfData {
   /**
    * `unusedMs`: after how long nobody has used a task it counts as unused, and `finishedMs`: a finished one is cleaned up
    * by itself. `fetchMs`: how long a look for finished tasks waits for a server, and `lookMs` for git. Shorter in tests. `terminalRuns`:
-   * whether a program runs in a terminal of the task. `removed`: cleans up a task that may go by itself, once it was looked
-   * at as closely as for a card of Vecdo Bot (`CleanUp.goes`), and says whether it went, or why not.
+   * whether a program runs in a terminal of the task. `open`: what is open in it, so that it is not done (task-states.ts).
+   * `removed`: cleans up a task that may go by itself, once it was looked at as closely as for a card of Vecdo Bot
+   * (`CleanUp.goes`), and says whether it went, or why not.
    */
   constructor(
     dataDir: string,
@@ -86,6 +90,7 @@ export class StorageOfData {
       finishedMs = FINISHED_MS,
       fetchMs = FETCH_MS,
       terminalRuns = async () => false,
+      open = () => null,
       removed = async () => ({ went: false, why: null }),
       lookMs = LOOK_MS,
     }: {
@@ -93,6 +98,7 @@ export class StorageOfData {
       finishedMs?: number
       fetchMs?: number
       terminalRuns?: (workspaceId: string) => Promise<boolean>
+      open?: (workspaceId: string) => string | null
       removed?: Removes
       lookMs?: number
     } = {},
@@ -104,6 +110,7 @@ export class StorageOfData {
     this.#finishedMs = finishedMs
     this.#fetchMs = fetchMs
     this.#terminalRuns = terminalRuns
+    this.#open = open
     this.#removed = removed
     this.#lookMs = lookMs
   }
@@ -158,7 +165,8 @@ export class StorageOfData {
   }
 
   /** Frees what `what` says, see `storage.clean`. */
-  async clean(what: StorageClean, workspaceIds?: string[]): Promise<{ freed: number; left?: StorageLeft[] }> {
+  async clean(what: StorageClean, workspaceIds?: string[]): Promise<Result<'storage.clean'>> {
+    if (what === 'unused') return this.#archiveUnused(workspaceIds)
     if (what !== 'backups') return { freed: await this.#clean(what, workspaceIds) }
     this.#compacting ??= this.#compact().finally(() => {
       this.#compacting = null
@@ -166,25 +174,44 @@ export class StorageOfData {
     return this.#compacting
   }
 
-  /** Returns how many bytes it freed. */
-  async #clean(what: Exclude<StorageClean, 'backups'>, workspaceIds?: string[]): Promise<number> {
-    if (what === 'copies') return this.#remove(this.#copies())
-    if (what === 'logs') return this.#remove(this.#oldLogs())
-    const chats = this.#store.listChats()
-    const chosen = this.#store
+  /** The tasks that may be cleaned, all or those of `workspaceIds`: none that works or waits. */
+  #idle(chats: Chat[], workspaceIds?: string[]): Workspace[] {
+    return this.#store
       .listWorkspaces()
       .filter(({ id, archivedAt }) => archivedAt === null && (!workspaceIds || workspaceIds.includes(id)))
       .filter((workspace) => !isBusy(workspace, chats))
-    if (what === 'unused') {
-      let freed = 0
-      for (const workspace of chosen.filter((task) => isUnused(task, chats, this.#unusedMs))) {
-        const before = await sizesOf(this.#foldersOf(workspace))
-        // A task that started working in between stays as it is.
-        const archived = await this.#workspaces.archive(workspace.id).catch(() => null)
-        if (archived) freed += before
+  }
+
+  /**
+   * Archives the tasks that nobody has used for long. With many at once, what is still open in one would go out of sight
+   * without a word, and so would a file that only its folder has: both stay. One that the user hid they want again.
+   */
+  async #archiveUnused(workspaceIds?: string[]): Promise<Result<'storage.clean'>> {
+    const chats = this.#store.listChats()
+    const stayed: { workspaceId: string; why: string }[] = []
+    let freed = 0
+    for (const task of this.#idle(chats, workspaceIds)) {
+      const { id, hiddenAt } = task
+      if (hiddenAt || !isUnused(task, chats, this.#unusedMs) || this.#open(id) !== null) continue
+      const [loses] = await this.#workspaces.losses([id])
+      const why = loses ? lossText(loses) : null
+      if (why) {
+        stayed.push({ workspaceId: id, why })
+        continue
       }
-      return freed
+      const before = await sizesOf(this.#foldersOf(task))
+      // A task that started working in between stays as it is.
+      const archived = await this.#workspaces.archive(id).catch(() => null)
+      if (archived) freed += before
     }
+    return { freed, stayed }
+  }
+
+  /** Returns how many bytes it freed. */
+  async #clean(what: Exclude<StorageClean, 'backups' | 'unused'>, workspaceIds?: string[]): Promise<number> {
+    if (what === 'copies') return this.#remove(this.#copies())
+    if (what === 'logs') return this.#remove(this.#oldLogs())
+    const chosen = this.#idle(this.#store.listChats(), workspaceIds)
     let freed = 0
     for (const workspace of chosen) {
       this.#sizes.delete(workspace.id)
@@ -272,8 +299,10 @@ export class StorageOfData {
     const nothingLeft = read && found.commits === 0 && found.files === 0 && found.onlyHere.length === 0
     // One that did nothing may be about to begin, like a task that was only made.
     const begun = found.changed || Date.now() - usedAt >= this.#finishedMs
-    const finished = nothingLeft && begun && !terminal && !cutOff && leads === 0
-    return { workspaceId: workspace.id, bytes: 0, finished, ...found, terminal, cutOff, leads, unknown: !read, usedAt }
+    const open = this.#open(workspace.id)
+    const finished = nothingLeft && begun && !terminal && !cutOff && leads === 0 && open === null
+    const is = { bytes: 0, finished, ...(open === null ? {} : { open }) }
+    return { workspaceId: workspace.id, ...is, ...found, terminal, cutOff, leads, unknown: !read, usedAt }
   }
 
   /**
@@ -324,7 +353,9 @@ export class StorageOfData {
       for (const { workspaceId } of tasks.filter((task) => this.#goesByItself(task))) {
         if (this.#store.getSettings().cleanUpFinished !== true) break
         const workspace = this.#store.findWorkspace(workspaceId)
-        if (!workspace || !isUnused(workspace, this.#store.listChats(workspaceId), this.#finishedMs)) continue
+        // One that they hid they want again, so nobody has to hear that it stays.
+        if (!workspace || workspace.hiddenAt) continue
+        if (!isUnused(workspace, this.#store.listChats(workspaceId), this.#finishedMs)) continue
         // One that stays, like one whose folder a program uses, is as it was until the next time.
         const { went, why } = await this.#removed(workspaceId)
         if (went) {

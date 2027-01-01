@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import type { EngineClient } from '@vecdo/client'
 import type { VoiceEvent, VoiceHere, VoiceKind } from '@vecdo/protocol'
 import { expect, onTestFinished, vi } from 'vitest'
+import type { AgentAdapter } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
 import type { VoiceTimes } from '../src/voice.ts'
@@ -24,10 +25,20 @@ export function sound(loud = 0): string {
 const left = timeLeft()
 export const until = (check: () => void | Promise<void>) => vi.waitFor(check, { timeout: left(), interval: 5 })
 
-export async function setup({ times = {}, now }: { times?: Partial<VoiceTimes>; now?: () => number } = {}) {
+/** `run`: what agents do in the place of one that repeats what it gets, where it says so. */
+export async function setup({
+  times = {},
+  now,
+  run,
+}: {
+  times?: Partial<VoiceTimes>
+  now?: () => number
+  run?: (...given: Parameters<AgentAdapter['run']>) => ReturnType<AgentAdapter['run']> | null
+} = {}) {
   const fake = await fakeGoogle()
   onTestFinished(() => fake.close())
-  const echo = echoAdapter({ delayMs: 0 })
+  const repeats = echoAdapter({ delayMs: 0 })
+  const echo: AgentAdapter = { ...repeats, run: (input) => run?.(input) ?? repeats.run(input) }
   const dataDir = join(temporaryFolder(), 'data')
   const quick = { ...DICTATE_TIMES, moreMs: 30, lateMs: 60 }
   const engine = await startEngine(

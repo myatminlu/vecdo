@@ -22,7 +22,7 @@ import {
   CONVERSATION_LOST,
   contextUpdated,
   type DirectServer,
-  guardFor,
+  inGuard,
   type Permission,
   type SkillSource,
   type TurnInput,
@@ -119,7 +119,9 @@ export class CodexAdapter implements AgentAdapter {
         ...input.direct.map(directSetting),
       ]
       const writable = [...(input.readOnly ? [] : [input.cwd]), ...input.writable, codexHome(input.account)]
-      const command = guardFor(this.#options.guard, input)(
+      const command = inGuard(
+        this.#options.guard,
+        input,
         this.#command(settings),
         writable,
         codexSettings(input.account),
@@ -681,6 +683,8 @@ class Thread {
   #adding = 0
   /** Our turn has ended, so a message would come too late. */
   #ended = false
+  /** Our turn is being stopped, so it waits for no answer and no message any more. */
+  #stopping = false
 
   constructor(server: AppServer, id: string, input: TurnInput, tell: (event: AgentEvent) => void) {
     this.#server = server
@@ -702,6 +706,8 @@ class Thread {
     if (params.turn.id !== this.#turnId) return 'goes on' // an answer has already started the next one
     this.#turnId = null
     const waits = params.turn.status === 'completed' && (this.#openQuestions > 0 || this.#adding > 0)
+    // It ended by itself while the stop was on its way, which has nothing to interrupt then.
+    if (waits && this.#stopping) this.interrupt()
     this.#ended ||= !waits
     return waits ? 'goes on' : undefined
   }
@@ -755,6 +761,7 @@ class Thread {
   }
 
   interrupt(): void {
+    this.#stopping = true
     if (this.#turnId) {
       this.#server.call('turn/interrupt', { threadId: this.#id, turnId: this.#turnId }).catch(() => {})
     } else {

@@ -43,6 +43,12 @@
   padding-top: 24px;
 }
 
+.days {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
 /* The tasks of one day. */
 .group {
   display: flex;
@@ -70,14 +76,21 @@
   height: 6px;
 }
 
-/* One task: who worked on it, its title, what it does now, its branch and when. A click opens it. */
+/* A row and the box that chooses it (selection/Selection.tsx), which stands where the row begins. */
+.line,
+.archivedRow {
+  --box-middle: 25px;
+  --box-height: 100%;
+}
+
+/* One task: who worked on it, how it stands, its title over what is left of it, its branch and when. A click opens it. */
 .row {
   display: flex;
   align-items: center;
   gap: 12px;
   width: 100%;
-  height: 36px;
-  padding: 0 16px;
+  min-height: 36px;
+  padding: 5px 16px;
   border: none;
   border-radius: 8px;
   background: transparent;
@@ -100,9 +113,22 @@
   height: 18px;
 }
 
+.words {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+/* Burmese letters reach above and below the line, which what is cut at its sides must not cut. */
+.what,
+.leftText {
+  margin-block: -4px;
+  padding-block: 4px;
+}
+
 .what {
   composes: ui soft cut from "../type.module.css";
-  flex: 1;
 }
 
 .unreadRow .what {
@@ -116,29 +142,21 @@
   max-width: 200px;
 }
 
-.quiet,
-.waiting,
-.running,
-.failed {
-  composes: meta from "../type.module.css";
+/* What is left of a task, in one line under its title, so that neither takes the room of the other. */
+.left {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.leftText {
+  composes: meta quiet cut from "../type.module.css";
+}
+
+.leftMore {
+  composes: meta quiet from "../type.module.css";
   flex: none;
-  white-space: nowrap;
-}
-
-.quiet {
-  color: var(--text-quiet);
-}
-
-.waiting {
-  color: var(--status-waiting);
-}
-
-.running {
-  color: var(--status-running);
-}
-
-.failed {
-  color: var(--status-danger);
 }
 
 .time {
@@ -171,7 +189,7 @@
   background: var(--bg-control);
 }
 
-/* The archived tasks: folded at the end, a click on the heading shows them. */
+/* The hidden and the archived tasks: folded at the end, a click on the heading shows them. */
 .archivedHeading {
   display: flex;
   align-items: center;
@@ -213,4 +231,32 @@
 .archivedRow .row {
   flex: 1;
   min-width: 0;
+}
+
+.rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* The way to all that is hidden and archived. */
+.search {
+  composes: meta quiet from "../type.module.css";
+  align-self: flex-start;
+  margin-top: 10px;
+  padding: 2px 4px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.search:hover {
+  color: var(--text-main);
+}
+
+.search:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
 }

@@ -2,7 +2,6 @@ import { createTask, type EngineClient } from '@vecdo/client'
 import {
   type AppPlace,
   BOT_DEFAULTS,
-  type BotLeft,
   type Chat,
   EFFORT_NAMES,
   GO_ON_AFTER,
@@ -10,9 +9,13 @@ import {
   type Params,
   PERMISSION,
   type Project,
+  staysWords,
 } from '@vecdo/protocol'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AccountsPage } from '../accounts/AccountsPage.tsx'
+import { ArchivePage } from '../archive/ArchivePage.tsx'
+import iconArchive from '../assets/icon-archive.svg'
+import iconBoard from '../assets/icon-board.svg'
 import iconBranch from '../assets/icon-branch-14.svg'
 import iconClock from '../assets/icon-clock.svg'
 import iconClose from '../assets/icon-close-12.svg'
@@ -28,6 +31,10 @@ import iconSquarePen from '../assets/icon-square-pen.svg'
 import iconUsers from '../assets/icon-users.svg'
 import { AutomationEditor } from '../automations/AutomationEditor.tsx'
 import { AutomationsPage } from '../automations/AutomationsPage.tsx'
+import { BoardBar, BoardPage } from '../board/BoardPage.tsx'
+import { firstNeed, goalsOf } from '../board/plan.ts'
+import { SideList } from '../board/SideList.tsx'
+import { setBoardView } from '../board/view.ts'
 import { useBotActions } from '../bot/actions.tsx'
 import { AppAsked } from '../bot/app-asked.ts'
 import { SetAside } from '../bot/aside.ts'
@@ -42,6 +49,7 @@ import { Lending } from '../bot/lending.ts'
 import { loginName } from '../bot/mentions.ts'
 import type { BotPages } from '../bot/panel.ts'
 import {
+  asideMeanwhile,
   BOT_NAME,
   botRoute,
   headWords,
@@ -55,18 +63,24 @@ import {
   withoutBot,
 } from '../bot/plan.ts'
 import { PreparedCards, preparedCards } from '../bot/prepared.ts'
+import { SetUpBot } from '../bot/SetUp.tsx'
 import { Switching } from '../bot/switching.ts'
 import { uploadsOf } from '../composer/attachments.ts'
+import { Connecting } from '../composer/ConnectAccount.tsx'
 import { withoutSigns } from '../composer/chips.ts'
 import { pickedOf, startChoice } from '../composer/choice.ts'
 import type { Command } from '../composer/commands.ts'
 import { readDraft, readPick, saveDraft, savePick } from '../composer/drafts.ts'
+import { focusComposer } from '../composer/MessageEditor.tsx'
 import { EditModels } from '../composer/ModelMenu.tsx'
+import { onReturned } from '../composer/sending.ts'
 import { DecisionsPage } from '../decisions/DecisionsPage.tsx'
 import { DeviceNotes } from '../devices/DeviceNotes.tsx'
-import { bridge } from '../engine.ts'
+import { bridge, pathOfFile } from '../engine.ts'
+import { AddedNote } from '../ideas/AddedNote.tsx'
 import { IdeaBox } from '../ideas/IdeaBox.tsx'
 import { IdeasPage } from '../ideas/IdeasPage.tsx'
+import type { AddedTo } from '../ideas/keeping.ts'
 import { after, type Dropped, droppedOf, NEW_IDEA, savedIdea, textOfDropped } from '../ideas/plan.ts'
 import { NewConversation } from '../new-conversation/NewConversation.tsx'
 import { modelName, type Place, placeParams } from '../new-conversation/plan.ts'
@@ -87,9 +101,13 @@ import { Menu } from '../parts/Menu.tsx'
 import { accountColour, Button, Icon, projectIcon } from '../parts/parts.tsx'
 import { Slide } from '../parts/Slide.tsx'
 import { FullPermissionNotice, PermissionHere } from '../permission/FullPermission.tsx'
-import { isOnIn } from '../permission/plan.ts'
+import { askFirstIn, isOnIn } from '../permission/plan.ts'
 import { ProjectHome } from '../project/ProjectHome.tsx'
 import { SearchBox } from '../search/SearchBox.tsx'
+import { ownOf } from '../selection/plan.ts'
+import { createSelection, SelectionContext, useIsSelecting } from '../selection/Selection.tsx'
+import { chosenRows, SelectionBar } from '../selection/SelectionBar.tsx'
+import { useMany } from '../selection/useMany.tsx'
 import { AboutPage } from '../settings/AboutPage.tsx'
 import { AgentsPage } from '../settings/AgentsPage.tsx'
 import { AppearancePage } from '../settings/AppearancePage.tsx'
@@ -110,10 +128,12 @@ import { StoragePage } from '../settings/StoragePage.tsx'
 import { UsagePage } from '../settings/UsagePage.tsx'
 import { VecdoBotPage } from '../settings/VecdoBotPage.tsx'
 import { VoicePage } from '../settings/VoicePage.tsx'
-import { type EngineData, EngineState, useBrowsed, useEngineData } from '../state/engine-state.ts'
-import { useLists, useStable } from '../state/same.ts'
+import { type EngineData, useBrowsed, useEngineData } from '../state/engine-state.ts'
+import { Pulls } from '../state/pulls.ts'
+import { useLists, useSame, useStable } from '../state/same.ts'
+import { useSteadyState } from '../state/steady-state.ts'
 import { FollowUps } from '../task/follow-ups.ts'
-import { answeredSince, useAllKept } from '../task/left-answers.ts'
+import { answeredSince, skippedHere, useAllKept } from '../task/left-answers.ts'
 import { NewTab } from '../task/NewTab.tsx'
 import { type PendingTask, StartingTaskView } from '../task/StartingTaskView.tsx'
 import { TaskView } from '../task/TaskView.tsx'
@@ -126,9 +146,10 @@ import { BranchMenu } from './BranchMenu.tsx'
 import { CleanUpTasks } from './CleanUpTasks.tsx'
 import { CloneDialog } from './CloneDialog.tsx'
 import { OFFERED_FROM } from './clean-up-plan.ts'
-import { membersOf } from './lead.ts'
+import { hiddenWords, isAway } from './hiding.ts'
+import { boxOf, membersOf } from './lead.ts'
 import { useManage } from './manage.tsx'
-import { PauseRow, PauseRowContext, SelectionContext, usePause } from './Pause.tsx'
+import { PauseRow, PauseRowContext, usePause } from './Pause.tsx'
 import {
   type DraftTab,
   draftId,
@@ -149,16 +170,16 @@ import styles from './Shell.module.css'
 import { ShortcutHints } from './ShortcutHints.tsx'
 import { Sidebar } from './Sidebar.tsx'
 import { shortcutOf } from './shortcuts.ts'
-import { MARK_NAMES, TabBar, type TabItem, TabMarkIcon } from './TabBar.tsx'
+import { nameOfTabMark, TabBar, type TabItem, TabMarkIcon } from './TabBar.tsx'
 import { TitleBar, type TitleBarProps } from './TitleBar.tsx'
 import { UpdateCard } from './UpdateCard.tsx'
-import { useCuts } from './use-cuts.ts'
 import { useFinished } from './use-finished.ts'
+import { NoteLine, type WindowNote } from './WindowNote.tsx'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
-/** Said after an idea was kept from somewhere else than its page. */
-const IDEA_KEPT = 'Kept in Ideas.'
+/** Said after an idea was kept from somewhere else than its page. It only says that it worked, so it goes by itself. */
+const IDEA_KEPT: WindowNote = { words: 'Kept in Ideas.', goesAfter: 4_000 }
 
 /** Synthetic Task record for an optimistic new task while workspace creation / turn start runs in the background. */
 function pendingAsTask(pending: PendingTask): Task {
@@ -236,9 +257,23 @@ const SETTINGS_TITLES: Record<Exclude<SettingsPage, `project:${string}`>, string
   devices: 'Devices',
 }
 
-/** The app after the first launch: the sidebar, and the title bar and the panel of what is open. */
-export function Shell({ client }: { client: EngineClient }) {
-  const state = useMemo(() => new EngineState(client), [client])
+/**
+ * The app after the first launch: the sidebar, and the title bar and the panel of what is open. `onSetUp`: the user looks
+ * around before that is over, and this goes back to it.
+ */
+export function Shell({
+  client: newest,
+  onShown,
+  onSetUp,
+}: {
+  client: EngineClient
+  /** What the window shows is of this connection now. */
+  onShown?: (client: EngineClient) => void
+  onSetUp?: () => void
+}) {
+  const state = useSteadyState(newest)
+  const { client } = state
+  useEffect(() => onShown?.(client), [client, onShown])
   const everything = useEngineData(state)
   // Vecdo Bot has its own place and its own page: its chat is no task, so nothing else shows it as one.
   const data = useWithoutBot(everything)
@@ -261,23 +296,23 @@ export function Shell({ client }: { client: EngineClient }) {
   /** The pages of each task opened beside its chat, as tabs of the panel, by its workspace. */
   const [pages, setPages] = useState<ReadonlyMap<string, TaskPages>>(new Map())
   const [capturing, setCapturing] = useState(false)
+  /** What went to the end of an older idea last, which its note and the box take back. `said`: the note is there. */
+  const [added, setAdded] = useState<{ last: AddedTo; said: boolean } | null>(null)
   const [searching, setSearching] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
-  /** Something to know after an action that is no problem, like a branch that stays after a delete. */
-  const [note, setNote] = useState<string | null>(null)
-  // Only says that it worked, so it goes by itself.
-  useEffect(() => {
-    if (note !== IDEA_KEPT) return
-    const timer = setTimeout(() => setNote(null), 4_000)
-    return () => clearTimeout(timer)
-  }, [note])
+  /** Something to know after an action that is no problem, like a branch that stays after a delete, or how to undo it. */
+  const [note, setNote] = useState<WindowNote | null>(null)
+  const say = (words: string) => setNote({ words })
+  /** The tasks that the user chose, to do something with all of them. Which they are only the bar and the boxes hear. */
+  const selection = useMemo(createSelection, [])
+  const selecting = useIsSelecting(selection)
   const [sidebar, setSidebar] = useState(() => localStorage.getItem(SIDEBAR_KEY) !== 'hidden')
   /** The panel lies over the whole window, the chat and the sidebar under it, as the owner chose on 2026-12-10 (1A). */
   const [whole, setWhole] = useState(false)
-  /** Whether the board of Vecdo Bot shows beside its chat, `null` until the user chooses: then where there is `room`. */
+  /** Whether the tasks show beside the chat of Vecdo Bot, `null` until the user chooses: then where there is `room`. */
   const [board, setBoard] = useState<boolean | null>(null)
   const [room, setRoom] = useState(true)
-  /** What is opened beside the chat of Vecdo Bot, as tabs after its board, like the page of a question. */
+  /** What is opened beside the chat of Vecdo Bot, as tabs after the tasks, like the page of a question. */
   const [botPages, setBotPages] = useState<BotPages>(NO_PAGES)
   /** The branch of the title bar while its menu is open. */
   const branchAnchor = useRef<HTMLElement | null>(null)
@@ -401,10 +436,13 @@ export function Shell({ client }: { client: EngineClient }) {
   useEffect(() => {
     if (!panelOpen || !canWhole) setWhole(false)
   }, [panelOpen, canWhole])
-  // Esc takes the panel back beside the chat, unless the terminal, a field, a menu or a dialog has the key. Whether a menu
-  // or a dialog was open is seen before anything handles the key, so that the Esc that closes a dialog closes only it.
+  /** In a narrow window the tasks beside the chat of Vecdo Bot lie over it, and so does what was opened there. */
+  const overChat = route.kind === 'bot' && board === true && !room
+  // Esc lets go what is selected, then takes the panel back beside the chat, or away from over it, unless the terminal, a
+  // field, a menu or a dialog has the key. Whether a menu or a dialog was open is seen before anything handles the key, so
+  // that the Esc that closes a dialog closes only it.
   useEffect(() => {
-    if (!wholeNow) return
+    if (!wholeNow && !overChat && !selecting) return
     const OVER = '[role="menu"], [role="dialog"], [role="alertdialog"], [data-dim]'
     const isHidden = (element: Element): boolean => {
       const selfVis = getComputedStyle(element).visibility
@@ -450,8 +488,11 @@ export function Shell({ client }: { client: EngineClient }) {
       overAtPress = false
       if (!escapeLeavesWhole(at)) return
       event.preventDefault()
+      if (selecting) return selection.clear()
       if (document.activeElement instanceof HTMLIFrameElement) document.activeElement.blur()
-      setWhole(false)
+      if (wholeNow) return setWhole(false)
+      setBoard(null)
+      requestAnimationFrame(() => focusComposer(false))
     }
     window.addEventListener('keydown', onPress, true)
     window.addEventListener('keydown', onEscape)
@@ -459,7 +500,7 @@ export function Shell({ client }: { client: EngineClient }) {
       window.removeEventListener('keydown', onPress, true)
       window.removeEventListener('keydown', onEscape)
     }
-  }, [wholeNow])
+  }, [wholeNow, overChat, selecting, selection])
   /** The sidebar, also from the whole window, which it then leaves. */
   const showSidebar = () => {
     if (!wholeNow) return toggleSidebar()
@@ -496,6 +537,21 @@ export function Shell({ client }: { client: EngineClient }) {
   const { bot } = everything
   /** The chat of Vecdo Bot, while its page shows. */
   const botChat = route.kind === 'bot' ? everything.chats.find(({ id }) => id === bot?.chatId) : undefined
+  // A message that did not go is in the message box of its chat again, which says why. Where another chat is on the
+  // screen by then, the user hears of it here.
+  const nowShown = useRef<{ chatId: string | undefined; chats: Chat[] }>({ chatId: undefined, chats: [] })
+  nowShown.current = { chatId: task?.chat.id ?? botChat?.id, chats: everything.chats }
+  useEffect(
+    () =>
+      onReturned((key) => {
+        const { chatId, chats } = nowShown.current
+        if (key === `chat:${chatId}`) return
+        const title = chats.find(({ id }) => key === `chat:${id}`)?.title
+        const whose = title ? `“${title}”` : 'a task'
+        setNote({ words: `Your message to ${whose} was not sent. It is in its message box again.` })
+      }),
+    [],
+  )
   /** The chat on the screen lies under its panel now, so that nothing in it is seen. */
   const covered = wholeNow || (botTabs && !room)
   const seeing = !front || covered ? null : (botChat ?? (task && !keptOpenUnread ? task.chat : null))
@@ -541,27 +597,24 @@ export function Shell({ client }: { client: EngineClient }) {
       if (failed) setProblem(messageOf(failed.reason))
     })
   }
+  // Only of what the lists show, so that "Mark all read" never says more than the user sees.
   const activeUnread = unreadTasksOf(
-    realTasks.filter(({ workspace }) => workspace.archivedAt === null),
+    realTasks.filter((task) => task.workspace.archivedAt === null && !isAway(task)),
     seeingId,
   )
-  // A task that leaves the sidebar leaves the tabs. Shown, its project's page shows where it went. The route is read
-  // when the engine has answered, which may be a while after the menu was used.
-  const taskGone = (workspaceId: string) => {
-    const gone = tasks.find(({ workspace }) => workspace.id === workspaceId)
-    setTabs((open) => open.filter((id) => id !== workspaceId))
-    setPages((all) => {
-      const left = new Map(all)
-      left.delete(workspaceId)
-      return left
+  // Tasks that leave the sidebar leave the tabs, and are not chosen any more. Of the one that is shown, the page of its
+  // project shows where it went. The route is read when the engine has answered, which may be a while after the menu was
+  // used.
+  const taskGone = (...workspaceIds: string[]) => {
+    const all = new Set(workspaceIds)
+    setTabs((open) => open.filter((id) => !all.has(id)))
+    setPages((of) => new Map([...of].filter(([id]) => !all.has(id))))
+    setRoute((now) => {
+      if (now.kind !== 'task' || !all.has(now.workspaceId)) return now
+      const gone = tasks.find(({ workspace }) => workspace.id === now.workspaceId)
+      return gone ? { kind: 'project', projectId: gone.workspace.projectId } : { kind: 'new', projectId: null }
     })
-    setRoute((now) =>
-      now.kind === 'task' && now.workspaceId === workspaceId
-        ? gone
-          ? { kind: 'project', projectId: gone.workspace.projectId }
-          : { kind: 'new', projectId: null }
-        : now,
-    )
+    selection.drop(workspaceIds)
   }
   const projectGone = (projectId: string) => {
     const ofProject = new Set(
@@ -596,8 +649,11 @@ export function Shell({ client }: { client: EngineClient }) {
     onProblem: setProblem,
     onNote: setNote,
     onTaskGone: taskGone,
+    onDelete: (one) => many.askDelete(one, ownOf([one], choosing)),
     onProjectGone: projectGone,
     onCleanUp: (projectId) => setCleaningUp({ projectId }),
+    openId: shownTask,
+    onOpen: (workspaceId) => go({ kind: 'task', workspaceId }),
   })
   /** The tasks that Vecdo Bot leads. */
   const led = useMemo(
@@ -606,25 +662,94 @@ export function Shell({ client }: { client: EngineClient }) {
   )
   /** How it is, for the sidebar and for its character. */
   const keptAnswers = useAllKept()
-  const left = listedLeft(bot, (chatId, at) => answeredSince(keptAnswers, chatId, at))
+  // The same objects until one of them says something else: the tasks beside the chat of the bot are drawn only for that.
+  const left = useSame(listedLeft(bot, (chatId, at) => answeredSince(keptAnswers, chatId, at)))
+  const aside = useSame(listedAside(bot) ?? undefined)
+  const goals = useSame(bot?.board?.goals)
+  /**
+   * Takes what the last answer of a chat asked until a time out of the Decision Box and off the Board, by the engine, for
+   * every device.
+   */
+  const putAway = useStable((chatId: string, at: number) => {
+    void client.request('bot.dropLeft', { chatId, at }).catch((error: unknown) => setProblem(messageOf(error)))
+  })
+  // What the user skipped in the card of a chat, the engine hears of once.
+  const toldSkipped = useRef(new Set<string>())
+  useEffect(() => {
+    for (const { chatId, turnId, at } of skippedHere(keptAnswers, data.chats)) {
+      if (toldSkipped.current.has(turnId)) continue
+      toldSkipped.current.add(turnId)
+      client.request('bot.dropLeft', { chatId, at }).catch(() => {})
+    }
+  }, [client, keptAnswers, data.chats])
   const side = sideOf(whileBotLooks(everything), botChat !== undefined && front && !covered, waitingLeft(left).length)
+  // The sidebar, the Board and "New conversation" are drawn again only for what they show (state/same.ts): their lists stay
+  // the same objects until a list would show them differently, and what they call stays the same functions. Before, every
+  // change that the engine said, several a second while agents work, drew all of them again under the keys.
+  // What Vecdo Bot looks at first waits for nobody yet, so it is not in what needs the user.
+  const calm = useMemo(() => whileBotLooks(data), [data])
+  const lists = useLists(calm, tasks, side)
+  /** The Decision Box, as the sidebar has it. */
+  const box = useMemo(() => boxOf(lists.sidebar, lists.tasks), [lists.sidebar, lists.tasks])
+  /** What needs the user, as many as in the Decision Box, for the line above the message box of the bot. */
+  const needs = useMemo(() => {
+    const first = firstNeed(box)
+    return first && { count: box.length, first: first.chat.title }
+  }, [box])
+  /** The tasks that the user hid and that do not need them anew: nothing counts what is set aside in them. */
+  const away = useMemo(
+    () => new Set(lists.tasks.flatMap((task) => (isAway(task) ? [task.workspace.id] : []))),
+    [lists.tasks],
+  )
+  /** The goals of the bot that have tasks on the Board. */
+  const boardHas = useMemo(() => {
+    const inSight = lists.tasks.filter((task) => !isAway(task))
+    return goalsOf(goals ?? [], inSight, lists.sidebar.chats).map(({ id }) => id)
+  }, [goals, lists.tasks, lists.sidebar.chats])
   const { projects: allProjects, workspaces: allWorkspaces } = everything
   const paused = data.pause.all !== null
   const answering = answersAsked(bot, data.settings?.vecdoBot?.answers === true, paused)
   const bots = useBotActions({
     ...{ client, bot, led, projects: allProjects, workspaces: allWorkspaces, paused, answering },
     deciderMerges: data.settings?.decider.mode === 'on' && data.settings.decider.merge,
+    stays: staysWords(data.settings?.fullAccess, null),
     onProblem: setProblem,
   })
   // Pause all, Pause selected and Resume all: the row of the sidebar, the banner and what they ask first.
   const withBot = bot?.on && bot.stopped?.by === 'user' ? led : undefined
-  const pausing = usePause({ client, tasks, pause: data.pause, withBot, onProblem: setProblem })
-  const taskRows = (item: Task) =>
-    pendingIds.has(item.workspace.id)
-      ? []
-      : [...pausing.taskRows(item), ...bots.taskRows(item), ...manage.taskRows(item)]
+  const pausing = usePause({
+    ...{ client, tasks, pause: data.pause, withBot },
+    onSelect: selecting ? undefined : () => selection.ask('sidebar'),
+    onProblem: setProblem,
+  })
+  /** The tasks that can be chosen, as the lists show them: not those that are only being made. */
+  const choosing = useMemo(() => {
+    const made = new Set(pendingTasks.map(({ workspaceId }) => workspaceId))
+    const there = made.size === 0 ? lists.tasks : lists.tasks.filter(({ workspace }) => !made.has(workspace.id))
+    return { tasks: there, chats: lists.sidebar.chats, pausing: data.pause.pausing }
+  }, [lists.tasks, lists.sidebar.chats, pendingTasks, data.pause.pausing])
+  /** What is done to all the tasks that the user chose. */
+  const many = useMany({
+    ...{ client, selection, manage, pausing },
+    tasks: realTasks,
+    onTaskGone: taskGone,
+    onNote: setNote,
+    onProblem: setProblem,
+    openId: shownTask,
+    onOpen: (workspaceId) => go({ kind: 'task', workspaceId }),
+  })
+  const rowsOfTask = (item: Task) => [...pausing.taskRows(item), ...bots.taskRows(item), ...manage.taskRows(item)]
+  /** The menu of a task where tasks can be chosen: the way to choose it, and for all that are chosen when it is one. */
+  const taskRows = (item: Task) => {
+    if (pendingIds.has(item.workspace.id)) return []
+    const { rows, whole } = chosenRows(item, { selection, many, now: choosing })
+    return whole ? rows : [...rows, ...rowsOfTask(item)]
+  }
 
   const projectRows = (item: Project, count: number) => [...bots.projectRows(item), ...manage.projectRows(item, count)]
+
+  /** Why a hidden task that is open is in no list, or is there all the same. */
+  const hiddenSays = task ? hiddenWords(task) : null
 
   const title: TitleBarProps =
     task && project
@@ -633,6 +758,7 @@ export function Shell({ client }: { client: EngineClient }) {
           projectIcon: projectIcon(project),
           project: project.name,
           title: task.chat.title,
+          ...(hiddenSays ? { hidden: { words: hiddenSays, onShow: () => manage.hide([task], false) } } : {}),
           branch: task.workspace.copy ? null : task.workspace.branch,
           onBranch: (anchor) => {
             branchAnchor.current = anchor
@@ -736,8 +862,8 @@ export function Shell({ client }: { client: EngineClient }) {
                   ? {
                       open: board ?? room,
                       onToggle: () => setBoard(!(board ?? room)),
-                      name: 'Board',
-                      title: 'The board over all projects',
+                      name: 'Tasks',
+                      title: 'All tasks, and Vecdo Bot itself',
                     }
                   : undefined,
               }
@@ -746,31 +872,40 @@ export function Shell({ client }: { client: EngineClient }) {
                   const home = data.projects.find(({ id }) => id === route.projectId)
                   return { kind: 'page', icon: home ? projectIcon(home) : iconFolder, title: home?.name ?? 'Project' }
                 })()
-              : route.kind === 'ideas'
-                ? { kind: 'page', icon: iconIdea, title: 'Ideas' }
-                : route.kind === 'automations'
-                  ? { kind: 'page', icon: iconClock, title: 'Automations' }
-                  : route.kind === 'automation'
-                    ? {
-                        kind: 'page',
-                        icon: iconClock,
-                        parent: 'Automations',
-                        title: data.automations.find(({ id }) => id === route.id)?.name ?? 'New automation',
-                      }
-                    : route.kind === 'accounts'
-                      ? { kind: 'page', icon: iconUsers, title: 'Accounts' }
-                      : route.kind === 'decisions'
-                        ? { kind: 'page', icon: iconInbox, title: 'Decision Box' }
-                        : route.kind === 'settings'
-                          ? {
-                              kind: 'page',
-                              icon: iconSettings,
-                              parent: 'Settings',
-                              title: route.page.startsWith('project:')
-                                ? (data.projects.find(({ id }) => route.page === `project:${id}`)?.name ?? 'Project')
-                                : SETTINGS_TITLES[route.page as Exclude<SettingsPage, `project:${string}`>],
-                            }
-                          : { kind: 'page', icon: iconSquarePen, title: 'New conversation' }
+              : route.kind === 'archive'
+                ? { kind: 'page', icon: iconArchive, title: 'Hidden and archived' }
+                : route.kind === 'ideas'
+                  ? { kind: 'page', icon: iconIdea, title: 'Ideas' }
+                  : route.kind === 'automations'
+                    ? { kind: 'page', icon: iconClock, title: 'Automations' }
+                    : route.kind === 'automation'
+                      ? {
+                          kind: 'page',
+                          icon: iconClock,
+                          parent: 'Automations',
+                          title: data.automations.find(({ id }) => id === route.id)?.name ?? 'New automation',
+                        }
+                      : route.kind === 'accounts'
+                        ? { kind: 'page', icon: iconUsers, title: 'Accounts' }
+                        : route.kind === 'decisions'
+                          ? { kind: 'page', icon: iconInbox, title: 'Decision Box' }
+                          : route.kind === 'settings'
+                            ? {
+                                kind: 'page',
+                                icon: iconSettings,
+                                parent: 'Settings',
+                                title: route.page.startsWith('project:')
+                                  ? (data.projects.find(({ id }) => route.page === `project:${id}`)?.name ?? 'Project')
+                                  : SETTINGS_TITLES[route.page as Exclude<SettingsPage, `project:${string}`>],
+                              }
+                            : route.kind === 'board'
+                              ? {
+                                  kind: 'page',
+                                  icon: iconBoard,
+                                  title: 'Board',
+                                  action: <BoardBar data={lists.sidebar} tasks={lists.tasks} goals={goals} />,
+                                }
+                              : { kind: 'page', icon: iconSquarePen, title: 'New conversation' }
 
   /** Goes to a place. A task that is opened becomes a tab above the chat. */
   const go = (to: Route) => {
@@ -813,7 +948,7 @@ export function Shell({ client }: { client: EngineClient }) {
     try {
       const target = dataRef.current.projects.find(({ id }) => id === pending.projectId)
       if (!target) throw new Error('This folder is gone.')
-      const { chat } = await createTask(client, target, pending.outgoing.words, {
+      const { chat } = await createTask(client, target, pending.title, {
         ...placeParams(pending.place),
         repositories: [...pending.repositories],
         ids: { workspaceId: pending.workspaceId, chatId: pending.chatId },
@@ -1075,7 +1210,7 @@ export function Shell({ client }: { client: EngineClient }) {
     : botChat
       ? tabMark(botChat, botWorker ? accountColour(botWorker) : 'var(--status-running)', false)
       : tabItems.find(({ id }) => id === shown)?.mark
-  const wholeNews = wholeMark ? { icon: <TabMarkIcon mark={wholeMark} />, label: MARK_NAMES[wholeMark.kind] } : null
+  const wholeNews = wholeMark?.news ? { icon: <TabMarkIcon mark={wholeMark} />, label: nameOfTabMark(wholeMark) } : null
   const tabBar = shown && (
     <TabBar
       tabs={tabItems}
@@ -1116,15 +1251,20 @@ export function Shell({ client }: { client: EngineClient }) {
     const reads = {
       describe: (path: string) => client.request('folder.describe', { path }),
       readSent: (id: string) => client.request('attachment.read', { id }),
+      pathOf: pathOfFile,
     }
     const keep = async (dropped: Dropped) => {
       const { text, problem: wrong } = await textOfDropped(dropped, reads)
       const idea = savedIdea(crypto.randomUUID(), text, project?.id ?? null)
       if (idea) await client.request('idea.save', idea)
-      setNote(idea ? IDEA_KEPT : null)
+      setNote(idea && { ...IDEA_KEPT })
       if (wrong) setProblem(wrong)
     }
-    void keep(droppedOf(transfer, bridge?.pathOf ?? null)).catch((error: unknown) => setProblem(messageOf(error)))
+    void keep(droppedOf(transfer, pathOfFile)).catch((error: unknown) => setProblem(messageOf(error)))
+  }
+  const saysAdded = (last: AddedTo) => {
+    setNote(null)
+    setAdded({ last, said: true })
   }
   const preferences = {
     list: data.preferences,
@@ -1145,8 +1285,10 @@ export function Shell({ client }: { client: EngineClient }) {
     settings: data.settings,
     isOn: (chatId: string) => isOnIn(chatId, data),
     change: (project: string, on: boolean | null) => client.request('project.fullPermission', { project, on }),
+    askFirst: (project: Project) => askFirstIn(client, project),
     openSettings: whenToAsk,
     openLog: (chatId: string | null) => go({ kind: 'decisions', tab: 'done', chatId }),
+    openDecider: () => go({ kind: 'settings', page: 'decider' }),
   }
   // What Vecdo Bot learned from the user's own answers, for its chat, the log and its settings.
   const learned = {
@@ -1209,12 +1351,9 @@ export function Shell({ client }: { client: EngineClient }) {
     },
     works: botChat?.status === 'running',
   }
-  // What is set aside for the user, for the chat of Vecdo Bot and those of its tasks, where they decide it.
+  // What is set aside for the user, for the Decision Box and the chats of its tasks, where they decide it.
   const setAside = {
-    list: listedAside(bot),
-    left,
-    // By the engine, which tells every device, also for the Decision Box.
-    dropLeft: ({ chatId, at }: Pick<BotLeft, 'chatId' | 'at'>) => client.request('bot.dropLeft', { chatId, at }),
+    list: aside ?? null,
     decisionOf: (decisionId: string) =>
       [everything.byBot, everything.setAside].flatMap((all) => all.find(({ id }) => id === decisionId) ?? [])[0] ??
       null,
@@ -1225,37 +1364,49 @@ export function Shell({ client }: { client: EngineClient }) {
   }
   const editModels = () => go({ kind: 'settings', page: 'models' })
 
-  // The sidebar and "New conversation" are drawn again only for what they show (state/same.ts): their lists stay the
-  // same objects until a list would show them differently, and what they call stays the same functions. Before, every
-  // change that the engine said, several a second while agents work, drew all of them again under the keys.
-  // What Vecdo Bot looks at first waits for nobody yet, so it is not in the Decision Box of the sidebar.
-  const calm = useMemo(() => whileBotLooks(data), [data])
-  const lists = useLists(calm, tasks, side)
-  // While tasks are selected to pause, a click on a task of the sidebar selects it.
-  const onRoute = useStable((to: Route) =>
-    pausing.selection && to.kind === 'task' ? pausing.selection.toggle(to.workspaceId) : go(to),
-  )
+  const onRoute = useStable(go)
   const onMarkAllRead = useStable(markAllRead)
   const onAddProject = useStable(addProject)
   const onSearch = useStable(() => setSearching(true))
   const onKeepIdea = useStable(keepDropped)
   const onHideSidebar = useStable(toggleSidebar)
   const taskActions = useStable(taskRows)
+  /** Beside the chat of Vecdo Bot no task can be chosen. */
+  const sideActions = useStable((item: Task) => (pendingIds.has(item.workspace.id) ? [] : rowsOfTask(item)))
   const projectActions = useStable(projectRows)
   const onShowProject = useStable((id: string) => {
     void client.request('project.hide', { id, hidden: false }).catch((error: unknown) => setProblem(messageOf(error)))
   })
   const onCleanUp = useStable(() => setCleaningUp({ projectId: null }))
-  // The same element always: the row draws itself again, and the marks of the tasks read the selection themselves.
+  const onSelect = useStable(() => selection.ask('sidebar'))
+  const onShowTask = useStable((one: Task) => manage.hide([one], false))
+  const onRestoreTask = useStable(manage.restore)
+  // The same element always: the row draws itself again.
   const pauseRow = useMemo(() => <PauseRow />, [])
   const goOnAfterRestart = data.settings?.goOnAfterRestart ?? true
-  const cuts = useCuts(client)
-  const notice = useMemo(() => <UpdateCard goOnAfterRestart={goOnAfterRestart} cuts={cuts} />, [goOnAfterRestart, cuts])
+  const notice = useMemo(
+    () => <UpdateCard goOnAfterRestart={goOnAfterRestart} client={client} />,
+    [goOnAfterRestart, client],
+  )
   const onStartTask = useStable(startTask)
   const onOpenTask = useStable((workspaceId: string) => go({ kind: 'task', workspaceId }))
+  /** One that is set aside, open in the list where the user lets it or drops it. */
+  const onOpenStep = useStable((step: string) => go({ kind: 'decisions', tab: 'aside', step }))
+  /** The Board, as they left it or with only the tasks of a goal. */
+  const openBoard = (goal: string | null) => {
+    if (goal !== null) setBoardView({ goals: [goal], projects: [], visibility: [] })
+    go({ kind: 'board' })
+  }
   const onAddAccount = useStable(() => go({ kind: 'accounts', adding: true }))
   const onOpenAccounts = useStable(() => go({ kind: 'accounts', adding: false }))
   const onCommand = useStable(command)
+  const goSetUp = useStable(() => onSetUp?.())
+  // Every message box connects an account itself while there is none. The same object while the accounts are the same.
+  const { accounts } = lists.start
+  const connecting = useMemo(
+    () => ({ client, accounts, openAccounts: (adding: boolean) => (adding ? onAddAccount() : onOpenAccounts()) }),
+    [client, accounts, onAddAccount, onOpenAccounts],
+  )
 
   const screen = (
     <EditModels value={editModels}>
@@ -1273,31 +1424,31 @@ export function Shell({ client }: { client: EngineClient }) {
               />
             ) : (
               <Slide open={sidebar && !wholeNow} side="left" width={SIDEBAR_WIDTH}>
-                <SelectionContext.Provider value={pausing.selection}>
-                  <PauseRowContext.Provider value={pausing.row}>
-                    <Sidebar
-                      data={lists.sidebar}
-                      tasks={lists.tasks}
-                      route={route}
-                      macOS={mac}
-                      seeingChatId={seeingId}
-                      onMarkAllRead={onMarkAllRead}
-                      onRoute={onRoute}
-                      onAddProject={onAddProject}
-                      onSearch={onSearch}
-                      onKeepIdea={onKeepIdea}
-                      onHide={onHideSidebar}
-                      taskActions={taskActions}
-                      projectActions={projectActions}
-                      onShowProject={onShowProject}
-                      finished={finishedTasks.length >= OFFERED_FROM ? finishedTasks.length : 0}
-                      aside={listedAside(bot)?.length ?? 0}
-                      onCleanUp={onCleanUp}
-                      notice={notice}
-                      pause={pauseRow}
-                    />
-                  </PauseRowContext.Provider>
-                </SelectionContext.Provider>
+                <PauseRowContext.Provider value={pausing.row}>
+                  <Sidebar
+                    data={lists.sidebar}
+                    tasks={lists.tasks}
+                    route={route}
+                    macOS={mac}
+                    seeingChatId={seeingId}
+                    onMarkAllRead={onMarkAllRead}
+                    onRoute={onRoute}
+                    onAddProject={onAddProject}
+                    onSearch={onSearch}
+                    onKeepIdea={onKeepIdea}
+                    onHide={onHideSidebar}
+                    taskActions={taskActions}
+                    projectActions={projectActions}
+                    onShowProject={onShowProject}
+                    finished={finishedTasks.length >= OFFERED_FROM ? finishedTasks.length : 0}
+                    aside={asideMeanwhile(bot, box, away)}
+                    onPutAway={putAway}
+                    onCleanUp={onCleanUp}
+                    onSelect={onSelect}
+                    notice={notice}
+                    pause={pauseRow}
+                  />
+                </PauseRowContext.Provider>
               </Slide>
             )}
             <div className={styles.main}>
@@ -1309,21 +1460,31 @@ export function Shell({ client }: { client: EngineClient }) {
               />
               <main className={styles.panel}>
                 <DeviceNotes state={state} data={data} device={bridge?.device ?? null} />
-                {/* Only where the user can say it: another window, like a browser, only reads. */}
-                {state.level === 'app' && data.loaded && data.settings && (
+                {/* Only where the user can say it: another window, like a browser, only reads. The setup asks it itself. */}
+                {state.level === 'app' && data.loaded && data.settings && !onSetUp && (
                   <FullPermissionNotice client={client} settings={data.settings} projects={data.projects} />
                 )}
                 {pausing.banner}
                 {problem && <p className={styles.problem}>{problem}</p>}
                 {note && (
-                  <p className={styles.note}>
-                    {note}{' '}
-                    <button type="button" className={styles.noteClose} onClick={() => setNote(null)}>
-                      OK
-                    </button>
-                  </p>
+                  // Only this one: what is said next has its own time.
+                  <NoteLine note={note} onClose={() => setNote((now) => (now === note ? null : now))} />
+                )}
+                {added?.said && (
+                  <AddedNote
+                    key={added.last.at}
+                    client={client}
+                    added={added.last}
+                    draftKey={NEW_IDEA}
+                    onUndone={() => {
+                      setAdded(null)
+                      setCapturing(true)
+                    }}
+                    onDone={() => setAdded({ ...added, said: false })}
+                  />
                 )}
                 {manage.dialog}
+                {many.dialog}
                 {pausing.dialog}
                 {bots.dialog}
                 {route.kind === 'bot' && everything.loaded && bot && (
@@ -1331,6 +1492,15 @@ export function Shell({ client }: { client: EngineClient }) {
                     state={state}
                     data={everything}
                     bot={bot}
+                    list={
+                      <SideList
+                        {...{ data: lists.sidebar, tasks: lists.tasks, aside, left }}
+                        {...{ taskActions: sideActions, onOpen: onOpenTask, onOpenStep, onPutAway: putAway }}
+                      />
+                    }
+                    needs={needs}
+                    onOpenBoard={openBoard}
+                    boardHas={boardHas}
                     board={board ?? room}
                     room={room}
                     onRoom={setRoom}
@@ -1348,12 +1518,41 @@ export function Shell({ client }: { client: EngineClient }) {
                     onOpenProject={(projectId) => go({ kind: 'project', projectId })}
                     onSettings={() => go({ kind: 'settings', page: 'bot' })}
                     onSeeLog={(log) => go({ kind: 'decisions', ...(log === 'done' ? { tab: log } : { log }) })}
+                    onNote={say}
                   />
                 )}
                 {route.kind === 'bot' && everything.loaded && !bot && (
                   <p className={styles.gone}>
                     The engine of Vecdo is older than this window and does not know Vecdo Bot yet.
                   </p>
+                )}
+                {route.kind === 'board' && data.loaded && (
+                  <BoardPage
+                    data={lists.sidebar}
+                    tasks={lists.tasks}
+                    goals={goals}
+                    aside={aside}
+                    left={left}
+                    taskActions={taskActions}
+                    onOpen={onOpenTask}
+                    onOpenStep={onOpenStep}
+                    onPutAway={putAway}
+                    onNew={() => go({ kind: 'new', projectId: null })}
+                  />
+                )}
+                {route.kind === 'archive' && data.loaded && (
+                  <ArchivePage
+                    key={route.project ?? ''}
+                    projects={data.projects}
+                    tasks={lists.tasks}
+                    accounts={data.allAccounts}
+                    project={route.project}
+                    taskActions={taskActions}
+                    onOpen={onOpenTask}
+                    onShow={onShowTask}
+                    onRestore={onRestoreTask}
+                    onShowProject={onShowProject}
+                  />
                 )}
                 {route.kind === 'ideas' && data.loaded && (
                   <IdeasPage
@@ -1362,6 +1561,7 @@ export function Shell({ client }: { client: EngineClient }) {
                     tasks={tasks}
                     onStart={(projectId) => go({ kind: 'new', projectId })}
                     onOpenTask={(workspaceId) => go({ kind: 'task', workspaceId })}
+                    onAdded={saysAdded}
                   />
                 )}
                 {cleaningUp && (
@@ -1369,6 +1569,7 @@ export function Shell({ client }: { client: EngineClient }) {
                     client={client}
                     data={data}
                     projectId={cleaningUp.projectId}
+                    onHide={(picked) => manage.hide(picked, true)}
                     onTaskGone={taskGone}
                     onClose={() => setCleaningUp(null)}
                   />
@@ -1411,6 +1612,7 @@ export function Shell({ client }: { client: EngineClient }) {
                     onAddAccount={onAddAccount}
                     onOpenAccounts={onOpenAccounts}
                     onCommand={onCommand}
+                    onSetUp={onSetUp && goSetUp}
                   />
                 )}
                 {route.kind === 'accounts' && data.loaded && (
@@ -1423,13 +1625,18 @@ export function Shell({ client }: { client: EngineClient }) {
                 )}
                 {route.kind === 'decisions' && data.loaded && (
                   <DecisionsPage
-                    key={`${route.tab ?? ''}:${route.chatId ?? ''}:${route.log ? `${route.log.what} ${route.log.from}` : ''}`}
+                    key={`${route.tab ?? ''}:${route.step ?? route.chatId ?? ''}:${route.log ? `${route.log.what} ${route.log.from}` : ''}`}
                     state={state}
                     data={data}
+                    box={box}
                     first={route.tab}
+                    step={route.step}
                     chatId={route.chatId}
                     part={route.log}
                     onOpen={(workspaceId) => go({ kind: 'task', workspaceId })}
+                    onPutAway={putAway}
+                    onNote={say}
+                    handOver={(one) => bots.taskRows(one)[0]}
                   />
                 )}
                 {route.kind === 'settings' && data.settings && route.page === 'general' && (
@@ -1476,7 +1683,7 @@ export function Shell({ client }: { client: EngineClient }) {
                     ) : null
                   })()}
                 {route.kind === 'settings' && route.page === 'storage' && (
-                  <StoragePage state={state} onTaskGone={taskGone} />
+                  <StoragePage state={state} onHide={(picked) => manage.hide(picked, true)} onTaskGone={taskGone} />
                 )}
                 {route.kind === 'settings' && route.page === 'usage' && <UsagePage state={state} />}
                 {route.kind === 'settings' && data.settings && route.page === 'when' && (
@@ -1569,6 +1776,7 @@ export function Shell({ client }: { client: EngineClient }) {
                     }
                     tasksOfBot={led.has(task.workspace.id) && managesTasksOf(bot, task.workspace)}
                     handOver={(one) => bots.taskRows(one)[0]}
+                    onNote={say}
                   />
                 )}
                 {route.kind === 'task' && !task && !activePending && data.loaded && (
@@ -1591,6 +1799,9 @@ export function Shell({ client }: { client: EngineClient }) {
                         led={bot?.on ? ledUntil(home, bots.everything?.handed ?? null) : undefined}
                         onOpen={(workspaceId) => go({ kind: 'task', workspaceId })}
                         onNew={() => go({ kind: 'new', projectId: home.id })}
+                        onArchive={() => go({ kind: 'archive', project: home.id })}
+                        onShow={onShowTask}
+                        onRestore={onRestoreTask}
                         onSettings={() => go({ kind: 'settings', page: `project:${home.id}` })}
                       />
                     )
@@ -1641,9 +1852,16 @@ export function Shell({ client }: { client: EngineClient }) {
                   <IdeaBox
                     client={client}
                     projects={data.projects}
+                    ideas={data.loaded ? data.ideas : null}
                     idea={null}
                     project={project?.id ?? null}
-                    onKept={() => setNote(IDEA_KEPT)}
+                    last={added?.last ?? null}
+                    onKept={({ added }) => {
+                      if (added) return saysAdded(added)
+                      setNote({ ...IDEA_KEPT })
+                      setAdded(null)
+                    }}
+                    onUndone={() => setAdded(null)}
                     onClose={() => setCapturing(false)}
                   />
                 )}
@@ -1654,10 +1872,20 @@ export function Shell({ client }: { client: EngineClient }) {
                     tasks={tasks}
                     onOpenTask={(workspaceId) => go({ kind: 'task', workspaceId })}
                     onNewTask={(projectId) => go({ kind: 'new', projectId })}
+                    onOpenPutAway={() => go({ kind: 'archive' })}
                     onClose={() => setSearching(false)}
                   />
                 )}
+                <SetUpBot
+                  {...{ state, data: everything, isConnected: client === newest }}
+                  onDone={() => go({ kind: 'bot' })}
+                />
               </main>
+              {route.kind !== 'settings' && (
+                <SelectionBar
+                  {...{ selection, many, now: choosing, accounts: data.accounts, settings: data.settings }}
+                />
+              )}
               {voice && <TalkAtEnd voice={voice} covered={covered} />}
             </div>
           </div>
@@ -1678,7 +1906,13 @@ export function Shell({ client }: { client: EngineClient }) {
                     <Switching value={switching}>
                       <AppAsked value={appAsked}>
                         <BotMood look={side?.look ?? 'off'} data={everything} led={led}>
-                          <VoiceContext value={voice}>{screen}</VoiceContext>
+                          <VoiceContext value={voice}>
+                            <Connecting value={connecting}>
+                              <Pulls value={state.pulls}>
+                                <SelectionContext value={selection}>{screen}</SelectionContext>
+                              </Pulls>
+                            </Connecting>
+                          </VoiceContext>
                         </BotMood>
                       </AppAsked>
                     </Switching>

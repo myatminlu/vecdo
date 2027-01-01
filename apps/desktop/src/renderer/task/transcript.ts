@@ -6,38 +6,47 @@ import {
   type ChatEvent,
   checksWaitFor,
   type DeciderMerge,
+  type DidStep,
   type Effort,
   type FailureReason,
   findStatus,
   forUser,
+  isUnderWay,
   type Job,
   type LetDo,
+  lackWords,
   lastStatusJson,
   type News,
   OLD_LEFT,
+  type PassedOn,
   pausedDetail,
   problemsIn,
   type Quote,
   type ReviewOutcome,
   readStatus,
   retryLine,
+  type ServiceNote,
+  type ServiceState,
   type SharedFolder,
   type TextChip,
   type ToolKind,
   type TurnEvent,
   TurnReviews,
+  type WentOn,
   type Woke,
   WorkClock,
-  waitsWords,
   writerOf,
 } from '@vecdo/protocol'
 import { isOfWindows, writtenAs } from '../../shared/paths.ts'
+import type { GoalSaid } from '../bot/goals.ts'
 import type { DoneStep } from '../decisions/done.ts'
 import type { Member } from '../shell/lead.ts'
+import type { Read } from '../state/feed.ts'
 import { type HandedOver, handedOverOf } from './delivered.ts'
 import type { FamilyLine } from './family.ts'
 import { agentLeft, asksAll, type CardLeft, type CardSource, type Carried } from './left.ts'
 import { type PageBeside, PagesShown } from './shown.ts'
+import { isSameStep, type StepsShown } from './steps-card.ts'
 
 // What the chat of a task shows, from its stored events. No React here, so that tests can check it.
 
@@ -67,8 +76,12 @@ export interface CheckStep {
   ok: boolean | null
   /** The end of what it printed, when it failed. */
   output: string
+  /** It failed because this service was not there, as the engine found: what it needs. That says nothing of the code. */
+  needs?: string
   /** It has not started: it waits for its turn, see `ChecksWait`. */
   waits?: boolean
+  /** It was cut off before it had ended, like when the user stopped the turn or ended the work, so `ok` stays `null`. */
+  unfinished?: boolean
 }
 
 /** The checks of the turn wait until they may run, and for what. */
@@ -86,10 +99,13 @@ export interface ReviewStep {
   unseen?: string
 }
 
-/** A message that the user wrote while the agent worked. `unread`: the turn ended before the agent took it in. */
+/**
+ * A message that the user wrote while the agent worked. `unread`: the turn ended before the agent took it in. `sending`:
+ * any message, before the engine has it.
+ */
 export interface Added {
   id: string
-  state: 'waiting' | 'read' | 'unread'
+  state: 'waiting' | 'read' | 'unread' | 'sending'
 }
 
 /** One thing in the chat, in the order it happened. */
@@ -116,14 +132,22 @@ export type Block =
       byVoice?: boolean
       /** Written by Vecdo, to go on after a limit or a shutdown while the user was away. */
       byVecdo?: boolean
+      /** The user wrote it on a phone of theirs: its name. */
+      fromPhone?: string
       /** Who wrote it, when it was not the user, for a reply to it. */
       by?: Quote['who']
       /** The message that it replies to. */
       quote?: Quote
+      /** What the user wrote in the chat of Vecdo Bot, which that passed on with this message of its own. */
+      passes?: PassedOn[]
       /** Vecdo woke the chat with it, about the tasks it split off: those it tells of. The user wrote none of it. */
       woke?: Woke
       /** Vecdo told the task what the user lets it do from their list, for its agent. The user wrote none of it. */
       letDo?: LetDo
+      /** Nobody had answered what the task asked, so Vecdo let it go on with this. The user wrote none of it. */
+      wentOn?: WentOn
+      /** Something that this left to the user is asked nowhere after it, so that its line is where they find it. */
+      onlyHere?: true
       /** Vecdo sent it, as an agent planned in this chat: the title of the follow-up. */
       followUp?: string
       /** The words of an automation of the user, which Vecdo sent at one of its times. */
@@ -210,10 +234,22 @@ export type Block =
   | { type: 'unread'; key: string; ran: { command: string; guarded: boolean }[] }
   /** At the end of a turn with full permission: all that it did without asking the user, each as the log has it. */
   | { type: 'done'; key: string; steps: DoneStep[] }
+  /** What was left out, as Vecdo shows it once, with what became of each step since. `text`: all of it in words. */
+  | ({ type: 'steps'; key: string; at: number; text: string } & StepsShown)
+  /** What went on because the user had asked for it, in a task that they lead from this chat. */
+  | { type: 'did'; key: string; steps: DidStep[] }
+  /**
+   * The user ended the work here, or lets it rest (`now`), with what stays as it is, or took that back (`on`: false).
+   * `text`: all of it in words of the engine.
+   */
+  | { type: 'enough'; key: string; text: string; on: boolean; now: boolean }
   /** In the chat of Vecdo Bot, about what the user handed over. How a project stands now is in `HandOvers`. */
   | ({ type: 'handed'; key: string } & Omit<Extract<ChatEvent['event'], { type: 'handed' }>, 'type'>)
-  /** In the chat of Vecdo Bot: how a goal goes on, and what came out of it. How it stands now is on its card. */
-  | ({ type: 'goal'; key: string } & Omit<Extract<ChatEvent['event'], { type: 'goal' }>, 'type'>)
+  /**
+   * In the chat of Vecdo Bot: that nothing goes on in a goal any more, and what came out of one. How each stands now, with
+   * its steps, is beside the chat (GoalCards.tsx).
+   */
+  | ({ type: 'goal'; key: string } & Omit<GoalSaid, 'type'>)
   /** In the chat of Vecdo Bot: what it asks of the app itself, because the user wrote so. */
   | ({ type: 'app.asked'; key: string; at: number } & Omit<Extract<ChatEvent['event'], { type: 'app.asked' }>, 'type'>)
   /** In the chat of Vecdo Bot: the card for the tasks and projects that the user asked it to lead. */
@@ -260,7 +296,9 @@ export type Block =
    * of a turn and left again at the end of a later one, before the user wrote. `carry`: the cards whose things this one
    * took on, the oldest first, so that answers given in them are not lost. `dropped`: its question is no longer asked,
    * since its turn ended without an answer. `turnId`: the turn it came in. `replyId`: the id of the message after it that
-   * closed it, which is the card's own when its answers went. `page`: the page it is about, like mock-ups.
+   * closed it, which is the card's own when its answers went. `page`: the page it is about, like mock-ups. `atLimit`: it
+   * says why the chat does not go on by itself after a limit. `ended`: the user ended the work after it, so nobody waits
+   * for an answer.
    */
   | {
       type: 'left'
@@ -276,8 +314,10 @@ export type Block =
       again?: boolean
       carry?: Carried[]
       dropped?: boolean
+      ended?: boolean
       replyId?: string
       page?: PageBeside
+      atLimit?: boolean
     }
   /** Message / Note: a quiet line from Vecdo. */
   | {
@@ -295,12 +335,32 @@ export type Block =
         | { kind: 'moved'; from: string; to: string; at: number }
         /** `retry`: Vecdo tries the turn again by itself at that time, or waits for the internet (`null`). */
         | { kind: 'notice'; text: string; retry?: { at: number | null } }
+        | DockerNote
         | { kind: 'failed'; reason: FailureReason; message: string; ms?: number }
+        /**
+         * A limit stopped it `at` this time, and Vecdo goes on with it by itself, as `turn.waits` says last. In the place
+         * of the line that it failed, whose words `said` keeps. `over`: something else has happened there since. `reached`:
+         * the account that was at its limit, where it waits for another one.
+         */
+        | ({ kind: 'waits'; at: number; said: string; over: boolean; reached?: string; ms?: number } & Pick<
+            Extract<ChatEvent['event'], { type: 'turn.waits' }>,
+            'accountId' | 'until' | 'waitsFor'
+          >)
         | { kind: 'stopped'; by: 'user' | 'engine'; byTask?: boolean; byBot?: boolean; ms?: number }
         /** The user, Vecdo or an account that was paused has paused the task: it goes on when they resume. */
         | { kind: 'paused'; by: 'user' | 'account'; why?: string | undefined; at: number; detail: string; ms?: number }
         | { kind: 'undone' }
     }
+
+/**
+ * How it is with the Docker that a turn waits for, in one line that changes in its place: `line` in a few words, beside
+ * the icon of its `state`, and `text` all that Vecdo said of it. `over`: the turn, or its merge, ended before the end of
+ * that was said.
+ */
+export type DockerNote = ServiceNote & { kind: 'docker'; text: string; turnId: string; over: boolean }
+
+type Note = Extract<Block, { type: 'note' }>
+type Failed = Extract<Note['note'], { kind: 'failed' }>
 
 const filesOf = ({
   attachments,
@@ -319,7 +379,11 @@ const filesOf = ({
 /** What a message replies to, and who wrote it in the place of the user. */
 const repliesOf = (event: Extract<ChatEvent['event'], { type: 'turn.started' | 'message.added' }>) => {
   const by = writerOf(event)
-  return { ...(by === 'user' ? {} : { by }), ...(event.quote ? { quote: event.quote } : {}) }
+  return {
+    ...(by === 'user' ? {} : { by }),
+    ...(event.quote ? { quote: event.quote } : {}),
+    ...(event.passes?.length ? { passes: event.passes } : {}),
+  }
 }
 
 /** The blocks of a chat, from its events in the order of `seq`. */
@@ -334,8 +398,13 @@ export function transcript(events: ChatEvent[]): Block[] {
     blocks.push(fresh)
     return fresh
   }
-  const note = (key: string, value: Extract<Block, { type: 'note' }>['note']) =>
-    blocks.push({ type: 'note', key, note: value })
+  const note = (key: string, value: Note['note']) => blocks.push({ type: 'note', key, note: value })
+  /** The last run of a check, where it began, whatever was said since. */
+  const lastRun = (name: string): CheckStep | undefined => {
+    const isIt = (check: CheckStep) => check.name === name
+    const block = blocks.findLast((block) => block.type === 'activity' && block.checks.some(isIt))
+    return block?.type === 'activity' ? block.checks.findLast(isIt) : undefined
+  }
   /** How long the turn has really worked, without the time it waited for the user. */
   const work = new WorkClock()
   /** The reviews of the running turn, and what became of what they found. */
@@ -343,6 +412,15 @@ export function transcript(events: ChatEvent[]): Block[] {
   const worked = () => {
     const ms = work.worked?.ms
     return ms === undefined ? {} : { ms }
+  }
+  /** The line at the end of a turn that a limit stopped, and how it was before it said that the chat waits. */
+  let atLimit: { line: Note; failed: Failed; at: number; accountId: string | null } | null = null
+  /** The account that works on the turn. */
+  let worksWith: string | null = null
+  /** The chat goes on, or somebody ended the wait: what it waited for is over. */
+  const noLongerAtLimit = () => {
+    if (atLimit?.line.note.kind === 'waits') atLimit.line.note.over = true
+    atLimit = null
   }
   /** Messages of the running turn that its agent has not taken in yet. */
   let waiting: Added[] = []
@@ -369,6 +447,8 @@ export function transcript(events: ChatEvent[]): Block[] {
   let unread: { command: string; guarded: boolean }[] = []
   /** What went on without a question in it with full permission, for one line at its end. */
   let done: DoneStep[] = []
+  /** The checks of each turn that run now, or were cut off with it. */
+  const checking = new Map<string, CheckStep[]>()
   /** Where the checks of a turn wait for their turn now, by its id: those of a merge may wait beside the next turn. */
   const checksWait = new Map<string, Extract<Block, { type: 'activity' }>>()
   /** They no longer wait: they go on in `next`, or the turn has ended. Where nothing else happened, nothing is left. */
@@ -380,8 +460,16 @@ export function transcript(events: ChatEvent[]): Block[] {
     const empty = !block.tools.length && !block.checks.length && !block.review && !block.thoughts?.length
     if (empty && block !== next) blocks.splice(blocks.indexOf(block), 1)
   }
+  /** The line of a turn that waits for Docker, by its id: a merge may wait for it beside the next turn. */
+  const forDocker = new Map<string, { type: 'note'; key: string; note: DockerNote }>()
+  const noLongerForDocker = (turnId: string) => {
+    const line = forDocker.get(turnId)
+    if (line) line.note.over = true
+    forDocker.delete(turnId)
+  }
   const ended = (turnId: string, key: string) => {
     noLongerWait(turnId, null)
+    noLongerForDocker(turnId)
     if (unread.length > 0) blocks.push({ type: 'unread', key: `${key}:unread`, ran: unread })
     unread = []
     if (done.length > 0) blocks.push({ type: 'done', key: `${key}:done`, steps: done })
@@ -391,6 +479,8 @@ export function transcript(events: ChatEvent[]): Block[] {
     // A use of a skill that never said whether it worked, like when the turn was stopped, counts as done.
     for (const line of skills.values()) for (const use of line.uses) use.ok ??= true
     unanswered('turn')
+    for (const check of checking.get(turnId) ?? []) if (check.ok === null) check.unfinished = true
+    checking.delete(turnId)
     // A merge that the agent asked for ends with its turn, also when the engine ended before it could say so.
     for (const card of merging) if (card.merge.state === 'checking') card.merge = cutOff(card.merge)
     merging = []
@@ -435,6 +525,8 @@ export function transcript(events: ChatEvent[]): Block[] {
         done = []
         skills = new Map()
         unanswered('turn')
+        noLongerAtLimit()
+        worksWith = event.accountId
         if (event.movedFrom) note(`${key}:moved`, { kind: 'moved', from: event.movedFrom, to: event.accountId, at })
         blocks.push({
           ...{ type: 'user', key, id: turnId, text: event.text, about: event.about ?? null, at },
@@ -442,9 +534,11 @@ export function transcript(events: ChatEvent[]): Block[] {
           ...(event.byBot ? { byBot: true } : {}),
           ...(event.byVoice ? { byVoice: true } : {}),
           ...(event.byVecdo ? { byVecdo: true } : {}),
+          ...(event.fromPhone ? { fromPhone: event.fromPhone } : {}),
           ...repliesOf(event),
           ...(event.woke ? { woke: event.woke } : {}),
           ...(event.letDo ? { letDo: event.letDo } : {}),
+          ...(event.wentOn ? { wentOn: event.wentOn } : {}),
           ...(event.automationId ? { byAutomation: true } : {}),
           ...(event.followUp ? { followUp: event.followUp.title } : {}),
           ...(event.news?.length ? { news: event.news } : {}),
@@ -458,6 +552,7 @@ export function transcript(events: ChatEvent[]): Block[] {
           ...{ type: 'user', key, id: event.id, text: event.text, about: event.about ?? null, at, added },
           ...(event.byBot ? { byBot: true } : {}),
           ...(event.byVoice ? { byVoice: true } : {}),
+          ...(event.fromPhone ? { fromPhone: event.fromPhone } : {}),
           ...(event.byVecdo ? { byVecdo: true } : {}),
           ...(event.letDo ? { letDo: event.letDo } : {}),
           ...repliesOf(event),
@@ -544,14 +639,18 @@ export function transcript(events: ChatEvent[]): Block[] {
       case 'check.started': {
         const block = activity(key)
         noLongerWait(turnId, block)
-        block.checks.push({ name: event.name, command: event.command, ok: null, output: '' })
+        const check: CheckStep = { name: event.name, command: event.command, ok: null, output: '' }
+        block.checks.push(check)
+        checking.set(turnId, [...(checking.get(turnId) ?? []), check])
         break
       }
       case 'check.finished': {
-        const block = activity(key)
-        const check = block.checks.findLast((c) => c.name === event.name && c.ok === null)
-        if (check) Object.assign(check, { ok: event.ok, output: event.output })
-        else block.checks.push({ name: event.name, command: '', ok: event.ok, output: event.output })
+        const run = lastRun(event.name)
+        const ended = { ok: event.ok, output: event.output, ...(event.needs ? { needs: event.needs } : {}) }
+        if (run?.ok === null) Object.assign(run, ended)
+        // Told of the run that has ended already: what it lacked, which Vecdo knew only when others lacked it too.
+        else if (run?.ok === false && event.needs) run.needs = event.needs
+        else activity(key).checks.push({ name: event.name, command: '', ...ended })
         break
       }
       case 'review.started': {
@@ -587,6 +686,7 @@ export function transcript(events: ChatEvent[]): Block[] {
         })
         break
       case 'account.switched':
+        worksWith = event.to
         note(key, {
           ...{ kind: 'switched', from: event.from, to: event.to, at },
           ...(event.by
@@ -594,26 +694,79 @@ export function transcript(events: ChatEvent[]): Block[] {
             : {}),
         })
         break
-      case 'notice':
+      case 'notice': {
+        // It does not go on by itself any more, and the note says why: the line says again how it stopped.
+        if (event.stays && atLimit) {
+          atLimit.line.note = atLimit.failed
+          atLimit = null
+        }
+        const { service, text, enough } = event
+        if (enough) {
+          blocks.push({ type: 'enough', key, text, on: enough.on, now: enough.now === true })
+          break
+        }
+        const begun = service && forDocker.get(turnId)
+        if (service) forDocker.delete(turnId)
+        if (event.steps?.length) {
+          const { steps, asks = [] } = event
+          for (const block of blocks) {
+            if (block.type !== 'steps') continue
+            // The same step once more: how it stands is on the newest card.
+            const again = block.steps.filter((step) => steps.some((one) => isSameStep(one, step)))
+            block.again.push(...again.map(({ id }) => id))
+            if (asks.length > 0) block.isOlder = true
+          }
+          const shown = { seq, steps, asks, did: {}, again: [], isOlder: false }
+          blocks.push({ type: 'steps', key, at, text, ...shown })
+          break
+        }
+        if (event.did?.length) {
+          const steps = event.did
+          for (const block of blocks) {
+            if (block.type === 'steps') for (const step of steps) block.did[step.id] = step
+          }
+          blocks.push({ type: 'did', key, steps })
+          break
+        }
         if (forUser(event)) {
+          // The card says all of it, so the line that Vecdo is at it goes.
+          if (begun) blocks.splice(blocks.indexOf(begun), 1)
           const id = `${chatId}:${seq}`
           blocks.push({
             ...{ type: 'left', key, id, turnId, left: event.left ?? null, text: event.text },
             ...{ open: true, answered: null, source: 'decider', ...beside() },
+            ...(event.stays ? { atLimit: true } : {}),
           })
-        } else note(key, { kind: 'notice', text: event.text })
+          break
+        }
+        if (!service) {
+          note(key, { kind: 'notice', text })
+          break
+        }
+        const all = begun ? `${begun.note.text}\n${text}` : text
+        const now: DockerNote = { kind: 'docker', ...service, text: all, turnId, over: false }
+        const line = begun ?? { type: 'note', key, note: now }
+        line.note = now
+        if (!begun) blocks.push(line)
+        if (isUnderWay(service)) forDocker.set(turnId, line)
         break
+      }
       case 'preference':
       case 'followup':
       case 'backup':
       case 'learned':
       case 'handed':
-      case 'goal':
       case 'lead.asked':
       case 'lend.asked':
       case 'card.asked':
         blocks.push({ ...event, key })
         break
+      case 'goal': {
+        // A step that is done stands at its goal. Here it only hid what the user and the bot say to each other.
+        const { did } = event
+        if (did !== 'step') blocks.push({ ...event, did, key })
+        break
+      }
       case 'tasks.renamed':
         blocks.push({ ...event, key })
         break
@@ -654,8 +807,11 @@ export function transcript(events: ChatEvent[]): Block[] {
         const review = event.merge.steps.find((step) => step.kind === 'review')
         if (event.merge.state !== 'checking' || (review && !['waiting', 'running'].includes(review.state)))
           unanswered('merge')
-        // Nor do its checks wait any more, when it was stopped before their turn came.
-        if (event.merge.state !== 'checking') noLongerWait(turnId, null)
+        // Nor do its checks wait any more, when it was stopped before their turn came or before Docker was there.
+        if (event.merge.state !== 'checking') {
+          noLongerWait(turnId, null)
+          noLongerForDocker(turnId)
+        }
         // One card for each merge, where it began, which shows how it is now.
         const card = blocks.find((block) => block.type === 'merge' && block.runId === event.runId)
         if (card?.type === 'merge') card.merge = event.merge
@@ -693,21 +849,40 @@ export function transcript(events: ChatEvent[]): Block[] {
         }
         break
       }
-      case 'turn.waits':
-        note(key, { kind: 'notice', text: waitsWords(event) })
+      case 'turn.waits': {
+        const { accountId, until, waitsFor } = event
+        const waits = { kind: 'waits' as const, accountId, until, waitsFor, over: false }
+        if (!atLimit) {
+          note(key, { ...waits, at, said: '' })
+          break
+        }
+        // One line says how it stands, where the last of it was said.
+        const { line, failed } = atLimit
+        blocks.splice(blocks.indexOf(line), 1)
+        blocks.push(line)
+        const { message, ms } = failed
+        const reached = atLimit.accountId && atLimit.accountId !== accountId ? { reached: atLimit.accountId } : {}
+        line.note = { ...waits, ...reached, at: atLimit.at, said: message, ...(ms === undefined ? {} : { ms }) }
         break
-      case 'turn.failed':
+      }
+      case 'turn.failed': {
         ended(turnId, key)
-        note(key, { kind: 'failed', reason: event.reason, message: event.message, ...worked() })
+        const failed: Failed = { kind: 'failed', reason: event.reason, message: event.message, ...worked() }
+        const line: Note = { type: 'note', key, note: failed }
+        blocks.push(line)
+        atLimit = event.reason === 'limit' ? { line, failed, at, accountId: worksWith } : null
         break
+      }
       case 'turn.stopped': {
         const { by, byTask, byBot } = event
         ended(turnId, key)
+        noLongerAtLimit()
         note(key, { kind: 'stopped', by, ...(byTask && { byTask }), ...(byBot && { byBot }), ...worked() })
         break
       }
       case 'turn.paused':
         ended(turnId, key)
+        noLongerAtLimit()
         note(key, { kind: 'paused', by: event.by, why: event.why, at, detail: pausedDetail(event), ...worked() })
         break
       case 'retry':
@@ -749,7 +924,10 @@ export function transcript(events: ChatEvent[]): Block[] {
       block.open = block.answered === null && !block.dropped
       continue
     }
-    block.open = reply === undefined
+    // Where they ended the work after it, nobody waits for an answer, unless they took that back.
+    const end = after.findLast((other) => other.type === 'enough' && !other.now)
+    if (reply === undefined && end?.type === 'enough' && end.on) block.ended = true
+    block.open = reply === undefined && !block.ended
     const until = reply === undefined ? after : after.slice(0, after.indexOf(reply))
     // The agent's points go to the Decider's card after them. A card of the Decider gives way only to a later one that
     // asks every thing of it again, also when others came between; a note that asks the user to act never does.
@@ -781,13 +959,26 @@ export function transcript(events: ChatEvent[]): Block[] {
       }
     }
     if (block.source !== 'agent') continue
-    // Its points stay out of the report while its card shows them, or the Decider's card took them on.
+    // Its points stay out of the report while its card shows them, or the Decider's card took them on, and once the task
+    // went on without the user: that line has each of them, with what it went on with.
+    const went = reply?.type === 'user' && reply.wentOn !== undefined
     const report = blocks.slice(0, n).findLast((other) => other.type === 'text' && other.card?.id === block.id)
     if (report?.type === 'text' && report.card) {
       report.card = {
-        ...{ id: block.id, apart: block.open || later !== undefined },
+        ...{ id: block.id, apart: block.open || later !== undefined || went },
         ...(block.replyId ? { replyId: block.replyId } : {}),
       }
+    }
+  }
+  // What a task left to the user when it went on without them, its agent asks again in its next answer, which has a card for
+  // it. Where none does, the line that says so is the one place in the chat that has it.
+  if (endedAt.has(events.at(-1)?.turnId ?? '')) {
+    const since = blocks.slice(blocks.findLastIndex(isOwnWords) + 1)
+    for (const [n, line] of since.entries()) {
+      if (line.type !== 'user' || !line.wentOn) continue
+      const after = since.slice(n + 1)
+      const isAsked = (text: string) => after.some((other) => asksStill(other, text))
+      if (!line.wentOn.stays.every(isAsked)) line.onlyHere = true
     }
   }
   // The cards that each card took on, the oldest first, as they came in the chat, and not as they gave way, which a card
@@ -805,6 +996,26 @@ export function transcript(events: ChatEvent[]): Block[] {
   }
   return blocks
 }
+
+/** Whether this asks the user something, by its words: an open card of theirs, or a line of what was left to them. */
+function asksStill(block: Block, text: string): boolean {
+  if (block.type === 'left') return block.open && (block.left?.items.some(({ point }) => point === text) ?? false)
+  return block.type === 'user' && (block.wentOn?.stays.includes(text) ?? false)
+}
+
+/** The event that a block starts with: every key begins with it. */
+export const seqOf = ({ key }: Block): number => Number.parseInt(key, 10)
+
+/**
+ * What is read of a chat, after what came before that in the turn in which it begins, for `transcript` and all else that
+ * says how that turn stands. Its blocks are not shown (`blocksAfter`).
+ */
+export const knownOf = ({ before, events }: Pick<Read, 'before' | 'events'>): ChatEvent[] =>
+  before.length > 0 ? [...before, ...events] : events
+
+/** The blocks that begin after an event. A part of a chat begins with a message, so none of them began before it. */
+export const blocksAfter = (blocks: Block[], start: number): Block[] =>
+  start === 0 ? blocks : blocks.filter((block) => seqOf(block) > start)
 
 /** The cards that each card took on, by its id, as they were drawn last. */
 const carried = new Map<string, Carried[]>()
@@ -936,6 +1147,24 @@ export const notRunNote = ({ instead }: ToolStep): string | null =>
         ? 'Not run: Vecdo told the agent what to do instead, so that nobody has to be asked'
         : null
 
+/** Those of one activity by their last run: one that ran again there did so without any work, like with its service. */
+const lastOfEach = (checks: CheckStep[]): CheckStep[] =>
+  checks.filter(({ name }, at) => !checks.slice(at + 1).some((later) => later.name === name))
+
+/** How a check is, in words: for the mouse and for a screen reader, where an icon shows it beside its name. */
+export function checkWords({ ok, waits, needs, unfinished }: CheckStep): string {
+  if (ok === null) return unfinished ? 'Did not finish' : waits ? 'Waits for its turn' : 'Runs now'
+  if (ok) return 'Passes'
+  return needs ? `Not tested. ${lackWords(needs)}` : 'Fails'
+}
+
+/** For the mark of an activity: whether a check of it failed, or only lacked a service, which is no failure. */
+export function checksLook({ checks }: { checks: CheckStep[] }): 'fails' | 'lacks' | null {
+  const last = lastOfEach(checks)
+  if (last.some(({ ok, needs }) => ok === false && !needs)) return 'fails'
+  return last.some(({ needs }) => needs) ? 'lacks' : null
+}
+
 /**
  * The one line of an activity, like "Read 14 files and ran 3 commands (1 failed), then test passes". `name` gives the name
  * of the account that reviews.
@@ -961,15 +1190,20 @@ export function activityLine(
   ].flatMap(([times, how]) => (times > 0 ? [`${did ? times : plural(times, 'command')} ${how}`] : []))
   const sentences = [[thinks, did, ...left].filter(Boolean).join(', ')]
   if (checks.length) {
-    const names = list(checks.map((check) => check.name))
-    const done = checks.every((check) => check.ok !== null)
-    const failing = checks.filter((check) => check.ok === false).map((check) => check.name)
+    const last = lastOfEach(checks)
+    const named = (some: CheckStep[]) => list(some.map((check) => check.name))
+    const failing = last.filter((check) => check.ok === false && !check.needs)
+    const lacking = last.filter((check) => check.needs)
+    const cut = last.filter((check) => check.unfinished)
+    const wrong = [
+      failing.length > 0 && `${named(failing)} ${failing.length === 1 ? 'fails' : 'fail'}`,
+      lacking.length > 0 && `${named(lacking)} ${lacking.length === 1 ? 'lacks' : 'lack'} a service`,
+      cut.length > 0 && `${named(cut)} did not finish`,
+    ].filter(Boolean)
     sentences.push(
-      !done
-        ? `checking ${names}`
-        : failing.length
-          ? `${list(failing)} ${failing.length === 1 ? 'fails' : 'fail'}`
-          : `${names} ${checks.length === 1 ? 'passes' : 'pass'}`,
+      last.some((check) => check.ok === null && !check.unfinished)
+        ? `checking ${named(last)}`
+        : wrong.join(', and ') || `${named(last)} ${last.length === 1 ? 'passes' : 'pass'}`,
     )
   }
   if (waits) sentences.push(`waits to check ${list(waits.checks.map((check) => check.name))}`)
@@ -1146,8 +1380,14 @@ const cutOff = (merge: DeciderMerge): DeciderMerge => ({
 /** An answer of the user to a question or a permission. */
 export type AnswerBlock = Extract<Block, { type: 'answer' }>
 
-/** What the chat shows: its blocks, with answers that follow each other in one card. */
-export type Shown = Block | { type: 'answers'; key: string; answers: AnswerBlock[] }
+/** That nothing goes on in a goal of Vecdo Bot any more: it waits for the user (`needs`), or it needs a look. */
+export type StuckBlock = Extract<Block, { type: 'goal' }> & { did: 'stuck' }
+
+/** What the chat shows: its blocks, with answers that follow each other in one card, and many such goals in one line. */
+export type Shown =
+  | Block
+  | { type: 'answers'; key: string; answers: AnswerBlock[] }
+  | { type: 'stuck'; key: string; goals: StuckBlock[] }
 
 /**
  * Answers that follow each other, like those to the questions an agent asked at once, become one card, as the owner
@@ -1207,13 +1447,20 @@ export function sentAt(at: number, now = Date.now()): string {
 
 /**
  * The checks of the last turn, for the tool panel: those after the last message of the user, and those that wait for
- * their turn, also when the user has written since they began to wait.
+ * their turn, also when the user has written since they began to wait. One that lacked a service says nothing any more
+ * once it ran again, and neither does one that ran again without any work between, like beside that.
  */
 export function lastChecks(blocks: Block[]): CheckStep[] {
   const start = blocks.findLastIndex((block) => block.type === 'user')
-  return blocks.flatMap((block, n) =>
-    block.type === 'activity' ? checksIn(n > start ? block : { ...block, checks: [] }) : [],
-  )
+  let shown: CheckStep[] = []
+  for (const [n, block] of blocks.entries()) {
+    if (block.type !== 'activity') continue
+    const next = lastOfEach(checksIn(n > start ? block : { ...block, checks: [] }))
+    const isAgain = ({ name }: CheckStep) => next.some((later) => later.name === name)
+    shown = shown.filter((one) => !((one.needs || block.tools.length === 0) && isAgain(one)))
+    shown.push(...next)
+  }
+  return shown
 }
 
 /**
@@ -1223,6 +1470,18 @@ export function lastChecks(blocks: Block[]): CheckStep[] {
 export function checksWaitLine(blocks: Block[], turnId: string | undefined): string | null {
   const block = blocks.findLast((block) => block.type === 'activity' && block.waits?.turnId === turnId)
   return block?.type === 'activity' && block.waits ? `Waiting to check · ${checksWaitFor(block.waits)}` : null
+}
+
+/**
+ * How it is with the Docker that a turn waits for, `null` when it waits for none: `waits` while nothing goes on there.
+ * It is looked for in all of the chat too.
+ */
+export function dockerWait(blocks: Block[], turnId: string | undefined): ServiceState | null {
+  const line = blocks.findLast(
+    (block) => block.type === 'note' && block.note.kind === 'docker' && block.note.turnId === turnId,
+  )
+  const note = line?.type === 'note' && line.note.kind === 'docker' ? line.note : null
+  return note && isUnderWay(note) && !note.over ? note.state : null
 }
 
 /** The checks of an activity: those that ran or run, and those that wait for their turn. */

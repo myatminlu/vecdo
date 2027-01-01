@@ -6,6 +6,7 @@ import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
+import { ASKED_INSTRUCTIONS } from '../src/vecdo-bot-words.ts'
 import { addAccount, collect, connect, ended, memorySecrets, newChat, temporaryFolder } from './helpers.ts'
 
 /** The computers of GitHub take longer than the second of `waitFor` to start the first turn, above all on Windows. */
@@ -21,6 +22,11 @@ async function setup(message: Partial<Params<'turn.start'>> = {}) {
   const adapter: AgentAdapter = {
     ...echoAdapter(),
     run(input) {
+      // Whether they want work after their stop the independent check reads, which is none of the agents here.
+      if (input.instructions === ASKED_INSTRUCTIONS) {
+        const text = JSON.stringify({ says: 'yes', words: 'Now the logout', why: 'They want the next thing.' })
+        return echoAdapter().run({ ...input, text })
+      }
       inputs.push(input)
       let stop = () => {}
       const stopped = new Promise<void>((resolve) => (stop = resolve))

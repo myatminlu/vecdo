@@ -11,11 +11,13 @@ import { computerIsCrowded } from './check-queue.ts'
 import { closesInTime, ENDS_WITHIN_MS } from './closing.ts'
 import { computerEyes } from './computer-look.ts'
 import { dataDir } from './data-dir.ts'
+import { dockerHands } from './docker-hands.ts'
 import { openInBrowser, startEngine } from './engine.ts'
 import { hostGuard, sshAgent, windowsGuard, windowsHasGuard, windowsSshAgentInGuard } from './guard.ts'
 import { localEyes } from './local-look.ts'
 import { Network } from './network.ts'
 import { startWithoutDebugger, withoutDebugger } from './no-debugger.ts'
+import { ghRelease } from './own-gh.ts'
 import { gitRelease } from './own-git.ts'
 import { hostService } from './service.ts'
 import { SshKeys } from './ssh-keys.ts'
@@ -88,8 +90,10 @@ const engine = await startEngine(dataDir, adapters, {
   watchLimits: true,
   local: localEyes,
   computer: computerEyes(),
+  services: { hands: dockerHands() },
   maintainClis: true,
   ownGit: { git: gitRelease() },
+  ownGh: { release: ghRelease() },
   service,
   // engine.quit ends it like SIGTERM, which Windows does not have.
   quit: () => void stop(),

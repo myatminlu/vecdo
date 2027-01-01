@@ -1,0 +1,1 @@
+ALTER TABLE `account` ADD `budget_told` text;

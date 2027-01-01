@@ -1,3 +1,4 @@
+import { type FullAccess, named, staysWords } from './full-access.ts'
 import type { PassedBy, Project, Settings } from './index.ts'
 
 // Full permission, as the owner decided on 2026-12-25: agents work until they are done, no permission holds them up, and
@@ -42,23 +43,28 @@ export const FULL_PERMISSION_RISK = {
 
 /** What still holds an agent back, whatever it is talked into, and where that ends. */
 export const STILL_GUARDED =
-  'In the data guard its commands still cannot change your other files, nor read the files of your passwords and keys, and what the guard blocks is left out. But Vecdo does not see what a script hides: it could also push, merge or publish with the logins of your tools.'
+  'In the data guard its commands still cannot change your other files, nor read the files of your passwords and keys, and what the guard blocks is left out. But Vecdo does not see what a script hides: it could also push, merge or publish with the tools that are signed in as you.'
 
-/** Three names at most, and how many more there are. */
-export function namesOf(projects: readonly Pick<Project, 'name'>[]): string {
-  const names = projects.map(({ name }) => name)
-  return names.length <= 4 ? names.join(', ') : `${names.slice(0, 3).join(', ')} and ${names.length - 3} more`
-}
+/** Four names at most, or three and how many more there are. */
+export const namesOf = (projects: readonly Pick<Project, 'name'>[]): string =>
+  named(
+    projects.map(({ name }) => name),
+    4,
+  )
 
 /**
  * The projects with Full access, by their names, for the notice of the risk: nothing guards their agents, and the user let
- * them push, merge, deploy and publish there already, which full permission does not take back. Empty when there are none.
+ * them push, merge, deploy and publish there already, which full permission does not take back, but for what they keep for
+ * themselves (`fullAccess`). Nor does it hold back there what pays, as it does elsewhere. Empty when there are none.
  */
-export function unguardedWords(projects: readonly Pick<Project, 'name' | 'access' | 'computer'>[]): string {
+export function unguardedWords(
+  projects: readonly Pick<Project, 'name' | 'access' | 'computer'>[],
+  fullAccess?: FullAccess,
+): string {
   const open = projects.filter(({ access, computer }) => access === 'full' && !computer)
-  return open.length === 0
-    ? ''
-    : `Projects with Full access have no data guard, and you let agents merge, deploy and publish there: ${namesOf(open)}.`
+  if (open.length === 0) return ''
+  const says = `Projects with Full access have no data guard, and you let agents merge, deploy and publish there: ${namesOf(open)}. Nothing holds back what pays there either.`
+  return [says, staysWords(fullAccess, null)].filter(Boolean).join(' ')
 }
 
 /**
@@ -66,15 +72,21 @@ export function unguardedWords(projects: readonly Pick<Project, 'name' | 'access
  * words let it happen, and else it is left out.
  */
 export const LEFT_OUT_THEN =
-  'What cannot be undone happens only when you asked for it in your own words: production, releases, the main branch, and deleting what Vecdo cannot keep first. Else the agent leaves it out, goes on with the rest and tells you at the end. There is nothing to press. Passwords, sign-ins and money stay yours.'
+  'What cannot be undone happens only when you asked for it in your own words: production, releases, the main branch, and deleting what Vecdo cannot keep first. Else it is left out, the agent goes on with the rest, and Vecdo shows you the step once, with why. Mostly a “yes” is enough then. There is nothing to press. Passwords, sign-ins and money stay yours.'
 
 /**
  * What of it is done all the same, because the user does not want to be asked about it either way, like before a deploy
- * (`Settings.askBefore`). Empty when they do.
+ * (`Settings.askBefore`), but for what they keep for themselves (`fullAccess`). Empty when they do.
  */
-export function doneAnyway({ push, publish }: Pick<Settings['askBefore'], 'push' | 'publish'>): string {
+export function doneAnyway(
+  { push, publish }: Pick<Settings['askBefore'], 'push' | 'publish'>,
+  fullAccess?: FullAccess,
+): string {
   const off = [push ? '' : 'pushing to main, merging and deploying', publish ? '' : 'publishing'].filter(Boolean)
-  return off.length === 0 ? '' : `You turned off being asked before ${off.join(' and before ')}, so agents do that too.`
+  const but = staysWords(fullAccess, null) ? ', but for what stays yours in Settings › When to ask' : ''
+  return off.length === 0
+    ? ''
+    : `You turned off being asked before ${off.join(' and before ')}, so agents do that too${but}.`
 }
 
 /**
@@ -104,7 +116,7 @@ export const ON_NOW = {
   },
   words: {
     lead: 'Only when you write it yourself:',
-    text: 'production, releases, the main branch, and deleting what nothing brings back. Else the agent leaves it out, goes on and tells you at the end.',
+    text: 'production, releases, the main branch, and deleting what nothing brings back. Else it is left out, the agent goes on, and Vecdo shows you the step once, with why. Mostly a “yes” is enough then.',
   },
   yours: {
     lead: 'Still yours:',
@@ -124,9 +136,15 @@ export function stillAsking(tasks: number): string {
 export const AT_ONCE =
   'It counts at once: what waits for you now goes on too, or is left out. Nothing of what is set aside for you runs by this.'
 
-/** What becomes of the questions of agents once it is on. */
+/**
+ * What a question at the end of an answer is about that waits for the user however long that takes, at every level: also
+ * where agents need nobody for that step itself, like for a merge with Full access (`late-asks.ts` of the engine).
+ */
+export const WAITS_FOR_YOU = 'money, a merge, a release, or what is deleted for good or sent to people'
+
+/** What becomes of the questions of agents once it is on, in the middle of their work and at the end of an answer. */
 export const questionsThen = ({ answerAfter }: Pick<Settings, 'answerAfter'>): string =>
-  `Agents ask only what they cannot find out themselves. When you do not answer within ${answerAfter ?? GO_ON_AFTER} minutes, they go on with what they recommend, or decide it themselves.`
+  `Agents ask only what they cannot find out themselves. When you do not answer within ${answerAfter ?? GO_ON_AFTER} minutes, they go on with what they recommend, or decide it themselves in the middle of their work. That is no permission. At the end of an answer a question about ${WAITS_FOR_YOU} waits for you.`
 
 /** The answer to Vecdo's own question about checks that still fail, which it gives itself when nobody does in time. */
 export const LEAVE_IT = 'Stop and leave it as it is'
@@ -144,13 +162,33 @@ export const PASSED_WHY: Record<PassedBy, string> = {
   kept: 'Vecdo kept first what went',
   here: 'It is data of this computer',
   green: 'Vecdo merged it itself, as all of it was green',
+  budget: 'It is within the budget that you set for the API key',
+  read: 'An AI read all that it runs, and found nothing that only you decide',
+  looks: 'It only looks',
+  own: 'It takes away only what the same task made there a moment ago',
 }
 
-/** The same for one step, with the words of the user that asked for it, on one line and not longer than a sentence or two. */
-export function passedWhy({ by, words }: { by: PassedBy; words?: string | undefined }): string {
-  if (by !== 'words' || !words) return PASSED_WHY[by]
-  const said = nameWithHiddenShown(words.replace(/\s+/g, ' ').trim())
-  return `${PASSED_WHY.words}: “${said.length > 160 ? `${said.slice(0, 160).trimEnd()}…` : said}”`
+/**
+ * What the user had written that asked for a step. `wordsTo`: what of an agent that answers, like its question, which is
+ * always told apart, because nobody shall read as words of the user what they did not write.
+ */
+export interface SaidSo {
+  words?: string | undefined
+  wordsTo?: string | undefined
+}
+
+/** The same for one step, with the words of the user that asked for it. */
+export const passedWhy = ({ by, ...said }: { by: PassedBy } & SaidSo): string =>
+  by === 'words' && said.words ? `${PASSED_WHY.words}: ${saidInQuotes(said)}` : PASSED_WHY[by]
+
+/** What the user wrote in quotes, with what it answers, each on one line and not longer than a sentence or two. */
+export function saidInQuotes({ words = '', wordsTo }: SaidSo): string {
+  return `“${inOneLine(words)}”${wordsTo ? `, to “${inOneLine(wordsTo)}”` : ''}`
+}
+
+function inOneLine(text: string): string {
+  const said = nameWithHiddenShown(text.replace(/\s+/g, ' ').trim())
+  return said.length > 160 ? `${said.slice(0, 160).trimEnd()}…` : said
 }
 
 /** What the user reads at the end of a turn, where all of it is listed or named. */

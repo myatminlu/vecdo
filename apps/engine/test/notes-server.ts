@@ -10,9 +10,9 @@ import { notesServer } from './fakes/notes-mcp.mjs'
 
 /**
  * The notes server over HTTP, behind a key in a header or behind OAuth with registration and PKCE, like most services
- * with a remote MCP server. Everything is kept in memory.
+ * with a remote MCP server. Everything is kept in memory. `before`: what each answer to a path waits for.
  */
-export async function startNotes(login: { header: string } | 'oauth') {
+export async function startNotes(login: { header: string } | 'oauth', before: (path: string) => unknown = () => {}) {
   const notes = ['The launch colour is teal.']
   const calls: string[] = []
   const stats = { registrations: 0, logins: 0, refused: 0 }
@@ -29,6 +29,7 @@ export async function startNotes(login: { header: string } | 'oauth') {
 
   const http = createServer(async (request, response) => {
     const url = new URL(request.url ?? '/', base)
+    await before(url.pathname)
     const json = (status: number, body: object) =>
       response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body))
     const form = async () => new URLSearchParams(await text(request))

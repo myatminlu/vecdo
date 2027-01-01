@@ -1,4 +1,4 @@
-import { isGoverning, type Level, type Method, type Params } from '@vecdo/protocol'
+import { canonical, isGoverning, type Level, type Method, type Params } from '@vecdo/protocol'
 
 // What a connection has to have proved for each request (`devices.ts`), as the owner decided on 2026-12-19. Every
 // request is here, so that a new one cannot be forgotten: a request that is missing does not compile.
@@ -9,6 +9,10 @@ import { isGoverning, type Level, type Method, type Params } from '@vecdo/protoc
  * terminal after a yes in an app. `app`: only an app itself, like a shell of the user or its own devices.
  */
 export type Need = 'read' | 'work' | 'authority' | 'app'
+
+/** A setting that only takes something away from agents, so that nobody has to have signed it. */
+const onlyTakes = (key: string, value: unknown): boolean =>
+  (key === 'fullPermission' && value === false) || (key === 'fullAccess' && canonical(value) === '{"all":false}')
 
 const NEED: { [M in Method]: Need | ((params: Params<M>) => Need) } = {
   hello: 'read',
@@ -33,11 +37,10 @@ const NEED: { [M in Method]: Need | ((params: Params<M>) => Need) } = {
   'service.get': 'read',
   'service.set': 'authority',
   // How the app looks, like the order of the model menu, says nothing about what agents may do. Turning full permission
-  // off grants nothing either, so that a terminal can always do it, also while no app is open.
+  // off, or Full access for every project, grants nothing either, so that a terminal can always do it, also while no app
+  // is open.
   'settings.set': (params) =>
-    Object.entries(params).some(([key, value]) => isGoverning(key) && !(key === 'fullPermission' && value === false))
-      ? 'authority'
-      : 'work',
+    Object.entries(params).some(([key, value]) => isGoverning(key) && !onlyTakes(key, value)) ? 'authority' : 'work',
   // Only the window that tells the user of it in the same moment, or a terminal where there is no app: it asks nobody.
   'permission.begin': 'app',
   'permission.told': 'app',
@@ -66,6 +69,12 @@ const NEED: { [M in Method]: Need | ((params: Params<M>) => Need) } = {
   'project.clone': 'work',
   'project.list': 'read',
   'github.repos': 'work',
+  'github.state': 'read',
+  // A sign-in, whose code lets whoever has it sign Vecdo in with an account of their own.
+  'github.connect': 'app',
+  'github.code': 'app',
+  'github.openPage': 'app',
+  'github.stop': 'work',
   'project.rename': 'work',
   'project.repositories': 'work',
   'project.branches': 'read',
@@ -78,16 +87,28 @@ const NEED: { [M in Method]: Need | ((params: Params<M>) => Need) } = {
   'branch.switch': 'work',
   'project.connectGit': 'work',
   'project.access': 'authority',
+  'project.frontends': 'read',
   // Off grants nothing. As in the settings may be on.
   'project.fullPermission': ({ on }) => (on === false ? 'work' : 'authority'),
   'project.hide': 'work',
+  // What becomes of text on the branch of a task, which it may change anyway.
+  'project.docs': 'work',
   'project.remove': 'authority',
   'workspace.create': 'work',
   'workspace.addRepository': 'work',
   'workspace.move': 'work',
-  'workspace.archive': 'work',
+  // What only its folders have goes for good, as when it is deleted.
+  'workspace.archive': ({ losing = [] }) => (losing === null || losing.length > 0 ? 'authority' : 'work'),
+  'workspace.losses': 'read',
   'workspace.restore': 'work',
+  'workspace.hide': 'work',
   'workspace.delete': 'authority',
+  // As for one.
+  'workspace.archiveMany': ({ tasks }) =>
+    tasks.some(({ losing = [] }) => losing?.length !== 0) ? 'authority' : 'work',
+  'workspace.restoreMany': 'work',
+  'workspace.look': 'read',
+  'workspace.deleteMany': 'authority',
   'workspace.list': 'read',
   'storage.get': 'read',
   'storage.finished': 'read',
@@ -96,6 +117,7 @@ const NEED: { [M in Method]: Need | ((params: Params<M>) => Need) } = {
   'usage.get': 'read',
   'limits.history': 'read',
   'workspace.changes': 'read',
+  'workspace.leftToApply': 'read',
   'workspace.update': 'work',
   'workspace.diff': 'read',
   'workspace.files': 'read',
@@ -132,12 +154,18 @@ const NEED: { [M in Method]: Need | ((params: Params<M>) => Need) } = {
   'chat.read': 'work',
   'chat.unread': 'work',
   'chat.search': 'read',
+  'chat.part': 'read',
+  'chat.pages': 'read',
   'chat.watch': 'read',
   'chat.unwatch': 'read',
   'turn.start': 'work',
   'folder.describe': 'read',
+  'folder.look': 'read',
   'attachment.read': 'read',
   'turn.stop': 'work',
+  // It ends what goes on in a chat, or takes that back, and grants nothing.
+  'chat.enough': 'work',
+  'chat.docs': 'work',
   'pause.get': 'read',
   'pause.look': 'read',
   // Like stopping and starting a turn: by hand, from an app or a terminal.
@@ -173,10 +201,15 @@ const NEED: { [M in Method]: Need | ((params: Params<M>) => Need) } = {
   'bot.awaySeen': 'work',
   // Only their no to a question of a task: it takes one off a list, and allows nothing.
   'bot.dropLeft': 'work',
+  // The first only holds back what would go on without them, and the second only ends the wait for it: neither allows
+  // anything.
+  'asks.wait': 'work',
+  'asks.goOn': 'work',
   'bot.notes': 'read',
   // Its notes are what it goes by the next time, like those of an automation.
   'bot.note': 'authority',
   'turn.switch': 'work',
+  'chat.switchMany': 'work',
   'bot.switchBack': 'work',
   'turn.undo': 'work',
   'context.read': 'read',
@@ -228,6 +261,8 @@ const NEED: { [M in Method]: Need | ((params: Params<M>) => Need) } = {
   'automation.save': 'authority',
   'idea.list': 'read',
   'idea.save': 'work',
+  'idea.append': 'work',
+  'idea.undoAppend': 'work',
   'idea.use': 'work',
   'idea.remove': 'work',
   'preference.list': 'read',

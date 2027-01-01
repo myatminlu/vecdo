@@ -71,6 +71,24 @@ test('antigravity: a warning of the agent itself is not the end', async () => {
   expect(text).toBe('\n⚠ This is dangerous.\nBut it is done.')
 })
 
+// Since 1.5.25 agy, which updates itself, says "5-hour usage limit reached" where it said "Individual quota reached". The
+// first of its words Vecdo took for an error that nobody knows, tried twice and left the chat standing for good.
+test.each([
+  ['5-hour usage limit reached', false],
+  ["You've reached your weekly limit. Resets Jan 2 at 9:00 AM.", false],
+  ['Individual quota reached. Resets in 126h59m49s.', true],
+])('antigravity: the chat waits for its limit when agy says "%s"', async (words, saysWhen) => {
+  const { account, say, events } = await setup()
+  const before = Date.now()
+  const { end } = await say(await account('antigravity', 'one'), `limit: ${words}`)
+  expect(end).toMatchObject({ type: 'turn.failed', reason: 'limit', message: words })
+  expect(events.map(({ event }) => event.type)).not.toContain('turn.retrying')
+  const at = end?.type === 'turn.failed' ? end.resetsAt : undefined
+  if (saysWhen) expect((at ?? 0) - before).toBeGreaterThan(126 * 3_600_000)
+  else expect(at).toBeUndefined()
+  await vi.waitFor(() => expect(events.map(({ event }) => event.type)).toContain('turn.waits'), { timeout: 5_000 })
+})
+
 test('antigravity: the failures of the start', async () => {
   const { client, account, chat, events } = await setup()
   const accountId = await account('antigravity', 'one')
@@ -164,7 +182,7 @@ test.each(['darwin', 'linux'] as const)(
     const id = await account('antigravity', 'one')
     expect((await client.request('account.check', { id })).home).toBeNull()
     guard.mockClear()
-    expect(await say(id, 'environment')).toMatchObject({ text: '' })
+    expect(await say(id, 'environment')).toMatchObject({ text: 'none' })
     const own = join(folder, 'data/antigravity', workspace.path.replace(/[^a-zA-Z0-9]/g, '-'))
     const command = guard.mock.calls.find(([command]) => command.includes('acp'))?.[0]
     expect(command).toEqual([...fake('antigravity'), '--settings', expect.any(String), 'acp', '--gemini-dir', own])
@@ -303,6 +321,24 @@ test('antigravity on Windows: what agy says when a sign-in fails is shown withou
   expect(message).toMatch(/^The sign-in of Antigravity did not finish: Error: token exchange failed/)
   expect(message).not.toContain('ya29.not-for-anyone-at-all')
   expect(adapter.diagnose(account).join('\n')).not.toContain('ya29.not-for-anyone-at-all')
+})
+
+test('antigravity on Windows: that agy did not reach Google is told in plain words, and its own are for the diagnostics', async () => {
+  const { adapter, pages, account, comeBack } = signingIn()
+  // As agy says it where it has no network, like the real one in windows-antigravity.test.ts.
+  const words = (address: string) =>
+    `Error: token exchange failed: Post "${address}": dial tcp: lookup oauth2.googleapis.com: no such host`
+  vi.stubEnv('FAKE_CANCEL_WORDS', words('https://oauth2.googleapis.com/token?code=made-up'))
+  onTestFinished(() => void vi.unstubAllEnvs())
+  const failed = adapter.login(account).catch((error: Error) => error)
+  await vi.waitFor(() => expect(pages).toHaveLength(1), { timeout: 10_000 })
+  await comeBack(pages[0] ?? '', { error: 'access_denied' })
+  expect(String(await failed)).toBe(
+    'RequestError: Antigravity could not reach its server. Check the internet connection, then try again.',
+  )
+  const said = adapter.diagnose(account).join('\n')
+  expect(said).toContain(`agy ended with 1: ${words('https://oauth2.googleapis.com/…')}`)
+  expect(said).not.toContain('made-up')
 })
 
 test('antigravity on Windows: a sign-in that Vecdo stops, or that waits too long, leaves nothing that listens', async () => {
@@ -577,8 +613,8 @@ test('antigravity on Windows: the diagnostics say where the login is, never what
   const home = join(folder, 'accounts', 'a')
   const account = { id: 'a', family: 'antigravity', home } as Account
   expect(adapter.diagnose(account)).toEqual([
-    `login: a file of agy in the account's own folder, with ${FILE_STORE}=1 and its app data folder ${join(home, 'agy')}`,
-    `login file ${LOGIN_FILE} is not there`,
+    `sign-in: a file of agy in the account's own folder, with ${FILE_STORE}=1 and its app data folder ${join(home, 'agy')}`,
+    `file of the sign-in ${LOGIN_FILE} is not there`,
   ])
   mkdirSync(join(home, 'agy', 'log'), { recursive: true })
   writeFileSync(join(home, 'agy', LOGIN_FILE), 'the-secret-login')
@@ -590,7 +626,7 @@ test('antigravity on Windows: the diagnostics say where the login is, never what
   writeFileSync(join(folder, 'secret'), 'not logged in: the-other-secret')
   symlinkSync(join(folder, 'secret'), join(home, 'agy', 'log', 'cli-20261211_213011.log'))
   const said = adapter.diagnose(account)
-  expect(said[1]).toMatch(new RegExp(`^login file ${LOGIN_FILE} is there, 16 bytes, changed `))
+  expect(said[1]).toMatch(new RegExp(`^file of the sign-in ${LOGIN_FILE} is there, 16 bytes, changed `))
   expect(said.slice(2)).toEqual([
     'agy logged: I1211 launcher.go:291] ACP app data directory: x',
     'agy logged: W1211 keyringAuth: failed to load stored token',
@@ -610,7 +646,7 @@ test('antigravity on Windows: the diagnostics say where the login is, never what
   expect(adapter.diagnose(account).join('\n')).not.toContain('elsewhere')
   // Elsewhere agy keeps it in the keychain.
   const mac = new AntigravityAdapter({ guard: (command: string[]) => command, rootDir: folder, platform: 'darwin' })
-  expect(mac.diagnose({ ...account, home: null })).toEqual(['login: kept by agy in the keychain of this computer'])
+  expect(mac.diagnose({ ...account, home: null })).toEqual(['sign-in: kept by agy in the keychain of this computer'])
 })
 
 test('antigravity: models and limits come from the CLI, and there is one login', async () => {
@@ -634,7 +670,7 @@ test('antigravity: models and limits come from the CLI, and there is one login',
   ])
   expect(percentLeft(info?.limits ?? [], 'gemini-4-neon-high')).toBe(25)
   expect(percentLeft(info?.limits ?? [], 'claude-opus-5-5-low')).toBe(0)
-  await expect(account('antigravity', 'two')).rejects.toThrow('Antigravity has one login for this computer')
+  await expect(account('antigravity', 'two')).rejects.toThrow('Antigravity has one account for this computer')
 })
 
 test('antigravity: only its own folder is open, and no API key reaches it', async () => {
@@ -643,7 +679,7 @@ test('antigravity: only its own folder is open, and no API key reaches it', asyn
   const { folder, guard, account, homeOf, workspace, project, say } = await setup()
   const id = await account('antigravity', 'one')
   // No key, only on Windows that agy keeps its login in a file.
-  expect((await say(id, 'environment')).text).toBe(process.platform === 'win32' ? FILE_STORE : '')
+  expect((await say(id, 'environment')).text).toBe(process.platform === 'win32' ? FILE_STORE : 'none')
   const [, writable] = guard.mock.lastCall ?? []
   const own = join(folder, 'data/antigravity', workspace.path.replace(/[^a-zA-Z0-9]/g, '-'))
   const notes = realpathSync(join(workspace.path, '.context/task'))

@@ -88,13 +88,19 @@ test('it is read page by page, the newest first, and no page ends between two st
   expect(lines()).toEqual(['6', '5', '4', '3', '2', '1'])
 })
 
-test('it is found by project, by chat and by words, which mean only themselves', () => {
+test('it is found by project, by several, by chat and by words, which mean only themselves', () => {
   const { task, lines } = setup()
-  const [shop, web] = [task('shop'), task('web')]
+  const [shop, web, docs] = [task('shop'), task('web'), task('docs')]
   shop.passes('rm -rf build/100%_done')
   shop.passes('gh pr create', { title: 'Open a pull request?', folder: 'apps/web' })
   web.passes('rm -rf build/1000 done')
+  docs.passes('rm -rf build/docs')
   expect(lines({ projectId: shop.projectId })).toEqual(['gh pr create', 'rm -rf build/100%_done'])
+  // Several projects are "or", in one log by time, and the words count beside them.
+  const two = { projectIds: [web.projectId, shop.projectId] }
+  expect(lines(two)).toEqual(['rm -rf build/1000 done', 'gh pr create', 'rm -rf build/100%_done'])
+  expect(lines({ ...two, search: 'build' })).toEqual(['rm -rf build/1000 done', 'rm -rf build/100%_done'])
+  expect(lines({ projectIds: [randomUUID()] })).toEqual([])
   expect(lines({ chatId: web.chatId })).toEqual(['rm -rf build/1000 done'])
   expect(lines({ search: '100%_' })).toEqual(['rm -rf build/100%_done'])
   // Every word counts, wherever it stands: in what it was, the command or its folder.

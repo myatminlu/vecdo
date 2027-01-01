@@ -25,6 +25,7 @@ import { Confirm } from '../parts/Confirm.tsx'
 import { Menu, type MenuSection } from '../parts/Menu.tsx'
 import { Button, Icon, projectIcon, Toggle } from '../parts/parts.tsx'
 import { TaskMark } from '../parts/TaskMark.tsx'
+import { toneOfMark } from '../parts/task-marks.ts'
 import { useRowMenu } from '../parts/useRowMenu.tsx'
 import { PermissionChip } from '../permission/FullPermission.tsx'
 import { onComputerWords } from '../permission/plan.ts'
@@ -158,7 +159,7 @@ export function AutomationEditor({
       const { name: service } = serviceOf(form.trigger.event)
       return setProblem(`Add ${service} in Settings › MCP and skills first, then choose it here.`)
     }
-    if (!choice) return setProblem('Choose an available login and model. Automations cannot use an API key.')
+    if (!choice) return setProblem('Choose an available account and model. Automations cannot use an API key.')
     setSaving(true)
     setProblem(null)
     try {
@@ -804,15 +805,13 @@ export function AutomationEditor({
                     {how === 'skipped' ? (
                       <span className={styles.skipped} />
                     ) : (
-                      <TaskMark status={how} colour="var(--status-running)" done="var(--status-done)" />
+                      <TaskMark is={how} colour="var(--status-running)" done="var(--status-done)" />
                     )}
                     <span className={run.nothing ? styles.whatQuiet : styles.what}>
                       {runTime(run)}
                       {run.news.length > 0 && <span className={styles.newsWords}> · {newsWords(run.news)}</span>}
                     </span>
-                    <span
-                      className={how === 'waiting' ? styles.waiting : how === 'failed' ? styles.failed : styles.quiet}
-                    >
+                    <span className={(how === 'skipped' ? undefined : styles[toneOfMark(how)]) ?? styles.quiet}>
                       {words}
                     </span>
                     {/* The branch of a run that found nothing new went with it. */}

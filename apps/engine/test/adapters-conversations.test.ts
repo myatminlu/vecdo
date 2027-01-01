@@ -94,6 +94,15 @@ test.each(['claude', 'codex', 'antigravity'] as const)(
   },
 )
 
+/** What was written for a turn that was stopped before any agent had begun with it, as it comes once more. */
+const NEVER_BEGAN =
+  '(This was written for a turn that was cut off before any agent had begun with it, by the user. So you have not got it yet, and nothing of it is done. Whoever stopped it may not want it any more: do it only when what comes now asks for it.)||wait||(That was it. This comes now:)||'
+/** What Vecdo says before each message after a stop, so that the agent takes up nothing by itself. */
+const STOPPED =
+  '(Vecdo, the app: at … the user had stopped the work here. When this message only asks something, answer it, change nothing, and it stays so. Go on with the work only as far as the message asks for it.)||'
+/** And of its last turn, which did nothing but answer after a stop. */
+const ONLY_ANSWERED = '(The user had stopped the work here before your last turn, which only answered them.)||'
+
 test.each(['claude', 'codex'] as const)(
   '%s: a stop at any moment of the start works and loses nothing',
   async (family) => {
@@ -116,14 +125,16 @@ test.each(['claude', 'codex'] as const)(
       const from = events.length
       await client.request('turn.start', { ...turn, id: randomUUID(), text: 'b' })
       await ended(events, ++turns)
-      // Stopped before any agent had begun with it, what was written comes once more before what is written next.
+      // Stopped before any agent had begun with it, what was written comes once more before what is written next. Then the
+      // last that the agent did itself is its answer after the stop before, which it is told.
       const said = textOf(events.slice(from))
-      const again = said.startsWith(`${all}|(This was written for a turn that was cut off`) && said.endsWith('b')
-      if (!again) expect(said, `after ${delay} ms`).toBe(`${all}|b`)
+      expect(said.startsWith(`${all}|`), `after ${delay} ms`).toBe(true)
+      const told = said.slice(all.length + 1).replace(/\bat \d{4}(-\d\d){2} \d\d:\d\d the user/, 'at … the user')
+      const again = `${n > 0 ? ONLY_ANSWERED : ''}${NEVER_BEGAN}`
+      expect([`${STOPPED}b`, `${again}${STOPPED}b`], `after ${delay} ms`).toContain(told)
       all = said
     }
   },
-  60_000,
 )
 
 test.each([

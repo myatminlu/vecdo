@@ -1,11 +1,14 @@
 import { mkdirSync } from 'node:fs'
-import { type BotCheck, type Decision, type Family, type Turn, writerOf } from '@vecdo/protocol'
+import { type Account, type BotCheck, type Decision, type Family, type Turn, writerOf } from '@vecdo/protocol'
 import type { AgentAdapter, AgentRun, TurnInput } from './adapter.ts'
 import { filesText, type Script } from './bot-scripts.ts'
 import { run } from './decider.ts'
+import { ENOUGH_INSTRUCTIONS, type EnoughTold, enoughText } from './enough-words.ts'
 import { cliMaintenance } from './install.ts'
 import { withoutSecrets } from './masking.ts'
-import type { Store } from './store.ts'
+import { outsideTold } from './outside-mark.ts'
+import { taskGoesBy } from './references.ts'
+import type { OwnerWords, Store } from './store.ts'
 import { clock, cutTo } from './vecdo-bot-board.ts'
 import { inLine } from './vecdo-bot-lines.ts'
 import { typedBy } from './vecdo-bot-owner.ts'
@@ -23,7 +26,7 @@ import {
   WIDENS_INSTRUCTIONS,
   widensText,
 } from './vecdo-bot-words.ts'
-import { isToAnother, TO_ANOTHER, whoseWords } from './whose-words.ts'
+import { asOnPhone, isToAnother, TO_ANOTHER, whoseWords } from './whose-words.ts'
 
 // The independent check, as the owner decided on 2026-12-19 (R8): before what Vecdo Bot lets go on in a few cases, an
 // agent in a clean session looks whether it is what the user asked for. It sees the words of the user, the exact command
@@ -38,9 +41,12 @@ const CHECK_MS = 2 * 60_000
 /** How much of what the user wrote it reads, of the chat of the bot and of the task: the newest. */
 const WORDS = 12
 const LETTERS = 8_000
-/** All that they wrote since an order of theirs to finish everything has to fit into this (standing-order.ts). */
+/**
+ * All that they wrote since an order of theirs to finish everything has to fit into this (standing-order.ts), and what may
+ * ask for a step, what may only take it back and what they said have so much each (`asked`).
+ */
 const LETTERS_SINCE = 24_000
-const TOO_MUCH = 'You wrote more since then than a check reads, so say once more what you want.'
+export const TOO_MUCH = 'You wrote more since then than a check reads, so say once more what you want.'
 /** Who gives a task its work, for the check, and how many tokens of each message it reads. */
 const GAVE: Partial<Record<ReturnType<typeof writerOf>, string>> = {
   user: 'The owner',
@@ -68,8 +74,18 @@ interface Written {
   text: string
 }
 
+/** What they said, or wrote on a phone, which it is told of each: it may say no, and proves nothing that they asked for. */
+export type Heard = Written & { onPhone: boolean }
+
 /** What the check says of something that the user may have asked for, and which message of theirs asks for it. */
 export type AskedCheck = BotCheck & { from: string | null }
+
+/**
+ * What the check says of whether the user stopped the work in a task (enough.ts). `how`: of a yes, for good or for now.
+ * `more`: they want one more thing of it with the same words. `all`: they mean the tasks below it too. `failed`: the check
+ * could not be made or gave no answer, so its "unsure" is no doubt about their words.
+ */
+export type EndsCheck = AskedCheck & { how: 'good' | 'now' | null; more: boolean; all: boolean; failed: boolean }
 
 interface Job {
   family: Family
@@ -146,14 +162,18 @@ export class Checker {
    * sees these words, what they answered with them, and what would be done as the engine says it, and nothing of what the
    * agent read or why it wants it. A yes has to name the words that ask for it, which the engine finds in what they wrote.
    * `own` of a message: only what they may have asked for, where the words of an agent are in it (whose-words.ts).
-   * `from`: all that they wrote since then has to fit, as with an order of theirs that is no more specific.
+   * `mayAsk` of one: `false` where it asks for nothing here and may only take back, like an order for another task. Such a
+   * one has room of its own, so that it never pushes out what asks, and nothing is left out without a sign: what asks for
+   * it has to be newer than all that did not fit. `beside` of one: it stands apart from their words, because it may be no
+   * word of theirs, or was for another task (`onlyBack` in their-words.ts). `from`: all that they wrote since then has to fit, as with an order of
+   * theirs that is no more specific.
    * `own`: the login of the task that wants it, for when Vecdo Bot has none. Never fails: what goes wrong is unsure.
    */
   async asked(
     turn: Turn,
-    told: Omit<AskedTold, 'words' | 'heard'> & {
-      words: (Written & { id: string; own?: string })[]
-      heard: Written[]
+    told: Omit<AskedTold, 'words' | 'heard' | 'beside'> & {
+      words: (Written & { id: string; own?: string; mayAsk?: boolean; beside?: boolean })[]
+      heard: Heard[]
       from?: number | null
     },
     own: { accountId: string; model: string } | null = null,
@@ -161,16 +181,32 @@ export class Checker {
     const { signal } = new AbortController()
     const worker = this.#worker(signal, own)
     if ('says' in worker) return { ...worker, from: null }
-    const text = (words: Written[]) =>
-      wordsIn(
-        words.map((one) => this.#store.quoted(turn.chatId, one)),
-        told.from ?? null,
-      )
-    const [words, heard] = [text(told.words), text(told.heard)]
-    if (words === null || heard === null) return { ...unsure(TOO_MUCH), from: null }
-    if (!words) return { ...unsure('You wrote nothing that it could be compared with.'), from: null }
-    const given = askedText({ ...told, words, heard })
-    return this.#names(turn, worker, ASKED_INSTRUCTIONS, given, told.words)
+    const read = (words: (Written & { beside?: boolean })[]) =>
+      wholeOf(words.map((one) => this.#store.quoted(turn.chatId, one)))
+    const asking = read(told.words.filter(({ mayAsk }) => mayAsk !== false))
+    const others = read(told.words.filter(({ mayAsk }) => mayAsk === false))
+    // What they wrote on a phone, which may be in other hands, leaves out nothing that they said.
+    const spoken = read(told.heard.filter(({ onPhone }) => !onPhone))
+    const onPhone = read(told.heard.filter((one) => one.onPhone))
+    const all = [...asking.parts, ...others.parts]
+    const words = all.filter(({ beside }) => !beside)
+    const newest = Math.max(...words.map(({ at }) => at))
+    const besides = all.flatMap((one) =>
+      one.beside
+        ? [{ ...one, part: `[${one.at < newest ? 'before' : 'after'} the newest words under OWNER] ${one.part}` }]
+        : [],
+    )
+    // Nobody knows what stands in what did not fit, like "wait": only what they wrote after that can ask for it.
+    const unread = Math.max(...[asking, others, spoken, onPhone].map((one) => one.unread))
+    const isAfter = ({ at, mayAsk }: { at: number; mayAsk?: boolean }) => mayAsk !== false && at > unread
+    const tooMuch = { ...unsure(TOO_MUCH), from: null }
+    if (told.words.length === 0) return { ...unsure('You wrote nothing that it could be compared with.'), from: null }
+    if (unread >= (told.from ?? Number.POSITIVE_INFINITY) || !told.words.some(isAfter)) return tooMuch
+    const heard = inOrder([...spoken.parts, ...onPhone.parts])
+    const given = askedText({ ...told, words: inOrder(words), beside: inOrder(besides), heard })
+    const check = await this.#names(turn, worker, ASKED_INSTRUCTIONS, given, told.words)
+    const asks = told.words.find(({ id }) => id === check.from)
+    return asks && asks.at <= unread ? tooMuch : check
   }
 
   /**
@@ -179,14 +215,16 @@ export class Checker {
    */
   async orders(
     turn: Turn,
-    told: { words: (Written & { id: string; own: string })[]; answered: string | null },
+    told: { words: (Written & { id: string; own: string })[]; heard: Heard[]; answered: string | null },
   ): Promise<AskedCheck> {
     const worker = this.#worker(new AbortController().signal)
     if ('says' in worker) return { ...worker, from: null }
-    const quoted = told.words.map((one) => this.#store.quoted(turn.chatId, one))
-    const words = wordsIn(quoted, Math.min(...told.words.map((one) => one.at)))
-    if (!words) return { ...unsure(TOO_MUCH), from: null }
-    return this.#names(turn, worker, ORDER_INSTRUCTIONS, orderText({ words, answered: told.answered }), told.words)
+    const quoted = <T extends Written>(words: T[]) => words.map((one) => this.#store.quoted(turn.chatId, one))
+    const from = Math.min(...told.words.map((one) => one.at))
+    const [words, heard] = [wordsIn(quoted(told.words), from), heardIn(quoted(told.heard), from)]
+    if (!words || heard === null) return { ...unsure(TOO_MUCH), from: null }
+    const given = orderText({ words, heard, answered: told.answered })
+    return this.#names(turn, worker, ORDER_INSTRUCTIONS, given, told.words)
   }
 
   /** Asks it, and which of the `words` it names for a yes, which has to stand in what the user wrote themselves. */
@@ -195,16 +233,49 @@ export class Checker {
     worker: Works,
     instructions: string,
     given: string,
-    words: readonly (Written & { id: string; own?: string })[],
+    words: readonly (Written & { id: string; own?: string; mayAsk?: boolean })[],
   ): Promise<AskedCheck> {
     let said = ''
     const { signal } = new AbortController()
     const check = await this.#ask(turn, worker, instructions, given, signal, (answer) => (said = answer))
     if (check.says !== 'yes') return { ...check, from: null }
     const asks = plainly(wordsOf(said))
-    const from = words.findLast((one) => asks !== '' && plainly(one.own ?? one.text).includes(asks))
+    const has = (one: Written & { own?: string }) => asks !== '' && plainly(one.own ?? one.text).includes(asks)
+    // The same words may stand in a newer message that asks for nothing here. Alone there, they only say why it is not done.
+    const from = words.findLast((one) => one.mayAsk !== false && has(one)) ?? words.findLast(has)
     if (!from) return { ...unsure('It did not say which words of yours ask for it.'), from: null }
     return { ...check, from: from.id }
+  }
+
+  /**
+   * What a model of a login says of a text, in the same kind of session as every check: clean, without any tool and
+   * without a word of the chat. For who reads command lines (line-reader.ts), who takes no answer for one that is not
+   * exactly in its form. `null` when it could not be had, like at a limit. Its program ends soon after `stop`.
+   */
+  async reads(
+    { turnId, account, model }: { turnId: string; account: Account; model: string },
+    { instructions, text, stop }: { instructions: string; text: string; stop: AbortSignal },
+  ): Promise<string | null> {
+    const { family } = account
+    if (this.#closed || stop.aborted) return null
+    if (this.#dataDir && family !== 'echo' && cliMaintenance(this.#dataDir, family)) return null
+    // It answers in a few words and an agent waits for it.
+    const { efforts = [] } = account.info?.models.find(({ id }) => id === model) ?? {}
+    const effort = efforts.includes('low') ? ('low' as const) : null
+    const job: Job = { family, run: null }
+    const input = { ...this.#input({ account, model }, instructions, text), effort, once: true }
+    const running = run(this.#adapters[family], input, job, (used) =>
+      this.#store.recordUsage({ turnId, accountId: account.id, model, kind: 'check', ...used }),
+    )
+    this.#jobs.set(job, running)
+    const ends = () => job.run?.stop()
+    stop.addEventListener('abort', ends)
+    try {
+      return await running
+    } finally {
+      stop.removeEventListener('abort', ends)
+      this.#jobs.delete(job)
+    }
   }
 
   /**
@@ -215,6 +286,38 @@ export class Checker {
     const worker = this.#worker(stop, turn)
     if ('says' in worker) return worker
     return this.#ask(turn, worker, WIDENS_INSTRUCTIONS, widensText(change), stop)
+  }
+
+  /**
+   * Whether the user said of one task that the work in it is to stop, for good or for now (enough.ts). It sees only their
+   * words, what they had read before them, and how the engine says that the task stands. As `asked`, a yes has to name
+   * their words. `own`: the login of the task, for when Vecdo Bot has none.
+   */
+  async ends(
+    turn: Turn,
+    told: Omit<EnoughTold, 'words'> & { words: (Written & { id: string; own: string })[] },
+    own: { accountId: string; model: string } | null,
+    stop: AbortSignal = new AbortController().signal,
+  ): Promise<EndsCheck> {
+    const none = { from: null, how: null, more: false, all: false }
+    const worker = this.#worker(stop, own)
+    if ('says' in worker) return { ...worker, ...none, failed: true }
+    const quoted = told.words.map((one) => this.#store.quoted(turn.chatId, one))
+    // Only their newest message has to be there whole: it says whether it stops, and the others what it is about.
+    const words = wordsIn(quoted, Math.max(...told.words.map((one) => one.at)))
+    if (!words) return { ...unsure(TOO_MUCH), ...none, failed: true }
+    let said = ''
+    const text = enoughText({ ...told, words })
+    const check = await this.#ask(turn, worker, ENOUGH_INSTRUCTIONS, text, stop, (answer) => (said = answer))
+    const { says, for: how, more, all } = objectIn(said) ?? {}
+    // What it did not say itself, like after its time was over, is no doubt of its own.
+    if (says !== check.says) return { ...check, ...none, failed: true }
+    if (check.says !== 'yes') return { ...check, ...none, failed: false }
+    const names = plainly(wordsOf(said))
+    const from = told.words.findLast((one) => names !== '' && plainly(one.own).includes(names))
+    if (!from) return { ...unsure('It did not say which words of yours say so.'), ...none, failed: false }
+    const isFor = how === 'good' ? 'good' : 'now'
+    return { ...check, from: from.id, how: isFor, more: more === true, all: all === true, failed: false }
   }
 
   /**
@@ -229,7 +332,7 @@ export class Checker {
       'problem' in ofBot && own && account?.kind === 'login'
         ? { account, model: own.model, effort: null, instead: null }
         : ofBot
-    if ('problem' in worker) return unsure('There was no login to check it with.')
+    if ('problem' in worker) return unsure('There was no account to check it with.')
     const { family } = worker.account
     if (this.#dataDir && family !== 'echo' && cliMaintenance(this.#dataDir, family))
       return unsure('The program that checks was being updated.')
@@ -283,25 +386,23 @@ export class Checker {
 
   /**
    * What the user wrote themselves in these chats, to the bot and in the task, the oldest first, as much as fits, and
-   * apart from it what they said to Talk: a model wrote that down, so it is no proof of what they asked for. What they
-   * replied to another task than `ofTask` says so. With an `order` of theirs all since then, in each chat: `null` when
-   * that is more than it reads.
+   * apart from it what they said to Talk, which a model wrote down, and what they wrote on a phone, which may be in other
+   * hands: neither proves what they asked for. What is from a phone has a room of its own, and takes none of the rest.
+   * What they replied to another task than `ofTask` says so. With an `order` of theirs all since then, in each chat:
+   * `null` when that is more than it reads.
    */
   #words(chatIds: string[], ofTask: string, order: { at: number } | null): { written: string; heard: string } | null {
     const said = [...new Set(chatIds)].flatMap((id) =>
       this.#store.ownerWords(id, WORDS, order?.at).map((word) => {
         const { shown } = whoseWords(typedBy(word), this.#store.wroteBefore(id, word.seq))
         const to = isToAnother(this.#store, { chatId: id, seq: word.seq }, ofTask) ? TO_ANOTHER : ''
-        return { ...word, text: `${to}${this.#store.quoted(id, shown)}` }
+        return { ...word, text: to + this.#store.quoted(id, shown) }
       }),
     )
-    const parts = fitting(said, order?.at ?? null)
-    if (!parts) return null
-    const those = (voice: boolean) => parts.flatMap(({ byVoice, part }) => (byVoice === voice ? [part] : []))
-    return {
-      written: those(false).toReversed().join('\n\n'),
-      heard: those(true).toReversed().join('\n\n'),
-    }
+    const parts = apart(said, order?.at ?? null)
+    return (
+      parts && { written: inOrder(parts.filter(isWritten)), heard: inOrder(parts.filter((one) => !isWritten(one))) }
+    )
   }
 
   /**
@@ -349,10 +450,11 @@ export class Checker {
       kinds: [decision, ...decision.also].map(({ category, title }) => `${category}: ${title}`),
       project: this.#store.getProject(projectId).name,
       branch,
+      task: taskGoesBy(this.#store, decision.chatId),
       access,
       // Where Vecdo keeps nothing, its words only say why.
       backup: decision.backup?.kept ? decision.backup.text : null,
-      outside: this.#store.outsideOf(decision.chatId)?.what ?? null,
+      outside: outsideTold(this.#store.outsideOf(decision.chatId)),
       rule,
       script: script && {
         work: this.#work(decision, words.written),
@@ -362,7 +464,7 @@ export class Checker {
     })
   }
 
-  #input({ account, model }: Works, instructions: string, text: string): TurnInput {
+  #input({ account, model }: Pick<Works, 'account' | 'model'>, instructions: string, text: string): TurnInput {
     mkdirSync(this.#folder, { recursive: true, mode: 0o700 })
     const no = { allowed: false as const, message: 'You have no tools. Answer from what you were given.' }
     return {
@@ -387,7 +489,7 @@ export function fitting<T extends Written>(words: readonly T[], from: number | n
   const parts: (T & { part: string })[] = []
   const letters = { since: 0, before: 0 }
   for (const one of words.toSorted((a, b) => b.at - a.at)) {
-    const part = `(${clock(one.at)}) ${withoutSecrets(one.text).trim()}`
+    const part = partOf(one)
     if (from !== null && one.at >= from) {
       letters.since += part.length
       if (letters.since > LETTERS_SINCE) return null
@@ -401,12 +503,60 @@ export function fitting<T extends Written>(words: readonly T[], from: number | n
   return parts
 }
 
+/**
+ * The same of what was written on a phone and of the rest, each as much as fits by itself: a long message on a phone,
+ * which may be in other hands, leaves out no "not yet" that they wrote in an app or said.
+ */
+function apart<T extends Heard>(words: readonly T[], from: number | null): (T & { part: string })[] | null {
+  const [onPhone, rest] = [true, false].map((phone) =>
+    fitting(
+      words.filter((one) => one.onPhone === phone),
+      from,
+    ),
+  )
+  return onPhone && rest ? [...onPhone, ...rest] : null
+}
+
+/** Whether they wrote it in an app of theirs, where they may ask for something. */
+const isWritten = ({ byVoice, onPhone }: Pick<OwnerWords, 'byVoice' | 'onPhone'>) => !byVoice && !onPhone
+
+/** One message as a check reads it. */
+const partOf = ({ at, text, onPhone = false }: Written & { onPhone?: boolean }): string => {
+  const said = withoutSecrets(text).trim()
+  return `(${clock(at)}) ${onPhone ? asOnPhone(said) : said}`
+}
+
+/** The newest messages that fit, each whole, and when they wrote the newest of those that do not. */
+function wholeOf<T extends Written>(words: readonly T[]): { parts: (T & { part: string })[]; unread: number } {
+  const parts: (T & { part: string })[] = []
+  let letters = 0
+  for (const one of words.toSorted((a, b) => b.at - a.at)) {
+    const part = partOf(one)
+    letters += part.length
+    if (letters > LETTERS_SINCE) return { parts, unread: one.at }
+    parts.push({ ...one, part })
+  }
+  return { parts, unread: Number.NEGATIVE_INFINITY }
+}
+
+/** The parts that fit, the oldest first. */
+const inOrder = (parts: readonly { at: number; part: string }[]): string =>
+  parts
+    .toSorted((a, b) => a.at - b.at)
+    .map(({ part }) => part)
+    .join('\n\n')
+
 /** What they wrote, the oldest first, as much as fits (`fitting`). */
-const wordsIn = (words: readonly Written[], from: number | null = null): string | null =>
-  fitting(words, from)
-    ?.map(({ part }) => part)
-    .toReversed()
-    .join('\n\n') ?? null
+const wordsIn = (words: readonly Written[], from: number | null): string | null => {
+  const parts = fitting(words, from)
+  return parts && inOrder(parts)
+}
+
+/** What they said or wrote on a phone, in the same way. */
+const heardIn = (words: readonly Heard[], from: number | null): string | null => {
+  const parts = apart(words, from)
+  return parts && inOrder(parts)
+}
 
 /** Letters and digits alone, so that a quote is found also with other spaces, quotation marks or capitals. */
 const plainly = (text: string) => text.toLowerCase().replaceAll(/[^\p{L}\p{M}\p{N}]+/gu, '')

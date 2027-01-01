@@ -7,6 +7,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from 'vi
 import { AccountsPage } from '../src/renderer/accounts/AccountsPage.tsx'
 import { AddAccount } from '../src/renderer/accounts/AddAccount.tsx'
 import { KeepAccounts } from '../src/renderer/accounts/KeepAccounts.tsx'
+import { forgetFailed } from '../src/renderer/accounts/sign-ins.ts'
 import type { EngineData, EngineState } from '../src/renderer/state/engine-state.ts'
 import { MEANT_MS } from '../src/renderer/voice/presses.ts'
 
@@ -38,6 +39,7 @@ const unmounts: (() => void)[] = []
 afterEach(() => {
   for (const unmount of unmounts.splice(0)) unmount()
   document.body.replaceChildren()
+  forgetFailed('one') // the window keeps why, and all of these tests are one window
   vi.restoreAllMocks()
 })
 
@@ -120,7 +122,7 @@ test('Accounts: a Codex whose browser does not come back shows a code, how long 
   expect(text()).toMatch(/Runs out in 1[45]:\d\d/)
   expect(text()).toContain('auth.openai.com/codex/device')
   expect(text()).toContain('Never share this code')
-  expect(text()).toContain('Turn on device code login in the security settings of ChatGPT')
+  expect(text()).toContain('Turn them on in the security settings of ChatGPT')
   expect(text()).not.toContain('paste it here')
 
   // Nothing opens by itself, which would cover the code.

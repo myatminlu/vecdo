@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { connect as connectTo } from 'node:net'
 import { homedir } from 'node:os'
-import { isAbsolute, join, relative } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import {
@@ -20,7 +21,7 @@ import {
   type CliServer,
   CONVERSATION_LOST,
   contextUpdated,
-  guardFor,
+  inGuard,
   type SkillSource,
   type TurnInput,
 } from '../adapter.ts'
@@ -46,7 +47,7 @@ import { execFile, spawn } from '../processes.ts'
 import { type Json, RpcError, RpcProcess } from '../rpc-process.ts'
 import { withoutWay } from '../shell.ts'
 import { jobbed, noteStartFailure, sealPrivate } from '../windows-helper.ts'
-import { kindOf } from './failures.ts'
+import { kindOf, resetsIn, saysUsageLimit } from './failures.ts'
 import { readJson, serversOf } from './servers.ts'
 import { skillOfFile, skillRoots } from './skill-use.ts'
 import { TextBlocks } from './text.ts'
@@ -162,6 +163,10 @@ const SETTINGS = {
   },
 }
 
+/** Whether a file is a script, by how it begins, however big it is. */
+const isScript = (file: string): boolean =>
+  readItself(file, { limit: Number.MAX_SAFE_INTEGER, most: 2 })?.toString() === '#!'
+
 /**
  * Antigravity through `agy acp`, the way Google offers for other apps. Its login is in the keychain of the computer, so
  * there is only one. Everything else is in a folder of ours.
@@ -239,7 +244,7 @@ export class AntigravityAdapter implements AgentAdapter {
     try {
       if (lstatSync(file, { throwIfNoEntry: false })?.isFile()) sealPrivate([file])
     } catch (error) {
-      console.error("Antigravity's login file could not be marked closed", error)
+      console.error("Antigravity's sign-in file could not be marked closed", error)
     }
   }
 
@@ -306,7 +311,7 @@ export class AntigravityAdapter implements AgentAdapter {
       // The one login of Antigravity for the whole computer, which every agent of it may read, where agy keeps no login of
       // the account's own (on Windows): there the login of the user's own agy is no login of the agent.
       const logins = appData ? [] : this.loginFiles()
-      server = connect(guardFor(this.#options.guard, input)(command, writable, [], logins), input.cwd, {
+      server = connect(inGuard(this.#options.guard, input, command, writable, [], logins), input.cwd, {
         ...envOf(input),
         ...fileStore(appData),
       })
@@ -375,11 +380,32 @@ export class AntigravityAdapter implements AgentAdapter {
       : { address: 'https://antigravity.google/cli/install.sh', hosts, interpreter: 'bash' as const }
   }
 
+  /** Where that installer puts agy, `null` on a Windows that does not say where the programs of its user are. */
+  #place(): string | null {
+    if (!isWindows) return join(homedir(), '.local', 'bin', 'agy')
+    return WINDOWS_PLACES[0] ? join(WINDOWS_PLACES[0], 'agy.exe') : null
+  }
+
+  /**
+   * The installer of Google copies agy straight to its place, and does nothing once a file is there, as read in both of
+   * its scripts on 2026-12-30: the half of one, as a cancel, a restart, a full disk or a power cut leaves it, would count
+   * as installed for ever. A script there is none of it: agy is a program, so somebody wrote that one themselves.
+   */
+  async removeHalf(): Promise<void> {
+    const place = this.#place()
+    if (!place || !lstatSync(place, { throwIfNoEntry: false })?.isFile() || isScript(place)) return
+    const starts = await detectCli('agy', place).then(
+      (found) => found !== null,
+      () => false,
+    )
+    // On Windows the file can be held for a moment after what wrote it has ended.
+    if (!starts) await rm(place, { force: true, maxRetries: 5, retryDelay: 200 })
+  }
+
   canUpdateCli(path: string): boolean {
-    const folder = isWindows ? WINDOWS_PLACES[0] : join(homedir(), '.local', 'bin')
-    if (!folder) return false
-    const name = isWindows ? 'agy.exe' : 'agy'
-    return samePath(path, join(folder, name)) && samePath(realPath(path), join(realPath(folder), name))
+    const place = this.#place()
+    if (!place) return false
+    return samePath(path, place) && samePath(realPath(path), join(realPath(dirname(place)), basename(place)))
   }
 
   updateCli(path: string): string[] {
@@ -538,7 +564,7 @@ export class AntigravityAdapter implements AgentAdapter {
   ): Promise<'done' | 'with a code'> {
     const appData = this.#appData(account)
     const home = account.home
-    if (!appData || !home) throw new Error('Antigravity has no folder of its own for its login')
+    if (!appData || !home) throw new Error('Antigravity has no folder of its own for its sign-in')
     if (!makeOwnFolder(appData, home, { heal: true })) throw new Error(`${appData} could not be made`)
     const byCode = signIn.state.by === 'code'
     // In a job of the helper on Windows, so that a stop ends agy and all it started, also its listener for the browser.
@@ -708,7 +734,7 @@ export class AntigravityAdapter implements AgentAdapter {
    */
   diagnose(account: Account): string[] {
     const appData = this.#appData(account)
-    if (!appData) return ['login: kept by agy in the keychain of this computer']
+    if (!appData) return ['sign-in: kept by agy in the keychain of this computer']
     const file = join(appData, LOGIN_FILE)
     let state = 'not there'
     try {
@@ -718,9 +744,9 @@ export class AntigravityAdapter implements AgentAdapter {
         : 'there, but no file'
     } catch {}
     return [
-      `login: a file of agy in the account's own folder, with ${FILE_STORE}=1 and its app data folder ${appData}`,
+      `sign-in: a file of agy in the account's own folder, with ${FILE_STORE}=1 and its app data folder ${appData}`,
       // Not as "token: …", which the diagnostics hide like a key.
-      `login file ${LOGIN_FILE} is ${state}`,
+      `file of the sign-in ${LOGIN_FILE} is ${state}`,
       ...(this.#lastSignIn ? [`last sign-in through Vecdo: ${this.#lastSignIn}`] : []),
       ...loginLog(appData, account.home ?? appData).map((line) => `agy logged: ${withoutAddresses(line)}`),
     ]
@@ -736,7 +762,7 @@ function appDataFlag(gemini: string, appData: string | null): string[] {
   if (!appData) return []
   const path = relative(gemini, appData)
   // Only on another drive, which the data folder never is: agy would refuse it.
-  if (isAbsolute(path)) throw new Error(`The folder of Antigravity's login is on another drive than ${gemini}`)
+  if (isAbsolute(path)) throw new Error(`The folder of Antigravity's sign-in is on another drive than ${gemini}`)
   return [`--app_data_dir=${path}`]
 }
 
@@ -1129,8 +1155,10 @@ export class AntigravityParser {
     const message = this.#warning.replace('⚠', '').trim()
     this.#warning = ''
     if (message) {
-      const reason = /\bquota\b/i.test(message) ? 'limit' : (kindOf(message) ?? 'other')
-      return { type: 'turn.failed', reason, message }
+      // "Individual quota reached" until 1.5.24, and "5-hour usage limit reached" since. It updates itself, and its words
+      // with it: what they do not say clearly the engine finds in what is left of the login.
+      if (saysUsageLimit(message)) return { type: 'turn.failed', reason: 'limit', message, resetsAt: resetsIn(message) }
+      return { type: 'turn.failed', reason: kindOf(message) ?? 'other', message }
     }
     if (stopReason === 'end_turn') return { type: 'turn.finished' }
     return { type: 'turn.failed', reason: 'other', message: ENDS[stopReason] ?? `It ended with "${stopReason}"` }

@@ -1,10 +1,11 @@
 import {
-  type About,
   type Account,
   CONTINUE,
   EFFORT_NAMES,
+  type PassedOn,
   type Quote,
-  retriesOf,
+  type ReplyTo,
+  stateOf,
   todoOf,
   workOf,
 } from '@vecdo/protocol'
@@ -27,11 +28,14 @@ import { BotMark } from '../bot/BotMark.tsx'
 import { BOT_LOOKS, botLooks } from '../bot/plan.ts'
 import { uploadsOf } from '../composer/attachments.ts'
 import { Composer } from '../composer/Composer.tsx'
-import { type Outgoing, outgoing, secretsOfOthers, shifted, wordsOnly } from '../composer/chips.ts'
+import { keptFile, type Outgoing, outgoing, secretsOfOthers, shifted, wordsOnly } from '../composer/chips.ts'
 import { activeChoice, type Choice, type Picked, pickedOf, resolvePicked, startChoice } from '../composer/choice.ts'
 import { type Command, ownCommand } from '../composer/commands.ts'
-import { useDraft, useDraftPick, useDraftReply } from '../composer/drafts.ts'
+import { useKeysBack, writesOn } from '../composer/cursor.ts'
+import { readPick, savePick, useDraft, useDraftAbout, useDraftPick, useDraftReply } from '../composer/drafts.ts'
+import { spentWithKeys } from '../composer/limits.ts'
 import { focusComposer, hasWords } from '../composer/MessageEditor.tsx'
+import { hasMessage, send as sendAway, usePressOnce, useSending } from '../composer/sending.ts'
 import { useMentions } from '../composer/useMentions.ts'
 import { adviceForDecision } from '../decider/plan.ts'
 import type { Rate } from '../decider/Rating.tsx'
@@ -57,38 +61,53 @@ import { Menu, type MenuRow } from '../parts/Menu.tsx'
 import { accountColour, Button } from '../parts/parts.tsx'
 import { Slide } from '../parts/Slide.tsx'
 import { useSteady } from '../parts/steady.ts'
+import { markOf, NAME_OF_MARK } from '../parts/task-marks.ts'
 import { ViewTab } from '../parts/ViewTab.tsx'
 import { isPreviewableFile } from '../parts/viewer.ts'
 import { PermissionChip } from '../permission/FullPermission.tsx'
-import { stateOf } from '../project/plan.ts'
 import { familyQuestions, leadOf, type Member, membersOf } from '../shell/lead.ts'
 import { type Task, tasksOf } from '../shell/plan.ts'
 import { shortcutOf, taskKeyOf } from '../shell/shortcuts.ts'
 import { useAnswered } from '../state/answered.ts'
-import { type EngineData, type EngineState, useChatEvents, useChatsEvents } from '../state/engine-state.ts'
+import { type EngineData, type EngineState, useChat, useLines } from '../state/engine-state.ts'
+import { MESSAGES, NOT_READ, type Shows } from '../state/feed.ts'
+import { sameDeep, useMembers } from '../state/same.ts'
 import { addressedIn, withTasks } from './addressed.ts'
+import { useAllThere } from './all-there.ts'
+import { useProblemOf } from './answering.ts'
 import { useStaysAtEnd } from './at-end.ts'
-import { Conversation, type NameOf } from './Conversation.tsx'
+import { keepsBox, useBoxStays } from './box-stays.ts'
+import { Conversation } from './Conversation.tsx'
+import { holdsAsks, isCutOff, sendAnswer, signsIn } from './card-answers.ts'
 import { DecisionCard } from './DecisionCard.tsx'
-import { familyLines, plansOf, splitsOf, withFamily } from './family.ts'
+import type { SaysOfDocs } from './Docs.tsx'
+import { Earlier, KeepsPlace, nearsStart } from './Earlier.tsx'
+import { EnoughButton, GoOnCard } from './Enough.tsx'
+import { canEnd, goesOnHow, inRounds } from './enough.ts'
+import { familyLines, readSince, splitsOf, withFamily } from './family.ts'
 import { type ChatPreview, OpenPreview } from './file-preview.ts'
 import { foldsNow, isFolded, setFolds, settled, useFolds, withFold } from './fold.ts'
 import { LatestTab } from './LatestTab.tsx'
+import type { HoldsAsks } from './LeftCard.tsx'
 import { LimitCard } from './LimitCard.tsx'
-import { signInProblem } from './left.ts'
 import { Moving } from './MovedLine.tsx'
-import { differs, limitMove } from './moving.ts'
+import { differs, limitMove, saysOfKey } from './moving.ts'
+import { useNames } from './names.ts'
+import { sendingBlocks } from './on-its-way.ts'
+import { PutInFolder } from './PutInFolder.tsx'
 import { Locator } from './paths.ts'
 import { TaskPlaces } from './places.tsx'
-import { replyToOf, showLater } from './replies.ts'
+import { type Place, replyToOf, showLater, shownLater } from './replies.ts'
 import type { SecretActions } from './Secret.tsx'
 import { SwitchBar } from './SwitchBar.tsx'
 import { pageOfQuestion, type ShownFor, shownFor } from './shown.ts'
 import type { TaskPlace } from './steps.ts'
+import type { SaysYes, SendsYes } from './steps-card.ts'
 import { TasksTool } from './TasksTool.tsx'
 import styles from './TaskView.module.css'
-import { filesVersion, jobsOf, lastChecks, transcript } from './transcript.ts'
+import { type Block, blocksAfter, filesVersion, jobsOf, knownOf, lastChecks, transcript } from './transcript.ts'
 
+const NO_BLOCKS: Block[] = []
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 /** How close to the end the chat must be shown to follow what comes in. */
@@ -164,6 +183,7 @@ export function TaskView({
   botAnswers = '',
   tasksOfBot = false,
   handOver,
+  onNote,
 }: {
   state: EngineState
   data: EngineData
@@ -199,22 +219,32 @@ export function TaskView({
   tasksOfBot?: boolean
   /** "Hand to Vecdo Bot" of a task, or "Take back from Vecdo Bot": none while the bot is off. */
   handOver?: ((task: Task) => MenuRow | undefined) | undefined
+  /** Says something over all pages, like what became of an answer here once the user is elsewhere. */
+  onNote?: (note: string) => void
 }) {
   const { client } = state
   const { chat } = task
   const mentioned = useMentions(client, task.workspace.projectId, task.workspace.id, data.settings?.skillsOff)
-  const { events, problem: readProblem } = useChatEvents(state, chat.id)
-  const blocks = useMemo(() => transcript(events), [events])
-  const jobs = useMemo(() => jobsOf(events), [events])
+  // Its newest part, and what is before that once the user scrolls up.
+  const read = useChat(state, chat.id)
+  const { start, before, events, problem: readProblem } = read
+  const known = useMemo(() => knownOf({ before, events }), [before, events])
+  const told = useMemo(() => transcript(known), [known])
+  const blocks = useMemo(() => blocksAfter(told, start), [told, start])
+  const jobs = useMemo(() => jobsOf(known), [known])
   /** How long the last turn has really worked, from its events, so that a reload shows the same. */
-  const worked = useMemo(() => workOf(events), [events])
-  const version = useMemo(() => filesVersion(events), [events])
+  const worked = useMemo(() => workOf(known), [known])
+  const version = useMemo(() => filesVersion(known), [known])
   // What is typed and not sent yet stays with the chat, also when another one is shown or its tab is closed.
   const draftKey = `chat:${chat.id}`
   const [text, setText] = useDraft(draftKey)
   /** The message that the next one replies to, of this chat or of one of its tasks. */
   const [reply, setReply] = useDraftReply(draftKey)
+  /** The lines of a file that the next message is about. */
+  const [about, setAbout] = useDraftAbout(draftKey)
+  const pressOnce = usePressOnce()
   const [problem, setProblem] = useState<string | null>(null)
+  const refused = useProblemOf(chat, setProblem, onNote)
   const windowWidth = useWindowWidth()
   /** The row of the chat and the panel, and how wide it is, for how wide the panel may be. */
   const row = useRef<HTMLDivElement>(null)
@@ -226,31 +256,25 @@ export function TaskView({
   const [resizing, setResizing] = useState(false)
   const [shown, setShown] = useState(0)
   const [bounces, setBounces] = useState(0)
-  const turnId = useRef<string | null>(null)
   /** The files opened from the changes as tabs next to Chat, and the one shown; `null` is the chat. */
   const [files, setFiles] = useState<TaskFile[]>([])
   const [shownFile, setShownFile] = useState<TaskFile | null>(null)
-  /** The lines of a file that the next message is about. */
-  const [about, setAbout] = useState<About | null>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const following = useRef(true)
   const end = useStaysAtEnd(scroller, following)
-  /** Whether the user reads higher up, and how many blocks the chat had then: those after them are new to the user. */
+  /** Whether the user reads higher up, and the last block of the chat then: those after it are new to the user. */
   const [away, setAway] = useState(false)
-  const seen = useRef(0)
+  const seen = useRef<string | undefined>(undefined)
 
-  const nameOf: NameOf = (id) => {
-    const account = data.allAccounts.find((a) => a.id === id) ?? null
-    return { account, name: account?.label ?? 'An account that was removed' }
-  }
+  const nameOf = useNames(data.allAccounts)
   // A main chat: the tasks it split off, which it manages, their events, and the lines of them among its own blocks.
   const all = useMemo(() => tasksOf(data.workspaces, data.chats), [data.workspaces, data.chats])
-  const members = useMemo(() => membersOf(task.workspace.id, all, data.chats), [task.workspace.id, all, data.chats])
+  const members = useMembers(task.workspace.id, all, data.chats)
   // "@" offers them too. As they are when it is typed, so that a task that goes on does not ask for the rows again.
   const membersNow = useRef(members)
   membersNow.current = members
   const mentions = useMemo(() => withTasks(mentioned, () => membersNow.current), [mentioned])
-  const memberEvents = useChatsEvents(
+  const memberReads = useLines(
     state,
     members.map(({ task: member }) => member.chat.id),
   )
@@ -260,12 +284,62 @@ export function TaskView({
   // biome-ignore lint/correctness/useExhaustiveDependencies: the questions are in their key
   const lines = useMemo(() => {
     const order = new Map(questions.map(({ decision }, n) => [decision.id, n]))
-    return members.flatMap((member) => familyLines(member, memberEvents.get(member.task.chat.id) ?? [], order))
-  }, [members, memberEvents, questionKey])
-  const shownBlocks = useMemo(
-    () => (members.length > 0 ? withFamily(blocks, events, lines, splitsOf(members)) : blocks),
-    [members, blocks, events, lines],
+    return members.flatMap((member) => {
+      const { start: from, ...rest } = memberReads.get(member.task.chat.id) ?? NOT_READ
+      return familyLines(member, knownOf(rest), order, from)
+    })
+  }, [members, memberReads, questionKey])
+  const allThere = useAllThere(chat.id, [read, ...memberReads.values()])
+  const isThere = members.length === 0 || allThere
+  const since = useMemo(
+    () => (isThere ? readSince([{ start, events }, ...memberReads.values()]) : null),
+    [isThere, start, events, memberReads],
   )
+  const shownBlocks = useMemo(() => {
+    if (!isThere) return NO_BLOCKS
+    return members.length > 0 ? withFamily(blocks, events, lines, splitsOf(members), since) : blocks
+  }, [isThere, members, blocks, events, lines, since])
+  // What the user sent and the engine does not have yet stands at the end already.
+  const { sending, problem: notSent } = useSending(draftKey, (message) => {
+    if (message.to !== null && !memberReads.has(message.to)) return false
+    const { opened, events: ofIt } = message.to === null ? read : (memberReads.get(message.to) ?? NOT_READ)
+    return opened ? hasMessage(ofIt, message.id) : null
+  })
+  const withSending = useMemo(
+    () => (sending.length > 0 ? [...shownBlocks, ...sendingBlocks(sending, members)] : shownBlocks),
+    [shownBlocks, sending, members],
+  )
+  // What is before that comes when the user scrolls up, or goes to a message there. Of a main chat it waits for those of
+  // it and its tasks of which the least is read (`readSince`).
+  const family = [chat.id, ...memberReads.keys()]
+  const readOf = (id: string) => (id === chat.id ? read : (memberReads.get(id) ?? NOT_READ))
+  const showsOf = (id: string): Shows => (id === chat.id ? 'all' : 'lines')
+  const behind = since === null ? [] : family.filter((id) => readOf(id).start > 0 && readOf(id).events[0]?.at === since)
+  const earlier = {
+    reading: behind.some((id) => readOf(id).earlier.reading),
+    problem: behind.map((id) => readOf(id).earlier.problem).find((why) => why !== null) ?? null,
+  }
+  const readEarlier = () => {
+    for (const id of behind) void state.earlier(id, showsOf(id))
+  }
+  /** Reads it once the user comes near to it, or where the chat does not fill its box. After a problem they say when. */
+  const readAhead = () => {
+    const box = scroller.current
+    if (box && behind.length > 0 && !earlier.reading && earlier.problem === null && nearsStart(box)) readEarlier()
+  }
+  /** Reads back to a message of the chat or of one of its tasks, which then shows (`shownLater`). */
+  const readBackTo = async ({ chatId, seq, at }: Place) => {
+    await state.earlier(chatId, showsOf(chatId), { seq })
+    // In a main chat it shows once all of it is read back to that time.
+    for (;;) {
+      const later = family.flatMap((id) => {
+        const { start: from, events: ofIt } = state.read(id, showsOf(id))
+        return from > 0 && (ofIt[0]?.at ?? 0) > at ? [{ id, from }] : []
+      })
+      await Promise.all(later.map(({ id }) => state.earlier(id, showsOf(id), { messages: 5 * MESSAGES })))
+      if (later.every(({ id, from }) => state.read(id, showsOf(id)).start === from)) return
+    }
+  }
   // A task of a main chat: the main chat, and its number there.
   const leadId = leadOf(task, data.chats)
   const lead = leadId ? (all.find(({ workspace }) => workspace.id === leadId) ?? null) : null
@@ -298,24 +372,40 @@ export function TaskView({
   const decisions = members.length > 0 ? questions.map(({ decision }) => decision) : ownDecisions
   const askerOf = (id: string) => questions.find(({ decision }) => decision.id === id)?.member ?? null
   /** What the user says of an answer of the Decider. */
-  const rate: Rate = async (run, rating, wanted, why) => {
-    await state.client.request('decider.rate', { id: run.id, rating, wanted, why })
-  }
+  const rate = useCallback<Rate>(
+    async (run, rating, wanted, why) => {
+      await client.request('decider.rate', { id: run.id, rating, wanted, why })
+    },
+    [client],
+  )
+  const decider = useMemo(
+    () => ({ chatId: chat.id, runs: data.deciderRuns, onRate: rate }),
+    [chat.id, data.deciderRuns, rate],
+  )
   const at = Math.min(shown, Math.max(0, decisions.length - 1))
   const decision = decisions[at] ?? null
   // Its card folded while the user reads, until they open it again or a new decision comes.
   const folds = useFolds()
   const waitingIds = decisions.map(({ id }) => id)
   const waitingKey = waitingIds.join()
-  const folded = decision !== null && isFolded(folds, chat.id, waitingIds)
-  const fold = (next: boolean) => setFolds(withFold(foldsNow(), chat.id, waitingIds, next))
+  /** The box stays under the folded card, because the user wrote in it when the decision came. */
+  const boxStays = useBoxStays(chat.id, waitingIds, chatView)
+  /** The decision that the user answers in place of the box. */
+  const asks = boxStays ? null : decision
+  const folded = decision !== null && (boxStays || isFolded(folds, chat.id, waitingIds))
+  const fold = (next: boolean) => {
+    setFolds(withFold(foldsNow(), chat.id, waitingIds, next))
+    if (next && keepsBox(chat.id)) requestAnimationFrame(() => focusComposer(false))
+  }
   // biome-ignore lint/correctness/useExhaustiveDependencies: the decisions that wait are in their key
   useEffect(() => setFolds(settled(foldsNow(), chat.id, waitingIds)), [chat.id, waitingKey])
   // What the user picked in the menu of the composer for this task, else what its last turn used.
   const [picked, setPicked] = useDraftPick(draftKey)
   const next = taskChoice(task, data, picked)
   const left = next ? usageLeft(next.account, next.model) : null
-  const running = chat.status === 'running'
+  const works = chat.status === 'running'
+  /** Also while a question waits over the box that stayed: what is sent goes to the turn that asked it. */
+  const running = works || (boxStays && chat.lastTurn?.status === 'running')
   // Who works on the running turn now, beside what the user has picked meanwhile.
   const working = nextTurnOf(task, data)
   const pickKey = picked ? JSON.stringify([chat.lastTurn?.id, picked]) : ''
@@ -327,19 +417,40 @@ export function TaskView({
   )
   const moveKey = move ? move.stopped.map(({ chatId }) => chatId).join() + (chat.lastTurn?.id ?? '') : ''
   const [movedAway, setMovedAway] = useState('')
+  const limitCard = movedAway !== moveKey && task.workspace.archivedAt === null && !decision ? move : null
   // Pixel V of a running turn takes the colour of the agent of its account, the colour of running when it is gone.
   const worker = data.accounts.find(({ id }) => id === chat.lastTurn?.accountId)
   const workingColour = worker ? accountColour(worker) : 'var(--status-running)'
+  const turnRuns = chat.lastTurn?.status === 'running' ? chat.lastTurn : null
+  const [turnRunning, runsSince] = [turnRuns?.id ?? null, turnRuns?.createdAt ?? 0]
+  const waitsForUser = ownDecisions.length > 0
+  const waitsForBot = waitsForUser && ownDecisions.every(botLooks)
+  const hasTodo = todoOf(chat) !== null
+  /** The turn that runs now, for the line at the end of the chat. */
+  const turn = useMemo(
+    () =>
+      turnRunning === null
+        ? null
+        : {
+            id: turnRunning,
+            // Until its events have come, since it started.
+            worked: worked ?? { ms: 0, since: runsSince },
+            waiting: waitsForUser,
+            ...(waitsForBot ? { waitsFor: BOT_LOOKS } : {}),
+            colour: workingColour,
+            todo: hasTodo,
+          },
+    [turnRunning, runsSince, worked, waitsForUser, waitsForBot, workingColour, hasTodo],
+  )
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: another task starts at its end
   useLayoutEffect(() => {
     following.current = true
     setAway(false)
     setTarget(null)
-    turnId.current = null
+    asked.current = null
     setFiles([])
     setShownFile(null)
-    setAbout(null)
     setProblem(null)
     setShown(0)
   }, [chat.id])
@@ -348,7 +459,16 @@ export function TaskView({
   useLayoutEffect(() => {
     const box = scroller.current
     if (box && following.current) box.scrollTop = box.scrollHeight
-  }, [shownBlocks, decision?.id, folded])
+    readAhead()
+    // One that is open for days and shows its end does not grow for ever.
+    if (following.current) for (const id of family) state.cut(id, showsOf(id))
+  }, [withSending, decision?.id, folded])
+  // A quote in another task opened this one, and what it quotes is before what is read of it.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once, when the chat is there
+  useEffect(() => {
+    const later = shownLater()
+    if (read.opened && later?.chatId === chat.id && later.seq <= start) void readBackTo(later)
+  }, [chat.id, read.opened])
 
   // A main chat shows its tasks in the panel, once by itself; after that the user decides.
   // biome-ignore lint/correctness/useExhaustiveDependencies: when it becomes a main chat, or another one is shown
@@ -369,13 +489,8 @@ export function TaskView({
     ...(chips.length > 0 ? { chips } : {}),
   })
 
-  /** `typed`: the user wrote it in the box, and it was not put together for them (`EngineClient.write`). */
-  const say = async (
-    message: Outgoing,
-    account: Account | null = next?.account ?? null,
-    replies: Quote | null = null,
-    typed = false,
-  ) => {
+  /** A message to the agent of this chat, with the login, model and effort of the composer. */
+  const toItself = (message: Outgoing, account: Account | null = next?.account ?? null) => {
     if (!next || !account) {
       throw new Error(
         picked
@@ -383,34 +498,38 @@ export function TaskView({
           : 'Choose an available account and model first.',
       )
     }
-    turnId.current ??= crypto.randomUUID()
-    const params = {
-      ...{ id: turnId.current, chatId: chat.id, accountId: account.id },
-      ...{ model: next.model, effort: next.effort, text: message.words, about, ...withChips(message) },
-      ...(replies ? { replyTo: replyToOf(replies, chat.id) } : {}),
+    return {
+      ...{ chatId: chat.id, accountId: account.id, model: next.model, effort: next.effort },
+      ...{ text: message.words, ...withChips(message) },
     }
-    await (typed ? client.write(params) : client.request('turn.start', params))
-    turnId.current = null
-    setAbout(null)
+  }
+
+  /** The last words that Vecdo put together for the user, until the engine has them: asked again, they are the same. */
+  const asked = useRef<{ words: string; id: string } | null>(null)
+  /** Sends such words, like "Continue". They are none that the user wrote (`EngineClient.write`). */
+  const say = async (words: string) => {
+    if (asked.current?.words !== words) asked.current = { words, id: crypto.randomUUID() }
+    const { id } = asked.current
+    await client.request('turn.start', { id, ...toItself(wordsOnly(words)) })
+    if (asked.current?.id === id) asked.current = null
   }
 
   /** A message to a task of this main chat, with the account and model it works with. */
-  const sendTo = async (member: Member, message: Outgoing, replies: Quote | null) => {
+  const toTask = (member: Member, message: Outgoing) => {
     const last = member.task.chat.next ?? member.task.chat.lastTurn
     const account = data.accounts.find(({ id }) => id === last?.accountId) ?? next?.account
     const model = last?.model ?? next?.model
     if (!account || !model) throw new Error('Choose an available account and model first.')
-    await client.write({
-      ...{ id: crypto.randomUUID(), chatId: member.task.chat.id, accountId: account.id, model },
-      ...{ effort: last?.effort ?? null, text: message.words, ...withChips(message) },
-      ...(replies ? { replyTo: replyToOf(replies, member.task.chat.id) } : {}),
-    })
+    return {
+      ...{ chatId: member.task.chat.id, accountId: account.id, model, effort: last?.effort ?? null },
+      ...{ text: message.words, ...withChips(message) },
+    }
   }
 
   /** Sends with the choice of the composer, or with another login picked at 0%, which the choice becomes then. */
   const send = async (other?: Account) => {
     const message = outgoing(text)
-    const words = decision ? text.trim() : message.words
+    const words = asks ? text.trim() : message.words
     if (!words) return
     const command = ownCommand(words)
     if (command) {
@@ -419,8 +538,8 @@ export function TaskView({
     }
     setProblem(null)
     // "@2 …" in a main chat goes to its task 2, like choosing it in To.
-    const direct = decision ? null : addressedIn(words, members)
-    const to = decision ? null : (direct?.member ?? targetMember)
+    const direct = asks ? null : addressedIn(words, members)
+    const to = asks ? null : (direct?.member ?? targetMember)
     if (direct && !direct.rest) return setProblem(`Write what task ${direct.member.number} should do.`)
     const [strange] = secretsOfOthers(text, to?.task.chat.id ?? chat.id)
     if (strange) {
@@ -428,40 +547,55 @@ export function TaskView({
         `The agent of ${to ? `task ${to.number}` : 'the main chat'} cannot read the secret ${strange}, which is of another task. Choose who it goes to first, then add the secret there.`,
       )
     }
+    // While the agent works, the message goes to it, with the account that works.
+    if (!asks && !to && !running && !other && left !== null && left <= 0) return setBounces(bounces + 1)
     try {
-      // While the agent waits for a decision, what the user writes answers it, in their own words.
-      if (decision) await client.request('decision.answer', { id: decision.id, answer: words })
-      else if (to) {
-        // Without "@2 " in front, and its chips where they are then.
-        const rest = direct?.rest ?? words
-        const cut = words.length - rest.length
-        await sendTo(to, { ...message, words: rest, chips: shifted(message.chips, -cut) }, reply)
-      } else {
-        // While the agent works, the message goes to it, with the account that works.
-        if (!running && !other && left !== null && left <= 0) return setBounces(bounces + 1)
-        if (other && next) setPicked(pickedOf({ ...next, account: other }))
-        await say(message, other, reply, true)
-        if (!running) setPicked(null)
-      }
-      setText('')
-      if (!decision) setReply(null)
       following.current = true
+      // While the agent waits for a decision, what the user writes answers it, in their own words.
+      if (asks) {
+        await client.request('decision.answer', { id: asks.id, answer: words })
+        return setText('')
+      }
+      // Without "@2 " in front, and its chips where they are then.
+      const rest = direct?.rest ?? words
+      const cut = words.length - rest.length
+      const params = {
+        ...(to
+          ? toTask(to, { ...message, words: rest, chips: shifted(message.chips, -cut) })
+          : { ...toItself(message, other), about }),
+        ...(reply ? { replyTo: replyToOf(reply, to?.task.chat.id ?? chat.id) } : {}),
+      }
+      const pick = other && next ? pickedOf({ ...next, account: other }) : picked
+      if (other) setPicked(pick)
+      if (!pressOnce()) return
+      // It is empty at once, and what does not go comes back, to the same task as well.
+      const typed = to && !direct ? `@${to.number} ${text}` : text
+      const went = await sendAway(
+        draftKey,
+        { text: typed, reply, about: to ? null : about, to: to?.task.chat.id ?? null },
+        (id) => client.write({ id, ...params }),
+      )
+      // It was for that turn, unless the user has chosen another one since.
+      if (went && !to && !running && pick && sameDeep(readPick(draftKey), pick)) savePick(draftKey, null)
     } catch (error) {
       setProblem(messageOf(error))
     }
   }
 
   /** Answers the decision of the card, and says whether that went, so that the card keeps what is not sent yet. */
-  const answer = (words: string): Promise<boolean> =>
-    decision
-      ? client.request('decision.answer', { id: decision.id, answer: words }).then(
-          () => true,
-          (error: unknown) => {
-            setProblem(messageOf(error))
-            return false
-          },
-        )
-      : Promise.resolve(false)
+  const answer = async (words: string): Promise<boolean> => {
+    if (!decision) return false
+    setProblem(null)
+    // Once it is answered, they write on where they were.
+    writesOn(draftKey)
+    try {
+      await client.request('decision.answer', { id: decision.id, answer: words })
+      return true
+    } catch (error) {
+      refused(messageOf(error))
+      return false
+    }
+  }
 
   // ⌘L writes a message, also the answer of a folded card, ⌘. stops the agent, ⌘↓ goes to the latest message.
   const keys = useRef({
@@ -499,7 +633,11 @@ export function TaskView({
     return () => window.removeEventListener('keydown', press, true)
   }, [])
 
-  const readAttachment = useCallback((id: string) => client.request('attachment.read', { id }), [client])
+  const readAttachment = useCallback(
+    // Of a message on its way the engine does not have the files yet.
+    async (id: string) => keptFile(id) ?? (await client.request('attachment.read', { id })),
+    [client],
+  )
   // The passwords and keys of the task, as the owner decided on 2026-12-10: the chat shows or copies one for a moment,
   // and the composer gives the task one as a chip. The values stay with the engine.
   const secrets = useMemo<SecretActions>(
@@ -557,9 +695,12 @@ export function TaskView({
   const memberVersions = useMemo(
     () =>
       new Map(
-        members.map(({ task: member }) => [member.workspace.id, filesVersion(memberEvents.get(member.chat.id) ?? [])]),
+        members.map(({ task: member }) => [
+          member.workspace.id,
+          filesVersion(knownOf(memberReads.get(member.chat.id) ?? NOT_READ)),
+        ]),
       ),
-    [members, memberEvents],
+    [members, memberReads],
   )
   const locatorOf = useCallback(
     (workspaceId: string) => {
@@ -575,8 +716,11 @@ export function TaskView({
     },
     [locator, task.workspace.id, memberVersions, memberLocators],
   )
-  // What was shown for the question, from the chat that asked it: this one or a task's.
-  const askedIn = decision ? (decision.chatId === chat.id ? events : (memberEvents.get(decision.chatId) ?? null)) : null
+  // What was shown for the question, from the chat that asked it: this one, or a task's, of which its lines do not say
+  // how much its agent did since.
+  const asker = useChat(state, decision && decision.chatId !== chat.id ? decision.chatId : null)
+  const askedOfTask = useMemo(() => knownOf(asker), [asker])
+  const askedIn = decision ? (decision.chatId === chat.id ? known : askedOfTask) : null
   const showedFor = useMemo<ShownFor>(
     () => (decision && askedIn ? shownFor(askedIn, decision) : { files: [], page: null }),
     [decision, askedIn],
@@ -610,52 +754,51 @@ export function TaskView({
     setReplyGoes(null)
     requestAnimationFrame(() => focusComposer(false))
   })
-  /** Shows a quoted message of another task, like of the main chat, in that task. */
-  const openQuote = useSteady((quote: Quote) => {
+  /**
+   * Shows a quoted message that is not here: from before what is read of the chat, or of another task, like of the main
+   * chat, in that task.
+   */
+  const openQuote = useSteady(async (quote: Quote) => {
     const from = data.chats.find(({ id }) => id === quote.chatId)
-    if (!from || from.id === chat.id) return
+    if (!from) return
     showLater(quote)
+    if (family.includes(from.id) && (quote.seq <= readOf(from.id).start || quote.at < (since ?? 0))) {
+      await readBackTo(quote)
+      // Drawn by then, it has shown. What a task said in the middle of its work is no line of its main chat.
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      if (shownLater()?.seq !== quote.seq) return
+    }
+    if (from.id === chat.id) return showLater(null)
     onOpenTask(from.workspaceId)
   })
 
-  /**
-   * Sends the answers given in a card of what the Decider left to the user, as one message of theirs, with the account
-   * and model of the composer. The card gives the id, the same when it sends again, so that it goes once.
-   */
-  const answerLeft = useSteady(async (words: string, id: string, isTheirs: boolean) => {
-    if (!next) throw new Error('Sign in to an account first.')
-    // At 0% they do not go, like a message of the composer, so that no turn starts only to stop at the limit. The card
-    // keeps them for Try again, with the account chosen in the composer then. Not the Limits menu of the composer: what
-    // it sends with another account is the composer's own words. While a turn runs, also when it waits for a question,
-    // they go to it, and no turn starts.
-    if (chat.lastTurn?.status !== 'running' && left !== null && left <= 0)
-      throw new Error(`Nothing is left on ${next.account.label} now. Choose another account below, then Try again.`)
-    const params = {
-      ...{ id, chatId: chat.id, accountId: next.account.id },
-      ...{ model: next.model, effort: next.effort, text: words },
-    }
-    await (isTheirs ? client.write(params) : client.request('turn.start', params))
+  /** Shows what the user wrote in the chat of Vecdo Bot, which that passed on to this task. */
+  const openPassed = useSteady((passed: PassedOn) => {
+    showLater(passed)
+    onOpenBot?.()
+  })
+
+  /** Sends the answers that the user gave in a card, as one message of theirs, with the choice of the composer. */
+  const answerLeft = useSteady(async (words: string, id: string, to?: ReplyTo) => {
+    await sendAnswer(client, chat, { next, where: 'below' }, { id, words, to })
     following.current = true
   })
+
+  /** Sends the yes of the user to what Vecdo showed as left out, as a reply to exactly that. */
+  const sayYes: SendsYes = useSteady(({ words, to }: SaysYes, id: string) => answerLeft(words, id, to))
+
+  /** What the last answer asks waits for the user, or goes on now with what its agent recommends. */
+  const holdAsks: HoldsAsks = useSteady((what, turnId) => holdsAsks(client, chat.id)(what, turnId))
 
   /** Answers a question that waits, from the card of what the Decider left to the user. */
   const answerQuestion = useSteady(async (decisionId: string, answer: string) => {
     await client.request('decision.answer', { id: decisionId, answer })
   })
 
-  /**
-   * Signs the login of the task in to an MCP server, by the name an agent gave it in its status, like Settings › MCP and
-   * skills does: the sign-in page opens in the browser, and this answers when the user is done.
-   */
-  const signIn = useSteady(async (name: string) => {
-    const server = data.servers.find((one) => one.name.toLowerCase() === name.toLowerCase())
-    if (!server) throw new Error(`${name} is not among the MCP servers of Settings › MCP and skills.`)
-    const accountId = chat.lastTurn?.accountId ?? next?.account.id
-    const after = await client.request('mcp.login', { id: server.id, ...(accountId ? { accountId } : {}) })
-    // Done in the browser is not yet signed in: only what the engine says now counts, like when an account is added.
-    const problem = signInProblem(after, accountId ?? null)
-    if (problem) throw new Error(problem)
-  })
+  /** Signs the account of the task in to an MCP server, by the name an agent gave it in its status. */
+  const signIn = useSteady((name: string, signal: AbortSignal) =>
+    signsIn(client, data.servers, chat.lastTurn?.accountId ?? next?.account.id ?? null)(name, signal),
+  )
 
   /** Runs a command of an answer in the terminal of the task, which the panel shows. The user's own shell. */
   const runInTerminal = useSteady((command: string) => {
@@ -668,10 +811,10 @@ export function TaskView({
       .catch((error: unknown) => setProblem(messageOf(error)))
   })
 
-  const stop = () => {
+  const stop = useSteady(() => {
     const turn = chat.lastTurn
     if (turn) client.request('turn.stop', { id: turn.id }).catch((error: unknown) => setProblem(messageOf(error)))
-  }
+  })
   /** Back to the end of the chat, which it follows again from there. */
   const toLatest = () => {
     const box = scroller.current
@@ -722,10 +865,15 @@ export function TaskView({
    * The folders of the task on the disk, its own first, each named after its repository, for the files and folders of
    * the steps of agents and the links of the chat.
    */
-  const places: TaskPlace[] = [
-    { repository: null, path: task.workspace.path, ...(project ? { name: lastName(project.path) } : {}) },
-    ...task.workspace.repositories.map(({ repository, path }) => ({ repository, path, name: lastName(repository) })),
-  ]
+  const { path: ownPath, repositories } = task.workspace
+  const projectPath = project?.path
+  const places = useMemo<TaskPlace[]>(
+    () => [
+      { repository: null, path: ownPath, ...(projectPath === undefined ? {} : { name: lastName(projectPath) }) },
+      ...repositories.map(({ repository, path }) => ({ repository, path, name: lastName(repository) })),
+    ],
+    [ownPath, projectPath, repositories],
+  )
   /** A folder that a command worked in, shown open and lit among the files of the panel. */
   const [revealed, setRevealed] = useState<{ repository: string | null; path: string; at: number } | null>(null)
   const showFolder = useSteady((place: { repository: string | null; path: string }) => {
@@ -751,23 +899,50 @@ export function TaskView({
       .catch((error: unknown) => setProblem(messageOf(error)))
   }
 
-  const goOn =
-    // Cut off, or stopped by an error that may pass, after Vecdo tried again as often as it does. Also where it goes on
-    // by itself in a while, for whoever wants that now.
-    chat.lined ||
-    chat.status === 'interrupted' ||
-    (chat.lastTurn?.failure && retriesOf(chat.lastTurn.failure.reason) > 0)
-      ? () => {
-          setProblem(null)
-          say(wordsOnly(CONTINUE)).catch((error: unknown) => setProblem(messageOf(error)))
-        }
-      : // A paused task goes on with what it waited for, which a message of the user would not bring back.
-        chat.status === 'paused' && onResume
-        ? () => onResume(chat.id)
-        : null
+  const canGoOn = isCutOff(chat) || (chat.status === 'paused' && onResume !== undefined)
+  const goOn = useSteady(() => {
+    // A paused task goes on with what it waited for, which a message of the user would not bring back.
+    if (!isCutOff(chat)) return onResume?.(chat.id)
+    setProblem(null)
+    say(CONTINUE).catch((error: unknown) => setProblem(messageOf(error)))
+  })
+  // The user ends the work here for good, or takes that back (enough.ts).
+  const endHere = (on: boolean) => client.request('chat.enough', { id: chat.id, on }).then(() => undefined)
+  const undoEnough = useSteady(() => endHere(false))
+  const rounds = useMemo(() => running && inRounds(blocks), [running, blocks])
+  const saysOfDocs = useSteady<Parameters<SaysOfDocs>, Promise<void>>(async (answer, asked) => {
+    await client.request('chat.docs', { id: chat.id, answer, asked })
+    // The line goes, and the keys stay where the user writes.
+    focusComposer(false)
+  })
+  /** It goes on although they had stopped it, because they say so to the question about it. */
+  const goOnNow = async () => {
+    const { goOn: asks } = chat
+    const how = asks && goesOnHow(asks, chat).by
+    if (how === 'followUp' && asks?.followUp) await client.request('followup.start', { id: asks.followUp })
+    else if (how === 'resume' && onResume) onResume(chat.id)
+    else if (how === 'opens') await endHere(false)
+    else await say(CONTINUE)
+  }
+  // What the chat is given stays the same, so that a letter in the composer draws nothing of it.
+  const openTask = useSteady(onOpenTask)
+  const openSkill = useSteady(onOpenSkill)
+  /** The user goes to answer the question of a line: a folded card opens. */
+  const goToQuestion = useSteady((order: number) => {
+    setShown(order)
+    fold(false)
+  })
+  const followNoMore = useCallback(() => {
+    following.current = false
+  }, [])
 
   // An archived task has no folder to look into until it is restored.
   const panelOpen = panel.open && task.workspace.archivedAt === null
+  useKeysBack({ on: panelOpen && (panel.shown === 'terminal' || panel.shown === 'browser'), beside: true })
+  /** The task of this page, and whether the panel was open already when it came: then nobody opened it here. */
+  const came = useRef({ task: task.workspace.id, withPanel: panel.open })
+  if (came.current.task !== task.workspace.id) came.current = { task: task.workspace.id, withPanel: panel.open }
+  else if (!panel.open) came.current.withPanel = false
   const width = panelWidth(chosenWidth, pageBeside !== null || panel.shown === 'browser', room, windowWidth)
   const chooseWidth = (chosen: number | null) => {
     setChosenWidth(chosen)
@@ -866,76 +1041,71 @@ export function TaskView({
                   if (!end.byUser(box)) return
                   const below = box.scrollHeight - box.scrollTop - box.clientHeight
                   following.current = below < FOLLOW_PX
+                  readAhead()
                   if (below > LATEST_PX === away) return
-                  if (!away) seen.current = shownBlocks.length
+                  if (!away) seen.current = shownBlocks.at(-1)?.key
                   setAway(!away)
                 }}
               >
-                <Conversation
-                  blocks={shownBlocks}
-                  nameOf={nameOf}
-                  turn={
-                    chat.lastTurn?.status === 'running'
-                      ? {
-                          id: chat.lastTurn.id,
-                          // Until its events have come, since it started.
-                          worked: worked ?? { ms: 0, since: chat.lastTurn.createdAt },
-                          waiting: ownDecisions.length > 0,
-                          ...(ownDecisions.length > 0 && ownDecisions.every(botLooks) ? { waitsFor: BOT_LOOKS } : {}),
-                          colour: workingColour,
-                          todo: todoOf(chat) !== null,
-                        }
-                      : null
-                  }
-                  jobs={chat.lastTurn?.status === 'running' ? jobs : null}
-                  onStop={stop}
-                  folder={task.workspace.path}
-                  computer={data.projects.find(({ id }) => id === task.workspace.projectId)?.computer ?? false}
-                  onContinue={goOn}
-                  lined={chat.lined ?? null}
-                  onRun={runInTerminal}
-                  onReply={replyTo}
-                  places={places}
-                  onOpenFile={openFile}
-                  onShowFolder={showFolder}
-                  locator={locator}
-                  readAttachment={readAttachment}
-                  readArtifact={readArtifact}
-                  decider={{ chatId: chat.id, runs: data.deciderRuns, onRate: rate }}
-                  fromTerminal={data.fromTerminal}
-                  byBot={data.byBot}
-                  answered={answered}
-                  onArtifact={openBeside}
-                  beside={panelOpen ? (pageBeside?.name ?? null) : null}
-                  onOpenTask={onOpenTask}
-                  tasksOfBot={tasksOfBot}
-                  onQuestion={(order) => {
-                    // The user goes to answer it: a folded card opens.
-                    setShown(order)
-                    fold(false)
-                  }}
-                  locatorOf={locatorOf}
-                  onAnswers={answerLeft}
-                  onAnswerQuestion={answerQuestion}
-                  onSignIn={signIn}
-                  secrets={secrets}
-                  skills={data.skills ?? []}
-                  onOpenSkill={onOpenSkill}
-                  chatId={chat.id}
-                  // While a question waits, its card stands where the composer is, and nothing goes in an archived task.
-                  onReplyTo={decision || task.workspace.archivedAt !== null ? undefined : beginReply}
-                  onQuote={openQuote}
-                  onJump={() => {
-                    following.current = false
-                  }}
-                />
+                <Earlier key={chat.id} more={since !== null} {...earlier} onRead={readEarlier} />
+                <KeepsPlace box={scroller} of={chat.id} first={shownBlocks[0]?.key}>
+                  <Conversation
+                    blocks={withSending}
+                    nameOf={nameOf}
+                    turn={turn}
+                    jobs={turn ? jobs : null}
+                    onStop={stop}
+                    folder={task.workspace.path}
+                    computer={project?.computer ?? false}
+                    onContinue={canGoOn ? goOn : null}
+                    lined={chat.lined ?? null}
+                    onRun={runInTerminal}
+                    onReply={replyTo}
+                    places={places}
+                    onOpenFile={openFile}
+                    onShowFolder={showFolder}
+                    locator={locator}
+                    readAttachment={readAttachment}
+                    readArtifact={readArtifact}
+                    decider={decider}
+                    fromTerminal={data.fromTerminal}
+                    byBot={data.byBot}
+                    answered={answered}
+                    onArtifact={openBeside}
+                    beside={panelOpen ? (pageBeside?.name ?? null) : null}
+                    onOpenTask={openTask}
+                    tasksOfBot={tasksOfBot}
+                    onQuestion={goToQuestion}
+                    locatorOf={locatorOf}
+                    onAnswers={answerLeft}
+                    onAnswerQuestion={answerQuestion}
+                    onSignIn={signIn}
+                    secrets={secrets}
+                    skills={data.skills}
+                    onOpenSkill={openSkill}
+                    limitCard={limitCard !== null && saysOfKey(limitCard, chat.id)}
+                    chatId={chat.id}
+                    // While a question waits, its card stands where the composer is, and nothing goes in an archived task.
+                    onReplyTo={asks || task.workspace.archivedAt !== null ? undefined : beginReply}
+                    onQuote={openQuote}
+                    onPassed={onOpenBot ? openPassed : undefined}
+                    onYes={task.workspace.archivedAt === null ? sayYes : undefined}
+                    onUndoEnough={chat.enough && task.workspace.archivedAt === null ? undoEnough : null}
+                    docs={task.workspace.archivedAt === null ? (chat.docs ?? null) : null}
+                    onDocs={saysOfDocs}
+                    onJump={followNoMore}
+                    goesOn={stateOf(chat).goesOn ?? null}
+                    stays={stateOf(chat).stays ?? null}
+                    onHold={task.workspace.archivedAt === null ? holdAsks : undefined}
+                  />
+                </KeepsPlace>
                 {readProblem && <p className={styles.problem}>{readProblem}</p>}
               </div>
 
               <div className={shownFile === null ? styles.dockUnderChat : styles.dock}>
                 {away && shownFile === null && (
                   <LatestTab
-                    fresh={Math.max(0, shownBlocks.length - seen.current)}
+                    fresh={shownBlocks.length - 1 - shownBlocks.findLastIndex(({ key }) => key === seen.current)}
                     working={chat.lastTurn?.status === 'running'}
                     waiting={ownDecisions.length > 0 || todoOf(chat) !== null}
                     colour={workingColour}
@@ -960,7 +1130,7 @@ export function TaskView({
                     folded={folded}
                     onFold={fold}
                     // The Stop of the bar under the open card, which the folded line stands in for.
-                    onStop={chat.lastTurn?.status === 'running' ? stop : null}
+                    onStop={!boxStays && chat.lastTurn?.status === 'running' ? stop : null}
                     shown={showedFor.files}
                     page={askedPage}
                     onPage={(page) => {
@@ -984,7 +1154,7 @@ export function TaskView({
                       )
                     }
                   />
-                ) : decision ? (
+                ) : asks ? (
                   // While a decision waits, it is answered in its card, also in the user's own words. Folded, the card
                   // is one line, with Stop the task in it, and nothing else stands here.
                   folded ? null : (
@@ -1000,16 +1170,27 @@ export function TaskView({
                   )
                 ) : (
                   <>
-                    {move && data.settings && movedAway !== moveKey && (
+                    {limitCard && data.settings && (
                       <LimitCard
                         key={moveKey}
                         state={state}
                         settings={data.settings}
-                        move={move}
+                        move={limitCard}
                         onClose={() => setMovedAway(moveKey)}
                       />
                     )}
-                    {running && next && chat.lastTurn && picked && later !== pickKey && differs(picked, working) && (
+                    {chat.goOn && (
+                      <GoOnCard
+                        key={chat.goOn.at}
+                        goOn={chat.goOn}
+                        chat={chat}
+                        onGoOn={goOnNow}
+                        onLeave={async () => {
+                          await client.request('chat.enough', { id: chat.id, on: true, asked: chat.goOn?.at })
+                        }}
+                      />
+                    )}
+                    {works && next && chat.lastTurn && picked && later !== pickKey && differs(picked, working) && (
                       <SwitchBar
                         key={pickKey}
                         choice={next}
@@ -1025,6 +1206,14 @@ export function TaskView({
                             throw error
                           }
                         }}
+                      />
+                    )}
+                    {task.workspace.copy && project && !project.computer && !running && chat.lastTurn && (
+                      <PutInFolder
+                        key={chat.lastTurn.id}
+                        client={client}
+                        workspaceId={task.workspace.id}
+                        project={project}
                       />
                     )}
                     <Composer
@@ -1045,9 +1234,24 @@ export function TaskView({
                       onSend={() => void send()}
                       onStop={stop}
                       permission={<PermissionChip project={project ?? null} chatId={chat.id} />}
+                      enough={
+                        // Who writes what they want does not end it: Send comes beside Stop then, and takes its place.
+                        !(running && text.trim()) &&
+                        canEnd(chat, { rounds, led: onOpenBot !== undefined }) && (
+                          <EnoughButton
+                            onEnd={() =>
+                              endHere(true).then(
+                                // The button goes, and the keys stay where the user writes.
+                                () => focusComposer(false),
+                                (error: unknown) => setProblem(messageOf(error)),
+                              )
+                            }
+                          />
+                        )
+                      }
                       mentions={mentions}
                       to={
-                        members.length > 0 && !decision
+                        members.length > 0
                           ? {
                               label: toMember ? toMember.task.chat.title : 'Main chat',
                               number: toMember?.number ?? null,
@@ -1077,6 +1281,7 @@ export function TaskView({
                               context: chat.context,
                               accounts: data.accounts,
                               settings: data.settings,
+                              spent: () => spentWithKeys(client, task.workspace.id),
                               onSendWith: (other) => void send(other),
                             }
                           : undefined
@@ -1102,7 +1307,11 @@ export function TaskView({
                     />
                   </>
                 )}
-                {problem && <p className={styles.problem}>{problem}</p>}
+                {(problem ?? notSent) && (
+                  <p className={styles.problem} role="alert">
+                    {problem ?? notSent}
+                  </p>
+                )}
                 {choosingTo && (
                   <Menu
                     anchor={toAnchor}
@@ -1128,7 +1337,7 @@ export function TaskView({
                         rows: members.map((member) => ({
                           key: member.task.workspace.id,
                           name: `${member.number} · ${member.task.chat.title}`,
-                          detail: member.task.chat.status === 'finished' ? 'Done' : stateOf(member.task).text,
+                          detail: NAME_OF_MARK[markOf(member.task.chat)],
                           selected: toMember === member,
                           onPick: () => chooseTo(member.task.workspace.id),
                         })),
@@ -1161,14 +1370,15 @@ export function TaskView({
             projectId={task.workspace.projectId}
             chatId={task.chat.id}
             {...{ folders, others, version, panel, onPanel, pages, onPages, mac }}
+            byUser={!came.current.withPanel}
             revealed={revealed}
-            checks={lastChecks(blocks)}
+            checks={lastChecks(told)}
             opened={shownFile}
             onOpen={openDiff}
             onPreview={openFile}
             onAlso={also}
             busy={running || decision !== null}
-            onAskAgent={(words) => say(wordsOnly(words))}
+            onAskAgent={say}
             tasks={
               members.length > 0
                 ? {
@@ -1177,7 +1387,13 @@ export function TaskView({
                       <TasksTool
                         members={members}
                         questions={questions}
-                        plans={plansOf(blocks, events, lines)}
+                        pages={[
+                          { client, chatId: chat.id, member: null, start, events },
+                          ...members.map((member) => {
+                            const { start: from, events: ofIt } = memberReads.get(member.task.chat.id) ?? NOT_READ
+                            return { client, chatId: member.task.chat.id, member, start: from, events: ofIt }
+                          }),
+                        ]}
                         doing={doingOf(members, lines)}
                         onOpen={onOpenTask}
                         onMessage={(member) => {

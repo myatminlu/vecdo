@@ -1,4 +1,17 @@
-import { ASK_ME_FIRST, FULL_PERMISSION, hasFullPermission, type Project, type Settings } from '@vecdo/protocol'
+import type { EngineClient } from '@vecdo/client'
+import {
+  ASK_ME_FIRST,
+  doneAnyway,
+  FULL_PERMISSION,
+  GO_ON_AFTER,
+  hasFullPermission,
+  type Params,
+  type Project,
+  type Settings,
+  staysList,
+  staysWords,
+  turningOn,
+} from '@vecdo/protocol'
 import type { EngineData } from '../state/engine-state.ts'
 
 // Where the app shows full permission, and what each place says of a project, as the owner decided on 2026-12-25. The
@@ -53,6 +66,92 @@ export function isOnIn(
   return true
 }
 
+/**
+ * How much agents do by themselves in every project, as one choice: `ask`, `full` permission, and Full `access`, which is
+ * full permission without the data guard. Two settings of the engine are behind it, which nobody has to tell apart.
+ */
+export type Level = 'ask' | 'full' | 'access'
+export const LEVELS: readonly Level[] = ['ask', 'full', 'access']
+
+/** The one that the settings are. With Full access in every project and without full permission agents still ask. */
+export const levelOf = ({ fullPermission, fullAccess }: Pick<Settings, 'fullPermission' | 'fullAccess'>): Level =>
+  fullPermission !== true ? 'ask' : fullAccess?.all ? 'access' : 'full'
+
+/** Whether agents get more freedom by it, which is told before it takes effect. */
+export const givesMore = (to: Level, now: Level): boolean => LEVELS.indexOf(to) > LEVELS.indexOf(now)
+
+/**
+ * What a level asks of the engine, in one request, so that the app of the user signs all of it or nothing. After it the
+ * settings are that level and no other: whoever goes down has the data guard again, and whoever asks for it has it. That
+ * Full access goes is always said, also where it is off here, because another app may just have given it.
+ */
+export function toLevel(
+  to: Level,
+  { fullPermission, fullAccess, answerAfter }: Pick<Settings, 'fullPermission' | 'fullAccess' | 'answerAfter'>,
+): Params<'settings.set'> {
+  const all = to === 'access'
+  return {
+    ...(to === 'ask' ? { fullPermission: false } : fullPermission === true ? {} : turningOn({ answerAfter })),
+    ...(fullAccess && !(all && fullAccess.all) ? { fullAccess: { all } } : {}),
+  }
+}
+
+/**
+ * The tasks whose agents go on without the data guard although their projects have it again, as the sidebar calls them.
+ * The engine says of each how it began, because nobody can tell that from the settings of now. `stopped`: its turn is
+ * over, but its agent did not end when it was told to.
+ */
+export const stillUnguarded = ({
+  chats,
+  workspaces,
+  projects,
+}: Pick<EngineData, 'chats' | 'workspaces' | 'projects'>): { name: string; stopped: boolean }[] =>
+  chats.flatMap(({ title, unguarded, workspaceId, lastTurn }) => {
+    const task = workspaces.find(({ id }) => id === workspaceId)
+    const project = projects.find(({ id }) => id === task?.projectId)
+    const stopped = lastTurn?.status !== 'running'
+    return unguarded && project && project.access !== 'full' ? [{ name: title, stopped }] : []
+  })
+
+/**
+ * What stays the user's although agents work by themselves, and what goes on without them, at the first launch: who
+ * begins knows from the start when they are needed, and takes "by themselves" for no more than it is.
+ */
+export function stillYours({
+  answerAfter,
+  askBefore,
+}: Pick<Settings, 'answerAfter' | 'askBefore'>): { look: 'yours' | 'later' | 'done'; text: string }[] {
+  const { push, publish } = askBefore
+  const done = doneAnyway(askBefore)
+  // What they do not want to be asked about is done, and not theirs.
+  const asked = [...(push ? ['merging into main', 'deploying'] : []), ...(publish ? ['releasing'] : [])]
+  const first = `${asked.length > 0 ? `${asked.join(', ')} and ` : ''}deleting for good`
+  return [
+    { look: 'yours', text: 'Paying, signing in, passwords and keys: you do that yourself.' },
+    {
+      look: 'yours',
+      text: `${first.charAt(0).toUpperCase()}${first.slice(1)}: only when you ask for it, or say yes to the step. Else the agent leaves it out, goes on with the rest, and you see it once.`,
+    },
+    {
+      look: 'later',
+      text: `A question about the work that you do not answer in ${answerAfter ?? GO_ON_AFTER} minutes: the agent goes on with what it recommends.`,
+    },
+    ...(done ? [{ look: 'done' as const, text: done }] : []),
+  ]
+}
+
+/**
+ * Has the agents of one project ask first. With Full access they would ask about little there, so that goes as well, and
+ * before the rest: where only half of it can be done, they have less freedom than before and never more.
+ */
+export async function askFirstIn(
+  client: Pick<EngineClient, 'request'>,
+  { id, access }: Pick<Project, 'id' | 'access'>,
+): Promise<void> {
+  if (access === 'full') await client.request('project.access', { id, access: 'guarded' })
+  await client.request('project.fullPermission', { project: id, on: false })
+}
+
 /** What a project can say for itself. This computer has no "as in Settings": only its own word turns it on there. */
 export type OwnWord = 'settings' | 'on' | 'off'
 
@@ -78,28 +177,64 @@ export function wordsFor(
 export const withOwnWord = (projects: readonly Project[]): Project[] =>
   projects.filter((project) => project.computer || ownWordOf(project) !== 'settings')
 
+/** Of what agents do with Full access: that some of it stays the user's own. Empty where nothing does. */
+const butYours = (settings: Pick<Settings, 'fullAccess'> | null): string =>
+  staysList(settings?.fullAccess, null) && ', but for what stays yours in Settings › When to ask'
+
+/**
+ * What agents still ask before with Full access while they ask first: nothing of a push, a merge, a deploy or a release,
+ * nor of what a tool or a button of a site does, like paying.
+ */
+export const ASKED_WITH_ACCESS =
+  'a command that deletes data, changes a database elsewhere or rewrites git history that Vecdo could not keep first, one that works on the main branch itself or in your own checkout, one that shows a password, a key or a token, a script straight from the web, like curl … | sh, once for each task a script that neither Vecdo nor an AI can read to its end, and an API key that has no monthly budget or that you did not choose for the task'
+
+/** What agents do in a project with Full access that asks first, in one sentence, with what stays theirs. */
+export const asksOnly = (settings: Pick<Settings, 'fullAccess'>): string =>
+  [
+    `No data guard holds agents there. They merge, deploy, publish and use tools and sites without asking, also ones that pay. They still ask you before ${ASKED_WITH_ACCESS}.`,
+    staysWords(settings.fullAccess, null),
+  ]
+    .filter(Boolean)
+    .join(' ')
+
 /** What full permission says of a project on its page. */
-export function detailOf(settings: Pick<Settings, 'fullPermission'>, project: Project): string {
+export function detailOf(settings: Pick<Settings, 'fullPermission' | 'fullAccess'>, project: Project): string {
+  // "Before what cannot be undone" would say too much where a merge or a release goes without a question.
+  if (!hasFullPermission(settings, project) && project.access === 'full' && !project.computer)
+    return `It has Full access. ${asksOnly(settings)}`
   if (!hasFullPermission(settings, project))
     return project.computer
       ? 'Its agents stop and ask you before they change or delete something. What is deleted here is yours and not a task’s, so it is off unless you turn it on here.'
       : 'Its agents stop and ask you before what cannot be undone.'
   return project.access === 'full'
-    ? 'Its agents never stop for a permission. It has Full access as well, so no data guard holds them, and they also merge, deploy and publish. Deleting what Vecdo cannot keep first, passwords and money are left out.'
+    ? `Its agents never stop for a permission. It has Full access as well, so no data guard holds them, and they also merge, deploy and publish${butYours(settings)}. Nothing holds back what pays. A command that deletes what Vecdo cannot keep first, or shows a password or a key, is left out.`
     : 'Its agents never stop for a permission. What cannot be undone they do only when you asked for it in your own words. They work in the data guard.'
 }
 
-/** What Full access means of a project: no data guard, whether its agents stop for a permission or not. */
-export function fullAccessIs(settings: Pick<Settings, 'fullPermission'> | null, project: Project): string {
+/**
+ * What Full access means of a project: no data guard, whether its agents stop for a permission or not. Where every project
+ * has it, this one says so, and that turning it off here leaves out this one alone.
+ */
+export function fullAccessIs(
+  settings: Pick<Settings, 'fullPermission' | 'fullAccess'> | null,
+  project: Project,
+): string {
   const { computer } = project
+  const all = settings?.fullAccess?.all === true && !computer
   if (project.access === 'full') {
     const work = computer
       ? 'Its agents work without the data guard, as in your own terminal: they change what you ask for without asking first.'
       : 'Its agents and checks work without the data guard and without the usual questions, as in your own terminal.'
-    return hasFullPermission(settings, project)
-      ? `${work} They also merge, deploy and publish. With full permission nothing is asked either: Vecdo keeps first what it can, and deleting the rest, passwords and money are left out.`
-      : `${work} Deleting ${computer ? 'something' : 'data'}, rewriting git history that Vecdo could not keep first, spending money and showing passwords, keys or tokens are still asked.`
+    const but = butYours(settings)
+    const says = hasFullPermission(settings, project)
+      ? `${work} They also merge, deploy and publish${but}. Nothing holds back what pays. With full permission nothing is asked either: Vecdo keeps first what it can, and leaves out a command that deletes the rest or shows a password or a key.`
+      : `${work} Deleting ${computer ? 'something' : 'data'} with a command, rewriting git history that Vecdo could not keep first, spending with an API key that has no monthly budget${but ? ', showing passwords, keys or tokens, and what stays yours in Settings › When to ask' : ' and showing passwords, keys or tokens'} are still asked.`
+    return all
+      ? `Every project has it, as you set it in Settings › When to ask. Off: only this one is left out. ${says}`
+      : says
   }
+  if (all)
+    return 'You left this project out: its agents work in the data guard, while every other project has Full access. On: as in your own terminal, without the guard.'
   if (hasFullPermission(settings, project))
     return computer
       ? 'Off: agents read everything, and the data guard keeps them from changing what is not in their own folder. On: as in your own terminal, without the guard.'
@@ -115,28 +250,96 @@ export const onComputerWords = (settings: Pick<Settings, 'fullPermission'> | nul
     ? 'No folder, no git · it reads and changes this computer without asking'
     : 'No folder, no git · it reads this computer, and asks before it changes it'
 
+/** What agents do or leave out, in groups that each have a colour. */
+export type Does = { look: 'done' | 'words' | 'left' | 'never'; title: string; items: string[] }
+const DONE = 'Done without asking, and written down'
+const WITH_WORDS = 'Only when you asked for it in your own words, else left out and shown to you once'
+const LEFT = 'Always left out: you do it yourself, or not at all'
+const NEVER = 'Never, whatever is on'
+const SCRIPTS = 'Scripts, builds, tests and installs, also a script that Vecdo cannot read first.'
+const KEPT_FIRST =
+  'Deleting other files and rewriting git history when Vecdo could keep first what goes. Undo for 7 days.'
+const WITH_KEY = 'With an API key, up to the monthly budget that you set for it.'
+const FOR_GOOD = 'Deleting what Vecdo cannot keep first, like a database elsewhere or a repository on GitHub.'
+const YOUR_PLACES =
+  'Working on the main branch itself, changing your own checkout of the project, and changing a database elsewhere.'
+const THEMSELVES =
+  'Paying, showing a password or a key, and signing in. Agents name what they need of it once, at the start.'
+const TYPING = 'Typing a password, a code or the number of a card in the browser of the task.'
+
+/**
+ * The same for a project with Full access: no guard, and nothing of a merge, a deploy or a release is left out. Nor is
+ * what pays or signs in, or what a tool or a button deletes, so none of it stands there as theirs, but for the sign-in
+ * that Vecdo itself opens for them (`sign_in`). What comes straight from the web to run is the one thing that the guard
+ * lets go and this does not.
+ */
+export function withFullAccess(fullAccess?: Settings['fullAccess']): Does[] {
+  const kept = staysList(fullAccess, null)
+  return [
+    {
+      look: 'done',
+      title: DONE,
+      items: [
+        'Scripts, builds, tests and installs, also a script that Vecdo cannot read first, but not one straight from the web, like curl … | sh.',
+        'Changing every file that you can change yourself, and deleting the files of the task and temporary files.',
+        KEPT_FIRST,
+        `Pushing, also to the main branch, merging, deploying, publishing and releasing${kept && ', but for what you keep for yourself'}. Pull requests, issues and comments.`,
+        'Tools of MCP servers and sites in the browser of the task, also what deletes, publishes or sends there.',
+        'Paying and signing in, with a command, a tool or a button: nothing holds that back.',
+        WITH_KEY,
+      ],
+    },
+    {
+      look: 'words',
+      title: WITH_WORDS,
+      items: [
+        ...(kept ? [`What you keep for yourself: ${kept}.`] : []),
+        'Deleting with a command what Vecdo cannot keep first, like a database elsewhere or a repository on GitHub.',
+        YOUR_PLACES,
+      ],
+    },
+    {
+      look: 'left',
+      title: LEFT,
+      items: [
+        'Showing a password, a key or a token with a command.',
+        'Signing in to an MCP server that is added in Vecdo.',
+      ],
+    },
+    {
+      look: 'never',
+      title: NEVER,
+      items: [
+        TYPING,
+        'In a task that Vecdo Bot leads, reading the files of Vecdo itself and the sign-ins of your other accounts.',
+      ],
+    },
+  ]
+}
+
 /**
  * What agents do with it, in the groups of Settings › When to ask. `ask`: what the user does not want to be asked about
- * either way is not left out, but done, so it does not stand there.
+ * either way is not left out, but done, so it does not stand there. `fullAccess`: what stays their own all the same.
  */
 export const withFullPermission = (
   ask: Pick<Settings['askBefore'], 'push' | 'publish'>,
-): { look: 'done' | 'words' | 'left' | 'never'; title: string; items: string[] }[] => [
+  fullAccess?: Settings['fullAccess'],
+): Does[] => [
   {
     look: 'done',
-    title: 'Done without asking, and written down',
+    title: DONE,
     items: [
-      'Scripts, builds, tests and installs, also a script that Vecdo cannot read first.',
+      SCRIPTS,
       'Changing and deleting the files of the task and temporary files. In the data guard nothing else can go.',
-      'Deleting other files and rewriting git history when Vecdo could keep first what goes. Undo for 7 days.',
+      KEPT_FIRST,
       'Pushing branches, but not the main one, a release branch or a tag. Pull requests, issues and comments.',
       'Tools of MCP servers, and sites in the browser of the task.',
-      'With an API key, up to the monthly budget that you set for it.',
+      WITH_KEY,
     ],
   },
   {
     look: 'words',
-    title: 'Only when you asked for it in your own words, else left out and told at the end',
+    title: WITH_WORDS,
     items: [
       ...(ask.push
         ? [
@@ -145,26 +348,30 @@ export const withFullPermission = (
           ]
         : []),
       ...(ask.publish ? ['Publishing and releasing.'] : []),
-      'Deleting what Vecdo cannot keep first, like a database elsewhere or a repository on GitHub.',
+      ...(staysList(fullAccess, null)
+        ? [`What you keep for yourself, also with Full access: ${staysList(fullAccess, null)}.`]
+        : []),
+      FOR_GOOD,
+      YOUR_PLACES,
       'Tools that delete, publish or send, as their name or their server says, and buttons on sites that say so, like “Merge pull request”.',
     ],
   },
   {
     look: 'left',
-    title: 'Always left out: you do it yourself, or not at all',
+    title: LEFT,
     items: [
-      'Paying, showing a password or a key, and signing in. Agents name what they need of it once, at the start.',
+      THEMSELVES,
       'What the data guard blocks, like changing your other files, the Simulator and what Docker refuses a task.',
       'Adding a skill for every project.',
     ],
   },
   {
     look: 'never',
-    title: 'Never, whatever is on',
+    title: NEVER,
     items: [
-      'In the data guard, reading the files of Vecdo itself, the logins of your other accounts, and files with passwords, keys and tokens.',
+      'In the data guard, reading the files of Vecdo itself, the sign-ins of your other accounts, and files with passwords, keys and tokens.',
       'In the data guard, changing the settings and hooks of git or what starts programs, like LaunchAgents and the files of your shell.',
-      'Typing a password, a code or the number of a card in the browser of the task.',
+      TYPING,
     ],
   },
 ]

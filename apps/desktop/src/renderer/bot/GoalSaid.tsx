@@ -1,7 +1,11 @@
-import { type GoalReport, isStepOver, lasted } from '@vecdo/protocol'
+import { type GoalPull, type GoalReport, isStepOver, lasted } from '@vecdo/protocol'
 import { type ReactNode, useState } from 'react'
+import { PullChip } from '../parts/Pull.tsx'
+import { GoalLine, GoalSign } from './GoalLine.tsx'
+import { StandsMark } from './GoalStands.tsx'
 import styles from './Goals.module.css'
-import { backWords, type GoalSaid, MADE, notDone, STEP_WORDS, saidChip, WHO, webPull } from './goals.ts'
+import { webPull } from './goal-stands.ts'
+import { backWords, endedAs, type GoalSaid, MADE, notDone, STEP_WORDS, toldAs, toldWords, WHO } from './goals.ts'
 import { untilWord } from './plan.ts'
 
 type Picture = GoalReport['pictures'][number]
@@ -10,59 +14,71 @@ type Picture = GoalReport['pictures'][number]
 const FIRST = 5
 
 /**
- * What the chat of Vecdo Bot says of a goal, in the words of the engine: some of its steps are done, nothing goes on there
- * any more, or it is over, with a report of what came out of it. Only the last report is open by itself.
+ * What the chat of Vecdo Bot says of a goal, in the words of the engine: nothing goes on there any more, with what it waits
+ * for or why it needs a look, or it is over. Its report opens only when the user presses the line, however new it is,
+ * because one that was open filled the chat.
  */
 export function GoalSaidLine({
-  id,
   did,
+  needs,
   title,
   text,
   report,
-  last,
   picture,
   onOpenTask,
-  onOpenLink,
-}: Pick<GoalSaid, 'did' | 'title' | 'text' | 'report'> & {
-  /** Names its report on the page, so that the chat can show it from its beginning. */
-  id: string
-  last: boolean
+}: Pick<GoalSaid, 'did' | 'needs' | 'title' | 'text' | 'report'> & {
   /** Draws a picture that a task showed. */
   picture: (shown: Picture) => ReactNode
   onOpenTask?: ((workspaceId: string) => void) | undefined
-  onOpenLink: (url: string) => void
 }) {
-  const [chosen, setChosen] = useState<boolean | null>(null)
-  const open = chosen ?? last
-  const chip = saidChip({ did, report })
-  const line = (
-    <div className={styles.said}>
-      <span className={styles.chip} data-is={chip.tone}>
-        {chip.text}
-      </span>
-      <span className={styles.words}>
-        <b>{title}</b> · {text}{' '}
-        {report && (
-          <button
-            type="button"
-            className={styles.link}
-            aria-expanded={open}
-            data-copy="skip"
-            data-shows
-            onClick={() => setChosen(!open)}
-          >
-            {open ? 'Hide the report' : 'Show the report'}
-          </button>
-        )}
-      </span>
-    </div>
-  )
-  if (!report || !open) return line
+  const [open, setOpen] = useState(false)
+  const { is, words } = endedAs({ did, report })
+  if (!report)
+    return (
+      <div className={styles.said}>
+        <span className={styles.sign}>
+          {did === 'stuck' ? <StandsMark is={toldAs({ needs })} /> : <GoalSign is={is} />}
+        </span>
+        <p className={styles.words}>
+          <b>{title}</b> · {text}
+        </p>
+      </div>
+    )
   return (
-    <section className={styles.card} aria-label={`Report: ${title}`} data-report={id}>
-      {line}
-      <Report report={report} picture={picture} onOpenTask={onOpenTask} onOpenLink={onOpenLink} />
-    </section>
+    <GoalLine
+      mark={<GoalSign is={is} />}
+      title={title}
+      words={words}
+      opens="Report"
+      label={`Report: ${title}`}
+      open={open}
+      onOpen={setOpen}
+    >
+      <p className={styles.plain}>{text}</p>
+      <Report report={report} picture={picture} onOpenTask={onOpenTask} />
+    </GoalLine>
+  )
+}
+
+/** Many goals in which nothing goes on any more, told at once: how many, and below that which ones and why. */
+export function StuckGoals({ goals }: { goals: readonly Pick<GoalSaid, 'goalId' | 'needs' | 'title' | 'text'>[] }) {
+  const [open, setOpen] = useState(false)
+  const { is, words } = toldWords(goals)
+  return (
+    <GoalLine
+      mark={<StandsMark is={is} says="" />}
+      title={words}
+      opens="Why"
+      label={`Why ${words}`}
+      open={open}
+      onOpen={setOpen}
+    >
+      {goals.map(({ goalId, title, text }) => (
+        <p key={goalId} className={styles.words}>
+          <b>{title}</b> · {text}
+        </p>
+      ))}
+    </GoalLine>
   )
 }
 
@@ -71,12 +87,10 @@ function Report({
   report,
   picture,
   onOpenTask,
-  onOpenLink,
 }: {
   report: GoalReport
   picture: (shown: Picture) => ReactNode
   onOpenTask?: ((workspaceId: string) => void) | undefined
-  onOpenLink: (url: string) => void
 }) {
   const { from, to, steps, pictures, made, decided, decidedOf } = report
   const over = steps.filter(({ is }) => isStepOver(is))
@@ -91,18 +105,17 @@ function Report({
         <Part
           name="What was done"
           of={over.map(({ text, is, what, pull, workspaceId }) => {
-            const known = webPull(pull)
-            const link = known && { text: `#${known.number}`, url: known.url }
-            return { mark: is, text, what: is === 'untested' ? what : `${STEP_WORDS[is]} · ${what}`, link, workspaceId }
+            const words = is === 'untested' ? what : `${STEP_WORDS[is]} · ${what}`
+            return { mark: is, text, what: words, pull: webPull(pull), workspaceId }
           })}
-          {...{ onOpenTask, onOpenLink }}
+          onOpenTask={onOpenTask}
         />
       )}
       {left.length > 0 && (
         <Part
           name="Not done"
           of={left.map(({ text, why, workspaceId }) => ({ mark: 'look', text, what: why, workspaceId }))}
-          {...{ onOpenTask, onOpenLink }}
+          onOpenTask={onOpenTask}
         />
       )}
       {pictures.length > 0 && (
@@ -122,7 +135,7 @@ function Report({
             ...{ text: title, workspaceId },
             what: workspaceId ? `${MADE[kind]}, in the chat of its task` : MADE[kind],
           }))}
-          {...{ onOpenTask, onOpenLink }}
+          onOpenTask={onOpenTask}
         />
       )}
       {decided.length > 0 && (
@@ -141,7 +154,7 @@ function Report({
             workspaceId,
           }))}
           note={more > 0 ? `and ${more} earlier, which stand in the chats of its tasks` : null}
-          {...{ onOpenTask, onOpenLink }}
+          onOpenTask={onOpenTask}
         />
       )}
       <div className={styles.part}>
@@ -160,8 +173,7 @@ interface Line {
   mark?: keyof typeof STEP_WORDS
   text: string
   what: string
-  /** An address that the engine has from GitHub. */
-  link?: { text: string; url: string } | null
+  pull?: GoalPull | null
   workspaceId: string | null
 }
 
@@ -171,13 +183,11 @@ function Part({
   of,
   note = null,
   onOpenTask,
-  onOpenLink,
 }: {
   name: string
   of: Line[]
   note?: string | null
   onOpenTask: ((workspaceId: string) => void) | undefined
-  onOpenLink: (url: string) => void
 }) {
   const [all, setAll] = useState(false)
   const shown = all ? of : of.slice(0, FIRST)
@@ -185,7 +195,7 @@ function Part({
     <div className={styles.part}>
       <h4 className={styles.partName}>{name}</h4>
       <ul className={styles.list}>
-        {shown.map(({ mark, text, what, link, workspaceId }, index) => {
+        {shown.map(({ mark, text, what, pull, workspaceId }, index) => {
           const words = (
             <>
               {mark && <span className={styles.mark} data-is={mark} role="img" aria-label={STEP_WORDS[mark]} />}
@@ -211,16 +221,10 @@ function Part({
               ) : (
                 <div className={styles.open}>{words}</div>
               )}
-              {link && (
-                <button
-                  type="button"
-                  className={styles.pull}
-                  title="Open its pull request on GitHub"
-                  data-copy="skip"
-                  onClick={() => onOpenLink(link.url)}
-                >
-                  {link.text}
-                </button>
+              {pull && (
+                <span className={styles.pull} data-copy="skip">
+                  <PullChip url={pull.url} number={pull.number} />
+                </span>
               )}
             </li>
           )

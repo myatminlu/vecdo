@@ -167,7 +167,7 @@ export const isAsShown = (shown: Script, now: Script): boolean =>
  * exec 3< x.txt, ${x@P}, which runs what a text of the line says, and a << whose word is not a plain one, or whose text
  * does not end, like that of (( 1 << 2 )).
  */
-function losesItsWay(all: string): boolean {
+export function losesItsWay(all: string): boolean {
   const text = withoutQuotedTexts(all)
   if (/\$\{[^}]*(\s#|@P\})|\$\([^)]*\bcase\b|<&\s*\d|\bexec\s+\d*</.test(text)) return true
   return [...text.matchAll(/(?<!<)<<(?!<)(-?)[ \t]*(['"]?)([\w.-]*)\2/g)].some(({ 0: all, 1: tabs, 3: end, index }) => {

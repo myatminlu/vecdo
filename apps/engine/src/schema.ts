@@ -4,6 +4,7 @@ import type {
   Attachment,
   AuthorityClass,
   AutomationTrigger,
+  BudgetTold,
   CardWords,
   Check,
   CiCommand,
@@ -14,6 +15,7 @@ import type {
   Decision,
   DecisionCategory,
   DecisionOption,
+  DoneBy,
   FailureReason,
   FoundChat,
   News,
@@ -31,6 +33,7 @@ import type {
 import { sql } from 'drizzle-orm'
 import type { Where } from './databases.ts'
 import type { DatabaseAt } from './databases-taken.ts'
+import type { IdeaAddition } from './idea-additions.ts'
 
 /**
  * What the watcher of an automation knows, kept between its looks: when it looked last, the keys of what it has seen,
@@ -44,8 +47,14 @@ export interface Outside {
   /** The same of the last time, where that was another one. */
   last?: number
   lastWhat?: string
-  /** When each brought it last: the other chats by their ids, and "" for what it read itself. Older versions kept none. */
+  /** Who read it from outside, each with when that was last: other chats by their ids, and "" for this one itself. */
   from?: Record<string, number>
+}
+
+/** What came only with words of Vecdo Bot, which holds while the agent works on these (outside-mark.ts). */
+export interface OutsideByBot extends Outside {
+  /** The last event of the chat before the newest of them. */
+  after: number
 }
 
 export interface WatchState {
@@ -84,6 +93,10 @@ const PASSED_BY = [
   'kept',
   'here',
   'green',
+  'budget',
+  'read',
+  'looks',
+  'own',
 ] as const
 
 /** One row per setting that was changed. */
@@ -101,6 +114,8 @@ export const accounts = sqliteTable('account', {
     .notNull()
     .default('login'),
   budget: real(),
+  /** What was told of that budget last, see `Account.budgetTold`. */
+  budgetTold: text('budget_told', { mode: 'json' }).$type<BudgetTold>(),
   /** The last 4 letters of an API key. The key itself is in the keychain. */
   keyHint: text('key_hint'),
   createdAt: integer('created_at').notNull(),
@@ -140,6 +155,11 @@ export const projects = sqliteTable('project', {
   access: text({ enum: ['guarded', 'full'] })
     .notNull()
     .default('guarded'),
+  /**
+   * The user left it out of Full access for every project (`Settings.fullAccess`): they chose the guard for it, and that
+   * counts more, also after they turn that off and on again.
+   */
+  keptGuarded: integer('kept_guarded', { mode: 'boolean' }).notNull().default(false),
   /** Full permission in this project alone, which counts only with the signature of an app. `null`: as in the settings. */
   fullPermission: integer('full_permission', { mode: 'boolean' }),
   /** This computer, the place for chats about no folder, in a folder of Vecdo's own. At most one. */
@@ -186,6 +206,10 @@ export const workspaces = sqliteTable(
     createdAt: integer('created_at').notNull(),
     /** Since when it is archived: out of the sidebar, its folder removed, what it had kept in the backups. */
     archivedAt: integer('archived_at'),
+    /** Since when the lists leave it out, as the user asked. Nothing of it stops, moves or goes. */
+    hiddenAt: integer('hidden_at'),
+    /** Whether it needed the user then, or a problem had stopped it: they knew, so only what is newer comes up. */
+    hiddenNeeds: integer('hidden_needs', { mode: 'boolean' }).notNull().default(false),
     /** Since when it is deleted, with its chats. The rows stay for what its turns cost, their events go. */
     deletedAt: integer('deleted_at'),
   },
@@ -251,6 +275,8 @@ export const chats = sqliteTable(
     readSeq: integer('read_seq').notNull().default(0),
     /** Since when what its agent asks for may be what a text from outside wanted, like a page of the web (authority.ts). */
     outside: text({ mode: 'json' }).$type<Outside>(),
+    /** The same of what came only with words of Vecdo Bot, which holds while its agent works on these. */
+    outsideByBot: text('outside_by_bot', { mode: 'json' }).$type<OutsideByBot>(),
   },
   (t) => [index('chat_workspace').on(t.workspaceId)],
 )
@@ -443,6 +469,8 @@ export const decisions = sqliteTable(
     aside: text({ mode: 'json' }).$type<Decision['aside']>(),
     /** With full permission: how Vecdo told the task to do it so that nobody has to be asked (full-permission.ts). */
     way: text({ enum: ['plain', 'alone', 'own'] }),
+    /** What a phone of the user is told of it (phone-view.ts). Only the engine reads it. */
+    onPhone: text('on_phone', { mode: 'json' }).$type<OnPhone>(),
   },
   (t) => [index('decision_status').on(t.status), index('decision_chat').on(t.chatId)],
 )
@@ -473,8 +501,11 @@ export const passed = sqliteTable(
     unread: integer({ mode: 'boolean' }).notNull().default(false),
     /** What Vecdo kept first, for Undo. */
     backupId: text('backup_id'),
-    /** The words of the user that asked for it. */
+    /** The words of the user that asked for it, and what of an agent these answer. */
     words: text(),
+    wordsTo: text('words_to'),
+    /** How it ended, of what ran outside the guard: the engine ran it itself, and the chat does not say it. */
+    ended: text({ enum: ['well', 'failed'] }),
   },
   (t) => [
     index('passed_at').on(t.at),
@@ -487,11 +518,15 @@ export const passed = sqliteTable(
  * What an answer of the user to a question teaches: a refusal ends what was learned of each of its `parts`, and a yes
  * counts for `rule` and `class`, which a question has only when it is about one thing that Vecdo Bot may learn. `folder`:
  * where its command runs, from the folder of its task, `null` there. Questions from before 2026-12-24 do not say it.
- * `exact`: a digest of what it brings that its words do not say, like the files of a skill, and `cut`: its words are too
- * long, so they do not say all of it. By both the engine tells what the user let its task do from their list (let-do.ts),
- * and Vecdo Bot allows nothing that is cut. `tried`: how a command ended in the guard before it was asked to run outside
- * of it (tried.ts), which teaches nothing and is told with the question. `dropped`: the step that the user took off their
- * list and that this is too, in other words, by its id, as the engine found it (own-merges.ts).
+ * `exact`: a digest of what it brings that its words do not say, like the files of a skill, or the scripts of a line once
+ * somebody read them (lines-read.ts), and `cut`: its words are too long, so they do not say all of it. By both the engine
+ * tells what the user let its task do from their list (let-do.ts), and Vecdo Bot allows nothing that is cut. `tried`: how a
+ * command ended in the guard before it was asked to run outside of it (tried.ts), which teaches nothing and is told with
+ * the question. `dropped`: the step that the user took off their list and that this is too, in other words, by its id, as
+ * the engine found it (own-merges.ts). `doneBy`: what gets it done that is left out with full permission (left-steps.ts),
+ * which teaches nothing either. `scripts`:
+ * digests of the scripts that the line runs with all that these load, by which the engine tells that the user allowed
+ * exactly them once and may let them run for the rest of the task (script-for-task.ts).
  */
 export interface Teaches {
   parts: { category: DecisionCategory; title: string; covers: string }[]
@@ -501,6 +536,22 @@ export interface Teaches {
   cut?: true
   tried?: TriedInGuard
   dropped?: string
+  doneBy?: DoneBy
+  scripts?: string[]
+}
+
+/**
+ * What a phone of the user is told of a question: the `same` as the computer, when its words are those of an agent, or
+ * only these, when the engine wrote them and they name a login, a key, money or where something is on the computer.
+ * What is not here is not told. `rest`: what the computer says besides, like which login it is.
+ */
+export type OnPhone = 'same' | PhoneWords
+export interface PhoneWords {
+  title: string
+  detail?: string | null
+  about?: string | null
+  consequence?: string | null
+  rest?: string
 }
 
 /**
@@ -591,11 +642,11 @@ export const deciderRuns = sqliteTable(
 /**
  * The devices of the user that the engine knows (`devices.ts`): never a key, only its public half. An app is here with
  * how it came: `introduction`, the signature of the key of the terminal for one that came with it, or the request of an
- * accepted app that said it is the user's, in `granted`. A row without either is no device.
+ * accepted app that said it is the user's, in `granted`, as for a phone. A row without either is no device.
  */
 export const devices = sqliteTable('device', {
   id: text().primaryKey(),
-  kind: text({ enum: ['app', 'terminal'] }).notNull(),
+  kind: text({ enum: ['app', 'terminal', 'phone'] }).notNull(),
   name: text().notNull(),
   publicKey: text('public_key').notNull(),
   state: text({ enum: ['accepted', 'pending'] }).notNull(),
@@ -827,6 +878,8 @@ export const ideas = sqliteTable('idea', {
   createdAt: integer('created_at').notNull(),
   changedAt: integer('changed_at').notNull(),
   usedAt: integer('used_at'),
+  /** What was added at its end, so that each is added once and can be taken out again (idea-additions.ts). */
+  additions: text({ mode: 'json' }).$type<IdeaAddition[]>().notNull().default([]),
 })
 
 /** How the user likes to work, as agents noticed or the user wrote. */

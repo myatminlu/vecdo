@@ -102,6 +102,72 @@ function printed(events: TurnEvent[]): string {
   return written.join('').replace(ANSI, '')
 }
 
+// A check that lacked a service of its project, like the database in a Docker that is closed, says nothing of the code.
+test('a check that lacked a service is not told as failed, but with what it needs', () => {
+  const needs = 'shop-postgres on port 55432, where nobody answers, and Docker is closed'
+  const events: TurnEvent[] = [
+    { type: 'turn.started', accountId: 'a1', model: 'opus', text: 'Go' },
+    { type: 'check.started', name: 'lint', command: 'npm run lint' },
+    { type: 'check.finished', name: 'lint', ok: false, seconds: 2, output: 'Unused import' },
+    { type: 'check.started', name: 'test', command: 'npm test' },
+    { type: 'check.finished', name: 'test', ok: false, seconds: 9, output: 'connect ECONNREFUSED', needs },
+    // Of one that ran before it Vecdo says so afterwards, without another run.
+    { type: 'check.finished', name: 'e2e', ok: false, seconds: 0, output: '', needs: 'the same' },
+  ]
+  const words = `It needs ${needs}. Without that it says nothing of the code.`
+  const same = 'It needs the same. Without that it says nothing of the code.'
+  const screen = new Transcript(() => 'Parrot')
+  for (const event of events) screen.show({ event, at: 0 })
+  const lines = screen.render(160).map((line) => line.replace(ANSI, '').trim())
+  expect(lines).toEqual(expect.arrayContaining(['└ failed · 2 s', '└ not tested · 9 s', words, 'connect ECONNREFUSED']))
+  expect(lines).not.toContain('└ failed · 9 s')
+  expect(lines.slice(lines.indexOf('└ not tested e2e')).filter(Boolean)).toEqual(['└ not tested e2e', same])
+  const out = printed(events)
+  expect(out).toContain('  lint failed (2 s)\n    Unused import')
+  expect(out).toContain(`  test was not tested (9 s). ${words}\n    connect ECONNREFUSED`)
+  expect(out).toMatch(new RegExp(`  e2e was not tested\\. ${same}\n$`))
+})
+
+test('a check that takes no time says so, and only what is said of one once more has none', () => {
+  const run = (more: Partial<Extract<TurnEvent, { type: 'check.finished' }>>): TurnEvent => ({
+    ...{ type: 'check.finished', name: 'test', ok: false, seconds: 0, output: '' },
+    ...more,
+  })
+  const shown = (event: TurnEvent) => {
+    const screen = new Transcript(() => 'Parrot')
+    screen.show({ event, at: 0 })
+    return screen
+      .render(80)
+      .map((line) => line.replace(ANSI, '').trim())
+      .find((line) => line.startsWith('└'))
+  }
+  expect([run({}), run({ ok: true })].map(shown)).toEqual(['└ failed test · 0 s', '└ passed test · 0 s'])
+  expect(shown(run({ needs: 'Docker' }))).toBe('└ not tested test')
+  expect(printed([run({}), run({ ok: true })])).toBe('  test failed (0 s)\n  test passed (0 s)\n')
+  expect(printed([run({ needs: 'Docker' })])).toContain('  test was not tested. It needs Docker.')
+})
+
+// In the app an icon and a colour say how it is with Docker. A terminal says it in all of the words, with the colour.
+test('what Vecdo says of Docker has the colour of what waits where it waits or cannot be had', () => {
+  const said = (state: 'waits' | 'runs' | 'ready' | 'lacks'): TurnEvent => ({
+    ...{ type: 'notice', text: `Docker Desktop ${state}, in all of the words`, service: { state, line: state } },
+  })
+  const paint = (event: TurnEvent) => {
+    const screen = new Transcript(() => 'Parrot')
+    screen.show({ event, at: 0 })
+    return screen.render(80).find((line) => line.includes('in all of the words')) ?? ''
+  }
+  const colours = (['waits', 'runs', 'ready', 'lacks'] as const).map((state) => {
+    const line = paint(said(state))
+    expect(line.replace(ANSI, '').trim()).toBe(`Docker Desktop ${state}, in all of the words`)
+    return line.slice(0, line.indexOf('Docker')).trim()
+  })
+  expect(colours[0]).toBe(colours[3])
+  expect(colours[1]).toBe(colours[2])
+  expect(colours[0]).not.toBe(colours[1])
+  expect(printed([said('lacks')])).toContain('Docker Desktop lacks, in all of the words')
+})
+
 test('vecdo new says the same of a review of the fixes', () => {
   const out = printed([...reviewed(false, false), ...reviewed(true, false), ...reviewed(true, true)])
   expect(out).toContain('Review by')
@@ -156,5 +222,9 @@ test('a goal of Vecdo Bot is a line in the terminal, and its report says there w
   ])
   const screen = new Transcript(() => 'Parrot')
   screen.show({ event: { ...goal, did: 'stuck', text: 'Nothing goes on.' }, at: 0 })
-  expect(screen.render(80).join('\n')).toContain('Goal stuck: Orders online. Nothing goes on.')
+  screen.show({ event: { ...goal, did: 'stuck', needs: true, text: 'Merge #12.' }, at: 0 })
+  const shown = screen.render(80).join('\n')
+  // Why it calls them: that it waits for them, or that something is wrong there.
+  expect(shown).toContain('Goal needs a look: Orders online. Nothing goes on.')
+  expect(shown).toContain('Goal needs you: Orders online. Merge #12.')
 })

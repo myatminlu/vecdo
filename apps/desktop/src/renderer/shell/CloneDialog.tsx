@@ -5,6 +5,8 @@ import { createPortal } from 'react-dom'
 import { below, folderOf, shortPath } from '../../shared/paths.ts'
 import dialog from '../accounts/AddAccount.module.css'
 import { bridge } from '../engine.ts'
+import { ConnectGithubDialog } from '../git/ConnectGithubDialog.tsx'
+import { isNotConnected } from '../git/useGithub.ts'
 import { Button } from '../parts/parts.tsx'
 import { theKeychain } from '../where.ts'
 import styles from './CloneDialog.module.css'
@@ -36,18 +38,27 @@ export function CloneDialog({
   /** The repositories of the user's GitHub account, `null` while they load. */
   const [repos, setRepos] = useState<GithubRepo[] | null>(null)
   const [reposProblem, setReposProblem] = useState<string | null>(null)
+  /** GitHub is not connected. The user does that here, in the place of this dialog, which is as it was after it. */
+  const [lacksGithub, setLacksGithub] = useState(false)
+  const [connects, setConnects] = useState(false)
   const [words, setWords] = useState('')
 
   useEffect(() => {
+    if (connects) return
     let gone = false
+    setLacksGithub(false)
     client.request('github.repos', {}).then(
       (found) => !gone && setRepos(found),
-      (error: unknown) => !gone && setReposProblem(messageOf(error)),
+      (error: unknown) => {
+        if (gone) return
+        if (isNotConnected(error)) setLacksGithub(true)
+        else setReposProblem(messageOf(error))
+      },
     )
     return () => {
       gone = true
     }
-  }, [client])
+  }, [client, connects])
   const rows = githubRows(repos ?? [], words)
   const folder = name ?? repositoryName(url)
   const path = parent && folder ? below(parent, folder) : ''
@@ -65,6 +76,10 @@ export function CloneDialog({
     }
   }
 
+  if (connects) {
+    const back = () => setConnects(false)
+    return <ConnectGithubDialog client={client} onDone={back} onBack={back} />
+  }
   return createPortal(
     <div className={dialog.dim} data-dim>
       <div className={dialog.dialog} data-dialog role="dialog" aria-modal aria-label="Clone a repository">
@@ -87,38 +102,53 @@ export function CloneDialog({
         <div className={dialog.field}>
           <span className={dialog.label}>Your repositories on GitHub</span>
           <div className={styles.repos}>
-            <input
-              className={styles.search}
-              value={words}
-              placeholder="Search repositories"
-              aria-label="Search your repositories on GitHub"
-              spellCheck={false}
-              onChange={(event) => setWords(event.target.value)}
-            />
-            <div className={styles.list} role="listbox" aria-label="Your repositories on GitHub">
-              {reposProblem && <p className={styles.quiet}>{reposProblem}</p>}
-              {!reposProblem && repos === null && <p className={styles.quiet}>Looking at your repositories…</p>}
-              {repos !== null && rows.length === 0 && (
-                <p className={styles.quiet}>No repository is called like that.</p>
-              )}
-              {rows.map((repo) => (
-                <button
-                  key={repo.name}
-                  type="button"
-                  role="option"
-                  aria-selected={repo.url === url}
-                  className={repo.url === url ? styles.repoChosen : styles.repo}
-                  title={repo.description ?? repo.name}
-                  onClick={() => {
-                    setUrl(repo.url)
-                    setName(null)
-                  }}
-                >
-                  <span className={styles.repoName}>{repo.name}</span>
-                  <span className={styles.repoDetail}>{repo.detail}</span>
-                </button>
-              ))}
-            </div>
+            {lacksGithub ? (
+              <div className={styles.connect}>
+                <span className={styles.connectText}>Connect GitHub to find them here. You do it once.</span>
+                <Button look="secondary" onClick={() => setConnects(true)}>
+                  Connect GitHub
+                </Button>
+              </div>
+            ) : (
+              <>
+                <input
+                  className={styles.search}
+                  value={words}
+                  placeholder="Search repositories"
+                  aria-label="Search your repositories on GitHub"
+                  spellCheck={false}
+                  onChange={(event) => setWords(event.target.value)}
+                />
+                <div className={styles.list} role="listbox" aria-label="Your repositories on GitHub">
+                  {reposProblem && <p className={styles.quiet}>{reposProblem}</p>}
+                  {!reposProblem && repos === null && <p className={styles.quiet}>Looking at your repositories…</p>}
+                  {repos !== null && rows.length === 0 && (
+                    <p className={styles.quiet}>
+                      {repos.length > 0
+                        ? 'No repository is called like that.'
+                        : 'There is no repository in your GitHub account yet.'}
+                    </p>
+                  )}
+                  {rows.map((repo) => (
+                    <button
+                      key={repo.name}
+                      type="button"
+                      role="option"
+                      aria-selected={repo.url === url}
+                      className={repo.url === url ? styles.repoChosen : styles.repo}
+                      title={repo.description ?? repo.name}
+                      onClick={() => {
+                        setUrl(repo.url)
+                        setName(null)
+                      }}
+                    >
+                      <span className={styles.repoName}>{repo.name}</span>
+                      <span className={styles.repoDetail}>{repo.detail}</span>
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
           </div>
         </div>
         <div className={styles.place}>
@@ -157,7 +187,7 @@ export function CloneDialog({
         {problem && <p className={dialog.problem}>{problem}</p>}
         <div className={dialog.buttons}>
           <span className={dialog.note}>
-            {shown ? `Goes to ${shown}` : `Git uses the login it has, like an SSH key or ${theKeychain()}.`}
+            {shown ? `Goes to ${shown}` : `Git signs in as always, with an SSH key or ${theKeychain()}.`}
           </span>
           <Button look="secondary" onClick={onClose}>
             Cancel

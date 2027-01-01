@@ -11,6 +11,7 @@ import {
   BACKUP_DAYS,
   type BranchList,
   type BranchSyncResult,
+  budgetLeft,
   type ChatEvent,
   checksWaitFor,
   type DeciderAgent,
@@ -31,12 +32,14 @@ import {
   isNotNow,
   isPaused,
   isStepOver,
+  isUsedUp,
   LEFT_OUT_THEN,
   LEFT_TITLE,
   type LeftToYou,
   type LimitWindow,
   LOW_LEFT,
   type LocalCi,
+  lackWords,
   leftNow,
   letDoLine,
   loginChanged,
@@ -62,6 +65,7 @@ import {
   retriesOf,
   retryLine,
   runsOutAt,
+  type ServiceNote,
   type Settings,
   type Skill,
   STILL_GUARDED,
@@ -76,6 +80,8 @@ import {
   type Workspace,
   waitingFor,
   waitsWords,
+  wentOnText,
+  wholeCents,
   wokeLine,
   wokeTasks,
 } from '@vecdo/protocol'
@@ -109,6 +115,10 @@ export function forUserWords(
   if (!notice.left && !notice.text.startsWith(OLD_LEFT)) return `${paint(`! ${LEFT_TITLE}`)}\n${notice.text}`
   return [paint(`! ${first}`), ...rest].join('\n')
 }
+
+/** Whether a note is about a Docker that waits or cannot be had, which has the colour of what waits, as in the app. */
+export const lacksDocker = ({ service }: { service?: ServiceNote | undefined }): boolean =>
+  service?.state === 'waits' || service?.state === 'lacks'
 
 const PERIODS: Record<LimitWindow['period'], string> = {
   session: 'now',
@@ -148,13 +158,21 @@ export function describeLimit(window: LimitWindow) {
 
 export const dollars = (usd: number) => `$${usd.toFixed(2)}`
 
-/** Like "$19.20 of $20.00 left this month". */
-export function describeBudget({ budget, spent }: Account) {
-  const left = Math.max(0, (budget ?? 0) - spent)
+/**
+ * Like "$19.20 of $20.00 left this month". An agent stops before the last of a budget is spent, where one more step could
+ * cost more than that. A key without a budget has no `left`: it asks before each task.
+ */
+export function describeBudget(account: Account): { left: number | null; isLow: boolean; text: string } {
+  const { budget } = account
+  const left = budgetLeft(account)
+  if (left === null || budget === null)
+    return { left: null, isLow: false, text: 'no monthly budget, so it asks before it spends' }
+  const used = isUsedUp(account)
+  const text = `${dollars(wholeCents(left))} of ${dollars(budget)} left this month`
   return {
-    left,
-    isLow: left <= ((budget ?? 0) * LOW_LEFT) / 100,
-    text: `${dollars(left)} of ${dollars(budget ?? 0)} left this month`,
+    left: wholeCents(left),
+    isLow: used || left <= (budget * LOW_LEFT) / 100,
+    text: used ? `used up: ${text}` : text,
   }
 }
 
@@ -281,11 +299,11 @@ export function describeServers(servers: McpServer[], accounts: Account[] = []):
   })
 }
 
-/** Like "signed in with 1 of 6 logins: vecdo mcp login figma signs in the others". */
+/** Like "through Claude Code and Codex, 1 of 6 signed in: vecdo mcp login figma signs in the others". */
 function directState(name: string, logins: McpServer['logins']): string {
   const able = logins.filter(({ state }) => state !== 'unsupported')
   const signedIn = able.filter(({ state }) => state === 'signedIn').length
-  const through = 'through Claude Code and Codex, each login with its own sign-in'
+  const through = 'through Claude Code and Codex, each account with its own sign-in'
   if (able.length === 0 || signedIn === able.length) return `${through}${able.length > 0 ? ', all signed in' : ''}`
   return `${through}, ${signedIn} of ${able.length} signed in: vecdo mcp login ${name} signs in the others`
 }
@@ -394,6 +412,9 @@ export function describeFoundChats(chats: FoundChat[]): string[] {
   )
 }
 
+/** What stands above a message that the user wrote on a phone of theirs, to Vecdo Bot. */
+export const FROM_PHONE = 'From your phone:'
+
 /** The lines of a file that a message is about, like "src/page.tsx 5–8". */
 export const describeAbout = ({ path, from, to }: About) => `${path} ${from === to ? from : `${from}–${to}`}`
 
@@ -464,8 +485,9 @@ export const movedWords = ({ did, from, to, why }: Omit<Extract<TurnEvent, { typ
     : `Moved to the project ${to.name} from ${from.name}. The app has Undo.`
 
 /** How a goal of Vecdo Bot goes on. What came out of it stands whole in the app, and here what was not done. */
-export function goalLine({ did, title, text, report }: Extract<TurnEvent, { type: 'goal' }>): string {
-  const word = { step: 'Step done', done: 'Goal done', stuck: 'Goal stuck', dropped: 'Goal given up' }[did]
+export function goalLine({ did, needs, title, text, report }: Extract<TurnEvent, { type: 'goal' }>): string {
+  const still = needs ? 'Goal needs you' : 'Goal needs a look'
+  const word = { step: 'Step done', done: 'Goal done', stuck: still, dropped: 'Goal given up' }[did]
   const left = report
     ? [...report.steps.filter(({ is }) => !isStepOver(is)).map((step) => ({ ...step, why: step.what })), ...report.left]
     : []
@@ -494,9 +516,12 @@ export function botWords({ bot }: Pick<Decision, 'bot'>): string[] {
 }
 
 /** The risk of full permission, told before it takes effect and as long as it is on. `projects`: those without a guard. */
-export function describeRisk({ askBefore }: Pick<Settings, 'askBefore'>, projects: readonly Project[]): string[] {
-  const open = unguardedWords(projects)
-  const done = doneAnyway(askBefore)
+export function describeRisk(
+  { askBefore, fullAccess }: Pick<Settings, 'askBefore' | 'fullAccess'>,
+  projects: readonly Project[],
+): string[] {
+  const open = unguardedWords(projects, fullAccess)
+  const done = doneAnyway(askBefore, fullAccess)
   return [
     `${bold(FULL_PERMISSION_RISK.lead)} ${FULL_PERMISSION_RISK.text}`,
     `${STILL_GUARDED}${open ? ` ${bold(open)}` : ''}`,
@@ -506,8 +531,8 @@ export function describeRisk({ askBefore }: Pick<Settings, 'askBefore'>, project
 
 /** What the terminal says once, where it stands in for the app, after it turned full permission on after an update. */
 export function describeOnNow(settings: Settings, projects: readonly Project[]): string {
-  const done = doneAnyway(settings.askBefore)
-  const open = unguardedWords(projects)
+  const done = doneAnyway(settings.askBefore, settings.fullAccess)
+  const open = unguardedWords(projects, settings.fullAccess)
   const still = stillAsking(settings.fullPermissionBegan?.asks.length ?? 0)
   const { title, lead, notAsked, words, yours, nothingRan } = ON_NOW
   return [
@@ -526,7 +551,7 @@ export function describeOnNow(settings: Settings, projects: readonly Project[]):
 
 /** Whether agents work with full permission, with the projects that are not as the others. */
 function describePermission(
-  settings: Pick<Settings, 'fullPermission' | 'askBefore'>,
+  settings: Pick<Settings, 'fullPermission' | 'askBefore' | 'fullAccess'>,
   projects: readonly Project[],
 ): string[] {
   const on = settings.fullPermission === true
@@ -551,21 +576,30 @@ export function describeAsking(settings: Settings, projects: readonly Project[])
       ? `They ask before ${what}. ${dim(`Turn it off: vecdo ask ${key} off`)}`
       : `They do not ask before ${what}. ${dim(`Turn it on: vecdo ask ${key} on`)}`
   const minutes = answerAfter === 1 ? '1 minute' : `${answerAfter} minutes`
+  // What it asks at the end of an answer goes on by itself only where nothing waits for the user.
+  const [orDecides, atEnd] =
+    settings.fullPermission === true
+      ? [
+          ', or decides it itself',
+          'goes on only with what it recommends, and what only you decide waits for you, like money, a merge or a release',
+        ]
+      : ['', 'waits until you answer']
   return [
     ...describePermission(settings, projects),
     'Agents always ask before they delete files or data, or git history that Vecdo could not keep first, spend money,',
-    'read a password from the keychain, or use a tool that may change something.',
+    'read a password from the keychain, or use a tool that may change something. With an API key they do not ask for money',
+    'as far as its monthly budget.',
     askBefore.backedUp
       ? `They ask before deleting or rewriting git history, also what Vecdo kept first. ${dim('Turn it off: vecdo ask kept off')}`
       : `They do not ask before deleting or rewriting git history that Vecdo kept and proved first: Undo puts it back for ${BACKUP_DAYS} days. ${dim('Turn it on: vecdo ask kept on')}`,
     askBefore.unread
       ? `They ask before scripts that Vecdo cannot read first. ${dim('Turn it off: vecdo ask unread off')}`
-      : `Scripts that Vecdo cannot read first run in the data guard without asking, and with Full access are asked once for each task. ${dim('Ask every time: vecdo ask unread on')}`,
+      : `Scripts that Vecdo cannot read first run in the data guard without asking. With Full access an AI reads them first, and what that leaves is asked once for each task. ${dim('Ask every time: vecdo ask unread on')}`,
     line(askBefore.push, 'pushing to other branches, merging or deploying', 'push'),
     line(askBefore.publish, 'publishing', 'publish'),
     line(askBefore.branch, 'pushing their own branch or opening its pull request', 'branch'),
     answerAfter
-      ? `A question waits ${minutes}, then the agent goes on with what it recommends${settings.fullPermission === true ? ', or decides it itself' : ''}. ${dim('Never: vecdo ask after never')}`
+      ? `A question waits ${minutes}, then the agent goes on with what it recommends${orDecides}. One at the end of an answer ${atEnd}. ${dim('Never: vecdo ask after never')}`
       : `A question waits until you answer. ${dim('To go on with what the agent recommends after a while: vecdo ask after 15')}`,
   ].join('\n')
 }
@@ -584,7 +618,7 @@ export function describeDecider(decider: DeciderSettings, accounts: Account[]): 
   }[depth]
   const limit = [
     `${thinker ? `${named(thinker)} thinks` : 'The agent that asked thinks'}.`,
-    `The second opinion: ${second ? named(second) : otherAgents ? 'an agent of another family, with your logins' : 'the one who thinks'}.`,
+    `The second opinion: ${second ? named(second) : otherAgents ? 'an agent of another family, with your accounts' : 'the one who thinks'}.`,
     council,
     `Less sure than ${sure}%, it leaves the question to you.`,
     dailyMax === null ? 'It has no limit a day.' : `It makes at most ${dailyMax} decisions a day.`,
@@ -609,30 +643,37 @@ ${change}`
 
 /** What goes on while the user is away, one line each. */
 export function describeNonstop(
-  { goOnAtReset, goOnAfterRestart, keepAwake, wakeLeads }: Settings,
+  { goOnAtReset, goOnAfterRestart, keepAwake, wakeLeads, docker }: Settings,
   service: { supported: boolean; on: boolean },
 ): string[] {
   return [
     goOnAtReset
-      ? 'A task that a limit stopped goes on with the same login when the limit resets. Never with an API key.'
+      ? 'A task that a limit stopped goes on with the same account when the limit resets. At the end of the budget of an API key it waits for you.'
       : 'A task that a limit stopped waits for you.',
     goOnAfterRestart
       ? 'A task that a shutdown cut off goes on when Vecdo runs again.'
       : 'A task that a shutdown cut off waits for you: vecdo continue',
     (wakeLeads ?? true)
-      ? 'A chat is woken when a task it split off finishes, asks or fails, with the same login.'
+      ? 'A chat is woken when a task it split off finishes, asks or fails, with the same account.'
       : 'A chat is not told about the tasks it split off.',
     keepAwake
       ? 'The computer stays awake while agents work or wait for a limit, unless its lid is closed.'
       : 'The computer may go to sleep while agents work.',
+    ...(docker
+      ? [
+          docker.opens
+            ? `Docker that is closed is opened when work needs it, with what the project uses in it${docker.closes ? ', and closed again after the work' : ''}.`
+            : 'Docker that is closed stays closed, and a check that needs it counts as not tested.',
+        ]
+      : []),
     ...(service.supported
       ? [
           service.on
-            ? 'Vecdo starts when you log in, and again after a crash.'
+            ? 'Vecdo starts with your computer, and again after a crash.'
             : 'Vecdo starts when you open it or use vecdo. To start it with the computer: vecdo nonstop login on',
         ]
       : []),
-    dim('Change it: vecdo nonstop reset, restart, tell, awake or login, with on or off'),
+    dim('Change it: vecdo nonstop reset, restart, tell, awake, docker or login, with on or off, or "docker close"'),
   ]
 }
 
@@ -767,6 +808,8 @@ export class Transcript {
   #printed = 0
   #statusShown = false
   #cost = 0
+  /** Who works on the turn of now. */
+  #accountId: string | null = null
   readonly #titles = new Map<string, string>()
   /** The skills that the answer of now has used, which show once each. */
   readonly #skills = new Set<string>()
@@ -789,6 +832,7 @@ export class Transcript {
         break
       case 'turn.started':
         this.#cost = 0
+        this.#accountId = event.accountId
         this.#skills.clear()
         this.#done.clear()
         if (event.movedFrom)
@@ -805,8 +849,13 @@ export class Transcript {
           this.#line(`\n${dim(letDoLine(event.letDo))}\n`)
           break
         }
+        // Nobody answered what it asked, so it goes on: the words beside it are for its agent too.
+        if (event.wentOn) {
+          this.#line(`\n${dim(wentOnText(event.wentOn))}\n`)
+          break
+        }
         this.#line(
-          `\n${event.about ? `${dim(describeAbout(event.about))}\n` : ''}${event.quote ? `${dim(replyLine(event.quote))}\n` : ''}${event.byDecider ? `${dim('The Decider, in your place:')}\n` : ''}${event.byVecdo ? `${dim('Vecdo, while you were away:')}\n` : ''}${bold(`> ${event.text}`)}\n${dim([this.#name(event.accountId), event.model, event.effort].filter(Boolean).join(', '))}\n`,
+          `\n${event.about ? `${dim(describeAbout(event.about))}\n` : ''}${event.quote ? `${dim(replyLine(event.quote))}\n` : ''}${event.byDecider ? `${dim('The Decider, in your place:')}\n` : ''}${event.byVecdo ? `${dim('Vecdo, while you were away:')}\n` : ''}${event.fromPhone ? `${dim(FROM_PHONE)}\n` : ''}${bold(`> ${event.text}`)}\n${dim([this.#name(event.accountId), event.model, event.effort].filter(Boolean).join(', '))}\n`,
         )
         break
       case 'text.delta':
@@ -840,10 +889,11 @@ export class Transcript {
           break
         }
         this.#line(
-          `\n${event.about ? `${dim(describeAbout(event.about))}\n` : ''}${event.quote ? `${dim(replyLine(event.quote))}\n` : ''}${bold(`> ${event.text}`)}\n${dim('Written while it works')}\n`,
+          `\n${event.about ? `${dim(describeAbout(event.about))}\n` : ''}${event.quote ? `${dim(replyLine(event.quote))}\n` : ''}${event.fromPhone ? `${dim(FROM_PHONE)}\n` : ''}${bold(`> ${event.text}`)}\n${dim('Written while it works')}\n`,
         )
         break
       case 'account.switched':
+        this.#accountId = event.to
         if (event.by) {
           const how = event.by === 'bot' ? ', as you wrote to Vecdo Bot' : ''
           this.#line(dim(`You switched to ${this.#name(event.to)}, ${event.model}${how}.\n`))
@@ -897,7 +947,7 @@ export class Transcript {
         this.#line(dim(`Looks again ${whenWords(event.dueAt)}: ${event.title}\n`))
         break
       case 'notice':
-        this.#line(forUser(event) ? forUserWords(event, warn) : dim(event.text))
+        this.#line(forUser(event) ? forUserWords(event, warn) : (lacksDocker(event) ? warn : dim)(event.text))
         break
       case 'secret.saved': {
         const { line, how } = secretWords(event, this.#task)
@@ -914,7 +964,7 @@ export class Transcript {
         if (event.waiting && event.jobs.length > 0) this.#line(dim(waitingFor(event.jobs)))
         break
       case 'turn.waits':
-        this.#line(warn(waitsWords(event)))
+        this.#line(warn(waitsWords(event, this.#name(event.accountId))))
         break
       case 'review.started':
         this.#fixes = event.fixes === true
@@ -949,10 +999,18 @@ export class Transcript {
       case 'check.started':
         this.#line(dim(`  Check ${event.name}: ${event.command}`))
         break
-      case 'check.finished':
-        if (event.ok) this.#line(dim(`  ${event.name} passed (${event.seconds} s)`))
-        else this.#line(`${warn(`  ${event.name} failed (${event.seconds} s)`)}\n${dim(lastLines(event.output, 12))}`)
+      case 'check.finished': {
+        const { name, ok, seconds, needs, output } = event
+        // One that is only said to have lacked a service did not run again for that.
+        const took = needs && seconds === 0 ? '' : ` (${seconds} s)`
+        if (ok) this.#line(dim(`  ${name} passed${took}`))
+        else {
+          // One that lacked a service of the project says nothing of the code.
+          const how = needs ? `was not tested${took}. ${lackWords(needs)}` : `failed${took}`
+          this.#line(warn(`  ${name} ${how}`) + (output ? `\n${dim(lastLines(output, 12))}` : ''))
+        }
         break
+      }
       case 'turn.undone':
         this.#line(dim('\nUndone. The files are as they were before.'))
         break
@@ -963,7 +1021,8 @@ export class Transcript {
         const done = this.#done.line(this.#task)
         if (done) this.#line(`\n${dim(done)}`)
         this.#done.clear()
-        this.#line(`\n${describeEnd(event, this.#cost)}`)
+        const account = this.#accounts.get(this.#accountId ?? '')
+        this.#line(`\n${describeEnd(event, this.#cost, account?.kind === 'key' ? account.label : null)}`)
       }
     }
   }
@@ -1036,18 +1095,23 @@ export const cardRows = (text: string, width: number): string[] =>
       return rows.map((row) => `${before}${row}`)
     })
 
+/** `key`: the name of the API key that the turn worked with. `null`: a login. */
 function describeEnd(
   event: Extract<TurnEvent, { type: 'turn.finished' | 'turn.failed' | 'turn.stopped' | 'turn.paused' }>,
   cost: number,
+  key: string | null,
 ): string {
   const spent = cost ? dim(` It cost ${dollars(cost)}.`) : ''
   if (event.type === 'turn.paused') {
-    return `${warn(`${pausedBy(event)}. ${pausedDetail(event)}`.trim())}${spent}${dim('\nGo on: vecdo resume')}`
+    return `${warn(`${pausedBy(event)}. ${pausedDetail(event)}`.trim())}${spent}${dim('\nGo on: vecdo resume <task>')}`
   }
   if (event.type === 'turn.finished') return styleText('green', 'Done.') + spent
   if (event.type === 'turn.failed') {
+    const larger = key
+      ? `\nGive the API key a larger budget, and go on: vecdo accounts budget "${key}" <dollars>, then vecdo continue <task>`
+      : ''
     const hint = dim(
-      '\nGo on with another account or agent: vecdo continue <task> -a <account>\nOr let Vecdo change between accounts of the same agent by itself: vecdo auto-switch on',
+      `${larger}\nGo on now with another account or agent: vecdo continue <task> -a <account>\nOr let Vecdo change between accounts of the same agent by itself: vecdo auto-switch on`,
     )
     // An error that may pass, after which Vecdo tried again as often as it does: the user can go on when it has.
     const again = retriesOf(event.reason) > 0 ? dim('\nGo on when it works again: vecdo continue <task>') : ''
@@ -1077,7 +1141,10 @@ export function printDecision(decision: Decision): void {
   if (multiple) console.log(dim('  Several are possible, like 1,3'))
 }
 
-/** How long to wait for another account to go on with a task whose account was paused. */
+/**
+ * How long to wait for what comes next in a task whose account was paused, which another one may go on with, or that a
+ * limit stopped, of which the chat says when it goes on by itself or why it does not.
+ */
 const MOVING_MS = 10_000
 
 /** Prints a chat from `afterSeq` on until the turn that is running ends. Returns whether it finished well. */
@@ -1121,8 +1188,8 @@ export async function follow(
       running = true
       clearTimeout(moving)
     }
-    // Why a task whose account was paused goes on with no other one.
-    if (event.type === 'notice' && moving && event.stays) finish()
+    // Why a task whose account was paused goes on with no other one, or how it goes on after a limit.
+    if (moving && (event.type === 'turn.waits' || (event.type === 'notice' && event.stays))) finish()
     if (event.type === 'decision.asked' && !event.unasked) {
       if (caughtUp) askHere(event.decisionId)
       else open.set(event.decisionId, new AbortController())
@@ -1143,7 +1210,8 @@ export async function follow(
       good = event.type === 'turn.finished'
       if (!caughtUp) return
       // Its account was paused at its time: the task goes on with another one at once, or a notice says why it cannot.
-      if (event.type === 'turn.paused' && event.by === 'account') moving = setTimeout(finish, MOVING_MS)
+      const isMoving = event.type === 'turn.paused' && event.by === 'account'
+      if (isMoving || (event.type === 'turn.failed' && event.reason === 'limit')) moving = setTimeout(finish, MOVING_MS)
       else finish()
     }
   })

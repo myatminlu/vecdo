@@ -2,12 +2,14 @@ import {
   type Account,
   type Backup,
   type BotAnswer,
-  type BotTask,
+  type BotAside,
+  type BotFamily,
+  type BotLeft,
   type Chat,
-  type ChatEvent,
   type Decision,
   PERMISSION,
   type Project,
+  type TaskState,
   type VecdoBot,
   type Workspace,
 } from '@vecdo/protocol'
@@ -15,15 +17,15 @@ import { expect, test } from 'vitest'
 import {
   actionName,
   answeredWords,
+  asideMeanwhile,
   awayLines,
-  boardRows,
   botLogins,
   botQuestions,
   botRoute,
   botSaid,
   checkWords,
   daySummary,
-  fromWholeTurn,
+  familyWord,
   haltedWords,
   headWords,
   lasted,
@@ -36,17 +38,21 @@ import {
   noteName,
   problemHere,
   pullHint,
-  pullWord,
+  pullPlace,
   sideOf,
   stoppedWords,
   taskWord,
   typedNumber,
+  waitingLeft,
   whileBotLooks,
   withoutBot,
 } from '../src/renderer/bot/plan.ts'
+import { markOf } from '../src/renderer/parts/task-marks.ts'
 import { NO_PAUSE, pauseView } from '../src/renderer/shell/pause-plan.ts'
+import type { Task } from '../src/renderer/shell/plan.ts'
 import { applyChange, applyDecision, type EngineData, NO_DATA } from '../src/renderer/state/engine-state.ts'
 import { listsOf } from '../src/renderer/state/same.ts'
+import { stands } from './states.ts'
 
 // What the app shows of Vecdo Bot. The app decides nothing: what it leads, what it may and what it is told are the
 // engine's. These tests hold what the window makes of that: that its chat is no task, whose question it is, and what is
@@ -186,19 +192,19 @@ test('that it or a task of it is done is no news, unless the user asked it thems
 
 test('on its own settings page the problem says what to tick there, not on which page', () => {
   const { main } = world()
-  const problem = 'No Claude login is ticked in Settings › Vecdo Bot.'
+  const problem = 'No Claude account is ticked in Settings › Vecdo Bot.'
   const login = (id: string, more: Partial<Account> = {}) =>
     ({ id, label: id, family: 'claude', kind: 'login', ...more }) as Account
   const all = [login('work'), login('codex', { family: 'codex' }), login('key', { kind: 'key' })]
   const at = { ...main, problem }
   expect(problemHere(at, all, [])).toBe(
-    'It works itself only on a login of Claude, and none is ticked. Tick one below.',
+    'It works itself only on an account of Claude, and none is ticked. Tick one below.',
   )
   expect(problemHere(at, all, ['codex'])).toContain('Tick one below.')
-  expect(problemHere(at, all.slice(1), [])).toContain('Add one in Settings › Accounts, then tick it below.')
+  expect(problemHere(at, all.slice(1), [])).toContain('Connect one in Settings › Accounts, then tick it below.')
   // Just ticked, and the bot has not said yet that it can work: still nothing that sends the user to this page.
-  expect(problemHere(at, all, ['work'])).toBe('No Claude login is ticked.')
-  const full = 'It has no login to work on now: work is paused.'
+  expect(problemHere(at, all, ['work'])).toBe('No Claude account is ticked.')
+  const full = 'It has no account to work on now: work is paused.'
   expect(problemHere({ ...main, problem: full }, all, ['work'])).toBe(full)
   expect(problemHere({ ...at, on: false }, all, [])).toBeNull()
   expect(problemHere(main, all, ['work'])).toBeNull()
@@ -327,7 +333,7 @@ test('its row says first what the user has to do, then why it cannot work, then 
 })
 
 test('the row counts the questions and agents of its tasks, and tells of what it wrote once the user looks away', () => {
-  const { own, started, mine, data, computer, shop } = world()
+  const { own, started, mine, data, main, computer, shop } = world()
   expect(sideOf({ ...data, bot: null }, false)).toBeNull()
   expect(sideOf(data, false)).toMatchObject({ look: 'working', asks: 0, words: '1 agent of its tasks works' })
 
@@ -354,11 +360,25 @@ test('the row counts the questions and agents of its tasks, and tells of what it
     chat.id === started.chat.id ? { ...chat, status: 'interrupted' as const, lined } : chat,
   )
   expect(sideOf({ ...data, chats: soon }, false)).toMatchObject({ look: 'quiet', words: '1 task goes on soon' })
-  // What they dropped goes along for the Decision Box. An older engine says nothing of it.
-  expect(sideOf(data, false)?.dropped).toEqual([])
-  const dropped = [{ chatId: mine.chat.id, turnId: 't', asks: [1] }]
-  const bot = data.bot && { ...data.bot, board: { ...data.bot.board, dropped } }
-  expect(sideOf({ ...data, bot }, false)?.dropped).toEqual(dropped)
+
+  // What is set aside in a task that goes on meanwhile. One that has ended and only waits for their yes is in the Decision
+  // Box itself, so it does not count twice.
+  const step = ({ workspace }: Task) => ({ workspaceId: workspace.id }) as BotAside
+  const listed = { ...main, board: { ...board, aside: [step(started), step(mine), step(mine)] } }
+  expect(asideMeanwhile(listed, [])).toBe(3)
+  expect(asideMeanwhile(listed, [{ task: mine, need: 'Publish the page', updatedAt: AT }])).toBe(1)
+  expect(asideMeanwhile(null, [])).toBe(0)
+
+  // With full permission what tasks asked is only told, and the row says nothing of it. Else it says how many there are.
+  const asks = { workspaceId: 'w', name: 'Checkout', project: 'Shop', asks: [], at: AT }
+  const left: BotLeft[] = [
+    { ...asks, chatId: 'a', told: true },
+    { ...asks, chatId: 'b' },
+  ]
+  expect(waitingLeft(left).map(({ chatId }) => chatId)).toEqual(['b'])
+  const none = { ...data, chats: [own.chat] }
+  expect(sideOf(none, false, waitingLeft(left.slice(0, 1)).length)?.words).toBe('Nothing to do now')
+  expect(sideOf(none, false, waitingLeft(left).length)).toMatchObject({ aside: 1, words: '1 set aside for you' })
 
   // This computer is hidden while only the bot has its chat there, and shows as soon as the user has one.
   expect(sideOf(data, false)?.hides).toBe(computer.id)
@@ -409,31 +429,58 @@ test('what the stop of the bot holds is not told or resumed with "Resume all"', 
   expect(pauseView(paused, NO_PAUSE).paused).toHaveLength(2)
 })
 
-test('the board has a row for what is paused only while something is, or while the user stopped the bot', () => {
-  const names = (bot: VecdoBot) => boardRows(bot).map(({ name }) => name)
-  const { main } = world()
-  expect(names(main)).toEqual(['Working', 'Waiting for you', 'Finished today', 'Failed'])
-  const one = { name: 'x' } as BotTask
-  expect(names({ ...main, board: { ...board, paused: [one] } })).toContain('Paused')
-  expect(names({ ...main, board: { ...board, lined: [one] } })).toEqual([
-    ...['Working', 'Goes on soon', 'Waiting for you', 'Finished today', 'Failed'],
+test('a task whose turn ended is told on the board by what is still open in it, as in its lists', () => {
+  const ended = (is: 'done' | 'watches' | 'needs' | 'problem') =>
+    taskWord({ status: 'finished', state: { is, what: null, detail: null, at: AT } })
+  expect([ended('done'), ended('watches'), ended('needs'), ended('problem')]).toEqual([
+    { is: 'done', text: 'Done' },
+    { is: 'watches', text: 'Watching' },
+    { is: 'needs', text: 'Needs you now' },
+    { is: 'problem', text: 'Stopped by a problem' },
   ])
+  // What an answer that ended asks holds no agent up, so it has the other mark for that, as in every list.
+  const asks = { is: 'needs' as const, what: null, detail: null, at: AT, asks: { count: 1, at: AT } }
+  expect(taskWord({ status: 'finished', state: asks })).toEqual({ is: 'asks', text: 'Needs you' })
+  expect(taskWord({ status: 'finished', state: asks, asksBot: true }).is).toBe('works')
+  // The mark is the one that the same task has in every other list, also of one that only waits for a yes to a step.
+  const states: TaskState[] = [
+    ...(['new', 'works', 'needs', 'watches', 'problem', 'paused', 'stopped', 'done'] as const).map((is) => stands(is)),
+    ...(['answer', 'you', 'step'] as const).map((waitsFor) => stands('needs', { waitsFor })),
+    stands('needs', { waitsFor: 'answer', asks: { count: 2, at: AT } }),
+  ]
+  const { chat } = task(project('Shop'), 'Checkout')
+  for (const status of ['finished', 'running', 'waiting'] as const) {
+    const here = states.map((state) => taskWord({ status, state }).is)
+    expect(here).toEqual(states.map((state) => markOf({ ...chat, status, state })))
+  }
+  const step = { status: 'finished' as const, state: stands('needs', { waitsFor: 'step' }) }
+  expect(taskWord(step)).toEqual({ is: 'asks', text: 'Needs you' })
+  // So its main chat does not look as if an agent waited either.
+  const over = { status: 'finished' as const, state: stands('done') }
+  expect(familyWord({ main: over, tasks: [over, step], done: 1, of: 2 } as unknown as BotFamily).is).toBe('asks')
+  // An older engine says only how its turn is.
+  expect(taskWord({ status: 'finished' }).text).toBe('Done')
+  expect(taskWord({ status: 'interrupted' })).toEqual({ is: 'problem', text: 'Cut off' })
+})
+
+test('a task of a main chat that goes on soon says so, whatever its last turn became', () => {
   const lined = { since: AT, before: 0, waitsFor: 'turn' as const }
-  expect(taskWord({ status: 'interrupted', lined })).toEqual({ text: 'Goes on soon', tone: 'next' })
-  const stopped = { at: AT, tasks: 0, kept: 0, events: 0 }
-  expect(names({ ...main, stopped: { ...stopped, by: 'user' } })).toContain('Paused')
-  expect(names({ ...main, stopped: { ...stopped, by: 'vecdo' } })).not.toContain('Paused')
-  expect(
-    (['green', 'red', 'running', 'none', 'merged', 'closed'] as const).map((state) => pullWord({ state }).text),
-  ).toEqual(['green', 'red', 'checks run', 'no checks', 'merged', 'closed'])
-  // One that cannot go in says that first, and the others which goes next.
+  expect(taskWord({ status: 'interrupted', lined })).toEqual({ is: 'next', text: 'Goes on soon' })
+})
+
+test('a pull request says in words only when it goes in, and never one that cannot', () => {
   const line = { place: 1, after: null, shares: [{ number: 9, files: 2 }] }
-  expect(pullWord({ state: 'green', conflicts: true, line }).text).toBe('conflicts')
-  expect(pullWord({ state: 'green', line }).text).toBe('green · next')
-  expect(pullWord({ state: 'green', line: { ...line, place: 2 } }).text).toBe('green')
-  expect(pullWord({ state: 'green', line: { ...line, place: null, after: 7 } }).text).toBe('green · after #7')
-  expect(pullHint({ title: 'Shop', base: 'main', line })).toBe(
-    'Shop\nThe best one to go into main next. This is advice: Vecdo merges nothing because of it.\nChanges some of the same files as #9 (2).',
+  expect(pullPlace({ state: 'green', line })).toBe('next')
+  expect(pullPlace({ state: 'green', line: { ...line, place: 2 } })).toBeNull()
+  expect(pullPlace({ state: 'green', line: { ...line, place: null, after: 7 } })).toBe('after #7')
+  // How it stands says its mark, and by it none of these goes in next.
+  expect(pullPlace({ state: 'green' })).toBeNull()
+  expect(pullPlace({ state: 'green', conflicts: true, line })).toBeNull()
+  expect(pullPlace({ state: 'green', draft: true, line })).toBeNull()
+  for (const state of ['red', 'running', 'none', 'merged', 'closed'] as const)
+    expect(pullPlace({ state, line })).toBeNull()
+  expect(pullHint({ project: 'Shop', title: 'Pay by card', base: 'main', line })).toBe(
+    'Shop · Pay by card\nThe best one to go into main next. This is advice: Vecdo merges nothing because of it.\nChanges some of the same files as #9 (2).',
   )
 })
 
@@ -480,16 +527,6 @@ test('the card after a sleep says how long nothing ran, what reset and what happ
   const card = awayLines({ tasks: [], away })
   expect(card.title).toBe('While the computer slept · 1:12 am – 7:40 am')
   expect(card.lines).toEqual(['Nothing ran for 6 h 28 min. 2 tasks went on since.', '1 limit reset in that time: Saya'])
-})
-
-test('a chat that is not read from its beginning begins with a whole turn', () => {
-  const event = (seq: number, type: string) => ({ seq, event: { type } }) as unknown as ChatEvent
-  const all = [event(1, 'user.message'), event(2, 'turn.started')]
-  expect(fromWholeTurn(all)).toBe(all)
-  const later = [event(40, 'assistant.text'), event(41, 'turn.ended'), event(42, 'turn.started'), event(43, 'x')]
-  expect(fromWholeTurn(later).map(({ seq }) => seq)).toEqual([42, 43])
-  expect(fromWholeTurn([event(40, 'assistant.text')])).toEqual([])
-  expect(fromWholeTurn([])).toEqual([])
 })
 
 test('its log has a name for every kind, also for one of a newer engine, and its settings take whole numbers', () => {

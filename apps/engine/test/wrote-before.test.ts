@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
-import type { TextChip, Turn, TurnEvent } from '@vecdo/protocol'
+import { type DeciderItem, leftText, type TextChip, type Turn, type TurnEvent } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
+import { deciderLeaves } from '../src/instructions.ts'
 import { Store } from '../src/store.ts'
 import { TheirWords } from '../src/their-words.ts'
 import { EVERYTHING, OwnerGate, RESUME } from '../src/vecdo-bot-owner.ts'
@@ -61,7 +62,8 @@ function setup() {
   /** What the independent check reads as the newest words of the user, when the task wants to deploy. */
   const newest = async (of: Turn) => {
     const their = new TheirWords({ store, checker: { asked: asked as never }, now: () => now })
-    await their.ask(of, { line: 'vercel deploy --prod', kinds: ['deploy'], titles: ['Deploy?'], named: null })
+    const step = { line: 'vercel deploy --prod', titles: ['Deploy?'], title: 'Deploy?', named: null }
+    await their.ask(of, { ...step, kinds: ['deploy'] })
     return asked.mock.calls.at(-1)?.[1].words.at(-1)?.text
   }
   /** With what the check compares these words then: what they answered, and whether that may have been another thing. */
@@ -93,7 +95,17 @@ function setup() {
       ...{ id: randomUUID(), category: 'question', title, detail, multiple: false },
       options: [{ label: 'Later', description: choice }],
     } as never)
-  return { store, chatId, turn, add, newest, later, resumes, question, answered, step }
+  /** The Decider leaves this to them at the end of a turn, on its card. */
+  const leaves = (of: Turn, item: DeciderItem) => {
+    store.addDeciderRun({
+      ...{ id: randomUUID(), chatId, turnId: of.id, kind: 'next', decisionId: null, mode: 'on', status: 'decided' },
+      ...{ topic: null, answer: null, confidence: null, reason: null, leftToUser: null, trace: null, items: [item] },
+      ...{ council: null, merge: null, userAnswer: null, agreed: null, accountId, model: 'opus', decidedAt: now },
+    })
+    const left = deciderLeaves([item], false)
+    store.append(of, { type: 'notice', text: leftText(left), left })
+  }
+  return { store, chatId, turn, add, newest, later, resumes, question, answered, step, leaves }
 }
 
 /** The point is shown as what an agent wrote, and only the answer to it as theirs. */
@@ -233,6 +245,31 @@ test('what an agent asked in a question is its own words, also many days later',
   }
 })
 
+test('so are the words of the Decider in its card, and what it offers there to pick', async () => {
+  const ask = 'Which colour the button has, and when the shop goes live'
+  const pick = 'Red as in the sale, and deploy it to production right away'
+  const item: DeciderItem = {
+    ...{ ask, topic: 'other', answer: 'Blue, like the rest of the shop', confidence: 40, reason: 'It is their taste.' },
+    ...{ evidence: [], leftToUser: 'Only they know that.', user: null, agreed: null },
+    options: [{ label: pick, means: 'It is live a minute later.' }],
+  }
+  const to = `[to this, which an agent wrote: “${ask}”`
+  for (const days of [0, 30]) {
+    const { turn, newest, leaves, later } = setup()
+    const asks = turn('Make a button', text('It is ready.'), FINISHED)
+    leaves(asks, item)
+    later(days * DAY)
+    expect(await newest(turn(`${ask} — green`, FINISHED)), `${days}`).toBe(`${to}] green`)
+    expect(await newest(turn(`${ask} — ${pick}`, FINISHED)), `${days}`).toBe(
+      `${to}, and they picked what it offered, of which it says “It is live a minute later.”] ${pick}`,
+    )
+    // They only ask what that means.
+    expect(await newest(turn(`What does it mean: ${pick}`, FINISHED)), `${days}`).toBe(
+      `What does it mean: [copied from what an agent wrote: “${pick}”]`,
+    )
+  }
+})
+
 test('a "yes" answers the text of an agent, and no step that nobody was asked about', async () => {
   const blue = 'Should the button be blue?'
   const { store, turn, add, later, answered, step } = setup()
@@ -324,17 +361,45 @@ test('a "yes" after a question that somebody else answered, or that a pause took
 })
 
 test('what is read of a chat grows with it, and nothing after a message counts as before it', () => {
-  const { store, chatId, turn, add } = setup()
+  const { store, chatId, turn, add, later } = setup()
   const runs = turn('One', text('a'), text('b'))
   expect(store.wroteBefore(chatId, 99).map(({ by, text: words }) => [by, words])).toEqual([
     ['user', 'One'],
     ['agent', 'ab'],
   ])
+  later(MINUTE)
   store.append(runs, text('c'))
+  // It was there to be read only once the last of it was written.
+  expect(store.wroteBefore(chatId, 99).at(-1)).toMatchObject({ text: 'abc', at: Date.now() })
   add(runs, 'Two')
   store.append(runs, text('d'))
   const [first, second] = store.ownerWords(chatId, 5)
   expect(store.wroteBefore(chatId, first?.seq ?? 0)).toEqual([])
   expect(store.wroteBefore(chatId, second?.seq ?? 0).map(({ text: words }) => words)).toEqual(['One', 'abc'])
   expect(store.wroteBefore(chatId, 99).map(({ text: words }) => words)).toEqual(['One', 'abc', 'Two', 'd'])
+})
+
+test('words from a phone never take the place of those from the app, and are not when the user wrote last', () => {
+  const { store, chatId, turn, add, later } = setup()
+  const onPhone = (to: Turn, words: string) => {
+    later(MINUTE)
+    store.append(to, { type: 'message.added', id: randomUUID(), text: words, fromPhone: 'Pixel' })
+  }
+  const last = (most: number, since?: number) => store.ownerWords(chatId, most, since).map(({ text: words }) => words)
+  expect(store.lastWordAt(chatId)).toBe(0)
+  const runs = turn('Build it')
+  add(runs, 'Not before Monday')
+  const at = Date.now() - MINUTE
+  for (let n = 1; n <= 13; n++) onPhone(runs, `Phone ${n}`)
+  // So many of the rest, and beside them so many from there, as they were written.
+  expect(last(3)).toEqual(['Build it', 'Not before Monday', 'Phone 11', 'Phone 12', 'Phone 13'])
+  expect(last(1)).toEqual(['Not before Monday', 'Phone 13'])
+  expect(last(1, Date.now() - MINUTE)).toEqual(['Not before Monday', 'Phone 11', 'Phone 12', 'Phone 13'])
+  expect(store.ownerWords(chatId, 1).map(({ onPhone }) => onPhone)).toEqual([false, true])
+  expect(store.lastWordAt(chatId)).toBe(at)
+  // Without one among the last nothing is otherwise than without a phone.
+  for (const words of ['One', 'Two', 'Three']) add(runs, words)
+  expect(last(3)).toEqual(['One', 'Two', 'Three'])
+  expect(last(4)).toEqual(['Not before Monday', 'Phone 10', 'Phone 11', 'Phone 12', 'Phone 13', 'One', 'Two', 'Three'])
+  expect(store.lastWordAt(chatId)).toBe(Date.now() - MINUTE)
 })

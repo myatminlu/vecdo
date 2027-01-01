@@ -1,17 +1,24 @@
 import {
   type Account,
   type Automation,
+  atTime,
   type Chat,
   type Decision,
   dollars,
   type FollowUp,
+  goesOnPart,
+  goesOnWithAll,
   PERMISSION,
+  stateOf,
   todoOf,
   type VecdoBot,
+  type WaitsFor,
+  wholeCents,
 } from '@vecdo/protocol'
 import type { Note, NoteResponse } from '../../shared/notes.ts'
 import { asideTitle } from '../bot/aside.ts'
 import { BOT_NAME, botLooks, type Unasked } from '../bot/plan.ts'
+import { leftLine } from '../parts/task-marks.ts'
 
 // Which notifications the app shows, without React or Electron, so that tests can check them.
 
@@ -49,12 +56,13 @@ export interface Seen {
   looked?: ReadonlySet<string>
   /**
    * Those of them that work for a goal (`inGoals`), whose card says how it goes on: the user is told when the goal is
-   * done or stuck, and not of each task that failed on the way. What waits for them still calls them.
+   * done, waits for them or needs a look, and not of each task that failed on the way. What waits for them still calls
+   * them.
    */
   goals?: ReadonlySet<string>
   /**
    * What the user handed over with everything and is not asked about: nothing of it calls them, nor do the keys that it
-   * spends. They hear of it once a day (`botNotes`), and only a decision that waits for them still counts.
+   * spends (`budgetNotes`). They hear of it once a day (`botNotes`), and only a decision that waits for them still counts.
    */
   unasked?: Unasked | null
 }
@@ -64,12 +72,10 @@ const QUICK = new Set<Decision['category']>(['push', 'publish', 'deploy', 'tool'
 /** How many options of a question become buttons. More would not fit. */
 const BUTTONS = 5
 const BODY = 180
-/** Of the monthly budget of a key. */
-const THRESHOLDS = [0.8, 1]
 
-const short = (text: string) => {
+const short = (text: string, most = BODY) => {
   const line = text.replace(/\s+/g, ' ').trim()
-  return line.length <= BODY ? line : `${line.slice(0, BODY - 1)}…`
+  return line.length <= most ? line : `${line.slice(0, most - 1)}…`
 }
 
 const taskOf = (chats: Chat[], chatId: string) => chats.find(({ id }) => id === chatId)?.title ?? 'A task'
@@ -119,13 +125,48 @@ export function todoNote(
   prefs: NotePrefs,
 ) {
   return {
-    ...{ id: todoId(chat.id, at), title: `${chat.title} waits for you` },
+    ...{ id: todoId(chat.id, at), title: `${chat.title} needs you` },
     body: short(count > 1 ? `${text} (and ${count - 1} more)` : text),
     ...{ sound: prefs.sound, actions: [], reply: false, group: chat.id },
   } satisfies Note
 }
 
 const todoId = (chatId: string, at: number) => `todo:${chatId}:${at}`
+
+/** What the ended answer of a task leaves to the user: its questions, or a step that waits for their yes. */
+function leftBy(chat: Chat): { id: string; text: string; more: number } | null {
+  const { is, waitsFor, asks, at } = stateOf(chat)
+  if (chat.status !== 'finished' || is !== 'needs' || !(asks || waitsFor === 'step')) return null
+  const { text, more } = leftLine(chat) ?? { text: '', more: 0 }
+  return { id: `asks:${chat.id}:${asks?.at ?? at}`, text, more }
+}
+
+/**
+ * The notification for it. Whether something stands still until they answer is what they want to know when they are away:
+ * only where all of it goes on by itself it does not say that they are needed.
+ */
+function leftNote(chat: Chat, { id, text, more }: NonNullable<ReturnType<typeof leftBy>>, now: number) {
+  const state = stateOf(chat)
+  const { goesOn, asks } = state
+  const said = more > 0 ? `${text} (and ${more} more)` : text
+  const needs = { id, title: `${chat.title} needs you` }
+  if (!goesOn || goesOn.at <= now) return { ...needs, body: short(said) }
+  const when = atTime(goesOn.at, now)
+  const withIt = (alone: string) => `${short(said, BODY - alone.length - 1)} ${alone}`
+  if (goesOnWithAll(state)) return { id, title: `${chat.title} asks you`, body: withIt(`Goes on by itself ${when}.`) }
+  const part = goesOnPart(goesOn.asks.length, asks?.count ?? 0)
+  return { ...needs, body: withIt(`${part} ${when}, the rest waits for you.`) }
+}
+
+/**
+ * Whether it is not known yet how a task stands whose turn has ended: GitHub is asked what became of its pull request, or
+ * somebody looks at what it asks before the user does. It is told once that is known.
+ */
+function isLooked(chat: Chat): boolean {
+  const { is, waitsFor } = stateOf(chat)
+  return chat.status === 'finished' && is === 'watches' && LOOKED.has(waitsFor)
+}
+const LOOKED = new Set<WaitsFor | undefined>(['github', 'bot', 'decider', 'main'])
 
 /** One notification for several decisions that came together, instead of one each. */
 export function waitingNote(decisions: Decision[], chats: Chat[], prefs: NotePrefs): Note {
@@ -140,14 +181,23 @@ export function waitingNote(decisions: Decision[], chats: Chat[], prefs: NotePre
 }
 
 /**
- * The tasks of goals, which the user hears of as the goal: that it is done or stuck. Who turned these notifications off
- * would hear nothing then, so they get those of the tasks as without a goal.
+ * The tasks of goals, which the user hears of as the goal: that it is done, waits for them or needs a look. Who turned
+ * these notifications off would hear nothing then, so they get those of the tasks as without a goal.
  */
 const toldAsGoals = (goals: ReadonlySet<string> | undefined, { kinds }: NotePrefs): ReadonlySet<string> =>
   (kinds.bot && goals) || new Set()
 
-/** What changed that the user wants to hear of, and the notifications of decisions that no longer wait. */
-export function changesOf(before: Seen, after: Seen, prefs: NotePrefs): { show: Note[]; close: string[] } {
+/**
+ * What changed that the user wants to hear of, and the notifications of decisions that no longer wait. Of a turn that ended
+ * they hear once, by how its task stands then (`stateOf`): that it needs them, is done, or has only answered while
+ * something in it is still open. That a task stands otherwise later calls nobody, nor how those from before an update do.
+ */
+export function changesOf(
+  before: Seen,
+  after: Seen,
+  prefs: NotePrefs,
+  now = Date.now(),
+): { show: Note[]; close: string[] } {
   const show: Note[] = []
   const still = new Set(after.waiting.map(({ id }) => id))
   const close = before.waiting.filter(({ id }) => !still.has(id)).map((d) => `decision:${d.chatId}:${d.id}`)
@@ -166,26 +216,37 @@ export function changesOf(before: Seen, after: Seen, prefs: NotePrefs): { show: 
     const was = earlier.get(chat.id)
     const [todo, asked] = [todoOf(chat), was ? todoOf(was) : null]
     if (asked && asked.at !== todo?.at) close.push(todoId(chat.id, asked.at))
+    const [left, leftThen] = [leftBy(chat), was ? leftBy(was) : null]
+    if (leftThen && leftThen.id !== left?.id) close.push(leftThen.id)
     if (quiet?.chats.has(chat.id)) continue
     // Only when it asks this for the first time: an agent that went on in between and still waits for the same is no news.
     if (was && todo && todo.at !== asked?.at && todo.at === chat.rests?.since && prefs.kinds.needs)
       show.push(todoNote(chat, todo, prefs))
     const turn = chat.lastTurn
-    if (!was || !turn || was.lastTurn?.id !== turn.id || goals.has(chat.id)) continue
+    if (!was || !turn || was.lastTurn?.id !== turn.id) continue
     const worked = was.status === 'running' || was.status === 'waiting'
     const silent = { sound: false, actions: [], reply: false, group: chat.id }
-    if (worked && chat.status === 'finished' && prefs.kinds.done && !after.looked?.has(chat.id)) {
+    const ended = chat.status === 'finished' && (worked || isLooked(was)) && !isLooked(chat)
+    if (ended && left && prefs.kinds.needs) show.push({ ...leftNote(chat, left, now), ...silent, sound: prefs.sound })
+    if (goals.has(chat.id)) continue
+    // One that only answered them while its work rests (`Chat.answered`) says so. Nobody hears of what they ended, but of
+    // what they asked there after that.
+    const answered = worked && chat.status === 'paused' && chat.answered === true
+    const isOver = chat.enough !== undefined && turn.createdAt <= chat.enough.at
+    if (((ended && !isOver) || answered) && !left && prefs.kinds.done && !after.looked?.has(chat.id)) {
       const said = turn.result?.split('\n').find((line) => line.trim())
       show.push({
         id: `done:${chat.id}:${turn.id}`,
-        title: `${chat.title} is done`,
+        title: `${chat.title} ${stateOf(chat).is === 'done' && !chat.enough ? 'is done' : 'has answered'}`,
         body: short(said ?? 'It finished.'),
         ...silent,
       })
     }
-    if (worked && chat.status === 'failed' && prefs.kinds.failed) {
+    if (worked && chat.status === 'failed' && !isOver && prefs.kinds.failed) {
       const why = turn.failure?.message ?? 'It stopped with a problem.'
-      show.push({ id: `failed:${chat.id}:${turn.id}`, title: `${chat.title} stopped`, body: short(why), ...silent })
+      const { is } = stateOf(chat)
+      const how = is === 'needs' ? 'needs you' : is === 'watches' ? 'waits for its limit to reset' : 'stopped'
+      show.push({ id: `failed:${chat.id}:${turn.id}`, title: `${chat.title} ${how}`, body: short(why), ...silent })
     }
     const from = was.lastTurn?.accountId
     if (worked && prefs.kinds.switched && from && from !== turn.accountId) {
@@ -228,24 +289,43 @@ export function changesOf(before: Seen, after: Seen, prefs: NotePrefs): { show: 
       })
     }
   }
-
-  if (prefs.kinds.budget && !quiet) {
-    const spentBefore = new Map(before.accounts.map(({ id, spent }) => [id, spent]))
-    for (const account of after.accounts) {
-      const { budget, spent, kind } = account
-      const was = spentBefore.get(account.id)
-      if (kind !== 'key' || !budget || was === undefined) continue
-      const crossed = THRESHOLDS.filter((part) => was < budget * part && spent >= budget * part).at(-1)
-      if (crossed === undefined) continue
-      show.push({
-        id: `budget:${account.id}:${crossed}`,
-        title: crossed >= 1 ? `${account.label} has used its budget` : `${account.label} has used 80% of its budget`,
-        body: `${dollars(spent)} of ${dollars(budget)} this month.`,
-        ...{ sound: prefs.sound, actions: [], reply: false, group: 'budget' },
-      })
-    }
-  }
   return { show, close }
+}
+
+/** What was told of the budgets of keys on this computer: when, by the ids of the accounts. */
+export type BudgetsTold = Readonly<Record<string, number>>
+
+/**
+ * That a key has used 80% of its budget for the month, and that all of it is used and its tasks have stopped: each once,
+ * as the engine says it (`Account.budgetTold`), also when no app was open then, or this one started again since. While
+ * the user handed over everything it calls them no more than the rest: what was spent is in the summary of the day.
+ */
+export function budgetNotes(
+  accounts: readonly Account[],
+  last: BudgetsTold,
+  prefs: NotePrefs,
+  unasked: boolean,
+  now = Date.now(),
+): { show: Note[]; last: BudgetsTold } {
+  const show: Note[] = []
+  const told: Record<string, number> = {}
+  for (const { id, label, spent, budgetTold } of accounts) {
+    const before = last[id]
+    // Kept also while nothing is told now: with the budget of before comes back what was told of it.
+    const at = budgetTold?.at ?? before
+    if (at === undefined) continue
+    told[id] = at
+    if (!budgetTold || at === before || now - at >= OLD_MS || unasked || !prefs.kinds.budget) continue
+    const { part, budget } = budgetTold
+    const used = `${dollars(wholeCents(spent))} of ${dollars(budget)} spent this month.`
+    show.push({
+      id: `budget:${id}:${part}`,
+      title: part === 100 ? `${label} has used its budget` : `${label} has used 80% of its budget`,
+      body: part === 100 ? `${used} Its tasks stopped, and nothing is lost.` : used,
+      ...{ sound: prefs.sound, actions: [], reply: false, group: 'budget' },
+    })
+  }
+  return { show, last: told }
 }
 
 /** What Vecdo Bot told last on this computer, each by its time, so that it is told once, also after a restart. */
@@ -260,9 +340,9 @@ const OLD_MS = 24 * 60 * 60_000
 
 /**
  * What Vecdo Bot itself tells: once a day what happened while everything was handed over and the user was not asked, in
- * the numbers of the engine (`VecdoBot.told`), when goals of theirs are done or stuck (`goalNews`), and at once when it
- * stopped itself. Never with a word of a task or a goal: why it stopped can name one, so that stands in its chat. Who left
- * the window in front and went away gets it too.
+ * the numbers of the engine (`VecdoBot.told`), when goals of theirs are done, wait for them or need a look (`goalNews`),
+ * and at once when it stopped itself. Never with a word of a task or a goal: why it stopped can name one, so that stands in
+ * its chat. Who left the window in front and went away gets it too.
  */
 export function botNotes(
   bot: VecdoBot | null,

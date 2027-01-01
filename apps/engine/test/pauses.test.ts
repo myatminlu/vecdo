@@ -6,6 +6,7 @@ import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
+import { isDue, WAITS_FOR_THEM } from '../src/enough-words.ts'
 import { HAS_ENDED, STILL_THERE } from '../src/instructions.ts'
 import {
   addAccount,
@@ -17,6 +18,7 @@ import {
   temporaryFolder,
   temporaryRepository,
   textOf,
+  withoutBudget,
 } from './helpers.ts'
 
 // Pause all, Pause selected and Resume all, as the owner decided on 2026-12-18: a paused task ends its step first,
@@ -81,6 +83,7 @@ async function setup({ pauseGraceMs, stopWithinMs }: { pauseGraceMs?: number; st
     },
   }
   const data = join(temporaryFolder(), 'data')
+  const secrets = memorySecrets()
   const open = () =>
     startEngine(
       data,
@@ -88,7 +91,7 @@ async function setup({ pauseGraceMs, stopWithinMs }: { pauseGraceMs?: number; st
       {
         ...{
           guard: (command: string[]) => command,
-          secrets: memorySecrets(),
+          secrets,
           goOnRetryMs: 50,
           startLine: { gapMs: 0 },
         },
@@ -120,12 +123,21 @@ async function setup({ pauseGraceMs, stopWithinMs }: { pauseGraceMs?: number; st
       vi.waitFor(() => expect(typesOf(events)).toContain(type), PATIENTLY)
     return { workspace, chat, events, start, status, turns, has }
   }
-  /** The engine ends and starts again, like after a restart of the computer. */
-  const restart = async () => {
+  /** The engine ends and starts again, like after a restart of the computer. `between`: what happens meanwhile. */
+  const restart = async (between = () => {}) => {
     await engine.close()
+    between()
     engine = await open()
     client = await connect(engine)
     return client
+  }
+  /** An API key "Paid", with this budget for a month or without one. The client to go on with. */
+  const withKey = async (budget: number | null) => {
+    const id = randomUUID()
+    const key = { secret: 'sk-test-0123456789', budget: budget ?? 5 }
+    await client.request('account.add', { id, family: 'claude', label: 'Paid', key })
+    if (budget === null) await restart(() => withoutBudget(data))
+    return { id, client }
   }
   const waiting = (from: EngineClient = client) =>
     vi.waitFor(async () => {
@@ -148,6 +160,7 @@ async function setup({ pauseGraceMs, stopWithinMs }: { pauseGraceMs?: number; st
     project,
     task,
     restart,
+    withKey,
     waiting,
     pause,
     resume,
@@ -193,6 +206,33 @@ test('Pause all waits for the step that runs, and Resume all goes on where the t
   await moment()
   expect(turns()).toHaveLength(2)
   expect(await status()).toBe('running')
+  await pause([chat.id])
+  await ended(events, 2)
+})
+
+test('two windows that resume at once start one turn, also when the user writes in a third one in that moment', async () => {
+  const { accountId, engine, inputs, task, pause } = await setup()
+  const { chat, events, start, turns, has } = await task('Build')
+  const { script, release } = step()
+  await start('Build it', script)
+  await has('tool.started')
+  await pause([chat.id])
+  release()
+  await ended(events)
+
+  const windows = await Promise.all([connect(engine()), connect(engine()), connect(engine())])
+  const message = { id: randomUUID(), chatId: chat.id, accountId, model: 'echo', text: 'And the tests' }
+  await Promise.all([
+    windows[0].request('pause.resume', { id: randomUUID(), chatIds: [chat.id] }),
+    windows[1].request('pause.resume', { id: randomUUID(), chatIds: null }),
+    windows[2].request('turn.start', message),
+  ])
+  await vi.waitFor(() => expect(inputs).toHaveLength(2), PATIENTLY)
+  await moment()
+  // Whatever came first began it, and what the user wrote is in it, once.
+  expect(turns()).toHaveLength(2)
+  expect(inputs).toHaveLength(2)
+  expect(events.filter(({ event }) => 'text' in event && event.text === message.text)).toHaveLength(1)
   await pause([chat.id])
   await ended(events, 2)
 })
@@ -265,15 +305,19 @@ test('nothing wakes a paused task: not its follow-up, not a restart of the engin
 
   clock.now += 7 * DAY
   await moment(300)
-  expect(await client.request('followup.list', {})).toMatchObject([
-    { status: 'waiting', reason: 'Its task is paused.' },
-  ])
+  const [due] = await client.request('followup.list', {})
+  expect(due).toMatchObject({ status: 'waiting', reason: WAITS_FOR_THEM })
+  // They are asked, once, whether it goes on.
+  const asked = { why: isDue('Check the logs'), followUp: due?.id }
+  expect((await client.request('chat.list', {})).find(({ id }) => id === chat.id)?.goOn).toMatchObject(asked)
   expect(inputs).toHaveLength(2)
 
   // After a restart it is still paused, though Vecdo goes on with what a shutdown cut off.
   const after = await restart()
   await moment(300)
-  expect((await after.request('chat.list', {})).find(({ id }) => id === chat.id)?.status).toBe('paused')
+  expect((await after.request('chat.list', {})).find(({ id }) => id === chat.id)).toMatchObject({
+    ...{ status: 'paused', goOn: asked },
+  })
   expect(inputs).toHaveLength(2)
 
   // Once the user has resumed it and it has ended, its follow-up starts.
@@ -354,13 +398,9 @@ test('the hold of Pause all stays until Resume all, also when its last task goes
   )
 })
 
-test('a task with an API key whose agent still ends its step is asked about before Resume all, like a paused one', async () => {
-  const { client, agent, task, pause, resume } = await setup()
-  const keyId = randomUUID()
-  await client.request('account.add', {
-    ...{ id: keyId, family: 'claude', label: 'Paid' },
-    key: { secret: 'sk-test-0123456789', budget: 5 },
-  })
+test('a task with an API key without a budget whose agent still ends its step is asked about before Resume all, like a paused one', async () => {
+  const { agent, task, pause, resume, withKey } = await setup()
+  const { id: keyId, client } = await withKey(null)
   client.onDecision(({ id, category, status }) => {
     if (category === 'spend' && status === 'waiting') void client.request('decision.answer', { id, answer: '5' })
   })
@@ -407,13 +447,9 @@ test('a turn that the end of the engine cuts off while it is pausing is paused, 
   expect(typesOf(events)).not.toContain('turn.stopped')
 })
 
-test('Resume all says when the internet is not there, and asks before a task with an API key goes on', async () => {
-  const { client, net, task, waiting, pause, resume } = await setup()
-  const keyId = randomUUID()
-  await client.request('account.add', {
-    ...{ id: keyId, family: 'claude', label: 'Paid' },
-    key: { secret: 'sk-test-0123456789', budget: 5 },
-  })
+test('Resume all says when the internet is not there, and asks before a task goes on with an API key without a budget', async () => {
+  const { net, task, waiting, pause, resume, withKey } = await setup()
+  const { id: keyId, client } = await withKey(null)
   // How much the task may spend with the key, which it asks when it begins.
   client.onDecision(({ id, category, status }) => {
     if (category === 'spend' && status === 'waiting') void client.request('decision.answer', { id, answer: '5' })
@@ -448,6 +484,50 @@ test('Resume all says when the internet is not there, and asks before a task wit
   expect(paid.turns()).toHaveLength(1)
   // With a yes it goes on too.
   expect(await resume(null, { keys: true })).toMatchObject({ resumed: [paid.chat.id] })
+})
+
+test('Resume all goes on with an API key as far as its budget, and asks nothing', async () => {
+  const { inputs, task, pause, resume, withKey } = await setup()
+  const { id: keyId, client } = await withKey(5)
+  const paid = await task('Paid', keyId)
+  const { script, release } = step()
+  await paid.start('Build it', script)
+  await paid.has('tool.started')
+  await pause(null)
+  release()
+  await ended(paid.events)
+  expect(await paid.status()).toBe('paused')
+  expect(await resume(null)).toMatchObject({ resumed: [paid.chat.id], keys: [], failed: [] })
+  await vi.waitFor(() => expect(inputs.at(-1)).toMatchObject({ key: { left: 5 } }), PATIENTLY)
+
+  // Meanwhile another task has used the budget up. This one stays paused, says why, and costs nothing.
+  await pause(null)
+  await ended(paid.events, 2)
+  const other = await task('Other', keyId)
+  await other.start('Spend it', async function* () {
+    yield { type: 'cost', usd: 5 }
+    yield { type: 'text.delta', text: 'Spent.' }
+    yield { type: 'turn.finished' }
+  })
+  await ended(other.events)
+  const started = inputs.length
+  expect(await resume(null)).toMatchObject({
+    ...{ resumed: [], keys: [], pause: { all: null } },
+    failed: [
+      {
+        ...{ chatId: paid.chat.id, title: 'Paid', reason: 'login' },
+        why: 'The budget of "Paid" for this month is used up, and going on with another account is off. Set a higher one in Settings › Accounts, or choose another account.',
+      },
+    ],
+  })
+  await moment()
+  expect(await paid.status()).toBe('paused')
+  expect(inputs).toHaveLength(started)
+  // Nothing of it waits for an answer, and a higher budget lets it go on.
+  expect(await client.request('decision.list', { status: 'waiting' })).toEqual([])
+  await client.request('account.change', { id: keyId, budget: 20 })
+  expect(await resume([paid.chat.id])).toMatchObject({ resumed: [paid.chat.id], keys: [], failed: [] })
+  await vi.waitFor(() => expect(inputs.at(-1)).toMatchObject({ key: { left: 15 } }), PATIENTLY)
 })
 
 test('the tasks with a command in the background are named before, and can be left out', async () => {
@@ -554,6 +634,42 @@ test('Stop ends a task whose agent does not end, also while it is pausing', asyn
   expect(await client.request('pause.get', {})).toMatchObject({ pausing: [] })
 })
 
+test('an agent that does not end is told as one without the data guard until it has ended, and not only its turn', async () => {
+  const { client, project, task } = await setup({ stopWithinMs: 300 })
+  await client.request('project.access', { id: project.id, access: 'full' })
+  const { chat, events, start, status, turns, has } = await task('Left')
+  /** Each time that a client heard of the chat: whether it said so, and whether the chat had the line about its end. */
+  const heard: { unguarded: boolean; isTold: boolean }[] = []
+  await client.watchEngine((change) => {
+    if (change.kind !== 'chat' || change.chat.id !== chat.id) return
+    heard.push({ unguarded: change.chat.unguarded === true, isTold: noticesOf(events).includes(HAS_ENDED) })
+  })
+  const says = async () => (await client.request('chat.list', {})).find(({ id }) => id === chat.id)?.unguarded
+  const { script, end } = deaf(...DONE)
+  await start('Wait for the CI', script)
+  await has('text.delta')
+  expect(await says()).toBe(true)
+  const [turn] = turns()
+  expect((await client.request('turn.stop', { id: turn?.turnId ?? '' })).status).toBe('stopped')
+  // The project has the guard again, but this agent goes on without it, whatever its turn says.
+  await client.request('project.access', { id: project.id, access: 'guarded' })
+  expect(await says()).toBe(true)
+  expect(await status()).toBe('stopped')
+  heard.length = 0
+  end()
+  await vi.waitFor(async () => expect(await says()).toBeUndefined(), PATIENTLY)
+  // Every client hears it by itself, and not only who asks or by the line that the chat gets after it.
+  const without = () => heard.find(({ unguarded }) => !unguarded)
+  await vi.waitFor(() => expect(without()).toEqual({ unguarded: false, isTold: false }), PATIENTLY)
+  // One that ends when it is told to is gone with its turn.
+  await client.request('project.access', { id: project.id, access: 'full' })
+  await start('ask Which one? | Red')
+  await vi.waitFor(async () => expect(await status()).toBe('waiting'), PATIENTLY)
+  expect(await says()).toBe(true)
+  await client.request('turn.stop', { id: turns()[1]?.turnId ?? '' })
+  expect(await says()).toBeUndefined()
+})
+
 test('an agent whose program has ended holds nothing up, also when something still holds its output', async () => {
   const { agent, task, pause, resume } = await setup({ stopWithinMs: 300 })
   const { chat, events, start, turns } = await task('Left')
@@ -629,7 +745,7 @@ test('what the user pauses while a resume is at work stays paused, and a newer P
   // In any order: both tasks were made at once.
   expect(failed.map(({ title, reason }) => `${title}: ${reason}`).toSorted()).toEqual(['One: again', 'Two: again'])
 
-  // Pause of one: only that one stays, and nothing else is held any more.
+  // Pause of one: only that one stays, which no "Resume all" opens, and nothing else is held any more.
   release = holding()
   resuming = resume()
   await moment()
@@ -637,22 +753,40 @@ test('what the user pauses while a resume is at work stays paused, and a newer P
   release()
   expect(await resuming).toMatchObject({
     resumed: [one.chat.id],
-    failed: [{ chatId: two.chat.id, reason: 'again' }],
+    failed: [{ chatId: two.chat.id, reason: 'own' }],
     pause: { all: null },
   })
   expect(await two.status()).toBe('paused')
   expect(await client.request('pause.get', {})).toMatchObject({ pausing: [] })
 })
 
+test('Resume all names what the user paused by itself, but nothing that they ended for good since', async () => {
+  const { client, task, pause, resume } = await setup()
+  const [rests, done] = [await task('Rests'), await task('Done')]
+  for (const { start, status } of [rests, done]) {
+    await start('ask Which one? | Red')
+    await vi.waitFor(async () => expect(await status()).toBe('waiting'), PATIENTLY)
+  }
+  await pause([rests.chat.id, done.chat.id])
+  await Promise.all([rests, done].map(({ events }) => ended(events)))
+  const named = async () => (await resume()).failed.map(({ title, reason }) => `${title}: ${reason}`)
+  expect((await named()).toSorted()).toEqual(['Done: own', 'Rests: own'])
+  await client.request('chat.enough', { id: done.chat.id, on: true })
+  expect(await named()).toEqual(['Rests: own'])
+  expect(await done.status()).toBe('paused')
+  // By its name it goes on all the same.
+  expect(await resume([done.chat.id])).toMatchObject({ resumed: [done.chat.id], failed: [] })
+})
+
 test.each(['Pause all', 'Pause'])(
   '%s while a resume looks for the internet counts for a task that still ends its step too',
   async (press) => {
     const { net, task, pause, resume } = await setup()
-    // One that is paused already, so that the resume has something to go on with.
+    // One that is paused already with everything, so that the resume has something to go on with.
     const asks = await task('Asks')
     await asks.start('ask Which one? | Red')
     await vi.waitFor(async () => expect(await asks.status()).toBe('waiting'), PATIENTLY)
-    await pause([asks.chat.id])
+    await pause(null)
     await ended(asks.events)
     const builds = await task('Builds')
     const { script, release } = step()
@@ -667,7 +801,8 @@ test.each(['Pause all', 'Pause'])(
     look()
     const { workOn, failed, pause: held } = await resuming
     expect(workOn).toEqual([])
-    expect(failed).toContainEqual(expect.objectContaining({ chatId: builds.chat.id, reason: 'again' }))
+    const reason = press === 'Pause all' ? 'again' : 'own'
+    expect(failed).toContainEqual(expect.objectContaining({ chatId: builds.chat.id, reason }))
     expect(held.pausing).toEqual([builds.chat.id])
     // Its step ends, and then it is paused, as they pressed.
     release()

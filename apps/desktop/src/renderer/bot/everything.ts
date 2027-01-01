@@ -37,6 +37,8 @@ export interface EverythingNow extends AllOfIt {
   way: string | null
   /** Why the tasks ask the user although everything is handed over (`asksAnyway`). `null`: they do not. */
   asks: string | null
+  /** What stays the user's own however freely agents work, in a sentence (`staysWords`). Empty for nothing. */
+  stays: string
   /** What they took back since it was handed over (`takenWords`), which asks them. `null`: nothing. */
   taken: string | null
   /** Begins it, or changes until when: a time, or `null` until the user takes it back. */
@@ -124,7 +126,7 @@ export function inTheWay(
     : paused
       ? 'All is paused. Until you resume it, what its tasks ask is kept for you.'
       : problem &&
-        'The bot has no login to work on. Until it has one, Vecdo answers what its tasks ask, or leaves it undone.'
+        'The bot has no account to work on. Until it has one, Vecdo answers what its tasks ask, or leaves it undone.'
   return [again, still].filter(Boolean).join(' ') || null
 }
 

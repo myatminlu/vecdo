@@ -486,7 +486,7 @@ test('a Docker that does not run is one clear line, and works once it does, on t
   const { socket, told } = await filterOf(() => upstream, docker.dir)
   const line = {
     status: 502,
-    text: '{"message":"Docker does not run on this computer. Ask the user to start it, like Docker Desktop, and then try again."}',
+    text: '{"message":"Docker does not run on this computer. Call open_docker of vecdo, with which Vecdo opens it and starts the containers of this project, and then try again."}',
   }
   expect(await ask(socket, 'GET', '/containers/json')).toEqual(line)
   // Quit, with its socket left behind, or gone.

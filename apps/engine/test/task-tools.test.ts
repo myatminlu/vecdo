@@ -14,9 +14,11 @@ import {
 import { basename, dirname, join, sep } from 'node:path'
 import { type ChatEvent, FULL_ACCESS, PERMISSION } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
+import type { TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { Attachments } from '../src/attachments.ts'
 import { startEngine } from '../src/engine.ts'
+import { ENOUGH_INSTRUCTIONS } from '../src/enough-words.ts'
 import { type Guard, macGuard } from '../src/guard.ts'
 import { holdersOf, windowsHelper } from '../src/windows-helper.ts'
 import {
@@ -43,11 +45,19 @@ const patiently = timeLeft()
  * of the engine, none unless a test is about it.
  */
 async function setup(guard: Guard = (command: string[]) => command) {
-  const echo = echoAdapter({ delayMs: 0 })
+  const echoes = echoAdapter({ delayMs: 0 })
+  /** What Vecdo reads in the words of the user when a task is stopped after them, one after the other. Else nothing. */
+  const reads: string[] = []
+  const read = () => reads.shift() ?? JSON.stringify({ says: 'no', why: 'They say nothing of that.' })
+  const echo = {
+    ...echoes,
+    run: (input: TurnInput) =>
+      echoes.run(input.instructions === ENOUGH_INSTRUCTIONS ? { ...input, text: read() } : input),
+  }
   const data = join(temporaryFolder(), 'data')
   const engine = await startEngine(
     data,
-    { echo, claude: echo, codex: echo, antigravity: echo },
+    { echo, claude: { ...echo, keyPattern: /^sk-test-/ }, codex: echo, antigravity: echo },
     { secrets: memorySecrets(), guard, startLine: { gapMs: 0 } },
   )
   onTestFinished(() => engine.close())
@@ -86,7 +96,7 @@ async function setup(guard: Guard = (command: string[]) => command) {
     await client.request('decision.answer', { id: asked.id, answer })
     return asked
   }
-  return { client, accountId, project, task, answerIn, data }
+  return { client, accountId, project, task, answerIn, data, reads }
 }
 
 const tool = (name: string, args: object = {}) => `tool ${name} ${JSON.stringify(args)}`
@@ -115,7 +125,7 @@ test('an agent reads the projects, tasks and accounts without asking', async () 
     '**User:** Build the login page with a magic link',
   )
   expect(await here.say(tool('list_accounts'))).toMatch(
-    /- Echo Work \(id [^)]+\): Echo, login, 100% left\. Models: echo \(default\)/,
+    /- Echo Work \(id [^)]+\): Echo account, 100% left\. Models: echo \(default\)/,
   )
   expect(await here.say(tool('read_task', { task: 'Nothing like it' }))).toBe(
     'Failed: There is no task "Nothing like it". list_tasks shows them.',
@@ -185,6 +195,52 @@ test('an agent starts a new task after the user says yes, with the account and m
   expect(workspaces.map(({ name }) => name).sort()).toEqual(['Payments', 'Planning'])
 })
 
+test('an agent spends no API key of the user that they did not choose for it, whatever else they allowed', async () => {
+  const { client, project, task, answerIn } = await setup()
+  const key = randomUUID()
+  await client.request('account.add', {
+    ...{ id: key, family: 'claude', label: 'Work key', home: null },
+    key: { secret: 'sk-test-1234567890', budget: 20 },
+  })
+  await client.request('account.check', { id: key })
+  const here = await task('Plan')
+  const made = async () => (await client.request('workspace.list', {})).map(({ name }) => name).toSorted()
+  const tasks = (...names: string[]) =>
+    tool('new_tasks', { tasks: names.map((name) => ({ name, task: 'x', ...(name === 'Paid' && { account: key }) })) })
+  const one = tool('new_task', { name: 'Paid', task: 'x', account: 'Work key' })
+  /** What it wants is asked, with the name of the key in the question, and the user says no. */
+  const refused = async (line: string, title: string) => {
+    const said = here.say(line)
+    expect((await answerIn(here.chat.id, PERMISSION.no)).title).toBe(title)
+    expect(await said).toContain('The user did not allow this')
+  }
+
+  // A yes for the task to several tasks is one to those with a login.
+  expect(await here.say(tasks('One', 'Two'), PERMISSION.forTask)).toContain('Started the task "Two"')
+  expect(await here.say(tasks('Three', 'Four'))).toContain('Started the task "Four"')
+  await refused(tasks('Five', 'Paid'), `Start 2 tasks in ${project.name} with Work key`)
+  // Neither Full access nor a bypass of all permissions is a word about money.
+  await client.request('project.access', { id: project.id, access: 'full' })
+  expect(await here.say(tasks('Five', 'Six'))).toContain('Started the task "Six"')
+  await refused(tasks('Seven', 'Paid'), `Start 2 tasks in ${project.name} with Work key`)
+  await refused(one, 'Start a new task with Work key · Echo')
+  await client.request('project.access', { id: project.id, access: 'guarded' })
+  await here.say('run git push origin main — Pushes it', PERMISSION.everything)
+  await refused(one, 'Start a new task with Work key · Echo')
+  expect(await made()).toEqual(['Five', 'Four', 'One', 'Plan', 'Six', 'Three', 'Two'])
+
+  // The key that the user chose for a task is no choice of its agent: what it splits off works with it too.
+  await client.request('project.access', { id: project.id, access: 'full' })
+  const paid = await task('Own')
+  const start = { id: randomUUID(), chatId: paid.chat.id, accountId: key, model: 'echo' }
+  await client.request('turn.start', { ...start, text: tool('new_task', { name: 'Part', task: 'x' }) })
+  await ended(paid.events, 1)
+  expect(textOf(paid.events)).toContain('Started the task "Part"')
+  const part = (await client.request('chat.list', {})).find(({ title }) => title === 'Part')
+  expect(part?.lastTurn?.accountId).toBe(key)
+  expect(await client.request('decision.list', { status: 'waiting' })).toEqual([])
+})
+
 test('a new task that the user does not allow is not made', async () => {
   const { client, task } = await setup()
   const here = await task('Planning')
@@ -217,7 +273,26 @@ test('an agent tells another task something, and stops it, after the user says y
   expect(await stopped).toBe('Stopped "Busy".')
   await ended(busy.events)
   expect(busy.events.at(-1)?.event).toEqual({ type: 'turn.stopped', by: 'user', byTask: true })
-  expect(await here.say(tool('stop_task', { task: 'busy' }))).toBe('"Busy" does not work now (stopped).')
+  expect(await here.say(tool('stop_task', { task: 'busy' }))).toContain('"Busy" does not work now (stopped).')
+})
+
+test('a task that the user has an agent stop is stopped without a question, and only they let it go on', async () => {
+  const { client, task, reads } = await setup()
+  const busy = await task('Busy')
+  await busy.start('ask Which way? | Left | Right')
+  await vi.waitFor(() => expect(busy.events.some(isType('decision.asked'))).toBe(true), { timeout: 10_000 })
+  const here = await task('Boss')
+  reads.push(JSON.stringify({ says: 'yes', for: 'now', words: 'stop_task', why: 'They want it to wait.' }))
+  expect(await here.say(tool('stop_task', { task: 'busy' }))).toContain(
+    'Yes, the user wants the work in "Busy" to rest for now',
+  )
+  await ended(busy.events)
+  // It is their Stop, and not one of the agent.
+  expect(busy.events.at(-1)?.event).toEqual({ type: 'turn.stopped', by: 'user' })
+  const go = tool('message_task', { task: 'busy', message: 'Take the left one' })
+  expect(await here.say(go)).toContain('The user stopped the work in "Busy" at')
+  expect(await client.request('decision.list', { status: 'waiting' })).toEqual([])
+  expect(busy.events.filter(isType('turn.started'))).toHaveLength(1)
 })
 
 test('an agent switches the folder of the project to another branch, after the user has read what that does', async () => {
@@ -516,7 +591,7 @@ test.runIf(process.platform === 'darwin')(
     const { task, data } = await setup(macGuard)
     const here = await task('Login page')
     const closed = (name: string) =>
-      `Vecdo does not show ${name}: agents may not read it, like the key of the engine or the login of another account`
+      `Vecdo does not show ${name}: agents may not read it, like the key of the engine or the sign-in of another account`
     const key = join(data, 'engine.json')
     expect(readFileSync(key, 'utf8')).toContain('token')
     expect(await here.say(tool('show_file', { path: key }))).toContain(closed('engine.json'))
@@ -534,7 +609,7 @@ test.runIf(process.platform === 'darwin')(
     const secret = join(data, 'secrets', here.chat.id, 'test-admin')
     expect(readFileSync(secret, 'utf8')).toBe('Xy7!pq9Z')
     const never = (name: string) =>
-      `Vecdo does not show ${name}: it holds passwords, keys or logins, which agents never read and the chat never keeps`
+      `Vecdo does not show ${name}: it holds passwords, keys or sign-ins, which agents never read and the chat never keeps`
     expect(await here.say(tool('show_file', { path: secret }))).toContain(never('test-admin'))
     symlinkSync(secret, join(here.workspace.path, 'shot.png'))
     expect(await here.say(tool('show_file', { path: 'shot.png' }))).toContain(never('shot.png'))
@@ -571,7 +646,7 @@ test.runIf(process.platform === 'darwin')(
     writeFileSync(login, '{"tokens":"of another account"}')
     symlinkSync(login, join(here.workspace.path, 'other.png'))
     const closed = (name: string) =>
-      `Vecdo does not show ${name}: agents may not read it, like the key of the engine or the login of another account`
+      `Vecdo does not show ${name}: agents may not read it, like the key of the engine or the sign-in of another account`
     const ask = (picture: string) =>
       tool('ask_user', {
         question: 'Which form?',

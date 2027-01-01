@@ -73,6 +73,30 @@
   background: var(--bg-control);
 }
 
+/* The user hid this task: what says so is the button that shows it again. */
+.hidden {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  margin: 0 -4px;
+  padding: 0;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  -webkit-app-region: no-drag;
+}
+
+.hidden:hover {
+  background: var(--bg-control);
+}
+
+.hidden:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: -2px;
+}
+
 /* The project of a task: a click opens its page, with its tasks by day. */
 .projectButton {
   flex: none;

@@ -133,12 +133,23 @@ test('the details of an account: how it signs in, its folder, its models and its
     { label: 'Models', value: '1 with this plan' },
     { label: 'Working on', value: 'Upgrade Next.js and Coupon codes at checkout' },
   ])
-  const key = account({ kind: 'key', budget: 50 })
-  expect(detailsOf(key, [], { macOS: true, home: null }).map(({ value }) => value)).toEqual([
-    'Claude Code',
-    'The Keychain on this Mac',
-    '$50, then the task stops and asks you',
-    'Nothing now',
+  const key = account({ kind: 'key', budget: 50, spent: 12.346 })
+  const now = new Date(2026, 11, 30, 10, 0).getTime()
+  expect(detailsOf(key, [], { macOS: true, home: null }, now)).toEqual([
+    { label: 'Runs with', value: 'Claude Code' },
+    { label: 'Kept in', value: 'The Keychain on this Mac' },
+    { label: 'Spent this month', value: '$12.35 of $50. It starts again on 1 January' },
+    { label: 'Monthly budget', value: '$50', budget: true },
+    { label: 'Working on', value: 'Nothing now' },
+  ])
+  // One that an older version of Vecdo saved without a budget: it asks as before.
+  const none = detailsOf({ ...key, budget: null }, [], { macOS: true, home: null }, now)
+  expect(none.map(({ label, value }) => `${label}: ${value}`)).toEqual([
+    'Runs with: Claude Code',
+    'Kept in: The Keychain on this Mac',
+    'Spent this month: $12.35',
+    'Monthly budget: None: each task asks before it spends',
+    'Working on: Nothing now',
   ])
   expect(shortPath('/Users/me/.local/bin/claude', '/Users/me/')).toBe('~/.local/bin/claude')
   expect(shortPath('/Users/meg/x', '/Users/me')).toBe('/Users/meg/x')
@@ -239,9 +250,9 @@ test('a server like Figma says how many logins are signed in, as their CLIs say,
     login('c', 'unknown'),
     login('d', 'unsupported'),
   ]
-  expect(directStatus(some)).toEqual({ text: '1 of 3 logins', tone: 'waiting' })
+  expect(directStatus(some)).toEqual({ text: '1 of 3 accounts', tone: 'waiting' })
   expect(directStatus(some.map((each) => ({ ...each, state: 'signedIn' as const })))).toEqual({
-    text: '4 of 4 logins',
+    text: '4 of 4 accounts',
     tone: 'done',
   })
   expect(directStatus([login('a', 'unknown'), login('b', 'unknown')])).toEqual({ text: 'Not checked yet', tone: 'off' })

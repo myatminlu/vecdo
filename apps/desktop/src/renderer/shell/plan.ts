@@ -1,20 +1,21 @@
 import {
   type Account,
   ago,
-  asksIn,
   type Chat,
   type GithubRepo,
-  GOES_ON_SOON,
   type Project,
+  type Stood,
   searchWords,
-  todoOf,
+  stateOf,
   type Workspace,
   waitsForUser,
 } from '@vecdo/protocol'
 import { dayLabel } from '../decisions/plan.ts'
 import { modelName, type Place } from '../new-conversation/plan.ts'
-import { shownAfter } from '../parts/closing.ts'
-import { urlIn, withoutUrl } from '../task/left.ts'
+import { type NewsKind, shownAfter } from '../parts/closing.ts'
+import { keptChoice, lets, stillThere } from '../parts/filtering.ts'
+import { type MarkIs, markOf, NAME_OF_MARK } from '../parts/task-marks.ts'
+import { inView, isAway } from './hiding.ts'
 import { leadOf, type Member, membersByLead } from './lead.ts'
 
 // What the sidebar shows, from the data of the engine. No React here, so that tests can check it.
@@ -32,21 +33,26 @@ import type { SettingsPage } from '../settings/plan.ts'
 export type Route =
   | { kind: 'new'; projectId: string | null }
   | { kind: 'task'; workspaceId: string }
-  /** Vecdo Bot: one chat for all projects, with the board beside it. */
+  /** Every task once, by whose turn it is. */
+  | { kind: 'board' }
+  /** Vecdo Bot: one chat for all projects, with every task beside it. */
   | { kind: 'bot' }
   /** `adding`: with Add an account open. */
   | { kind: 'accounts'; adding: boolean }
   /**
-   * What was decided, and what is always allowed. What waits is in the sidebar. `tab`: with what is set aside for the
-   * user, or the log of what was done without asking, of one chat or of all. `log`: a part of what the bot did.
+   * What needs the user, as in the sidebar, what was decided, and what is always allowed. `tab`: with what is set aside for
+   * them, of which `step` is open, by its decision, or the log of what was done without asking, of one chat or of all.
+   * `log`: a part of what the bot did.
    */
-  | { kind: 'decisions'; tab?: 'aside' | 'done'; chatId?: string | null; log?: LogPart }
+  | { kind: 'decisions'; tab?: 'aside' | 'done'; step?: string; chatId?: string | null; log?: LogPart }
   /** A page of Settings, which has a sidebar of its own. `skill`: a skill to open there, like one that an agent used. */
   | { kind: 'settings'; page: SettingsPage; skill?: string }
   /** A new conversation in a tab beside the open tasks of its project. */
   | { kind: 'draft'; id: string }
   /** The page of a project: its tasks by day. */
   | { kind: 'project'; projectId: string }
+  /** What the user hid and what is archived, of all projects: `project`: at first only of this one. */
+  | { kind: 'archive'; project?: string }
   /** The tasks that Vecdo starts by itself at the times the user set. */
   | { kind: 'automations' }
   /** What the user keeps for later. */
@@ -79,57 +85,19 @@ export function tasksOf(workspaces: Workspace[], chats: Chat[]): Task[] {
   })
 }
 
-/** What an answer left to the user, "Left to you": its first point, how many there are, and since when. */
-export interface LeftToUser {
-  text: string
-  count: number
-  at: number
-}
-
-/** The points of each finished answer, once: a finished answer does not change. By the id of its turn. */
-const leftIn = new Map<string, LeftToUser | null>()
-
 /**
- * What the last answer of a chat asks the user in its status, `null` for nothing. Only while nothing came after it:
- * any turn that starts closes the points, like in the chat, and so does skipping them (`answeredSince`). While its turn
- * still runs and only waits, the engine says what there is to do instead (`todoOf` of the protocol). `dropped`: the
- * numbers of those that they dropped on the list of what is set aside, on any device (`BotBoard.dropped`).
+ * What stands beside "Decision Box": how many tasks need the user, all of them in one number, and how much is set aside for
+ * them in tasks that go on meanwhile. There is room for a dozen letters, so nothing stands beside "4 set aside" while no
+ * task needs them.
  */
-export function leftToUser(
-  { status, lastTurn }: Pick<Chat, 'status' | 'lastTurn'>,
-  dropped: readonly number[] = [],
-): LeftToUser | null {
-  if (status !== 'finished' || !lastTurn?.result || lastTurn.endedAt === null) return null
-  const key = [lastTurn.id, ...dropped].join(' ')
-  const known = leftIn.get(key)
-  if (known !== undefined) return known
-  // As in the engine (`todoIn`): what asks them something. A note is only in the answer, which is unread until then.
-  const asks = asksIn(lastTurn.result).filter((_, n) => !dropped.includes(n + 1))
-  const [first] = asks
-  const left = first ? { text: inOneLine(first.text), count: asks.length, at: lastTurn.endedAt } : null
-  // The newest thousand are enough for the chats of a sidebar.
-  if (leftIn.size >= 1_000) leftIn.delete(leftIn.keys().next().value ?? '')
-  leftIn.set(key, left)
-  return left
+export function boxCount({ waiting, aside }: { waiting: number; aside: number }): string {
+  if (aside === 0) return String(waiting)
+  return waiting === 0 ? `${aside} set aside` : `${waiting} · ${aside} aside`
 }
 
 /**
- * What stands beside "Decision Box": how many wait, what finished tasks left to the user, and what is set aside for them.
- * There is room for a dozen letters, so nothing stands beside "4 set aside" while nothing waits.
- */
-export function boxCount({ waiting, left, aside }: { waiting: number; left: number; aside: number }): string {
-  if (aside > 0 && waiting === 0 && left === 0) return `${aside} set aside`
-  const counts = [String(waiting), left > 0 ? `${left} left` : '', aside > 0 ? `${aside} aside` : '']
-  return counts.filter(Boolean).join(' · ')
-}
-
-/** A point as one line of a list: without its address, and without the marks of Markdown. */
-const inOneLine = (text: string) =>
-  withoutUrl(text, urlIn(text)).replace(/[*`]+/g, '').replace(/\s+/g, ' ').trim() || text
-
-/**
- * What the sidebar lists: the projects that are not hidden, and their tasks that are not archived. The hidden projects
- * come back from its menu.
+ * What the sidebar lists: the projects that are not hidden, and their tasks that are not archived, with those that the
+ * user hid, which its filter shows (hiding.ts). The hidden projects come back from its menu.
  */
 export function sidebarOf(projects: Project[], tasks: Task[]): { listed: Project[]; hidden: Project[]; tasks: Task[] } {
   const listed = projects.filter(({ hiddenAt }) => hiddenAt === null)
@@ -161,8 +129,8 @@ export function recentProjects(projects: Project[]): Project[] {
 export interface SidebarProject {
   project: Project
   /**
-   * Its tasks that do not wait for the user, the one that did something last first. A main chat stays here also while
-   * it waits, with the tasks it split off under it, which are not here by themselves.
+   * Its tasks but those that wait for the user in the Decision Box, the one that did something last first. A main chat
+   * stays here also while it waits, with the tasks it split off under it, which are not here by themselves.
    */
   tasks: Task[]
   /** The tasks of each main chat among them, by its workspace, numbered in the order they were made. */
@@ -191,14 +159,24 @@ export interface SidebarView {
   reversed: boolean
   /** The ids of the projects in the order the user dragged them. New projects come first, like in Recent. */
   manual: string[]
-  /** Only the tasks of this project, else of all. */
-  project: string | null
-  /** Only the tasks whose newest turn ran on this account, else on any. */
-  account: string | null
-  /** Only the tasks whose newest turn ran with this model, by its id as the CLI says it, else with any. */
-  model: string | null
+  /** Only the tasks of these projects, else of all. */
+  projects: string[]
+  /** Only the tasks whose newest turn ran on one of these accounts, else on any. */
+  accounts: string[]
+  /** Only the tasks whose newest turn ran with one of these models, by their ids as the CLIs say them, else with any. */
+  models: string[]
+  /** The hidden tasks, the others, or both (hiding.ts). With nothing chosen all but the hidden ones, as always. */
+  visibility: string[]
   /** Show only unread finished/completed tasks across the scoped project(s). */
   unreadOnly: boolean
+}
+
+/** What the sidebar can be filtered by, with nothing chosen: every task is listed that is in sight. */
+export const NO_FILTERS: Pick<SidebarView, 'projects' | 'accounts' | 'models' | 'visibility'> = {
+  projects: [],
+  accounts: [],
+  models: [],
+  visibility: [],
 }
 
 export const DEFAULT_VIEW: SidebarView = {
@@ -206,29 +184,26 @@ export const DEFAULT_VIEW: SidebarView = {
   sort: 'recent',
   reversed: false,
   manual: [],
-  project: null,
-  account: null,
-  model: null,
+  ...NO_FILTERS,
   unreadOnly: false,
 }
 
+/** Whether the user chose what is listed, like only some projects, accounts or models. */
+export const isFiltered = ({ projects, accounts, models, visibility }: typeof NO_FILTERS) =>
+  [projects, accounts, models, visibility].some(({ length }) => length > 0)
+
 /** Whether the view is the one Vecdo starts with, for Reset to defaults. The own order of the projects is kept. */
 export const isDefaultView = (view: SidebarView) =>
-  view.group === 'project' &&
-  view.sort === 'recent' &&
-  !view.reversed &&
-  view.project === null &&
-  view.account === null &&
-  view.model === null &&
-  !view.unreadOnly
+  view.group === 'project' && view.sort === 'recent' && !view.reversed && !isFiltered(view) && !view.unreadOnly
 
 /**
- * The view kept in the window, also one from before there were more ways than an order, or from before the tasks could
- * be filtered by account and model. Anything else is the default.
+ * The view kept in the window, also one from before there were more ways than an order, from before the tasks could be
+ * filtered by account and model, or from when only one of each could be chosen (`project`, `account` and `model`).
+ * Anything else is the default.
  */
 export function keptView(kept: unknown): SidebarView {
   if (!kept || typeof kept !== 'object') return DEFAULT_VIEW
-  const view = kept as Partial<Record<keyof SidebarView, unknown>>
+  const view = kept as Partial<Record<keyof SidebarView | 'project' | 'account' | 'model', unknown>>
   const one = <T extends string>(value: unknown, all: readonly T[], otherwise: T): T =>
     all.includes(value as T) ? (value as T) : otherwise
   return {
@@ -236,9 +211,10 @@ export function keptView(kept: unknown): SidebarView {
     sort: one(view.sort, SORTS, 'recent'),
     reversed: view.reversed === true,
     manual: Array.isArray(view.manual) ? view.manual.filter((id): id is string => typeof id === 'string') : [],
-    project: typeof view.project === 'string' ? view.project : null,
-    account: typeof view.account === 'string' ? view.account : null,
-    model: typeof view.model === 'string' ? view.model : null,
+    projects: keptChoice(view.projects ?? view.project),
+    accounts: keptChoice(view.accounts ?? view.account),
+    models: keptChoice(view.models ?? view.model),
+    visibility: keptChoice(view.visibility),
     unreadOnly: view.unreadOnly === true,
   }
 }
@@ -276,28 +252,52 @@ export function taskFiltersOf(tasks: readonly Task[], accounts: readonly Account
  * that none of the tasks has any more, so that what the user cannot choose in the menu never hides their tasks.
  */
 export function viewOf(view: SidebarView, projects: Project[], filters?: TaskFilters): SidebarView {
-  const project = view.project && projects.some(({ id }) => id === view.project) ? view.project : null
-  const has = (all: readonly { id: string }[] | undefined, wanted: string | null) =>
-    wanted !== null && (!all || all.some(({ id }) => id === wanted)) ? wanted : null
-  const account = has(filters?.accounts, view.account)
-  const model = has(filters?.models, view.model)
-  return project === view.project && account === view.account && model === view.model
+  const there = {
+    projects: stillThere(view.projects, projects),
+    accounts: filters ? stillThere(view.accounts, filters.accounts) : view.accounts,
+    models: filters ? stillThere(view.models, filters.models) : view.models,
+  }
+  return there.projects === view.projects && there.accounts === view.accounts && there.models === view.models
     ? view
-    : { ...view, project, account, model }
+    : { ...view, ...there }
+}
+
+/** Whether a filter that is about the tasks themselves is on, and not about their projects. */
+const picksTasks = ({ accounts, models, visibility }: Pick<SidebarView, 'accounts' | 'models' | 'visibility'>) =>
+  accounts.length > 0 || models.length > 0 || visibility.length > 0
+
+/**
+ * The tasks that the accounts and the models of the view leave: those whose newest turn ran on one of these accounts and
+ * with one of these models. A task that has no turn yet matches none of them. And the hidden ones or the others, where the
+ * user chose that. The projects and "Unread only" filter where the lists are made, so a task is listed when it matches all
+ * that are set.
+ */
+export function filteredTasks(tasks: Task[], view: Pick<SidebarView, 'accounts' | 'models' | 'visibility'>): Task[] {
+  if (!picksTasks(view)) return tasks
+  return tasks.filter((task) => {
+    const { lastTurn } = task.chat
+    if (!lets(view.accounts, lastTurn?.accountId) || !lets(view.models, lastTurn?.model)) return false
+    return view.visibility.length === 0 || inView(view.visibility, task)
+  })
 }
 
 /**
- * The tasks that the account and the model of the view leave: those whose newest turn ran on that account and with that
- * model. A task that has no turn yet matches neither of them. The project and "Unread only" filter where the lists are
- * made, so a task is listed when it matches all that are set.
+ * Whether a task needs the user and so is in the Decision Box, whatever is filtered. Not one that they hid while it did
+ * already: the box leaves that out (`boxOf`), so it is in the lists alone, once their filter shows the hidden tasks.
  */
-export function filteredTasks(tasks: Task[], view: Pick<SidebarView, 'account' | 'model'>): Task[] {
-  if (view.account === null && view.model === null) return tasks
-  return tasks.filter(
-    ({ chat: { lastTurn } }) =>
-      (view.account === null || lastTurn?.accountId === view.account) &&
-      (view.model === null || lastTurn?.model === view.model),
-  )
+const isInBox = (task: Task): boolean => stateOf(task.chat).is === 'needs' && !isAway(task)
+
+/** Whether it is only there and not in the lists too, because its agent waits for them in the middle of its work. */
+const isOnlyInBox = (task: Task): boolean => waitsForUser(task.chat) && !isAway(task)
+
+/**
+ * The tasks that a list does not show although it is of them, by their workspaces, so that they are counted at its end
+ * and nobody takes them for lost. Not one in the Decision Box, which has it whatever is filtered.
+ */
+export function filteredOut(tasks: readonly Task[], listed: readonly Task[]): ReadonlySet<string> {
+  const there = new Set(listed.map(({ workspace }) => workspace.id))
+  const out = tasks.filter((task) => !there.has(task.workspace.id) && !isInBox(task))
+  return new Set(out.map(({ workspace }) => workspace.id))
 }
 
 /**
@@ -330,21 +330,22 @@ export function sidebarProjects(
   chats: Chat[] = [],
   seeingChatId: string | null = null,
 ): SidebarProject[] {
-  const shown = view.project ? projects.filter(({ id }) => id === view.project) : projects
+  const shown = projects.filter(({ id }) => lets(view.projects, id))
   const byLead = membersByLead(tasks, chats)
-  // A task of a main chat that is there sits under it; one whose main chat is gone stands by itself. So does one whose
-  // main chat sits under another one itself, like where Vecdo Bot leads only that: a row has its tasks one deep.
+  // A task of a main chat that is there sits under it; one whose main chat is gone, or in a project that a filter leaves
+  // out, stands by itself. So does one whose main chat sits under another one itself, like where Vecdo Bot leads only
+  // that: a row has its tasks one deep.
   const isMember = (task: Task): boolean => {
     const lead = leadOf(task, chats)
     const main = lead === null ? undefined : tasks.find(({ workspace }) => workspace.id === lead)
-    return main !== undefined && !isMember(main)
+    return main !== undefined && lets(view.projects, main.workspace.projectId) && !isMember(main)
   }
   const rows = orderedProjects(shown, view).map((project) => {
     const own = tasks.filter(({ workspace }) => workspace.projectId === project.id)
     return {
       project,
       tasks: own
-        .filter((task) => !isMember(task) && (!waitsForUser(task.chat) || byLead.has(task.workspace.id)))
+        .filter((task) => !isMember(task) && (!isOnlyInBox(task) || byLead.has(task.workspace.id)))
         .toSorted((a, b) => b.chat.updatedAt - a.chat.updatedAt),
       members: new Map([...byLead].filter(([lead]) => own.some(({ workspace }) => workspace.id === lead))),
       count: own.length,
@@ -352,7 +353,7 @@ export function sidebarProjects(
     }
   })
   // Filtered by account or model, `tasks` are only those that match, and a project that has none of them is left out.
-  return view.account === null && view.model === null ? rows : rows.filter(({ count }) => count > 0)
+  return picksTasks(view) ? rows.filter(({ count }) => count > 0) : rows
 }
 
 /** Tasks under one heading of the sidebar, when they are not under their projects. */
@@ -363,17 +364,15 @@ export interface TaskGroup {
   tasks: Task[]
 }
 
-/** The headings by what the tasks do, in this order. Those that wait for the user are in the Decision Box. */
-const STATUS_GROUPS: { name: string; statuses: Chat['status'][] | 'lined' }[] = [
-  { name: 'Working', statuses: ['running'] },
-  // Whatever stopped them before, they wait for their turn to go on by themselves.
-  { name: GOES_ON_SOON, statuses: 'lined' },
-  { name: 'Paused', statuses: ['paused'] },
-  { name: 'Stopped by a problem', statuses: ['failed'] },
-  { name: 'Done', statuses: ['finished'] },
-  { name: 'Stopped', statuses: ['stopped', 'interrupted'] },
-  { name: 'Not started', statuses: ['new'] },
+/**
+ * The headings by how the tasks stand, in this order: what went wrong, what goes on, what is over. Those that need the user
+ * are in the Decision Box above them, and only there, so the first heading is just for hidden ones that the box leaves out.
+ */
+const STATUS_GROUPS: readonly MarkIs[] = [
+  ...(['asks', 'problem', 'works', 'next', 'watches', 'paused', 'done', 'stopped', 'new'] as const),
 ]
+/** Under which of them a task stands: whether its agent waits for the user or not, both need them. */
+const groupOf = ({ chat }: Task): MarkIs => (stateOf(chat).is === 'needs' ? 'asks' : markOf(chat))
 
 /** The order of the tasks under a heading. Your own order is for projects: tasks go by when they did something. */
 function taskOrder(view: Pick<SidebarView, 'sort' | 'reversed'>): (a: Task, b: Task) => number {
@@ -388,19 +387,15 @@ function taskOrder(view: Pick<SidebarView, 'sort' | 'reversed'>): (a: Task, b: T
 
 /**
  * The tasks of the sidebar when they are not under their projects: by the day they last did something (or were made,
- * when they are sorted so), by what they do, or in one list. Those that wait for the user are in the Decision Box.
+ * when they are sorted so), by how they stand, or in one list. Those that wait for the user are in the Decision Box.
  */
 export function taskGroups(tasks: Task[], view: SidebarView, now = Date.now()): TaskGroup[] {
-  const shown = tasks.filter(
-    ({ chat, workspace }) => !waitsForUser(chat) && (!view.project || workspace.projectId === view.project),
-  )
+  const shown = tasks.filter((task) => !isOnlyInBox(task) && lets(view.projects, task.workspace.projectId))
   const order = taskOrder(view)
   if (view.group === 'status')
-    return STATUS_GROUPS.flatMap(({ name, statuses }) => {
-      const own = shown.filter(({ chat: { lined, status } }) =>
-        lined || statuses === 'lined' ? lined && statuses === 'lined' : statuses.includes(status),
-      )
-      return own.length > 0 ? [{ key: name, name, tasks: own.toSorted(order) }] : []
+    return STATUS_GROUPS.flatMap((mark) => {
+      const own = shown.filter((task) => groupOf(task) === mark && !isInBox(task))
+      return own.length > 0 ? [{ key: mark, name: NAME_OF_MARK[mark], tasks: own.toSorted(order) }] : []
     })
   if (view.group === 'date') {
     const at = (task: Task) => (view.sort === 'created' ? task.workspace.createdAt : task.chat.updatedAt)
@@ -417,15 +412,11 @@ export function taskGroups(tasks: Task[], view: SidebarView, now = Date.now()): 
   return shown.length > 0 ? [{ key: 'all', name: null, tasks: shown.toSorted(order) }] : []
 }
 
-/** What the mark in front of a task shows: that it waits for the user too when they have something to do for it. */
-export const markStatus = (chat: Pick<Chat, 'status' | 'rests'>): Chat['status'] =>
-  waitsForUser(chat) ? 'waiting' : chat.status
-
-/** Whether a task shows its time as running: its agent works, or it waits for the engine to go on. */
-export const isRunning = (chat: Chat) => markStatus(chat) === 'running'
+/** Whether a task shows its time as running: its agent works. */
+export const isRunning = (chat: Stood): boolean => markOf(chat) === 'works'
 
 /** What says whether the user has read a chat. */
-type ReadSide = Pick<Chat, 'status' | 'lastSeq' | 'readSeq' | 'rests' | 'lined'>
+type ReadSide = Pick<Chat, 'status' | 'lastSeq' | 'readSeq' | 'rests' | 'lined' | 'answered'>
 
 /**
  * Whether the agent of a chat has ended an answer that asks nothing of the user, and its turn runs on only for its
@@ -436,13 +427,15 @@ const hasAnswered = ({ status, rests }: ReadSide): boolean => status === 'runnin
 /**
  * Whether a completed chat, or one that has answered and only waits for its commands, has activity the user has not read
  * yet (matches `tabMark`'s `'answer'` rule). Not one that the user paused, nor one that waits for its turn to go on by
- * itself: it is not done, and pausing many tasks, or a restart, should not fill the unread ones with all of them.
+ * itself: it is not done, and pausing many tasks, or a restart, should not fill the unread ones with all of them. But one
+ * that answered them there and rests on (`Chat.answered`).
  */
 export function isUnreadChat(chat: ReadSide, seen = false): boolean {
   if (seen || chat.lined || chat.readSeq === undefined || chat.lastSeq <= chat.readSeq) return false
   // Only up to its answer: that one of its commands ended after it is nothing to read.
   if (hasAnswered(chat)) return chat.readSeq < (chat.rests?.seq ?? 0)
-  return chat.status !== 'running' && chat.status !== 'waiting' && chat.status !== 'new' && chat.status !== 'paused'
+  if (chat.status === 'paused') return chat.answered === true
+  return chat.status !== 'running' && chat.status !== 'waiting' && chat.status !== 'new'
 }
 
 /** Whether a chat can be toggled between read and unread from menus. */
@@ -452,39 +445,43 @@ export function canToggleRead(chat: ReadSide): boolean {
   return chat.status !== 'running' && chat.status !== 'waiting' && chat.status !== 'new'
 }
 
-/** Unread completed tasks, ordered by `view` (newest activity first by default), optionally scoped to one project. */
+/** Unread completed tasks, ordered by `view` (newest activity first by default), optionally only those of some projects. */
 export function unreadTasksOf(
   tasks: readonly Task[],
   seeingChatId: string | null = null,
-  projectId: string | null = null,
+  projectIds: readonly string[] = [],
   view: Pick<SidebarView, 'sort' | 'reversed'> = DEFAULT_VIEW,
 ): Task[] {
   return tasks
     .filter(
-      ({ workspace, chat }) =>
-        (!projectId || workspace.projectId === projectId) && isUnreadChat(chat, chat.id === seeingChatId),
+      ({ workspace, chat }) => lets(projectIds, workspace.projectId) && isUnreadChat(chat, chat.id === seeingChatId),
     )
     .toSorted(taskOrder(view))
 }
 
 /**
  * What a tab above the chat shows after its title, as the owner chose on 2026-12-09: Pixel V in the colour of its agent
- * while it works, and else a dot only for what the user has not seen yet, amber when it asks them something and blue for
- * the rest, like a new answer. A tab that the user has seen shows nothing. The amber dot of something that they have to do
- * outside the chat stays until it is done, as they chose on 2026-12-23: having read it is not having done it.
+ * while it works, and else a blue dot (`fresh`) for what the user has not read yet, like a new answer. The amber mark of
+ * what needs them stays until it is done, as they chose on 2026-12-23: having read it is not having done it. A task that
+ * they have read and that is not over shows the same mark as in the sidebar, so that a tab without any is one of which
+ * nothing is left. `news`: what of it they lose sight of when the tab closes, `null` for how it only stands.
  */
-export type TabMark = { kind: 'working'; colour: string } | { kind: 'answer' } | { kind: 'question' } | null
+export interface TabMark {
+  is: MarkIs | 'fresh'
+  colour: string
+  news: NewsKind | null
+}
 
 /**
  * The mark of the tab of a chat. `seen`: the tab is shown while the window is in front, so whatever comes in is seen,
  * also before the engine has stored that. An engine that does not keep what was seen shows no dots.
  */
-export function tabMark(chat: ReadSide, colour: string, seen: boolean): TabMark {
-  if (todoOf(chat)) return { kind: 'question' }
-  if (chat.status === 'running' && !isUnreadChat(chat, seen)) return { kind: 'working', colour }
-  if (seen || chat.lined || chat.status === 'paused') return null
-  if (chat.readSeq === undefined || chat.lastSeq <= chat.readSeq) return null
-  return { kind: chat.status === 'waiting' ? 'question' : 'answer' }
+export function tabMark(chat: ReadSide & Stood, colour: string, seen: boolean): TabMark | null {
+  const is = markOf(chat)
+  if (stateOf(chat).is === 'needs') return { is, colour, news: 'question' }
+  if (is === 'works') return { is, colour, news: 'working' }
+  if (isUnreadChat(chat, seen)) return { is: 'fresh', colour, news: 'answer' }
+  return is === 'done' || is === 'stopped' || is === 'new' ? null : { is, colour, news: null }
 }
 
 /**

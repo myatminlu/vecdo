@@ -37,7 +37,7 @@ import {
 
 /** The engine's own tools in the hub, before those of the servers of the user. */
 const OWN_TOOLS = [
-  'search_history sign_in add_skill list_projects list_tasks read_task list_accounts new_task new_tasks show_artifact show_file ask_user list_artifacts read_artifact message_task follow_up remember_preference cancel_follow_up local_setup copy_database add_project save_secret move_to_trash run_outside_guard change_repository switch_branch stop_task',
+  'search_history sign_in add_skill list_projects list_tasks read_task list_accounts new_task new_tasks show_artifact show_file ask_user list_artifacts read_artifact message_task follow_up remember_preference cancel_follow_up local_setup copy_database open_docker add_project save_secret move_to_trash run_outside_guard change_repository switch_branch stop_task user_stops_work',
   'browser_open browser_look browser_click browser_type browser_press browser_scroll browser_history browser_screenshot browser_logs browser_run browser_wait',
 ].join(' ')
 
@@ -58,6 +58,36 @@ test.each([
     '[mcp_servers.figma]\ncommand = "figma"\n[mcp_servers.figma.env]\nA = "1"\n\n[mcp_servers.render]\nurl = "x"\n'
   if (family === 'codex') writeFileSync(join(folder, 'codex-one/config.toml'), own)
   expect((await say(one, 'hub')).text).toBe(tools)
+})
+
+test.each(['claude', 'codex', 'antigravity'] as const)(
+  '%s: an end without a word and without a step is not the end, but the message comes once more',
+  async (family) => {
+    const { account, say } = await setup()
+    const id = await account(family, 'one')
+    await say(id, 'Hello')
+    const { text, end, events } = await say(id, 'nothing')
+    expect(end).toEqual({ type: 'turn.finished' })
+    expect(events.filter(({ event }) => event.type === 'retry')).toHaveLength(1)
+    // In the same conversation, with why.
+    expect(text).toMatch(/^Hello\|/)
+    expect(text).toContain('You ended without a word and without a step.')
+    expect(text).toMatch(/nothing$/)
+  },
+)
+
+test('claude: its own commands show what they did, and are not taken for a turn in which nothing was done', async () => {
+  const { account, say } = await setup()
+  const id = await account('claude', 'one')
+  await say(id, 'Hello')
+  for (const [command, words] of [
+    ['/cost', 'Estimated cost: $0.01'],
+    ['/compact', 'Compacted'],
+  ] as const) {
+    const { text, end, events } = await say(id, command)
+    expect([text, end]).toEqual([words, { type: 'turn.finished' }])
+    expect(events.some(({ event }) => event.type === 'retry')).toBe(false)
+  }
 })
 
 test('claude: an agent that checks a page while no app shows the browser hears what to use instead', async () => {
@@ -191,7 +221,7 @@ test('claude: a login that cannot be renewed in the data guard is renewed outsid
   expect(events.at(-1)?.event).toEqual({ type: 'turn.finished' })
   expect(events.find(({ event }) => event.type === 'notice')?.event).toEqual({
     type: 'notice',
-    text: 'The login of one could not be renewed in the data guard, which keeps the keychain closed, so Vecdo renewed it outside. The agent goes on.',
+    text: 'The sign-in of one could not be renewed in the data guard, which keeps the keychain closed, so Vecdo renewed it outside. The agent goes on.',
   })
   expect(text).toBe('a')
   // Once per turn, so that a login that is gone ends the turn.
@@ -278,11 +308,15 @@ test.each([
   expect(events.filter((e) => e.event.type === 'turn.finished')).toHaveLength(1)
 })
 
-test('codex: a turn that only waits for an answer can be stopped', async () => {
+test.each([
+  'question and then nothing left to do',
+  // The stop and the end of its own turn cross on the way (run 52966220439).
+  'question, and it ends just before it hears of the stop',
+])('codex: a turn that only waits for an answer can be stopped: %s', async (text) => {
   const { client, account, chat } = await setup()
   const accountId = await account('codex', 'one')
   const turn = { id: randomUUID(), chatId: chat.id, accountId, model: 'any' }
-  await client.request('turn.start', { ...turn, text: 'question and then nothing left to do' })
+  await client.request('turn.start', { ...turn, text })
   const waiting = () => client.request('decision.list', { status: 'waiting' })
   await vi.waitFor(async () => expect(await waiting()).toHaveLength(1), { timeout: 10_000 })
   const before = Date.now()
@@ -469,6 +503,69 @@ test('claude: an agent with only the tools of the hub, like Vecdo Bot, has nothi
   })
 })
 
+test('claude: what is asked once, like about a command line, is kept nowhere', async () => {
+  const folder = temporaryFolder()
+  const historyDir = join(folder, 'history')
+  const claude = new ClaudeAdapter({
+    ...{ guard: (command: string[]) => command, historyDir, linkDir: join(folder, 'links') },
+    ...{ checkDir: join(folder, 'cli'), tmpDir: join(folder, 'claude-tmp'), command: fake('claude') },
+  })
+  const home = join(folder, 'claude-one')
+  mkdirSync(home)
+  const says = async (once: boolean) => {
+    const input = {
+      ...{ account: { id: 'one', family: 'claude', label: 'one', home, kind: 'login' } as Account, model: 'opus' },
+      ...{ effort: 'low', key: null, instructions: 'Rules.', text: 'effort', attachments: [], withoutConversation: '' },
+      ...{ cwd: folder, writable: [], readOnly: true, unguarded: false, onlyHub: true, hub: null, direct: [], once },
+      ...{ session: null, skills: { user: join(folder, 'skills'), project: null, builtin: null, off: [] } },
+      ...{ useTool: async () => ({ allowed: false, message: 'no' }), ask: async () => '', log: () => {} },
+      permit: async () => ({ allowed: false, message: 'no' }),
+    } as unknown as TurnInput
+    let said = ''
+    for await (const event of claude.run(input).events) if (event.type === 'text.delta') said += event.text
+    return said
+  }
+  const kept = () => readdirSync(historyDir, { recursive: true }).filter((name) => String(name).endsWith('.jsonl'))
+  expect([await says(true), kept()]).toEqual(['low', []])
+  expect([await says(false), kept().length]).toEqual(['low', 1])
+})
+
+test('claude: a Sonnet and an Opus read command lines, and none that was not measured', () => {
+  const claude = new ClaudeAdapter({
+    ...{ guard: (command: string[]) => command, historyDir: '', linkDir: '', checkDir: '', tmpDir: '' },
+  })
+  const readers = (...models: [id: string, name: string, older?: true][]) =>
+    claude.readers({
+      info: { models: models.map(([id, name, older]) => ({ id, name, ...(older ? { older } : {}) })) },
+    } as unknown as Account)
+  const now: [string, string][] = [
+    ['opus', 'Opus 5.6'],
+    ['fable', 'Fable 5.2'],
+    ['sonnet', 'Sonnet 5.6'],
+    ['haiku', 'Haiku 5.5'],
+  ]
+  expect(readers(...now, ['claude-opus-5-5', 'Opus 5.5', true])).toEqual(['sonnet', 'opus'])
+  // Where the CLI has newer ones, those that were measured read as long as it has them too, and else nobody does.
+  const newer: [string, string][] = [
+    ['opus', 'Opus 6'],
+    ['sonnet', 'Sonnet 5.10'],
+  ]
+  const [opus, sonnet] = [
+    ['claude-opus-5-6', 'Opus 5.6', true] as const,
+    ['claude-sonnet-5-6', 'Sonnet 5.6', true] as const,
+  ]
+  expect(readers(...newer, [...opus], [...sonnet])).toEqual(['claude-sonnet-5-6', 'claude-opus-5-6'])
+  expect(readers(...newer)).toBeNull()
+  expect(readers(...newer, [...opus])).toBeNull()
+  // With one of them alone nothing is read, nor with one that is older, or that may cost extra.
+  expect(readers(['opus', 'Opus 5.6'], ['haiku', 'Haiku 5.5'])).toBeNull()
+  expect(readers(['opus', 'Opus 5.5'], ['sonnet', 'Sonnet 5.6'])).toBeNull()
+  expect(readers(['opus', 'Opus 5.6'], ['sonnet', 'Sonnet 5'])).toBeNull()
+  expect(readers(['opus', 'Opus'], ['sonnet', 'Sonnet 5.6'])).toBeNull()
+  expect(readers(['opus[1m]', 'Opus 5.6 (1M context)'], ['sonnet', 'Sonnet 5.6'])).toBeNull()
+  expect(claude.readers({ info: null } as Account)).toBeNull()
+})
+
 test('claude: starts with rules of any length, also where Windows takes no longer command line', async () => {
   const folder = temporaryFolder()
   const linkDir = join(folder, 'links')
@@ -512,7 +609,7 @@ test('codex: the agents that it starts work like its chat, also when the login n
   const { account, folder, say } = await setup()
   const id = await account('codex', 'one')
   // By itself Codex gives them the model and effort of the chat, so nothing has to be said.
-  expect((await say(id, 'agents')).text).toBe('')
+  expect((await say(id, 'agents')).text).toBe('nothing of its own')
   const own = '[agents]\ndefault_subagent_model = "small"\ndefault_subagent_reasoning_effort = "low"\n'
   writeFileSync(join(folder, 'codex-one/config.toml'), own)
   expect((await say(id, 'agents')).text).toBe('agents.default_subagent_model="any"')
@@ -527,7 +624,7 @@ test('claude: a task signs in to Figma from the chat, and Claude connects again 
   expect(asked[0]).toMatchObject({
     category: 'signIn',
     title: 'Sign in to Figma',
-    about: 'Figma needs a sign-in for this login',
+    about: 'Figma needs a sign-in for this account',
   })
   expect(asked[0]?.options.map(({ label }) => label)).toEqual(['Sign in to Figma', 'Go on without Figma'])
   // Claude's own sign-in, and then the server again in the same run.
@@ -818,7 +915,7 @@ test('only a login that shares the folder of the CLI can get one of its own', as
   await client.request('account.add', { id, family: 'antigravity', label: 'One', home: null })
   await expect(client.request('account.separate', { id })).rejects.toMatchObject({
     code: 'invalid',
-    message: 'Antigravity has one login for the whole computer',
+    message: 'Antigravity has one account for the whole computer',
   })
 })
 
@@ -923,8 +1020,72 @@ test.each([
   expect(events.slice(1)).toEqual([{ type: 'turn.failed', reason, message }])
 })
 
+test('claude: a limit says exactly when it resets, which the CLI tells apart from its words', () => {
+  const words = "You've hit your weekly limit · resets 9am (Asia/Bangkok)"
+  const reset = (status: string, resetsAt: unknown) => ({
+    type: 'rate_limit_event',
+    rate_limit_info: { status, resetsAt },
+  })
+  const failed = (...before: object[]) =>
+    parseAll(claudeParser('/work'), [
+      ...before,
+      assistant({ type: 'text', text: words }, 'rate_limit'),
+      { type: 'result', subtype: 'success', is_error: true, result: words },
+    ])
+  expect(failed(reset('rejected', 1_798_600_000))).toEqual([
+    { type: 'turn.failed', reason: 'limit', message: words, resetsAt: 1_798_600_000_000 },
+  ])
+  // What it says of a window that is not full is no reset of this one, and what is no time is none.
+  for (const other of [reset('allowed_warning', 1_798_600_000), reset('rejected', 'soon'), reset('rejected', null)])
+    expect(failed(other)).toEqual([{ type: 'turn.failed', reason: 'limit', message: words }])
+  // Only the last counts, and an error of another kind has none.
+  expect(failed(reset('rejected', 1_798_600_000), reset('allowed', 1_798_700_000))).toEqual([
+    { type: 'turn.failed', reason: 'limit', message: words },
+  ])
+  const [other] = parseAll(claudeParser('/work'), [
+    reset('rejected', 1_798_600_000),
+    assistant({ type: 'text', text: 'Overloaded' }, 'overloaded'),
+    { type: 'result', subtype: 'success', is_error: true, result: 'Overloaded' },
+  ])
+  expect(other).toEqual({ type: 'turn.failed', reason: 'overloaded', message: 'Overloaded' })
+})
+
 test('claude: lines that are not JSON are skipped', () => {
   expect(claudeParser('/work')('[claude-code:unrecognized_model] {"model":')).toEqual([])
+})
+
+// As Claude Code 2.1.358 answers its own commands: it asks no model, so nothing of it is streamed.
+test.each<[string, object[], string | null]>([
+  ['/cost', [{ type: 'result', num_turns: 0, result: 'Estimated cost: $0.01\n' }], 'Estimated cost: $0.01'],
+  [
+    '/compact',
+    [
+      { type: 'user', message: { role: 'user', content: 'This session is being continued …' } },
+      { type: 'user', message: { role: 'user', content: '<local-command-stdout>Compacted </local-command-stdout>' } },
+      { type: 'result', num_turns: 0, result: '' },
+    ],
+    'Compacted',
+  ],
+  [
+    '/clear',
+    [
+      { type: 'conversation_reset', trigger: 'clear' },
+      { type: 'result', num_turns: 0, result: '' },
+    ],
+    'Cleared. The agent begins anew and does not know any more what was said here before.',
+  ],
+  ['/something', [{ type: 'result', num_turns: 0, result: '' }], 'Claude Code did this itself.'],
+  // Any other message: the engine sees that nothing was done.
+  ['Fix it', [{ type: 'result', num_turns: 0, result: '' }], null],
+  // A round of its own, for a command that was left in the background: not the end of the message.
+  ['/cost', [{ type: 'result', num_turns: 0, result: '', origin: { kind: 'task-notification' } }], null],
+  // An answer of the model has been shown already.
+  ['/review', [textStart, textDelta('Fine.'), { type: 'result', num_turns: 1, result: 'Fine.' }], 'Fine.'],
+])('claude: what a command of its own did shows in the chat: %s', (text, lines, shown) => {
+  expect(parseAll(claudeParser('/work', text), lines)).toEqual([
+    ...(shown === null ? [] : [{ type: 'text.delta', text: shown }]),
+    { type: 'turn.finished' },
+  ])
 })
 
 test('codex: tools, text and the end of a turn', () => {

@@ -187,8 +187,9 @@ test('a server that is a program: its tools are named after it, and one that may
     ...['list_projects', 'list_tasks', 'read_task', 'list_accounts', 'new_task', 'new_tasks', 'show_artifact'],
     ...['show_file', 'ask_user', 'list_artifacts', 'read_artifact', 'message_task'],
     ...['follow_up', 'remember_preference', 'cancel_follow_up'],
-    ...['local_setup', 'copy_database', 'add_project', 'save_secret'],
+    ...['local_setup', 'copy_database', 'open_docker', 'add_project', 'save_secret'],
     ...['move_to_trash', 'run_outside_guard', 'change_repository', 'switch_branch', 'stop_task'],
+    'user_stops_work',
     ...['browser_open', 'browser_look', 'browser_click', 'browser_type', 'browser_press', 'browser_scroll'],
     ...['browser_history', 'browser_screenshot', 'browser_logs', 'browser_run', 'browser_wait'],
     'notes__read_notes',
@@ -475,7 +476,7 @@ test('Figma shows the own sign-in of each login as its CLI says it, and signs in
   expect(opened).toEqual(['Home', 'Team', 'Work'])
   await expect(
     client.request('mcp.login', { id: figma.id, accountId: after.logins[0]?.accountId ?? '' }),
-  ).rejects.toThrow('This login cannot sign in to figma')
+  ).rejects.toThrow('This account cannot sign in to figma')
 })
 
 test('a sign-in that the user skips goes on with the next login, and stopping ends the rest', async () => {

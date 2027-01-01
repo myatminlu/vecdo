@@ -397,7 +397,7 @@ const KEY_END = /-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----/g
 /** A character of base64. */
 const BASE64 = /[A-Za-z0-9+/=]/
 
-function withoutKeyTails(text: string, found: () => void): string {
+function withoutKeyTails(text: string, found: (key: string) => void): string {
   let out = ''
   let from = 0
   for (const end of text.matchAll(KEY_END)) {
@@ -414,9 +414,9 @@ function withoutKeyTails(text: string, found: () => void): string {
       start = withNumber(text, lineStart, from)
     }
     if (start === end.index) continue
-    found()
     out += `${text.slice(from, start)}${HIDDEN} key]`
     from = end.index + end[0].length
+    found(text.slice(start, from))
   }
   return out + text.slice(from)
 }
@@ -447,15 +447,24 @@ function withNumber(text: string, at: number, from: number): number {
 
 /** The text with its passwords and keys replaced by "[hidden password]" or "[hidden key]", and what was hidden. */
 export function hideSecrets(text: string): { text: string; kinds: SecretKind[] } {
+  const { hidden, kinds } = hide(text)
+  return { text: hidden, kinds: [...kinds] }
+}
+
+/** The passwords and keys of a text themselves, to look whether they stand elsewhere too. Nobody may read them. */
+export const secretsOf = (text: string): string[] => hide(text).values
+
+function hide(text: string): { hidden: string; kinds: Set<SecretKind>; values: string[] } {
   const kinds = new Set<SecretKind>()
-  let hidden = text
-  for (const pattern of KEYS) {
-    hidden = hidden.replace(pattern, () => {
-      kinds.add('key')
-      return `${HIDDEN} key]`
-    })
+  const values: string[] = []
+  const hides = (kind: SecretKind, value: string) => {
+    kinds.add(kind)
+    values.push(value)
+    return `${HIDDEN} ${kind}]`
   }
-  hidden = withoutKeyTails(hidden, () => kinds.add('key'))
+  let hidden = text
+  for (const pattern of KEYS) hidden = hidden.replace(pattern, (key) => hides('key', key))
+  hidden = withoutKeyTails(hidden, (key) => void hides('key', key))
   for (const { kind, find, always = false, named = false, strict = false, check, unless } of NAMED) {
     hidden = hidden.replace(find, (match, before: string, value: string, at: number, all: string) => {
       // Not the word "password" of a secret hidden before, nor that secret again, nor the name of one that the chat
@@ -484,25 +493,59 @@ export function hideSecrets(text: string): { text: string; kinds: SecretKind[] }
         !PLACEHOLDER.test(bareOf(word)) &&
         !looksLikeCode(word, before, line) &&
         (ended || looksSecret(word, strict))
-      ) {
-        kinds.add(kind)
-        return `${before}${HIDDEN} ${kind}]${value.slice(end)}`
-      }
+      )
+        return `${before}${hides(kind, bareOf(word))}${value.slice(end)}`
       const secret = check
         ? check(value, before)
         : always ||
           (!looksLikeCode(value, before, line) &&
             ((named && /[:=]\s*$/.test(before) && bare.length >= 4) || looksSecret(value, strict)))
-      if (!secret) return match
-      kinds.add(kind)
-      return `${before}${HIDDEN} ${kind}]`
+      return secret ? `${before}${hides(kind, bare)}` : match
     })
   }
-  return { text: hidden, kinds: [...kinds] }
+  return { hidden, kinds, values }
 }
 
 /** The text with its passwords and keys hidden. */
 export const withoutSecrets = (text: string): string => hideSecrets(text).text
+
+/** What stands in the place of something hidden: here, and in a chat (secrets.ts of the protocol). */
+export const MARKED = /🔑 [^\n()]{1,80} \(hidden\)|\[hidden[^\]\n]{0,20}\]|•••/gu
+/** A value as a shell takes one: a word, or something in quotes in which it runs nothing. */
+const [WORD, QUOTED] = [/[^\s'"$`\\;&|<>(){}]+/y, /'[^'\n]*'|"[^"$`\\\n]*"/y]
+const endOf = (value: RegExp, text: string, at: number): number | null => {
+  value.lastIndex = at
+  return value.test(text) ? value.lastIndex : null
+}
+/** So many hidden parts are looked at, more than a command has. */
+const MOST_MARKS = 10
+
+/**
+ * Whether all that is hidden of a command is values, one for each mark, so that the rest of it says what it does. What
+ * looks like a private key, or like the password of an address, may have a whole other command in it.
+ */
+export function hidesOnlyValues(line: string, hidden: string): boolean {
+  const [first = '', ...parts] = hidden.split(MARKED)
+  if (parts.length === 0) return true
+  if (parts.length > MOST_MARKS || !line.startsWith(first)) return false
+  // Where a value may begin, and from there where what stands after it may end. Each word is gone through once for each
+  // mark, because one pattern of all of them would try every way to share a long word among them, for hours.
+  let begins = [first.length]
+  for (const part of parts) {
+    const ends = new Set<number>()
+    let read = 0
+    for (const at of begins) {
+      if (at < read) continue
+      const quoted = endOf(QUOTED, line, at)
+      const last = quoted ?? endOf(WORD, line, at)
+      if (last === null) continue
+      for (let end = quoted ?? at + 1; end <= last; end++) if (line.startsWith(part, end)) ends.add(end + part.length)
+      if (quoted === null) read = last
+    }
+    begins = [...ends].sort((one, other) => one - other)
+  }
+  return begins.includes(line.length)
+}
 
 /**
  * The same with every text in a value, each by itself and with the name that it has there: in the JSON of the whole, a

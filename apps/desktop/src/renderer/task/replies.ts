@@ -8,16 +8,29 @@ import type { Block } from './transcript.ts'
 /** How much of a message the composer keeps to show. The engine quotes it from its own database, all of it. */
 const SHOWN = 1_000
 
+/** Whether Vecdo wrote it itself to begin a turn, so that it shows as a line of Vecdo and is no message. */
+const isLine = ({ woke, letDo, wentOn }: Extract<Block, { type: 'user' }>): boolean => Boolean(woke || letDo || wentOn)
+
+/** Whether it is a message that the engine does not have yet. */
+const isSending = (block: Block): boolean =>
+  block.type === 'user'
+    ? block.added?.state === 'sending'
+    : block.type === 'member' && block.line.kind === 'to' && block.line.sending === true
+
 /** A message, from the block that shows it. `null`: nobody said anything there that one could reply to. */
 export function quoteOfBlock(block: Block, chatId: string): Quote | null {
+  if (isSending(block)) return null
   if (block.type === 'text') {
     const text = wordsOfAnswer(block.text)
     return text ? { chatId, seq: Number(block.key), who: 'agent', at: block.at ?? 0, text: text.slice(0, SHOWN) } : null
   }
-  if (block.type === 'user' && !block.woke && !block.letDo) {
+  if (block.type === 'user' && !isLine(block)) {
     const text = shownOf(block.text, block.chips ?? []).trim()
     return { chatId, seq: Number(block.key), who: block.by ?? 'user', at: block.at, text: text.slice(0, SHOWN) }
   }
+  // What Vecdo showed as left out, or the words of it that were selected.
+  if (block.type === 'steps')
+    return { chatId, seq: block.seq, who: 'vecdo', at: block.at, text: block.text.slice(0, SHOWN) }
   if (block.type === 'member' && (block.line.kind === 'said' || block.line.kind === 'to')) {
     const { line } = block
     const text = line.kind === 'said' ? wordsOfAnswer(line.text) : line.text
@@ -56,10 +69,10 @@ function wordsOfAnswer(text: string): string {
  */
 export function placeOf(quote: Pick<Quote, 'chatId' | 'seq'>, blocks: Block[], chatId: string): string | null {
   if (quote.chatId === chatId) {
-    const said = blocks.filter(
-      (block) => (block.type === 'user' && !block.woke && !block.letDo) || block.type === 'text',
+    const said = blocks.filter((block) => (block.type === 'user' && !isLine(block)) || block.type === 'text')
+    const exact = [...said, ...blocks.filter(({ type }) => type === 'steps')].find(
+      ({ key }) => Number(key) === quote.seq,
     )
-    const exact = said.find(({ key }) => Number(key) === quote.seq)
     return (exact ?? said.findLast(({ key }) => Number(key) < quote.seq))?.key ?? null
   }
   const lines = blocks.flatMap((block) =>
@@ -73,10 +86,13 @@ export function placeOf(quote: Pick<Quote, 'chatId' | 'seq'>, blocks: Block[], c
 /** How long a chat may take to come before nothing is shown any more, so that it does not jump there much later. */
 const COMES_WITHIN_MS = 15_000
 
-/** The message to show once its chat is there, like one of another task that a quote opens. */
-let next: { quote: Pick<Quote, 'chatId' | 'seq'>; until: number } | null = null
+/** Where a message is, and when it was said. */
+export type Place = Pick<Quote, 'chatId' | 'seq' | 'at'>
 
-export const showLater = (quote: Pick<Quote, 'chatId' | 'seq'> | null) => {
+/** The message to show once its chat is there, like one of another task that a quote opens. */
+let next: { quote: Place; until: number } | null = null
+
+export const showLater = (quote: Place | null) => {
   next = quote && { quote, until: Date.now() + COMES_WITHIN_MS }
 }
 

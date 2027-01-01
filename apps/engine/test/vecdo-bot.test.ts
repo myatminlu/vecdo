@@ -7,7 +7,7 @@ import { Store } from '../src/store.ts'
 import { BOT_TOOLS, BOT_WRITES, CARD_TOOL } from '../src/vecdo-bot-words.ts'
 import { isEnd, temporaryRepository, textOf } from './helpers.ts'
 import { pretendEyes } from './pretend-computer.ts'
-import { HOUR, MINUTE, PATIENTLY, settled, setup, tool, works } from './vecdo-bot-setup.ts'
+import { HOUR, MINUTE, PATIENTLY, type Script, settled, setup, tool, works } from './vecdo-bot-setup.ts'
 
 // Vecdo Bot (phase P1 of its design): one chat that starts, watches and tells, woken by the engine and never in a
 // loop, in a new session each time, with tools of its own and no others.
@@ -142,6 +142,85 @@ test('it starts a task without a question, on a ticked login, and the agent ther
   await woken(1)
   expect(wakesOf()[0]?.tasks).toMatchObject([{ kind: 'task.finished', name: 'The API' }])
   expect((await get()).board).toMatchObject({ finished: [{ name: 'The API', led: true }], working: [] })
+})
+
+test('woken by Vecdo it may end without a word, but the user never gets an empty answer', async () => {
+  const { tell, plan, project, has, woken, chat, client, idOf, start } = await setup()
+  const silent: Script = async function* () {
+    yield { type: 'turn.finished' }
+  }
+  const tries = () => chat.events.filter(({ event }) => event.type === 'retry')
+  // There is nothing to do about the task that finished, so it ends its turn, as it is told to. That stands here before
+  // the task begins, because on a slow computer it can finish before the next line of this test.
+  await tell('Go', tool('new_task', { project: project.name, name: 'One', task: 'One' }), silent)
+  await has('One', 'finished')
+  await woken(1)
+  expect(chat.events.findLast(isEnd)?.event).toEqual({ type: 'turn.finished' })
+  expect(tries()).toEqual([])
+  expect(await tell('How is it going?', silent)).toBe('Nothing to do.')
+  expect(tries()).toHaveLength(1)
+
+  // Written while it works for a wake-up: what it was woken for needs no word then either, only what they wrote.
+  let release = () => {}
+  const released = new Promise<void>((resolve) => (release = resolve))
+  plan.bot.push(async function* (input, stopped) {
+    await released
+    yield* silent(input, stopped)
+  })
+  await start((await has('One', 'finished')).id, 'Once more')
+  await vi.waitFor(() => expect(plan.bot).toEqual([]), PATIENTLY)
+  plan.signed = [silent]
+  await client().request('turn.start', {
+    ...{ id: randomUUID(), chatId: chat.id, accountId: idOf('Saya'), model: 'sonnet', text: 'Is it well?' },
+  })
+  release()
+  await woken(2)
+  expect(tries()).toHaveLength(2)
+  expect(textOf(chat.events)).toMatch(/Nothing to do\.Nothing to do\.$/)
+})
+
+test('woken where the owner waits for an answer, it does not end without a word', async () => {
+  const { plan, chat, client, idOf, tell, restart, woken, botInputs, wakesOf, project, has } = await setup()
+  const silent: Script = async function* () {
+    yield { type: 'turn.finished' }
+  }
+  /** What the last turn of its chat said, how often it was tried again, and how it ended. */
+  const last = () => {
+    const own = chat.events.filter(({ turnId }) => turnId === chat.events.at(-1)?.turnId)
+    return [textOf(own), own.filter(({ event }) => event.type === 'retry').length, own.findLast(isEnd)?.event.type]
+  }
+  // The engine ends while it works on their message, and once more while it goes on with that.
+  plan.owner = [works]
+  await client().request('turn.start', {
+    ...{ id: randomUUID(), chatId: chat.id, accountId: idOf('Saya'), model: 'sonnet', text: 'Is it well?' },
+  })
+  await vi.waitFor(() => expect(botInputs()).toHaveLength(1), PATIENTLY)
+  plan.bot.push(works)
+  await restart()
+  await vi.waitFor(() => expect(botInputs()).toHaveLength(2), PATIENTLY)
+  plan.bot.push(silent)
+  await restart()
+  await woken(2)
+  expect(botInputs()[2]?.text).toContain('- Your last turn was cut off before its end.')
+  expect(last()).toEqual(['Nothing to do.', 1, 'turn.finished'])
+
+  // They pressed Resume: they see what came of that.
+  await client().request('bot.stop', { id: randomUUID() })
+  plan.bot.push(silent)
+  await client().request('bot.resume', { id: randomUUID() })
+  await woken(3)
+  expect(last()).toEqual(['Nothing to do.', 1, 'turn.finished'])
+
+  // Nobody waits for it when what was cut off was a wake-up itself, in which they wrote nothing.
+  await tell('Go', tool('new_task', { project: project.name, name: 'One', task: 'One' }), works)
+  await has('One', 'finished')
+  await vi.waitFor(() => expect(wakesOf()).toHaveLength(4), PATIENTLY)
+  await vi.waitFor(() => expect(plan.bot).toEqual([]), PATIENTLY)
+  plan.bot.push(silent)
+  await restart()
+  await woken(5)
+  expect(botInputs().at(-1)?.text).toContain('- Your last turn was cut off before its end.')
+  expect(last()).toEqual(['', 0, 'turn.finished'])
 })
 
 test('five tasks that finish within 30 seconds wake it once', async () => {
@@ -686,6 +765,7 @@ test('its chat says whether the user asked for its last turn, so that the end of
   const part = held()
   plan.tasks.set('Part', async function* () {
     await part.released
+    yield { type: 'text.delta', text: 'Done.' }
     yield { type: 'turn.finished' }
   })
   const newTask = (name: string, task: string) => tool('new_task', { project: project.name, name, task })

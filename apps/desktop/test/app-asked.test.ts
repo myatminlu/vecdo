@@ -202,6 +202,10 @@ test('the line says how the update stands, also after the restart', () => {
   expect(updateState(status({ kind: 'ready', version: '0.1.9' }, { waitingFor: 2 }), '0.1.8')).toContain(
     'when the 2 tasks that work are done',
   )
+  const updating = { waitingFor: 0, installing: [{ what: 'codex', update: true }] } satisfies Partial<UpdateStatus>
+  expect(updateState(status({ kind: 'ready', version: '0.1.9' }, updating), '0.1.8')).toBe(
+    'Vecdo 0.1.9 is ready, and it starts again after the update of Codex.',
+  )
   expect(updateState(status({ kind: 'failed', message: 'No network' }), '0.1.8')).toBe('It did not work: No network')
   // Without an app, like in a browser, nothing is said and nothing is done.
   const web = line({ do: 'update', when: 'now' })

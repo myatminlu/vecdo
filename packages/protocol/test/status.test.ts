@@ -82,3 +82,13 @@ test('a point the user decides may offer options, the one the agent recommends, 
     { kind: 'done', title: STATUS_TITLES.done, items: ['Login page'] },
   ])
 })
+
+test('a point may say that the user chooses it themselves, which only true says', () => {
+  const read = (more: object) => readStatus(JSON.stringify({ decide: { items: [{ text: 'Which look?', ...more }] } }))
+  const look = { options: ['A', 'B'], recommended: 'A' }
+  expect(read({ ...look, theirs: true })?.[0]?.points).toEqual([{ ...look, signIn: null, theirs: true }])
+  for (const theirs of [false, 'true', 1, null])
+    expect(read({ ...look, theirs })?.[0]?.points).toEqual([{ ...look, signIn: null }])
+  // Also one without choices.
+  expect(read({ theirs: true })?.[0]?.points).toEqual([{ options: [], recommended: null, signIn: null, theirs: true }])
+})

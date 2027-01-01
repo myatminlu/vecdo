@@ -8,11 +8,15 @@ import iconFolder from '../assets/icon-folder-14.svg'
 import iconFolderOpen from '../assets/icon-folder-open.svg'
 import { bridge } from '../engine.ts'
 import type { MenuRow } from '../parts/Menu.tsx'
+import { PullChip, PullMark } from '../parts/Pull.tsx'
+import { type AnswerLead, AnswerNames, PassageNames } from '../parts/TaskNames.tsx'
 import { useRowMenu } from '../parts/useRowMenu.tsx'
+import { namesAnother, pullTip, pullWords, useAsked, useLinkedPull } from '../state/pulls.ts'
 import { DeliveredList } from './Delivered.tsx'
 import type { HandedOver } from './delivered.ts'
 import styles from './Markdown.module.css'
 import { bareUrl, commandIn, decodedUrl, readableUrl, wordParts } from './markdown.ts'
+import { remarkPassages } from './passages.ts'
 import { pathOfCode, pathOfHref, pathsIn, withoutLine } from './paths.ts'
 import { type ChatLinks, REVEAL_LABEL, useLocated } from './places.tsx'
 import { StatusCard, StatusComing } from './StatusCard.tsx'
@@ -25,19 +29,39 @@ import { StatusCard, StatusComing } from './StatusCard.tsx'
  * A link to a page of the web, which opens in the browser: the window never leaves the app. Its tip says where it leads,
  * with the letters of the address, like Burmese, and not their codes, and always through `readableUrl`: a letter that
  * does not show or that turns the words around is its codes there, however the address was written.
+ *
+ * One to a pull request shows how that stands now, also in a message from long ago, as the owner asked on 2026-12-30: its
+ * address alone is a chip with its number, and words of their own have its mark before them. What the mark means is in the
+ * tip and for who hears the screen, never a word that takes the room of a sentence.
  */
 export function WebLink({ url, children }: { url: string; children: ReactNode }) {
+  const linked = useLinkedPull(url)
+  const [at, asked] = useAsked()
+  const words = linked ? textOf(children) : ''
+  // As it was written, also where it is only its number, so that a copy has the same.
+  if (linked?.whole && (words === `#${linked.number}` || decodedUrl(words) === decodedUrl(url)))
+    return <PullChip url={url} number={linked.number} copied={words} />
+  const pull = linked && !namesAnother(words, linked) ? linked : null
   return (
     <a
       className={styles.link}
       href={url}
-      title={readableUrl(url)}
+      title={pull ? pullTip(pull, url, at) : readableUrl(url)}
+      aria-label={pull ? `${words}: ${pullWords(pull, at)}` : undefined}
+      onPointerEnter={pull ? asked : undefined}
+      onFocus={pull ? asked : undefined}
       onClick={(event) => {
         event.preventDefault()
         if (bridge) void bridge.open(url)
         else window.open(url, '_blank', 'noopener')
       }}
     >
+      {pull && (
+        <span className={styles.mark} data-copy="skip">
+          <PullMark pull={pull.now} inWords />
+          {'\u2060'}
+        </span>
+      )}
       <InLink.Provider value>{children}</InLink.Provider>
     </a>
   )
@@ -156,6 +180,14 @@ export function Words({ text }: { text: string }) {
       })}
     </>
   )
+}
+
+/** What stands above the answer, where Vecdo woke the chat for it. */
+const Lead = createContext<AnswerLead | null>(null)
+
+function PassagePlace({ top, pulls, before }: { top: boolean; pulls: string; before: string }) {
+  const lead = useContext(Lead)
+  return top ? <AnswerNames {...{ pulls, lead }} /> : <PassageNames {...{ pulls, before, lead }} />
 }
 
 /** A part of Markdown with the words of a sentence, see `remarkPaths`. */
@@ -318,6 +350,14 @@ function componentsFor(
   decideApart = false,
 ): Components {
   return {
+    // The only one that is made here: the place for the names above a passage (`remarkPassages`), as HTML is left out.
+    div: (place: { node?: unknown; 'data-top'?: string; 'data-pulls'?: string; 'data-before'?: string }) => (
+      <PassagePlace
+        top={place['data-top'] !== undefined}
+        pulls={place['data-pulls'] ?? ''}
+        before={place['data-before'] ?? ''}
+      />
+    ),
     // A block of code comes as <pre><code class="language-…">: drawn with Copy and Run.
     pre: ({ children }) => {
       const code = isValidElement<{ className?: string; children?: ReactNode }>(children) ? children.props : null
@@ -441,8 +481,11 @@ export const Markdown = memo(function Markdown({
   links = null,
   handedOver = null,
   decideApart = false,
+  lead,
 }: {
   text: string
+  /** The names of tasks stand above it and its passages, with this around the first of them. Without it, none do. */
+  lead?: AnswerLead | null | undefined
   onRun?: ((command: string) => void) | undefined
   onReply?: ((point: string) => void) | undefined
   /** The links of the chat of a task: its files and folders that the text names open a menu. */
@@ -453,11 +496,12 @@ export const Markdown = memo(function Markdown({
   decideApart?: boolean | undefined
 }) {
   const paths = links !== null
+  const isNamed = lead !== undefined
   // When the task may have changed its files, the paths of the text look again, without the text being read again.
   const read = useMemo(
     () => (
       <ReactMarkdown
-        remarkPlugins={paths ? [remarkGfm, remarkPaths] : [remarkGfm]}
+        remarkPlugins={[remarkGfm, ...(paths ? [remarkPaths] : []), ...(isNamed ? [remarkPassages] : [])]}
         components={componentsFor(onRun, onReply, decideApart)}
         urlTransform={urlOf}
         skipHtml
@@ -465,7 +509,7 @@ export const Markdown = memo(function Markdown({
         {text}
       </ReactMarkdown>
     ),
-    [text, onRun, onReply, paths, decideApart],
+    [text, onRun, onReply, paths, isNamed, decideApart],
   )
   // The same while the answer and what it handed over stay the same, so that the card is not drawn again.
   const withStatus = useMemo(() => {
@@ -475,7 +519,9 @@ export const Markdown = memo(function Markdown({
   return (
     <div className={styles.text}>
       <Links.Provider value={links}>
-        <HandedOverWith.Provider value={withStatus}>{read}</HandedOverWith.Provider>
+        <HandedOverWith.Provider value={withStatus}>
+          <Lead value={lead ?? null}>{read}</Lead>
+        </HandedOverWith.Provider>
       </Links.Provider>
     </div>
   )

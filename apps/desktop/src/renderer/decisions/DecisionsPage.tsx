@@ -4,8 +4,11 @@ import iconRepository from '../assets/icon-repository.svg'
 import { AsideList } from '../bot/AsideList.tsx'
 import { SetAside } from '../bot/aside.ts'
 import { whoAnswered } from '../bot/plan.ts'
-import { Icon, projectIcon, Tile } from '../parts/parts.tsx'
+import type { MenuRow } from '../parts/Menu.tsx'
+import { AccountTile, Icon, projectIcon } from '../parts/parts.tsx'
 import { knowsFullPermission } from '../permission/plan.ts'
+import type { BoxEntry } from '../shell/lead.ts'
+import type { Task } from '../shell/plan.ts'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import { LazyPicture } from '../task/ShownFiles.tsx'
 import { pickedPicture } from '../task/shown.ts'
@@ -15,43 +18,61 @@ import { DeciderLearned } from './DeciderLearned.tsx'
 import { DeciderLog } from './DeciderLog.tsx'
 import styles from './DecisionsPage.module.css'
 import { DoneLog } from './DoneLog.tsx'
+import { NeedsYou } from './NeedsYou.tsx'
 import { byDay, decidedAt, FROM_TERMINAL, type LogPart, resultOf } from './plan.ts'
 
-type Tab = 'aside' | 'decided' | 'done' | 'decider' | 'bot' | 'allowed'
+type Tab = 'needs' | 'aside' | 'decided' | 'done' | 'decider' | 'bot' | 'allowed'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 /**
- * Screen "3 Decision Box": what is set aside for the user, what was decided, by day, what was done without asking, and
- * the commands that are always allowed. What waits is in the sidebar, and is answered in its chat.
+ * Screen "3 Decision Box": what needs the user, as in the sidebar and on the Board, what is set aside for them, what was
+ * decided, by day, what was done without asking, and the commands that are always allowed. What waits is answered here, all
+ * of it on one page, or in its chat.
  */
 export function DecisionsPage({
   state,
   data,
+  box = [],
   first,
+  step = null,
   chatId = null,
   part = null,
   onOpen,
+  onPutAway,
+  onNote,
+  handOver,
 }: {
   state: EngineState
   data: EngineData
+  /** What the Decision Box of the sidebar has (`boxOf`). */
+  box?: readonly BoxEntry[]
   /**
-   * What it opens with. When not given, what Vecdo Bot did for a `part` of that, else what is set aside for the user, or
-   * what was decided when nothing is.
+   * What it opens with. When not given, what Vecdo Bot did for a `part` of that, else what needs the user, what is set
+   * aside for them, or what was decided when nothing is.
    */
   first?: Tab | undefined
+  /** The one that is open among what is set aside, by its decision. */
+  step?: string | null | undefined
   /** The chat whose log it shows at first. */
   chatId?: string | null | undefined
   /** Opens with this part of what Vecdo Bot did. */
   part?: LogPart | null
   /** Opens the task of a decision. */
   onOpen: (workspaceId: string) => void
+  /** Takes out of the Decision Box what the last answer of a chat asked at a time. */
+  onPutAway?: (chatId: string, at: number) => void
+  /** Says over all pages why an answer did not go, once they have left this one. */
+  onNote?: (note: string) => void
+  /** "Hand to Vecdo Bot" of a task, or "Take back from Vecdo Bot", as on the cards of its chat. */
+  handOver?: (task: Task) => MenuRow | undefined
 }) {
   const { client } = state
   // The same while the page shows, so that a picture that could not be read is not read again with every change.
   const read = useCallback((id: string) => client.request('attachment.read', { id }), [client])
   const aside = useContext(SetAside)?.list ?? []
-  const [chosen, setTab] = useState<Tab>(first ?? (part ? 'bot' : aside.length > 0 ? 'aside' : 'decided'))
+  const waits = box.length > 0 ? 'needs' : aside.length > 0 ? 'aside' : 'decided'
+  const [chosen, setTab] = useState<Tab>(first ?? (part ? 'bot' : waits))
   const [only, setOnly] = useState(part)
   const knows = data.settings !== null && knowsFullPermission(data.settings)
   const [decided, setDecided] = useState<Decision[] | null>(null)
@@ -88,6 +109,7 @@ export function DecisionsPage({
   const accountOf = (id: string) => data.allAccounts.find((account) => account.id === id)
   const projectOf = (id: string) => data.projects.find((project) => project.id === id)
   const tabs: { id: Tab; name: string }[] = [
+    { id: 'needs', name: box.length > 0 ? `Needs you ${box.length}` : 'Needs you' },
     // With full permission nothing is put on that list: what was left out stands with what was decided.
     ...((knows && data.settings?.fullPermission !== true) || aside.length > 0
       ? [{ id: 'aside' as const, name: aside.length > 0 ? `Set aside ${aside.length}` : 'Set aside' }]
@@ -98,17 +120,20 @@ export function DecisionsPage({
     ...(data.bot?.chatId ? [{ id: 'bot' as const, name: 'By the bot' }] : []),
     { id: 'allowed', name: allowed ? `Always allowed ${allowed.length}` : 'Always allowed' },
   ]
+  const has = (tab: Tab) => tabs.some(({ id }) => id === tab)
   // The one that was open can go, like the list when full permission is turned on: what stood there is decided now.
-  const tab = tabs.some(({ id }) => id === chosen) ? chosen : 'decided'
+  const tab = has(chosen) ? chosen : 'decided'
 
   return (
     <div className={styles.page}>
       <div className={styles.content}>
         <h1 className={styles.title}>Decision Box</h1>
         <p className={styles.intro}>
+          What needs you stands first, here, in the sidebar and on the Board. Answer all of it right here, or each in
+          its chat: it counts the same.{' '}
           {data.settings?.fullPermission
-            ? 'Agents work until they are done. What nobody was asked about is written down here, and so is what they left out, with why. A question about the work waits in the sidebar, and you answer it in its chat.'
-            : 'Agents work without asking. They stop only when something could lose data, go public or cost money. A chat that waits moves to the Decision Box in the sidebar, and you answer it in the chat.'}
+            ? 'Agents work until they are done. What nobody was asked about is written down here, and so is what they left out, with why.'
+            : 'Agents work without asking, and stop only when something could lose data, go public or cost money.'}
         </p>
         <div className={styles.filter} role="tablist">
           {tabs.map(({ id, name }) => (
@@ -126,8 +151,15 @@ export function DecisionsPage({
         </div>
         {problem && <p className={styles.problem}>{problem}</p>}
 
+        {tab === 'needs' && (
+          <NeedsYou
+            {...{ state, data, box, onOpen, onPutAway, onNote, handOver }}
+            onAside={has('aside') ? () => setTab('aside') : null}
+          />
+        )}
         {tab === 'aside' && (
           <AsideList
+            step={step}
             none={
               <p className={styles.empty}>
                 Nothing is set aside for you. What only you can let an agent do, like a release, waits here while its
@@ -161,11 +193,7 @@ export function DecisionsPage({
                     title={[decision.about && decision.title, decision.detail].filter(Boolean).join('\n') || undefined}
                     onClick={() => workspaceId && onOpen(workspaceId)}
                   >
-                    {account ? (
-                      <Tile name={account.label} family={account.family} />
-                    ) : (
-                      <span className={styles.noTile} />
-                    )}
+                    {account ? <AccountTile account={account} /> : <span className={styles.noTile} />}
                     {picture && (
                       <span className={styles.picked} title={picture.title ?? undefined}>
                         <LazyPicture file={picture.file} read={read} className={styles.pickedFrame} />

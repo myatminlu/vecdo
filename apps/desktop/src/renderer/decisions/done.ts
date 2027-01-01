@@ -8,7 +8,7 @@ import { dayLabel } from './plan.ts'
 // here, so that tests can check it.
 
 /** What the chat and the log both know of one step. */
-export type DoneStep = Pick<Passed, 'id' | 'category' | 'title' | 'detail' | 'by' | 'unread' | 'words'> & {
+export type DoneStep = Pick<Passed, 'id' | 'category' | 'title' | 'detail' | 'by' | 'unread' | 'words' | 'wordsTo'> & {
   folder?: string | null | undefined
   backupId?: string | null | undefined
 }
@@ -18,12 +18,11 @@ export const doneTitle = asideTitle
 
 /** Why nobody was asked, where it ran when that is not the folder of its task, and what Vecdo could not see. */
 export const doneFacts = ({
-  by,
-  words,
   unread,
   folder,
-}: Pick<DoneStep, 'by' | 'words' | 'unread' | 'folder'>): string =>
-  [passedWhy({ by, words }), folder ? `ran in ${folder}` : '', unread ? 'Vecdo could not read all of it first' : '']
+  ...why
+}: Pick<DoneStep, 'by' | 'words' | 'wordsTo' | 'unread' | 'folder'>): string =>
+  [passedWhy(why), folder ? `ran in ${folder}` : '', unread ? 'Vecdo could not read all of it first' : '']
     .filter(Boolean)
     .join(' · ')
 
@@ -49,3 +48,28 @@ export function doneByDay(passed: readonly Passed[], now = Date.now()): { day: s
 /** The log with rows that came since, or with older ones: each once, the newest first. */
 export const withMore = (have: readonly Passed[], more: readonly Passed[]): Passed[] =>
   [...new Map([...have, ...more].map((step) => [step.id, step])).values()].toSorted((a, b) => b.at - a.at)
+
+/**
+ * What the log says while it has no rows: where nothing was done, so that a filter is never taken for an empty log.
+ * `projects`: the names of those that it is filtered to.
+ */
+export function nothingDone({
+  search,
+  chat,
+  projects,
+}: {
+  search: boolean
+  chat: boolean
+  projects: readonly string[]
+}): string {
+  const where = chat
+    ? ' in this task'
+    : projects.length > 1
+      ? ` in these ${projects.length} projects`
+      : projects.length === 1
+        ? ` in ${projects[0]}`
+        : ''
+  if (search) return `Nothing that was done without asking${where} has these words.`
+  if (where) return `Nothing was done without asking${where} yet.`
+  return 'Nothing was done without asking yet. Each step that nobody is asked about comes here, with its command.'
+}

@@ -379,6 +379,17 @@ test('P2a: a command of an agent that would answer or decide as the user through
     'vecdo accounts add claude Key --key --budget 500',
     'vecdo agents use claude ./claude',
     'vecdo skills add ./skill',
+    // It would stand there as their word, also where they had stopped the work.
+    'vecdo say my-task "go on, please"',
+    'vecdo continue my-task',
+    'vecdo resume',
+    'vecdo resume my-task',
+    'vecdo pause my-task',
+    'vecdo stop my-task',
+    'vecdo enough my-task undo',
+    'vecdo docs my-task yes',
+    'vecdo docs log-in-page always',
+    'vecdo docs never',
   ]) {
     expect(asked(command), command).toMatchObject([
       { category: 'secret', title: 'Answer or decide as you, through vecdo?' },
@@ -396,6 +407,7 @@ test('P2a: a command of an agent that would answer or decide as the user through
     'vecdo aside 1a2b3c4d',
     'vecdo log my-task deploy',
     'vecdo checks',
+    'vecdo docs',
     'vecdo diff my-task',
     'vecdo notes',
     'vecdo --help',
@@ -697,10 +709,12 @@ test('reading a database is never asked, changing one elsewhere is', () => {
     'psql -h db.example.com shop -c "select count(*) from orders"',
     'psql -h localhost shop -c "update users set admin = true where id = 1"',
     'docker exec db psql -c "insert into users values (1)"',
-    'mongosh "mongodb+srv://cluster0.example.net/shop" --eval "db.orders.find().limit(5)"',
   ]) {
     expect(concernOf(command, '/'), command).toBeNull()
   }
+  // A script of mongosh is JavaScript, of which Vecdo takes none as one that only reads.
+  const mongosh = 'mongosh "mongodb+srv://cluster0.example.net/shop" --eval "db.orders.find().limit(5)"'
+  expect(concernOf(mongosh, '/')).toMatchObject({ title: 'Change a database elsewhere?' })
   expect(concernOf('psql -h db.example.com shop -c "UPDATE users SET admin = true"', '/')).toMatchObject({
     category: 'data',
     title: 'Change a database elsewhere?',

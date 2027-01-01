@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { createWriteStream, rmSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
-import { setTimeout as sleep } from 'node:timers/promises'
+import { setImmediate as nextRound, setTimeout as sleep } from 'node:timers/promises'
 import {
   type About,
   type Account,
@@ -13,10 +13,10 @@ import {
   CONTINUE,
   chosenWhilePaused,
   type DeviceCode,
+  docsNames,
   dollars,
   type Effort,
   FAMILY_NAMES,
-  type FailureReason,
   type Family,
   hideInChat,
   isPaused,
@@ -24,11 +24,13 @@ import {
   type LetDo,
   type LocalCi,
   leftNow,
+  leftOfBudget,
   loginChanged,
   type MergeStep,
   type News,
   noteOn,
   type Params,
+  type PassedOn,
   type ProjectChecks,
   problemsIn,
   type Quote,
@@ -45,6 +47,7 @@ import {
   type Turn,
   type TurnEvent,
   triggerWords,
+  type WentOn,
   type Woke,
   type WordsPlace,
 } from '@vecdo/protocol'
@@ -54,6 +57,21 @@ import { asksBefore } from './asks.ts'
 import { type Attachments, type Kept, textChips } from './attachments.ts'
 import type { Authority } from './authority.ts'
 import { CheckQueue } from './check-queue.ts'
+import {
+  type CheckNeed,
+  couldNotTell,
+  type FailedCheck,
+  isLacking,
+  isSupplied,
+  isUnsure,
+  lackBeside,
+  lacksOf,
+  leaveThese,
+  type Missing,
+  needOf,
+  needWords,
+  ofTheCode,
+} from './check-services.ts'
 import {
   type CheckResult,
   DETECTED_BY,
@@ -71,6 +89,9 @@ import type { Decider } from './decider.ts'
 import { type Decisions, IN_SHELL, JudgedAgain, onlyLooking } from './decisions.ts'
 import { Delivery } from './delivered.ts'
 import type { DockerFilter } from './docker-filter.ts'
+import { type ChangedIn, type DocsOffers, type Due, docsTold, type Found } from './docs-offer.ts'
+import type { SaidEnough } from './enough.ts'
+import { FINISH_HERE } from './enough-words.ts'
 import { toolFate } from './full-permission.ts'
 import type { GoingOn } from './going-on.ts'
 import { type Guard, NoGuard, ownBranch, throughProxy, withDocker } from './guard.ts'
@@ -98,18 +119,27 @@ import {
   cutFindings,
   cutOff,
   cutOffBy,
+  DOCS_ONLY,
   DROPPED_WORDS,
   didNotEnd,
+  docsAreWork,
+  docsBeforePush,
+  docsGoOn,
+  docsHadSecret,
+  docsHaveSecret,
+  docsKeepSecret,
   dueFollowUp,
   fixesReviewRequest,
   gaveUp,
   gaveUpInAll,
   goOn,
+  goOnAfterSilence,
   HAS_ENDED,
   inReplyTo,
   instructions,
   isOwnQuestion,
   isTakenUp,
+  isWork,
   keptThen,
   leftOutWords,
   manySecrets,
@@ -131,13 +161,16 @@ import {
   reviewRequest,
   rulesChanged,
   SAME_WORDS,
+  SILENT_AGAIN,
+  SILENT_END,
   STILL_THERE,
   sameAgain,
   secretsNotice,
-  sharedFolders,
+  sharedPlaces,
   spendAside,
   startedByAutomation,
   startedByNews,
+  staysSilent,
   TITLE_INSTRUCTIONS,
   TRIED_FIRST,
   TRY_FIRST,
@@ -149,6 +182,9 @@ import {
   withoutConversation,
   writtenMeanwhile,
 } from './instructions.ts'
+import { KeyBudget, leavesKey, type Over, type Spender, type Wants } from './key-budget.ts'
+import { type LeftSteps, stepsForAgent, stepsRepliedTo } from './left-steps.ts'
+import type { LinesRead } from './lines-read.ts'
 import type { LocalSetup } from './local-setup.ts'
 import { managedNote } from './managing.ts'
 import { hideSecrets, withoutSecrets } from './masking.ts'
@@ -157,17 +193,21 @@ import { NotStarted } from './not-started.ts'
 import { networkProbe, type Online } from './online.ts'
 import type { OpenHere } from './open-here.ts'
 import type { OwnBranches } from './own-branches.ts'
+import { passedText } from './passed-on.ts'
 import { isInside } from './platform.ts'
+import { concernsOf, isPush } from './policy.ts'
+import type { Brought, Lack, ProjectServices } from './project-services.ts'
 import { quoteFor } from './replies.ts'
 import { soFar } from './reports.ts'
 import type { Secrets } from './secrets.ts'
-import { sharedFolder } from './shared-folders.ts'
+import { sharedWith } from './shared-folders.ts'
 import { type Dialect, withoutShell } from './shell.ts'
 import { type Asker, SignIns } from './sign-ins.ts'
 import type { Skills } from './skills.ts'
 import type { Room } from './start-line.ts'
+import { staysTold } from './stays-yours.ts'
 import { endOf } from './steps.ts'
-import type { Store, TurnBy } from './store.ts'
+import type { OfPhone, Store, TurnBy } from './store.ts'
 import type { TaskSecrets } from './task-secrets.ts'
 import { Thoughts } from './thoughts.ts'
 import { skipsTrial, Tried } from './tried.ts'
@@ -176,32 +216,38 @@ import { filesText } from './vecdo-bot-files.ts'
 import { inLine } from './vecdo-bot-lines.ts'
 import {
   accessOf,
-  botRules,
+  chosenBy,
   closedFor,
   fullGuardOf,
   goesOnWith,
   keptFrom,
+  loginFirst,
   maySwitch,
   ofBot,
   toldAccess,
+  untickedKey,
 } from './vecdo-bot-rules.ts'
-import { BOT_WRITES, OWNER_WRITES } from './vecdo-bot-words.ts'
+import { BOT_WRITES, OWNER_WRITES, OWNER_WRITES_ON_PHONE } from './vecdo-bot-words.ts'
 import { VOICE_WRITES } from './voice-words.ts'
 import { askedIn } from './wakes.ts'
+import { asOnPhone } from './whose-words.ts'
 import { isGuardFailure } from './windows-helper.ts'
-import { gitCommonDir, type TaskFolder, type Trees, type Workspaces } from './workspaces.ts'
+import { fileIn, gitCommonDir, type TaskFolder, type Trees, type Workspaces } from './workspaces.ts'
 
 export type Adapters = Record<Family, AgentAdapter>
 
 /** How often a turn was tried again, see `Running.tries`. */
-type Tries = { row: number; unknown: number; all: number }
-const noTries = (): Tries => ({ row: 0, unknown: 0, all: 0 })
+type Tries = { row: number; unknown: number; silent: number; all: number }
+type TryKind = Exclude<keyof Tries, 'all'>
+const noTries = (): Tries => ({ row: 0, unknown: 0, silent: 0, all: 0 })
 /**
- * Whether a try was one after an error of no known kind, of which there are two: an agent that said nothing for too
- * long has the same reason, but is tried like an error that passes.
+ * What a try was for, as its event says it: an error of no known kind, or an agent that did nothing, of which there are
+ * two each. One that said nothing for too long has the same reason, but is tried like an error that passes.
  */
-const isUnknown = ({ reason, of }: { reason: FailureReason; of: number }) =>
-  reason === 'other' && of === RETRIES_UNKNOWN
+function triedFor({ reason, of, message }: Extract<TurnEvent, { type: 'retry' }>): TryKind {
+  if (reason !== 'other' || of !== RETRIES_UNKNOWN) return 'row'
+  return message === SILENT_END ? 'silent' : 'unknown'
+}
 
 /** An agent that stopped the turn of another task: Vecdo Bot, or one of a task, like the main chat of that task. */
 type StoppedFor = 'task' | 'bot' | null
@@ -234,6 +280,8 @@ type Running = {
   settle: (() => void) | null
   /** Ends the waiting for the next try, or for the network. */
   wake: (() => void) | null
+  /** Ends the waiting before the turn ends until their words are read, so that what they write now need not wait for it. */
+  closing?: (() => void) | null
   /** When its agent could begin, after it had waited until this computer has room for it (`#untilRoom`). */
   begunAt?: number
   /** It waited for that by itself, maybe for long, so before its agent begins its login is looked at once more. */
@@ -242,13 +290,19 @@ type Running = {
   own: Set<string>
   /**
    * How often the turn was tried again: `row`, after errors that pass, without a step that worked in between; `unknown`,
-   * after errors of no known kind, which no step sets back; and `all` of them. Also by the turn that a restart cut off.
+   * after errors of no known kind, and `silent`, after an agent that did nothing, which no step sets back; and `all` of
+   * them. Also by the turn that a restart cut off.
    */
   tries: Tries
   /** The turn goes on with a task that the user had paused, in the turn `from`. */
   resumes: { from: Turn } | null
   /** Who goes on with the turn, as the user chose while it worked, until it has switched. */
   next: (Pick<TurnInput, 'account' | 'model' | 'effort'> & { by: 'user' | 'bot' }) | null
+  /**
+   * The account with which the user lets it work themselves: they began the turn with it, let their task go on with it by
+   * name, or switched to it there. `null`: whoever began the turn, they did not.
+   */
+  chosen: string | null
   /** Ends the run for `next` as soon as no step of it runs. */
   makeWay: (() => void) | null
   done: Promise<void>
@@ -262,6 +316,10 @@ type Running = {
   left: { there: boolean } | null
   /** Ends the check that runs now, or the waiting for its turn. */
   check: AbortController | null
+  /** What checks lacked and Vecdo looked for (`lacksOf`), once in a turn, and whether they ran again with it. */
+  served?: Map<string, boolean>
+  /** What of it the chat heard that they lack, once in a turn, however often an agent fixes another check meanwhile. */
+  lacked?: Set<string>
   /** The changed tests and settings of checks that the user was told about, so that they are told once. */
   toldChecking: string
   /**
@@ -271,13 +329,34 @@ type Running = {
   declined: boolean
   /** The messages in what the run that begins now is told, by their ids, until its CLI has taken that up. */
   goesAlong: string[]
+  /** Its agent has done its work, and Vecdo has it checked, reviewed or fixed: nobody reads what the user writes now. */
+  rounds?: boolean
+  /** What its agent fixes now is the last that the user wants of it, with the one more thing that they told it. */
+  isLast?: boolean
+  /** Its agent has answered and only waits for its commands. */
+  resting?: boolean
 }
+
+/** So many turns that were cut off one after the other are looked through for what their agents wrote. */
+const MOST_CUT_OFF = 20
 
 /** As many passwords and keys of what an agent writes in one go are kept as secrets of the task; see `#attempt`. */
 export const MOST_KEPT_AT_ONCE = 20
 
-/** Who stopped a turn: the user, the end of the engine, or a pause, which ends it as `paused`. */
-type Stopped = 'user' | 'engine' | 'pause'
+/**
+ * Who stopped a turn: the user, the end of the engine, or a pause, which ends it as `paused`. `enough`: the user ended the
+ * work (enough.ts), so what Vecdo does after its agent ends at once, and the turn ends as finished.
+ */
+type Stopped = 'user' | 'engine' | 'pause' | 'enough'
+
+/** What says where the user stopped the work, which each turn asks before it begins and before it ends (enough.ts). */
+type Gate = Pick<SaidEnough, 'hears' | 'weighs' | 'read' | 'closes' | 'holds' | 'note' | 'stopped' | 'endsAs'>
+
+/** What becomes of the documents of a project that the work of a turn leaves behind (docs-offer.ts). */
+type Docs = Pick<
+  DocsOffers,
+  'due' | 'isDoing' | 'isWriting' | 'began' | 'isText' | 'secretsIn' | 'finds' | 'ends' | 'stops'
+>
 
 /** The agent that writes the title of a chat. */
 type Titling = { chatId: string; family: Family; run: AgentRun | null; done: Promise<void> }
@@ -343,6 +422,9 @@ type Place = {
 const mayChange = ({ run, check }: Running) => (run !== null && !run.gone?.()) || check !== null
 
 type Failure = Extract<TurnEvent, { type: 'turn.failed' }>
+
+/** The end of a turn whose API key has no room for one more step. */
+const noBudget = (message: string): Failure => ({ type: 'turn.failed', reason: 'limit', message })
 /** How a part of a turn ended: with an event of its end, or stopped. */
 type End = TurnEvent | Stopped
 
@@ -358,9 +440,6 @@ function openFolder({ path, branch }: TaskFolder, made: string[] = []): string[]
     return []
   }
 }
-
-/** A file of a folder of the task, for the user: those of other repositories with the name of the repository. */
-const fileIn = ({ repository, name }: TaskFolder, file: string) => (repository ? `${file} (${name})` : file)
 
 /** Failures that another account may not have. */
 const UNUSABLE = new Set<Failure['reason']>(['limit', 'auth', 'model_unavailable'])
@@ -429,6 +508,12 @@ function answerSince(events: readonly TurnEvent[], from: number): string {
  * the user only said is among them, because Google wrote it down.
  */
 const BY_OTHERS: ReadonlySet<TurnBy> = new Set<TurnBy>(['task', 'bot', 'voice', 'decider', 'vecdo', 'letDo'])
+/**
+ * How the user themselves lets a task work with the account that it has, also with an API key that they did not tick for
+ * Vecdo Bot (`Running.chosen`): with a message, with what they said to Talk, which asks for a press where it costs money,
+ * with a word on what the Decider answered, or with Resume of a task that they named (`pressed` of `Runner.start`).
+ */
+const BY_HAND: ReadonlySet<TurnBy> = new Set<TurnBy>(['user', 'voice', 'correction', 'resume'])
 
 /** What the agent is told about who writes to it, when it is not the user with their own hands. */
 const whoWrites = (by: TurnBy) => (by === 'bot' ? BOT_WRITES : by === 'voice' ? VOICE_WRITES : '')
@@ -441,6 +526,8 @@ interface Said {
   files: { name: string; path: string }[]
   folders: SharedFolder[]
   by: TurnBy
+  /** What the user wrote to Vecdo Bot, which it passes on with it. */
+  passes: readonly PassedOn[]
 }
 
 /** A message that is stored already and that its agent may not have got. */
@@ -450,9 +537,13 @@ type Stored = Extract<TurnEvent, { type: 'turn.started' | 'message.added' }>
 type Now = { text: string; told: string; again: string | undefined }
 
 /** Who wrote such a message, as far as its agent is told. */
-const byOf = ({ byBot, byVoice, letDo, byTask }: Stored): TurnBy =>
-  byBot ? 'bot' : byVoice ? 'voice' : letDo ? 'letDo' : byTask ? 'task' : 'user'
+function byOf(event: Stored): TurnBy {
+  const { byBot, byVoice, letDo, byTask } = event
+  if (event.type === 'turn.started' && event.wentOn) return 'vecdo'
+  return byBot ? 'bot' : byVoice ? 'voice' : letDo ? 'letDo' : byTask ? 'task' : 'user'
+}
 
+/** Who spends with a key, for its budget. */
 /** What a reviewer hears when it would change something: it may only look. */
 const REVIEWER_LOOKS = { allowed: false, message: 'A reviewer may only look.' } as const
 /** What the agent hears when it would change something while it says what a review left to the user. */
@@ -462,10 +553,10 @@ const FIXES_PATCH = 30_000
 const NO_QUESTIONS = 'Do not ask. Decide yourself and say in your answer what you assumed.'
 /** How long the agent of a chat may take for its title. */
 const TITLE_MS = 2 * 60_000
-/** What a task may spend with a key before it asks again, unless the user answers with another amount. */
+/** What a task may spend with a key that has no budget before it asks again, unless the user answers with another amount. */
 const TASK_CAP_USD = 5
-/** Less than half a cent is nothing. */
-const NOTHING_USD = 0.005
+/** How often a turn that waits for others that work with its key looks whether it still does (`#untilFree`). */
+const KEY_LOOK_MS = 30_000
 /** How often what is left of an account that works is checked. */
 const CHECK_EVERY_MS = 5 * 60_000
 /** A check that is younger is fresh enough after a turn. */
@@ -516,6 +607,7 @@ export class Runner {
   readonly signIns: SignIns
   readonly #titles: boolean
   #bot: { instructions(): string } | null = null
+  #steps: Pick<LeftSteps, 'open' | 'meant'> | null = null
   #authority: Pick<Authority, 'spreads'> | null = null
   #local: Pick<LocalSetup, 'after' | 'tell'> | null = null
   /** The turns that run now without any guard. */
@@ -524,6 +616,12 @@ export class Runner {
   readonly #tried = new Tried()
   #decider: Decider | null = null
   #openHere: OpenHere | null = null
+  /** Opens Docker and starts the containers of a project when its checks need them. */
+  #services: Pick<ProjectServices, 'lacking' | 'bringUp'> | null = null
+  /** Reads whether the user ended the work in a chat, where no agent reads what they write. */
+  #enough: Gate | null = null
+  #docs: Docs | null = null
+  #lines: Pick<LinesRead, 'starts' | 'begins' | 'changes' | 'ended'> | null = null
   /** What a turn goes on with by itself when it ends, see `goOnAfter`. */
   readonly #goOnAfter = new Map<string, string>()
   /**
@@ -550,6 +648,8 @@ export class Runner {
   readonly #green = new Map<string, Green>()
   /** Lets the checks of a few tasks run at once, and the others wait for their turn. */
   readonly #checkQueue: CheckQueue
+  /** How far each API key is spent, by all that work with it. */
+  readonly #budget: KeyBudget
   /** The turns whose checks wait for their turn now, also those of a merge. */
   readonly #waitToCheck = new Set<string>()
   #closing = false
@@ -617,6 +717,7 @@ export class Runner {
     this.#networkPollMs = parts.networkPollMs ?? NETWORK_POLL_MS
     this.#online = parts.online ?? networkProbe()
     this.#checkQueue = new CheckQueue(parts.checkQueue)
+    this.#budget = new KeyBudget(parts.store)
     // A question that waits now, also one that a tool of the hub asks: the turn does nothing until it is answered, so a
     // pause that waited for its step need not wait any longer.
     this.#store.onDecision(({ turnId, status }) => {
@@ -882,9 +983,37 @@ export class Runner {
     this.#openHere = openHere
   }
 
+  /** Who reads the lines of agents before anybody is asked about them has to know with which login one works, and what ran. */
+  useLines(lines: Pick<LinesRead, 'starts' | 'begins' | 'changes' | 'ended'>): void {
+    this.#lines = lines
+  }
+
+  /**
+   * A command of a turn is about to run outside the guard of its task, where it may change another computer: also one in
+   * which the policy found nothing, as it was to run in the guard.
+   */
+  beginsOutside({ id }: Turn): void {
+    this.#lines?.changes(id)
+  }
+
   /** What a project has on this computer already is told to its tasks, and sees what their commands reach. */
   useLocalSetup(local: Pick<LocalSetup, 'after' | 'tell'>): void {
     this.#local = local
+  }
+
+  /** What knows where the user stopped the work, so that nothing goes on there before they say so. */
+  useEnough(enough: Gate): void {
+    this.#enough = enough
+  }
+
+  /** What looks after the documents that work leaves behind, where that work ends. */
+  useDocs(docs: Docs): void {
+    this.#docs = docs
+  }
+
+  /** What checks need of the project on this computer, like its database, it brings up. */
+  useServices(services: Pick<ProjectServices, 'lacking' | 'bringUp'>): void {
+    this.#services = services
   }
 
   /** Beside the turn, which never waits for it. */
@@ -918,6 +1047,9 @@ export class Runner {
    * `woke`: Vecdo wakes the chat with what it wrote about the tasks that the chat started (`wakes.ts`), as `vecdo`.
    * `letDo`: Vecdo tells the task that the user lets it do a step of their list (`let-do.ts`), with which one. They wrote
    * nothing, so nothing takes it for their words, and it may do no more than what was before it there.
+   * `passes`: which messages of the user Vecdo Bot passes on with it (`passed-on.ts`), whose words count in this chat too.
+   * `phone`: the phone that the user wrote it on, whose name the chat says beside it (`phones.ts`).
+   * `wentOn`: nobody answered what the task asked, so Vecdo lets it go on with what its agent recommended (`late-asks.ts`).
    */
   start(
     params: Params<'turn.start'>,
@@ -927,6 +1059,11 @@ export class Runner {
     woke: Woke | null = null,
     byHand = by === 'user' || by === 'correction' || by === 'resume',
     letDo: LetDo | null = null,
+    passes: readonly PassedOn[] = [],
+    /** The user themselves lets it work with the account, so also with an API key that they did not tick. */
+    pressed = BY_HAND.has(by),
+    phone: OfPhone | null = null,
+    wentOn: WentOn | null = null,
   ): Turn {
     const existing = this.#store.findTurn(params.id) ?? this.#store.findMessage(params.chatId, params.id)
     if (existing) return existing
@@ -934,6 +1071,9 @@ export class Runner {
     // After "Pause all", or the stop of Vecdo Bot for what it leads, no agent makes another one begin.
     if ((by === 'task' || by === 'bot') && (this.#store.held() || this.#store.heldWithBot(params.chatId)))
       throw new RequestError('invalid', 'The user paused it, so it does not begin')
+    // Nobody goes on with what the user stopped but the user, whatever would begin it, here or one day (enough.ts).
+    const isTheirs = this.#enough?.holds(params.chatId, woke ? 'wake' : by, byHand)
+    if (isTheirs) throw new RequestError('invalid', isTheirs)
     // What another task, Vecdo Bot, the Decider or Vecdo itself writes in a chat never has a value that the chat keeps as
     // a secret. The words of the user stay as they are.
     if (typeof by === 'object' || BY_OTHERS.has(by)) {
@@ -964,16 +1104,18 @@ export class Runner {
     // Words of another task that they quote carry what that one read from outside, once the message is taken and before
     // an agent does anything with it: one that is refused brings nothing here.
     const carries = () => {
-      if (quote) {
+      // What Vecdo showed as left out the bot reads without a word of the agent that wanted it (`stepsRepliedTo`).
+      if (quote && !(bot && quote.steps)) {
         const said = quote.who === 'user' ? null : this.#store.eventAt(quote.chatId, quote.seq)?.turnId
         this.#authority?.spreads(quote.chatId, params.chatId, said, true)
       }
       leaves()
-      // They are there, and say how it goes on.
-      if (by === 'user') this.#store.asksNoMore(params.chatId)
+      // They are there, and say how it goes on. What they write on a phone lets nothing go on.
+      if (by === 'user' && phone === null) this.#store.asksNoMore(params.chatId)
     }
-    // The folders are looked at and the files kept before the message is stored.
-    const shared = (params.folders ?? []).map((path) => this.describeFolder(path))
+    // The places are looked at and the files kept before the message is stored.
+    const lookAt = sharedWith(this.#dataDir)
+    const shared = (params.folders ?? []).map((path) => lookAt(path))
     const files = this.#attachments.keep(params.attachments ?? [])
     const chips = textChips(
       params.text,
@@ -991,7 +1133,7 @@ export class Runner {
       // What was chosen from a list counts only in what the user themselves writes to Vecdo Bot (references.ts).
       bot && by === 'user',
     )
-    const message = { files, folders: shared, chips, by, note, quote, letDo }
+    const message = { files, folders: shared, chips, by, note, quote, letDo, passes, phone }
     const added = lastTurn && working ? this.#add(lastTurn.id, params, message) : null
     if (added) {
       carries()
@@ -999,6 +1141,10 @@ export class Runner {
       if (by === 'user' || by === 'voice') this.#awaitingRoom.get(lastTurn?.id ?? '')?.()
       return added
     }
+    // An API key that nobody chose for the chat is left for the first login that has something again.
+    const key = this.#store.getAccount(params.accountId)
+    const login = pressed ? undefined : loginFirst(this.#store, params.chatId, key, params.model)
+    if (login) params = { ...params, accountId: login.id }
     const account = this.#mayWork(params, byHand)
     const { workspaceId } = this.#store.getChat(params.chatId)
     const { path: cwd, branch, copy } = this.#store.getWorkspace(workspaceId)
@@ -1050,17 +1196,20 @@ export class Runner {
       : (this.#store.findSession(params.chatId, account.family) ??
         this.#store.continued(params.chatId, account.family) ??
         null)
-    const told = bot ? '' : this.#toAgent(params.chatId, { ...params, quote, files, folders: shared, by })
+    const told = bot ? '' : this.#toAgent(params.chatId, { ...params, quote, files, folders: shared, by, passes })
     const { before, late } = this.#before(params.chatId, { text: params.text, told, again: params.again })
     const words = bot
-      ? note + this.#toBot(params, files, shared, by, quote)
+      ? note + this.#toBot(params, files, shared, by, quote, phone)
       : (by === 'automation' || typeof by === 'object' ? note : '') +
         managedNote(this.#store, this.#store.getChat(params.chatId), account) +
+        (this.#enough?.note(params.chatId, by, params) ?? '') +
         told
     const text = before(session) + words
 
-    const turn = this.#store.startTurn(params, files.map(meta), by, shared, news, chips, woke, quote, letDo)
+    const also = [woke, quote, letDo, passes, phone, wentOn] as const
+    const turn = this.#store.startTurn(params, files.map(meta), by, shared, news, chips, ...also)
     carries()
+    if (login) this.#notice(turn, leavesKey(key, login))
     if (goesOn) this.#store.changeFollowUp(goesOn.id, { turnId: turn.id })
     this.#warnOfSecrets(turn, params.text)
     // The words to go on after a pause are Vecdo's, not an answer of the user to what the Decider said.
@@ -1078,14 +1227,16 @@ export class Runner {
     // Full access, which the user gave the project: its agent works without the data guard, as in their own terminal.
     // A task that Vecdo Bot leads works in the minimum guard then, or in the data guard where there is no such one.
     const { unguarded, led } = accessOf(this.#store, task.projectId, params.chatId)
-    // What git has before a turn in the guard, to keep after it what the guard leaves open to git (turn-git.ts).
-    const gitBefore =
-      readOnly || unguarded
-        ? []
-        : [{ path: cwd, branch }, ...repositories].flatMap(
-            ({ path, branch }) => gitAtStart(path, [branch, ...made(path)]) ?? [],
-          )
-    if (!readOnly && !copy) this.#ownBranches.begins(turn)
+    if (unguarded && !readOnly) this.#store.setUnguarded(turn, true)
+    // What git has before a turn in the guard, to keep after it what the guard leaves open to git (turn-git.ts). The
+    // agent waits for it, and nobody else: it begins once whoever wrote has their answer.
+    const kept = readOnly || unguarded ? [] : [{ path: cwd, branch }, ...repositories]
+    const gitIsRead = nextRound().then(() =>
+      Promise.all([
+        Promise.all(kept.map(({ path, branch }) => gitAtStart(path, [branch, ...made(path)]))),
+        readOnly || copy ? null : this.#ownBranches.begins(turn),
+      ]),
+    )
     const input = {
       ...{ model: params.model, effort: params.effort ?? null, cwd, writable, readOnly, unguarded, key: null },
       ...{ led, onlyHub: bot, docker: readOnly ? null : this.#dockerOf(turn) },
@@ -1098,8 +1249,8 @@ export class Runner {
         const shown = this.#decisions.hideIn(turn, args)
         const { detail, cut } = toolDetail(shown, args)
         const whole = `${server}: ${tool}\n${JSON.stringify(shown, null, 2)}`
-        const reaching = { fate: toolFate(tool, { args }), whole, cut }
-        return this.#decisions.allowTool(turn, `Use ${tool} of ${server}`, detail, null, reaching)
+        const asking = { onPhone: 'same' as const, fate: toolFate(tool, { args }), whole, cut }
+        return this.#decisions.allowTool(turn, `Use ${tool} of ${server}`, detail, null, asking)
       },
       signedIn: (server: string, signedIn: boolean) => this.#hub.heard(account.id, server, signedIn),
       log: (line: string) => void log.write(`${line}\n`),
@@ -1116,6 +1267,7 @@ export class Runner {
         about?: string | null,
         shell?: Dialect,
       ): Promise<Permission> => {
+        const isThere = this.#decisions.whileThere(turn)
         // Where nobody says it, it is judged as in the folder of the task, but counts as nothing that ran there.
         const folder = said ?? undefined
         // What the command would open in another app, Vecdo shows itself. Not for a run that only reports.
@@ -1123,7 +1275,9 @@ export class Runner {
         if (instead) return { allowed: false, message: instead.message }
         const waits = this.waitsForUser(turn, command, said)
         if (waits) return { allowed: false, message: waits }
-        return this.#decisions.permit(turn, command, paths, folder, about, mode, shell, !unguarded)
+        const leaks = readOnly ? null : await this.leaksInPush(turn, command, paths, folder, shell)
+        if (leaks) return { allowed: false, message: leaks }
+        return this.#decisions.permit(turn, command, paths, said, about, mode, shell, !unguarded, isThere)
       },
     }
     const attachments = [...late, ...files].map(({ name, mediaType, path, size }) => ({ name, mediaType, path, size }))
@@ -1134,6 +1288,7 @@ export class Runner {
       ...{ done: Promise.resolve(), over: Promise.resolve(), clock: null, leave: () => {}, left: null },
       ...{ check: null, toldChecking: '', declined: false },
       ...{ pausing: null, safe: null, settle: null, wake: null, own: new Set<string>(), resumes },
+      chosen: pressed ? account.id : null,
       docker: input.docker !== null,
       // A turn that Vecdo goes on with after a restart keeps the tries of the one that was cut off.
       tries:
@@ -1149,7 +1304,7 @@ export class Runner {
       looked ??= this.#decisions
         .settleEnv(turn)
         .catch((error) => console.error(`What became of the env files after turn ${turn.id} could not be told`, error))
-        .then(() => this.#gitAfter(turn, workspaceId, gitBefore))
+        .then(async () => this.#gitAfter(turn, workspaceId, (await gitIsRead)[0]))
         .then(() => this.#ownBranches.ended(turn.id))
         .catch((error) => console.error(`Which branch turn ${turn.id} made could not be told`, error))
       return looked
@@ -1166,8 +1321,9 @@ export class Runner {
       goOnWithout()
       this.#tellEnded()
     }
-    const inLine = !byHand && (by === 'bot' || by === 'task' || typeof by === 'object')
-    const work = () => this.#work(turn, running, turnInput)
+    const goesOnLate = wentOn !== null && !wentOn.pressed
+    const inLine = !byHand && (by === 'bot' || by === 'task' || typeof by === 'object' || goesOnLate)
+    const work = () => gitIsRead.then(() => this.#work(turn, running, turnInput))
     running.done = (inLine ? this.#untilRoom(turn, running).then(work) : work())
       .catch((error) => {
         console.error(`Turn ${turn.id} could not be finished`, error)
@@ -1184,6 +1340,8 @@ export class Runner {
         this.#running.delete(turn.id)
         this.#left.delete(turn.id)
         this.#unguarded.delete(turn.id)
+        // Only now where its turn had ended without it (`leave`). While the engine ends, nobody hears it any more.
+        if (!this.#closing) this.#store.setUnguarded(turn, false)
         this.#decisions.cancel(turn.id) // the agent ended without waiting for the answer
         this.#hub.close(token)
         log.end()
@@ -1245,8 +1403,9 @@ export class Runner {
    * After a turn in the guard: what `afterTurn` keeps, told in the chat, and the branches that the task made, for the
    * next guard.
    */
-  async #gitAfter(turn: Turn, workspaceId: string, before: GitAtStart[]): Promise<void> {
+  async #gitAfter(turn: Turn, workspaceId: string, before: (GitAtStart | null)[]): Promise<void> {
     for (const start of before) {
+      if (!start) continue
       try {
         const done = await afterTurn(start)
         this.#store.keepMadeBranches(workspaceId, start.folder, done.made)
@@ -1268,24 +1427,33 @@ export class Runner {
     folders: SharedFolder[],
     by: TurnBy,
     quote: Quote | null,
+    phone: OfPhone | null,
   ): string {
     const words = askedAbout({ text, about })
     if (by !== 'user') return words
     const added = filesText(files, folders, (id) => this.#attachments.read(id))
-    return added + (quote ? ownerRepliesTo(quote) : '') + OWNER_WRITES + words
+    const writes = phone === null ? OWNER_WRITES : OWNER_WRITES_ON_PHONE
+    return added + (quote ? this.#repliedInBot(quote) : '') + writes + words
+  }
+
+  #repliedInBot(quote: Quote): string {
+    return quote.steps ? stepsRepliedTo(this.#steps?.meant(quote.chatId, quote.steps) ?? []) : ownerRepliesTo(quote)
   }
 
   /** A message as the agent of a task reads it: who writes, what it replies to, and what it names and brings. */
-  #toAgent(chatId: string, { text, about = null, quote, files, folders, by }: Said): string {
+  #toAgent(chatId: string, { text, about = null, quote, files, folders, by, passes }: Said): string {
     const { path: cwd } = this.#store.getWorkspace(this.#store.getChat(chatId).workspaceId)
+    const meant = quote?.steps ? stepsForAgent(this.#steps?.meant(chatId, quote.steps) ?? [], true) : ''
     return (
       this.#asidesNote(chatId, by) +
+      (meant || (by === 'user' ? this.#stepsNote(chatId) : '')) +
       whoWrites(by) +
-      (quote ? repliesTo(quote) : '') +
+      passedText(this.#store, by === 'bot' ? passes : []) +
+      (quote && !meant ? repliesTo(quote) : '') +
       askedAbout({ text, about }) +
       this.#mentions(text, cwd, by) +
       attachedFiles(files) +
-      sharedFolders(folders)
+      sharedPlaces(folders)
     )
   }
 
@@ -1295,14 +1463,21 @@ export class Runner {
    * chat anew (wakes.ts). What the user lets the task do is said again only while they still let it.
    */
   #toAgentAgain(chatId: string, event: Stored): string | null {
-    const { text, about, quote = null, folders = [], letDo } = event
+    const { text, about, quote = null, folders = [], letDo, passes = [], fromPhone } = event
     const files = this.#filesOf(event)
     if (text === CONTINUE && !about && !quote && files.length === 0 && folders.length === 0) return null
     if (event.type === 'turn.started' && event.woke) return null
-    if (letDo && this.#store.findDecision(letDo.decisionId)?.aside?.state !== 'allowed') return null
-    return (
-      this.#noteAgain(chatId, event) + this.#toAgent(chatId, { text, about, quote, folders, files, by: byOf(event) })
-    )
+    if (letDo && !this.#isStillLet(chatId, letDo)) return null
+    const said =
+      this.#noteAgain(chatId, event) +
+      this.#toAgent(chatId, { text, about, quote, folders, files, by: byOf(event), passes })
+    return fromPhone === undefined ? said : asOnPhone(said)
+  }
+
+  /** Whether the user still lets a task do this: a step of their list, or the documents that it left behind. */
+  #isStillLet(chatId: string, { decisionId, docs }: LetDo): boolean {
+    if (docs) return this.#docs?.isDoing(chatId) === true
+    return decisionId !== undefined && this.#store.findDecision(decisionId)?.aside?.state === 'allowed'
   }
 
   /** What stood before the words of a follow-up or of a run of an automation, as it is now, with what started that run. */
@@ -1336,8 +1511,8 @@ export class Runner {
    * the user, or Vecdo Bot in what it writes to a task.
    */
   #mentions(text: string, cwd: string, by: TurnBy): string {
-    // A command that Vecdo names in its own words chooses nothing.
-    if (by === 'letDo' || !/(^|\s)[/@]\w/.test(text)) return ''
+    // What stands in words of Vecdo chooses nothing: a command that it names, or what an agent had asked, which it quotes.
+    if (by === 'letDo' || by === 'vecdo' || !/(^|\s)[/@]\w/.test(text)) return ''
     const servers = this.#store.listMcpServers().map(({ name }) => name)
     return mentionsIn(text, this.#skills.list(cwd), servers, by === 'bot' ? 'Vecdo Bot' : 'The user')
   }
@@ -1354,6 +1529,8 @@ export class Runner {
       note,
       quote,
       letDo,
+      passes,
+      phone,
     }: {
       files: Kept[]
       folders: SharedFolder[]
@@ -1362,22 +1539,28 @@ export class Runner {
       note: string
       quote: Quote | null
       letDo: LetDo | null
+      passes: readonly PassedOn[]
+      phone: OfPhone | null
     },
   ): Turn | null {
     const { id, text, about = null } = params
     const running = this.#running.get(turnId)
-    const message = { id, text, about, quote, attachments: files.map(meta), folders, chips, by, letDo }
+    const message = { id, text, about, quote, attachments: files.map(meta), folders, chips, by, letDo, passes, phone }
     const turn = running && this.#store.addMessage(turnId, message)
     if (!running || !turn) return null
     this.#warnOfSecrets(turn, text)
     const bot = this.#isBot(turn.chatId)
     const said = bot
-      ? note + this.#toBot(params, files, folders, by, quote)
-      : this.#toAgent(turn.chatId, { text, about, quote, files, folders, by })
+      ? note + this.#toBot(params, files, folders, by, quote, phone)
+      : this.#toAgent(turn.chatId, { text, about, quote, files, folders, by, passes })
     // An agent that opens no files sees the pictures only when they come with the message.
     const attachments = bot ? files.map(({ name, mediaType, path, size }) => ({ name, mediaType, path, size })) : []
     running.messages.push({ id, text: said, attachments, given: false, read: false })
     this.#give(running)
+    // Nobody else reads it before the checks, the review and the fixes are over, or before the turn has ended.
+    const isTheirs = by === 'user' || by === 'voice'
+    if (isTheirs && (running.rounds || this.#store.stopOf(turn.chatId))) this.#enough?.hears(turn)
+    if (isTheirs) running.closing?.()
     return turn
   }
 
@@ -1397,6 +1580,119 @@ export class Runner {
     return this.#unguarded.has(turnId)
   }
 
+  /** Whether the agent of a turn has done its work, and Vecdo has it checked, reviewed or fixed now. */
+  inRounds(turnId: string): boolean {
+    return this.#running.get(turnId)?.rounds === true
+  }
+
+  /**
+   * The user ended the work in the chat of a turn (enough.ts). Its checks, its review and its fixes end at once, and the
+   * turn ends as finished, without a new round. An agent that still does its first work is stopped, as with Stop, unless it
+   * says so `itself` and ends its answer, or they want this done first (`more`). `here`: they wrote it in this chat, so
+   * its agent reads it too. What they wrote and no agent has read is not done any more, but with `more`: gives its ids.
+   * `rests`: they stopped it only for now, so that waits until it goes on.
+   */
+  enough(turnId: string, { itself = false, more = false, here = false, rests = false } = {}): string[] {
+    const running = this.#running.get(turnId)
+    const turn = this.#store.findTurn(turnId)
+    if (!running || !turn || running.stoppedBy) return []
+    const unread = more || rests ? [] : running.messages.filter(({ read }) => !read)
+    for (const { id } of unread) this.took(turnId, id)
+    if (running.rounds) this.#endRounds(turnId, running, itself, more && here)
+    else if (more) return []
+    else if (running.resting) this.#cut(turnId, running)
+    // It ends when it has ended: who asks for this may be a tool of the turn itself.
+    else if (!itself) void this.stop(turnId, 'user')
+    return unread.map(({ id }) => id)
+  }
+
+  /** What the user wrote into a turn has done what it should, like stopping the work (enough.ts), so no agent reads it. */
+  took(turnId: string, id: string): void {
+    const message = this.#running.get(turnId)?.messages.find((one) => one.id === id)
+    const turn = this.#store.findTurn(turnId)
+    if (!turn || !message || message.read) return
+    message.read = true
+    this.#store.append(turn, { type: 'message.read', id })
+  }
+
+  /** Ends what runs for a turn whose agent has done its work, as the user wants no more of it. */
+  #cut(turnId: string, running: Running): void {
+    running.stoppedBy = 'enough'
+    // A pause that waited for a step has nothing to wait for any more.
+    if (running.pausing?.timer) clearTimeout(running.pausing.timer)
+    running.pausing = null
+    this.#decisions.cancel(turnId)
+    this.#endsSoon(running)
+    running.run?.stop()
+    running.check?.abort()
+    running.wake?.()
+  }
+
+  /**
+   * The same while Vecdo has the work of a turn checked, reviewed or fixed. An agent that fixes something ends what is half
+   * done first, or takes it back, so that nothing is left broken, for as long as a pause waits for a step. `goesOn`: they
+   * want something first that it has read itself, so it does that as any work, also after a limit or an error, and only
+   * then nothing follows.
+   */
+  #endRounds(turnId: string, running: Running, itself: boolean, goesOn: boolean): void {
+    const { worker } = running
+    if (!worker || running.run !== worker) return void this.#cut(turnId, running)
+    if (goesOn) {
+      running.isLast = true
+      return
+    }
+    running.stoppedBy = 'enough'
+    this.#decisions.cancel(turnId)
+    const hears = itself || (worker.say?.({ id: randomUUID(), text: FINISH_HERE, attachments: [] }) ?? false)
+    const until = Date.now() + (hears ? this.#pauseGraceMs : 0)
+    const look = () => {
+      if (running.worker !== worker || running.stoppedBy !== 'enough') return clearInterval(looks)
+      const late = Date.now() - until
+      if (late < 0 || (late < this.#pauseGraceMs && !this.#atSafePoint(running))) return
+      clearInterval(looks)
+      this.#cut(turnId, running)
+    }
+    const looks = setInterval(look, Math.min(1_000, this.#pauseGraceMs))
+    looks.unref()
+    look()
+  }
+
+  /** From here on nobody reads what the user writes into a turn, so the engine does, beside the checks and the review. */
+  #inRound(turn: Turn, running: Running): void {
+    // A merge has a run of its own.
+    if (this.#running.get(turn.id) !== running) return
+    running.rounds = true
+    this.#enough?.hears(turn)
+  }
+
+  /**
+   * Until the engine has read what the user wrote meanwhile: nothing begins, or ends, that this may change. `orWrites`: or
+   * until they write more, where the agent gets that next.
+   */
+  async #untilRead(turnId: string, running: Running, orWrites = false): Promise<void> {
+    const isUnread = () => orWrites && running.messages.some(({ read }) => !read)
+    for (;;) {
+      const reads = this.#enough?.read(turnId)
+      if (!reads || running.stoppedBy || isUnread()) return
+      // Others may wake it too, like a switch to another model, and then it waits on.
+      const { promise: woken, resolve } = Promise.withResolvers<void>()
+      running.wake = resolve
+      running.closing = orWrites ? resolve : null
+      await Promise.race([reads, woken])
+      running.closing = null
+      if (running.wake === resolve) running.wake = null
+    }
+  }
+
+  /**
+   * Before anybody hears that a turn is over, it is known whether the user ended the work in it. To read that may take
+   * minutes, so neither a stop or a pause of theirs waits for it, nor what they write meanwhile.
+   */
+  async #untilClosed(turn: Turn, running: Running): Promise<void> {
+    void this.#enough?.closes(turn)
+    await this.#untilRead(turn.id, running, true)
+  }
+
   /**
    * What an agent hears in place of its command, which waits for the user, or which they do not want: in another task
    * that wanted it, or in this one to run outside the guard (around-aside.ts). `null`: it is asked about as any other.
@@ -1408,6 +1704,16 @@ export class Runner {
     if (waits === 'dropped') return DROPPED_WORDS
     if (waits) return this.#store.leavesOut(chatId) ? leftOutWords(false, false) : asideWords(false)
     return waitsElsewhere(this.#store, turn, command, folder)
+  }
+
+  /**
+   * What Vecdo showed the user under the last answer of a task, which their message may say yes to: once, with the first
+   * one that they write after that. It is stored by now, or in a moment.
+   */
+  #stepsNote(chatId: string): string {
+    const written = this.#store.ownerWords(chatId, 2).map(({ at }) => at)
+    const isNew = (shownAt: number) => written.filter((at) => at > shownAt).length <= 1
+    return stepsForAgent((this.#steps?.open(chatId) ?? []).filter(({ at }) => isNew(at)))
   }
 
   /** What another agent that writes to a task cannot change: its steps that wait for the user. */
@@ -1443,6 +1749,11 @@ export class Runner {
   /** Whether the checks of a turn wait for their turn now, whatever else is stored of it meanwhile, like a message. */
   waitsToCheck(turnId: string): boolean {
     return this.#waitToCheck.has(turnId)
+  }
+
+  /** What was left out and shown to the user in the chat of a task, to which they may say yes there (left-steps.ts). */
+  useSteps(steps: Pick<LeftSteps, 'open' | 'meant'>): void {
+    this.#steps = steps
   }
 
   /** What tells the agent of Vecdo Bot who it is (vecdo-bot.ts). */
@@ -1513,6 +1824,11 @@ export class Runner {
     })
   }
 
+  /** Whether Vecdo has something to check in a task by itself. */
+  hasChecks(workspaceId: string): boolean {
+    return this.#checksIn(workspaceId).some(({ checks }) => checks.length > 0)
+  }
+
   /** The checks of the task's own folder before a merge. `parted`: see `greenForMerge`. */
   async #checksForMerge(workspaceId: string, parted: string | undefined): Promise<Checked | undefined> {
     const own = this.#checksIn(workspaceId).find(({ repository }) => repository === null)
@@ -1547,7 +1863,8 @@ export class Runner {
     // The last one that an agent had begun with: that is as far as it knows.
     const lastTurn = own.findLast(({ id }) => !neverRan.has(id))
     const events = lastTurn ? this.#store.readTurn(lastTurn.id) : []
-    const undone = this.#store.wasUndone(chatId) || events.at(-1)?.type === 'turn.undone'
+    const undone =
+      this.#store.wasUndone(chatId) || events.findLast(({ type }) => type !== 'notice')?.type === 'turn.undone'
     const unread = unreadIn(events).flatMap((event) => this.#toAgentAgain(chatId, event) ?? [])
     const late = missed.flatMap(({ turn, events, said }) => {
       const texts = said.map(({ told }) => told)
@@ -1646,17 +1963,25 @@ export class Runner {
   /**
    * Goes on with another account, model or effort while the turn runs, see `turn.switch`. A client asks for it, so it is
    * the user's own choice, also of an account that they paused, or Vecdo Bot because they wrote it (vecdo-bot-switch.ts):
-   * then what they used last stays, and `after` so many ms the agent makes way, so that many do not begin at once. One
-   * whose step ends before that makes way then. It is kept for the chat, so the end of this turn does not lose it.
+   * then what they used last stays, as it does where they chose many tasks at once (`isLastUsed`, switching.ts). `after` so
+   * many ms the agent makes way, so that many do not begin at once. One whose step ends before that makes way then. It is
+   * kept for the chat, so the end of this turn does not lose it.
    */
-  switch({ id, accountId, model, effort }: Params<'turn.switch'>, by: 'user' | 'bot' = 'user', after = 0): Turn {
+  switch(
+    { id, accountId, model, effort }: Params<'turn.switch'>,
+    {
+      by = 'user',
+      after = 0,
+      isLastUsed = by === 'user',
+    }: { by?: 'user' | 'bot'; after?: number; isLastUsed?: boolean } = {},
+  ): Turn {
     const turn = this.#store.findTurn(id)
     if (!turn) throw new RequestError('not_found', `No turn ${id}`)
     const running = this.#running.get(id)
     if (this.#isBot(turn.chatId))
       throw new RequestError(
         'invalid',
-        'The app chooses the login of Vecdo Bot, among those ticked in Settings › Vecdo Bot',
+        'The app chooses the account of Vecdo Bot, among those ticked in Settings › Vecdo Bot',
       )
     if (!running || running.stoppedBy)
       throw new RequestError('invalid', 'The agent has ended its answer. The next message goes to what you chose.')
@@ -1666,9 +1991,14 @@ export class Runner {
     const account = stays
       ? this.#store.getAccount(accountId)
       : this.#mayWork({ accountId, model, effort }, by === 'user')
-    if (by === 'user') this.#store.noteUse(account, model, effort)
+    if (isLastUsed) this.#store.noteUse(account, model, effort)
     running.next = same ? null : { account, model, effort, by }
-    this.#store.choose(turn.chatId, same ? null : { accountId, model, effort, by })
+    this.#store.choose(turn.chatId, { accountId, model, effort, by })
+    // What works there already needs no choice to be kept, but they chose it all the same (`Store.keyCame`).
+    if (same) {
+      this.#store.choose(turn.chatId, null)
+      if (by === 'user') running.chosen = accountId
+    }
     const makeWay = () => {
       running.makeWay?.()
       // A turn that waits for its next try goes on with who the user chose at once.
@@ -1684,13 +2014,17 @@ export class Runner {
    * stops it, not the user themselves, which the chat and the user are told.
    */
   async stop(turnId: string, by: 'user' | 'engine', agent: StoppedFor = null): Promise<Turn> {
+    // Before anything ends, so that nobody goes on there, also when the engine ends before its agent has.
+    const last = (by === 'user' && !agent && this.#enough?.stopped(turnId)) || turnId
+    // It had just ended, and another one began there by itself, which they did not see yet when they pressed.
+    if (last !== turnId) return this.stop(last, by)
     const running = this.#running.get(turnId)
     if (running) {
       if (by === 'user') running.stoppedFor = running.stoppedBy === 'user' && agent ? running.stoppedFor : agent
       // A task that is being paused when the engine ends is paused: that is what the user asked for.
       if (by === 'engine' && running.pausing && !running.stoppedBy) this.#pauseNow(turnId, running, true)
       // Stop of the user counts more than their pause: the turn ends as stopped, and drops what it waited for.
-      if (by === 'user' && running.stoppedBy === 'pause') running.stoppedBy = 'user'
+      if (by === 'user' && (running.stoppedBy === 'pause' || running.stoppedBy === 'enough')) running.stoppedBy = 'user'
       running.stoppedBy ??= by
       if (running.pausing?.timer) clearTimeout(running.pausing.timer)
       this.#decisions.cancel(turnId)
@@ -1826,15 +2160,21 @@ export class Runner {
     return false
   }
 
-  /** The first turn of the task that was paused and resumed, perhaps several times, until `turn`. */
+  /**
+   * The first turn of the task that was paused and resumed, perhaps several times, until `turn`, also when the user asked
+   * something between that and it was only answered.
+   */
   #pausedSince(turn: Turn): Turn {
     const { workspaceId } = this.#store.getChat(turn.chatId)
     const turns = this.#store.listTurns(workspaceId).filter(({ chatId }) => chatId === turn.chatId)
     let first = turn
     for (let at = turns.findIndex(({ id }) => id === turn.id); at > 0; at--) {
-      const [started] = this.#store.readTurn(turns[at]?.id ?? '')
+      const events = this.#store.readTurn(turns[at]?.id ?? '')
+      const [started] = events
       const before = turns[at - 1]
-      if (started?.type !== 'turn.started' || !started.resumed || before?.status !== 'paused') break
+      const isResumed = started?.type === 'turn.started' && started.resumed === true && before?.status === 'paused'
+      const answered = events.some((event) => event.type === 'turn.paused' && event.still !== undefined)
+      if (!before || !(isResumed || answered)) break
       first = before
     }
     return first
@@ -1844,15 +2184,16 @@ export class Runner {
   #triesOf(turn: Turn): Tries {
     const events = this.#store.readTurn(turn.id)
     const tried = events.flatMap((event, at) => (event.type === 'retry' ? [{ ...event, eventAt: at }] : []))
-    const last = tried.at(-1)
-    if (!last) return noTries()
-    const unknown = tried.findLast((event) => isUnknown(event))
-    const passing = tried.findLast((event) => !isUnknown(event))
+    if (tried.length === 0) return noTries()
+    const lastFor = (kind: TryKind) => tried.findLast((event) => triedFor(event) === kind)
+    const used = (event = { attempt: 0, of: 0 }) => Math.min(event.attempt, event.of)
+    const passing = lastFor('row')
     // A step that worked after the last try: an error that passes is counted anew after it.
     const worked = (from: number) => events.slice(from).some((event) => event.type === 'tool.finished' && event.ok)
     return {
-      row: passing && !worked(passing.eventAt) ? Math.min(passing.attempt, passing.of) : 0,
-      unknown: unknown ? Math.min(unknown.attempt, unknown.of) : 0,
+      row: passing && worked(passing.eventAt) ? 0 : used(passing),
+      unknown: used(lastFor('unknown')),
+      silent: used(lastFor('silent')),
       all: Math.max(...tried.map((event) => event.total ?? 0)),
     }
   }
@@ -1917,9 +2258,9 @@ export class Runner {
     return turn
   }
 
-  /** A folder that the user adds to a message, which its agent reads where it is. */
+  /** A folder or a file that the user adds to a message by its place, which its agent reads where it is. */
   describeFolder(path: string): SharedFolder {
-    return sharedFolder(path, this.#dataDir)
+    return sharedWith(this.#dataDir)(path)
   }
 
   /**
@@ -1980,7 +2321,9 @@ export class Runner {
     const goOn = this.#goOnAfter.get(turn.id)
     this.#goOnAfter.delete(turn.id)
     const ended = this.#store.findTurn(turn.id) ?? turn
-    if (goOn && !this.#closing && ended.status === 'finished') return this.goOnBy(ended, goOn, 'vecdo')
+    // Neither Vecdo nor the Decider goes on with what the user stopped.
+    if (this.#store.stopOf(ended.chatId)) return
+    if (goOn && !this.#closing && ended.status === 'finished') return void this.goOnBy(ended, goOn, 'vecdo')
     if (this.#closing) return
     // While the task is held the Decider does not look at it either: it would start the task again.
     // The Decider answers for the user in their tasks, never in the chat of Vecdo Bot, which is told by them alone.
@@ -1993,20 +2336,27 @@ export class Runner {
    * Goes on by itself after a turn that has ended, with its account, model and effort: Vecdo, like after a repository was
    * opened for the task, or the Decider. Not while the task is held, after "Pause all" or because it is paused: nothing
    * starts by itself then, so it waits until the hold ends (`released`). When it cannot, like with an account that the
-   * user paused meanwhile, the chat says why.
+   * user paused meanwhile, the chat says why. `wentOn`: with what nobody answered, see `start`. Gives whether it began.
    */
-  goOnBy(ended: Turn, text: string, by: 'vecdo' | 'decider'): void {
-    if (this.#closing) return
+  goOnBy(ended: Turn, text: string, by: 'vecdo' | 'decider', wentOn: WentOn | null = null): boolean {
+    if (this.#closing || this.#store.stopOf(ended.chatId)) return false
     const { chatId, accountId, model, effort } = this.#store.goesOnAs(ended)
-    if (this.#store.held(chatId)) return void this.#heldAfter.set(chatId, { ended, text, by })
+    if (this.#store.held(chatId)) {
+      // What nobody answered is looked at again once nothing holds it (late-asks.ts).
+      if (!wentOn) this.#heldAfter.set(chatId, { ended, text, by })
+      return false
+    }
     try {
       // The same work, which the user began with that account although it was paused.
       const byHand = by === 'vecdo' && chosenWhilePaused(this.#store.getAccount(accountId), ended)
-      this.start({ id: randomUUID(), chatId, accountId, model, effort, text }, by, '', [], null, byHand)
+      const message = { id: randomUUID(), chatId, accountId, model, effort, text }
+      this.start(message, by, '', [], null, byHand, null, [], undefined, null, wentOn)
+      return true
     } catch (error) {
       console.error(`Turn ${ended.id} could not go on`, error)
       const who = by === 'decider' ? 'The Decider' : 'Vecdo'
       this.#notice(ended, `${who} could not go on by itself: ${(error as Error).message}`, true)
+      return false
     }
   }
 
@@ -2017,6 +2367,7 @@ export class Runner {
       this.#heldAfter.delete(chatId)
       // Like a message of the user, or the task that went on when they resumed it: that counts, not what was before.
       if (this.#closing || this.#store.findChat(chatId)?.lastTurn?.id !== ended.id) continue
+      if (this.#store.stopOf(chatId)) continue
       if (text === null) this.#decider?.next(ended)
       else this.goOnBy(ended, text, by)
     }
@@ -2098,7 +2449,8 @@ export class Runner {
     const { input: prepared, trees: own } = await this.#prepare(turn, workspaceId, input, start)
     // A task that goes on after a pause is checked and reviewed for all it changed since the turn that was paused
     // first: the checks and reviews that the pause stopped run again, and what the agent did before it is not left out.
-    const trees = (await this.#sincePause(turn, running, workspaceId)) ?? own
+    const trees = (await this.#sinceBegan(turn, running, workspaceId)) ?? own
+    const changed = () => this.#changedIn(turn, workspaceId, trees)
     const ready = await this.#withKept(turn, running, prepared)
     const keepEnv = async () => {
       if (input.readOnly || this.#isBot(turn.chatId)) return
@@ -2116,9 +2468,55 @@ export class Runner {
     const finished = () => typeof end !== 'string' && end.type === 'turn.finished'
     const goesOn = () => finished() && !running.stoppedBy && !running.declined
     const isUnread = () => running.messages.some(({ read }) => !read)
+    /** The user stopped the work in this chat, for good or for now (enough.ts), so nothing follows what its agent did. */
+    const isEnough = () => running.stoppedBy === 'enough' || this.#store.stopOf(turn.chatId) !== null
+    /** Or they wrote there again since, and nobody knows yet whether that asks for work. */
+    const isHeld = () => isEnough() || this.#store.enoughKept(turn.chatId)?.is === 'asked'
+    /** What they ended there ends as finished, also where something of it was cut off. */
+    const settles = () => {
+      if (running.stoppedBy !== 'enough') return
+      if (running.clock) clearTimeout(running.clock)
+      Object.assign(running, { stoppedBy: null, clock: null, isLast: false })
+      end = { type: 'turn.finished' }
+    }
+    /** What becomes of the documents that the work leaves behind, once the turn has ended (docs-offer.ts). */
+    let offer: Found = null
+    let hasDue = false
+    /** Nobody has looked for keys in what its agent wrote last into them. */
+    let isUnseen = !input.readOnly
     for (;;) {
-      if (finished() && gated) end = await this.#gate(turn, running, ready, place)
-      if (finished()) end = await this.#reviewed(turn, running, ready, place)
+      // What they wrote then opens it again, or not: only then the checks and the review begin, after that is done. Nor do
+      // they for what its agent did besides an answer, when what they wrote to work that they had stopped only asks something.
+      const wasHeld = isHeld()
+      if (goesOn()) this.#enough?.weighs(turn)
+      await this.#untilRead(turn.id, running, wasHeld)
+      let isChecked = finished() && !isEnough() && !(wasHeld && isUnread())
+      if (isChecked) {
+        const due = hasDue ? null : await this.#docs?.due(turn, changed, ready.readOnly)
+        if (due && !running.stoppedBy) {
+          hasDue = true
+          end = await this.#bringsDocs(turn, running, ready, due)
+        }
+        if (finished() && (await this.#docs?.isText(turn.chatId, changed))) this.#notice(turn, DOCS_ONLY)
+        else {
+          if (finished() && gated) end = await this.#gate(turn, running, ready, place)
+          if (finished()) end = await this.#reviewed(turn, running, ready, place)
+        }
+      }
+      // Also where the user had ended the work, and let its agent do only this.
+      if (finished() && !input.readOnly && (isChecked || this.#docs?.isDoing(turn.chatId))) {
+        end = await this.#withoutSecretsInDocs(turn, running, ready)
+        isUnseen = false
+      }
+      if (isChecked) {
+        await this.#untilRead(turn.id, running)
+        isChecked = !isEnough()
+      }
+      running.rounds = false
+      const wasCut = running.stoppedBy === 'enough'
+      settles()
+      // They took it back before it had ended, so what was cut off begins anew.
+      if (wasCut && (this.#store.enoughKept(turn.chatId)?.is ?? 'over') === 'over') continue
       // What the user wrote while the checks or the review ran, or what the agent could not take in while it worked.
       if (!goesOn() || !isUnread()) {
         // Nothing of an ended turn may still use a tool.
@@ -2127,6 +2525,12 @@ export class Runner {
         // This may wait for the env files of other tasks, and what the user writes meanwhile is still in this turn: it is
         // looked for once more after that, and from there on nothing waits until the turn has ended.
         await this.#decisions.settleEnv(turn)
+        if (goesOn() && !isUnread()) offer = (await this.#docs?.finds(turn, changed, ready.readOnly)) ?? null
+        if (goesOn() && !isUnread() && isUnseen) {
+          this.#saySecretsInDocs(turn, await this.#secretsInDocs(turn))
+          isUnseen = false
+        }
+        if (goesOn() && !isUnread()) await this.#untilClosed(turn, running)
         if (!goesOn() || !isUnread()) break
         await keepEnv()
       }
@@ -2136,19 +2540,31 @@ export class Runner {
         end = running.stoppedBy // what it did not read goes with the next message
         continue
       }
-      place = { ...place, trees: now }
+      // What was cut off with it has to be checked once more, when they opened it again.
+      if (isChecked) place = { ...place, trees: now }
       const texts = this.#unread(running)
       const account = this.#store.getAccount(this.#store.findTurn(turn.id)?.accountId ?? ready.account.id)
       const session = this.#sessionOf(turn, account.family)
       const meanwhile = { account, session, text: writtenMeanwhile(texts), attachments: [] }
+      isUnseen = !input.readOnly
       end = await this.#agents(turn, running, { ...this.#now(turn, ready), ...meanwhile })
     }
+    // What was cut off, or that the user ended, nobody may look at any more, also when it goes on one day.
+    if (isUnseen && end !== 'engine' && !running.left) this.#saySecretsInDocs(turn, await this.#secretsInDocs(turn))
+    // Stopped or paused with something that its agent has not read is not done, also when the agent was: it goes on with
+    // that after Resume or a restart, or gets it with the next message.
+    if (finished() && running.stoppedBy && isUnread()) end = running.stoppedBy
+    const isOver = finished() || end === 'user'
+    // What they stopped stays so, also where this turn only answered them.
+    if (finished()) end = this.#enough?.endsAs(turn) ?? end
     // Nothing of an ended turn may still use a tool.
     if (input.hub) this.#hub.close(input.hub.token)
     this.#baseHeads.delete(turn.id)
     // What the agent wrote down for later tasks is still there for the end of the next turn.
     if (running.left) return
     this.#learn(turn, workspaceId)
+    if (finished()) this.#docs?.ends(turn, offer)
+    else if (isOver) this.#docs?.stops(turn.chatId)
     if (running.pausing?.timer) clearTimeout(running.pausing.timer)
     this.#end(turn, running, end)
     await this.#context.refresh(workspaceId).catch((error) => {
@@ -2158,10 +2574,13 @@ export class Runner {
 
   /** Writes the one end event of a turn. */
   #end(turn: Turn, running: Running, end: End): void {
+    // Its agent is gone by then, but one that did not end when it was told to.
+    if (!running.left?.there) this.#store.setUnguarded(turn, false)
     if (end === 'pause') {
       const { by = 'user', cut = false, why } = running.pausing ?? {}
       this.#store.pauseTurn(turn, by, cut, why)
     } else if (typeof end !== 'string') this.#store.append(turn, end)
+    else if (end === 'enough') this.#store.append(turn, { type: 'turn.finished' })
     else {
       const marks = stopMarks(end === 'user' ? running.stoppedFor : null)
       this.#store.append(turn, { type: 'turn.stopped', by: end, ...marks })
@@ -2182,11 +2601,13 @@ export class Runner {
 
   /**
    * The files of a task that goes on after a pause as they were before the turn that was paused first, so that the
-   * checks and the review see all that it changed since then. `null` for any other turn, and when they were not kept.
+   * checks and the review see all that it changed since then. So are those of one that goes on with the documents that the
+   * user let it bring up to date. `null` for any other turn, and when they were not kept.
    */
-  async #sincePause(turn: Turn, running: Running, workspaceId: string): Promise<Trees | null> {
-    if (!running.resumes) return null
-    const first = this.#pausedSince(running.resumes.from)
+  async #sinceBegan(turn: Turn, running: Running, workspaceId: string): Promise<Trees | null> {
+    const docs = this.#store.findTurn(this.#docs?.began(turn.chatId) ?? '')
+    const first = docs ?? (running.resumes && this.#pausedSince(running.resumes.from))
+    if (!first || first.id === turn.id) return null
     const trees = await this.#workspaces.saved(workspaceId, first.id).catch(() => null)
     if (trees) this.#baseHeads.set(turn.id, first.head)
     return trees
@@ -2359,10 +2780,109 @@ export class Runner {
     const computer = project.computer ? computerPlace(workspace.path, this.#dataDir) : null
     const folder = workspace.copy && !computer ? project.path : null
     const { access, led, unasked, free } = toldAccess(this.#store, project.id, chatId, readOnly)
+    const theirs = readOnly ? null : staysTold(this.#store, chatId)
+    const place = [access, computer, null] as const
+    const docs = docsTold(this.#store, chatId, readOnly)
     return {
-      instructions: instructions(null, none, checks, folder, [], access, computer, null, skills, led, unasked, free),
+      instructions: instructions(null, none, checks, folder, [], ...place, skills, led, unasked, free, theirs, docs),
       notes: null,
       writable: [],
+    }
+  }
+
+  /** Has the agent that works on a turn now go on with words of Vecdo. */
+  #goesOnWith(turn: Turn, running: Running, input: TurnInput, text: string): Promise<End> {
+    const account = this.#worker(turn, input)
+    const session = this.#sessionOf(turn, account.family)
+    return this.#agents(turn, running, { ...this.#now(turn, input), ...{ account, session, text, attachments: [] } })
+  }
+
+  /** The agent only named documents that are part of its work here, so it brings them up to date before anything is checked. */
+  #bringsDocs(turn: Turn, running: Running, input: TurnInput, { files, what, why }: Due): Promise<End> {
+    this.#inRound(turn, running)
+    this.#notice(turn, docsGoOn(docsNames(files), why))
+    return this.#goesOnWith(turn, running, input, docsAreWork(files, what, why))
+  }
+
+  /**
+   * No document gets a password or a key: what an agent wrote into them for the user without asking what, nobody else may
+   * have looked at. It takes out what the engine finds, and what is there after that is told.
+   */
+  async #withoutSecretsInDocs(turn: Turn, running: Running, input: TurnInput): Promise<End> {
+    const found = await this.#secretsInDocs(turn)
+    let end: End = { type: 'turn.finished' }
+    if (found.length > 0 && !running.stoppedBy) {
+      this.#inRound(turn, running)
+      this.#notice(turn, docsHadSecret(docsNames(found)))
+      end = await this.#goesOnWith(turn, running, input, docsHaveSecret(found))
+      this.#saySecretsInDocs(turn, await this.#secretsInDocs(turn))
+    } else this.#saySecretsInDocs(turn, found)
+    return running.stoppedBy ?? end
+  }
+
+  /**
+   * The documents in which the agent of a turn wrote something like a password or a key for the user, as it is now. Also
+   * where it did that before a limit, a failure or a restart cut it off: it goes on with that here.
+   */
+  async #secretsInDocs(turn: Turn): Promise<string[]> {
+    if (!this.#docs?.isWriting(turn.chatId)) return []
+    const { workspaceId } = this.#store.getChat(turn.chatId)
+    const first = this.#cutOffBefore(turn) ?? turn
+    const trees = await this.#workspaces.saved(workspaceId, first.id).catch(() => null)
+    return this.#docs.secretsIn(first, () => this.#changedIn(first, workspaceId, trees), this.#headBefore(first))
+  }
+
+  /** The first of the turns right before one that did not come to their end, one after the other. */
+  #cutOffBefore({ id, chatId }: Turn): Turn | null {
+    let first: Turn | null = null
+    for (const turn of this.#store.lastTurns(chatId, MOST_CUT_OFF, id)) {
+      if (turn.status === 'finished' || turn.status === 'stopped') break
+      first = turn
+    }
+    return first
+  }
+
+  #saySecretsInDocs(turn: Turn, found: readonly string[]): void {
+    if (found.length > 0) this.#notice(turn, docsKeepSecret(docsNames(found)), true)
+  }
+
+  /**
+   * What an agent hears in place of a push with which a password or a key in such a document would reach a server, also of
+   * one that it wants to run outside the guard. `null`: there is none.
+   */
+  async leaksInPush(
+    turn: Turn,
+    command: string,
+    folders: string[],
+    folder?: string,
+    shell?: Dialect,
+  ): Promise<string | null> {
+    if (!this.#docs?.isWriting(turn.chatId)) return null
+    if (!concernsOf(command, folders, folder, 0, false, shell).some(isPush)) return null
+    const found = await this.#secretsInDocs(turn)
+    return found.length > 0 ? docsBeforePush(found) : null
+  }
+
+  /**
+   * What a turn has changed itself in each folder, without what came with a merge of another branch, like main, which is
+   * not the agent's work. `null` when it cannot be told, like when the files could not be kept.
+   */
+  async #changedIn(turn: Turn, workspaceId: string, trees: Trees | null): Promise<ChangedIn[] | null> {
+    if (!trees) return null
+    try {
+      const all: ChangedIn[] = []
+      for (const { repository, name, path, branch } of this.#workspaces.folders(workspaceId)) {
+        const start = trees.get(repository)
+        const to = await this.#workspaces.tree(workspaceId, repository)
+        if (!start || to === start) continue
+        const { tree: from } = await this.#ownBase(turn, workspaceId, start, repository)
+        if (to === from) continue
+        const files = await this.#workspaces.changedBetween(workspaceId, from, to, repository)
+        if (files.length > 0) all.push({ folder: { repository, name, path, branch }, from, to, files })
+      }
+      return all
+    } catch {
+      return null
     }
   }
 
@@ -2380,14 +2900,16 @@ export class Runner {
       if (!changed.some(({ checks }) => checks.length > 0)) return finished
       const leave = await this.#turnToCheck(turn, running, changed.flatMap(checksOf))
       if (!leave) return running.stoppedBy ?? 'user'
-      const failed = await this.#check(turn, running, changed, setUp).finally(leave)
+      const first = await this.#check(turn, running, changed, setUp).finally(leave)
+      const { failed } = await this.#withServices(turn, running, changed, setUp, first)
       if (running.stoppedBy) return running.stoppedBy
       await this.#noteChecks(workspaceId, changed, failed)
       // Checks that the turn has just brought, in a new project, have nothing to compare with.
       const compared = changed.filter(({ fresh }) => !fresh)
       if (failed?.length === 0) await this.#tellChecking(turn, running, workspaceId, compared, trees)
-      if (failed === null || failed.length === 0) return finished
-      const names = failed.map(({ name }) => name).join(', ')
+      const wrong = ofTheCode(failed)
+      if (wrong.length === 0) return finished
+      const names = wrong.map(({ name }) => name).join(', ')
       if (fixes > 0 && fixes % FIXES === 0) {
         const options = [CHECKS_AGAIN, CHECKS_STOP].map((label) => ({ label, description: null }))
         const question = { title: checksStillFail(fixes, names), detail: null, options, multiple: false }
@@ -2400,14 +2922,18 @@ export class Runner {
         // Either may come with a note of the user: a stop with a reason is still a stop.
         if (noteOn(answer, CHECKS_STOP) !== null)
           return { type: 'turn.failed', reason: 'checks', message: `These checks fail: ${names}` }
+        // What they wrote in its place may end the work as well.
+        await this.#untilRead(turn.id, running)
+        if (running.stoppedBy) return running.stoppedBy
         words = noteOn(answer, CHECKS_AGAIN) ?? answer
       }
-      const [some, them] = failed.length === 1 ? ['A check', 'it'] : ['Checks', 'them']
+      const [some, them] = wrong.length === 1 ? ['A check', 'it'] : ['Checks', 'them']
       this.#notice(turn, `${some} failed (${names}), so the agent fixes ${them}.`)
       // At a limit, another account may have taken over.
       const account = this.#store.getAccount(this.#store.findTurn(turn.id)?.accountId ?? input.account.id)
       const session = this.#sessionOf(turn, account.family)
-      const fix = { account, session, text: checksFailed(failed, words), attachments: [] }
+      const text = checksFailed(wrong, words) + leaveThese(failed?.filter(isLacking) ?? [])
+      const fix = { account, session, text, attachments: [] }
       const end = await this.#agents(turn, running, { ...this.#now(turn, input), ...fix })
       if (typeof end === 'string' || end.type !== 'turn.finished') return end
       words = ''
@@ -2638,6 +3164,10 @@ export class Runner {
     },
   ): Promise<{ ok: boolean; findings: string } | null> {
     const { workspaceId } = place
+    this.#inRound(turn, running)
+    // What the user said before it may have ended the work: then no review begins, and none is told as cut off.
+    await this.#untilRead(turn.id, running)
+    if (running.stoppedBy) return null
     this.#store.append(turn, { type: 'review.started', accountId: account.id, model, ...(fixes ? { fixes } : {}) })
     const text = await request()
     const before = new Map<string | null, Set<string>>()
@@ -2783,9 +3313,14 @@ export class Runner {
     start: string,
     repository: string | null,
   ): Promise<{ tree: string; merged: boolean }> {
-    const own = this.#baseHeads.has(turn.id) ? this.#baseHeads.get(turn.id) : this.#store.findTurn(turn.id)?.head
-    const head = repository === null ? (own ?? null) : null
+    const head = repository === null ? this.#headBefore(turn) : null
     return this.#workspaces.ownBase(workspaceId, start, head, repository).catch(() => ({ tree: start, merged: false }))
+  }
+
+  /** The commit on which the own folder of a task was when what this turn does began. */
+  #headBefore(turn: Turn): string | null {
+    const known = this.#baseHeads.get(turn.id)
+    return (known === undefined ? this.#store.findTurn(turn.id)?.head : known) ?? null
   }
 
   /** `afresh`: only what was found green on files that were all read again, for a merge that nobody is asked about. */
@@ -2805,7 +3340,7 @@ export class Runner {
   }
 
   /** Keeps whether the checks of the task's own folder passed on the files it has now, for a merge of the Decider. */
-  async #noteChecks(workspaceId: string, checked: Checked[], failed: (Check & CheckResult)[] | null): Promise<void> {
+  async #noteChecks(workspaceId: string, checked: Checked[], failed: FailedCheck[] | null): Promise<void> {
     const own = checked.find(({ repository }) => repository === null)
     if (!own || own.checks.length === 0) return
     const green = this.#greenOf(workspaceId)
@@ -2857,7 +3392,8 @@ export class Runner {
       step({ kind: 'checks', state: 'waiting', text: '' })
       const leave = await this.#turnToCheck(turn, running, checksOf(own))
       if (!leave) return stopped
-      let failed: (Check & CheckResult)[] | null
+      let failed: FailedCheck[] | null
+      const setUp = new Set<string>()
       try {
         // What is proven has to be what is merged: files that changed while the checks waited are not those of `tree`.
         if ((await treeNow()) !== tree) {
@@ -2865,19 +3401,30 @@ export class Runner {
           return { ok: false, fix: false, why: 'The files of the task changed while its checks waited for their turn.' }
         }
         step({ kind: 'checks', state: 'running', text: `${names} ${own.checks.length === 1 ? 'runs' : 'run'}` })
-        failed = await this.#check(turn, running, [own], new Set())
+        failed = await this.#check(turn, running, [own], setUp)
       } finally {
         leave()
       }
+      const waited = await this.#withServices(turn, running, [own], setUp, failed, { onlyThese: true })
       if (signal.aborted) return stopped
+      if (waited.changed) {
+        step({ kind: 'checks', state: 'failed', text: 'the files changed' })
+        return { ok: false, fix: false, why: 'The files of the task changed while its checks waited for a service.' }
+      }
+      failed = waited.failed
       if (failed === null) {
         step({ kind: 'checks', state: 'failed', text: 'cannot run here' })
         return { ok: false, fix: false, why: 'The checks cannot run on this computer.' }
       }
-      if (failed.length > 0) {
-        const fail = `${andList(failed.map(({ name }) => name))} ${failed.length === 1 ? 'fails' : 'fail'}`
+      const wrong = ofTheCode(failed)
+      if (wrong.length > 0) {
+        const fail = `${andList(wrong.map(({ name }) => name))} ${wrong.length === 1 ? 'fails' : 'fail'}`
         step({ kind: 'checks', state: 'failed', text: fail })
-        return { ok: false, fix: true, why: `${fail}.`, work: checksFailed(failed, '') }
+        return { ok: false, fix: true, why: `${fail}.`, work: checksFailed(wrong, '') }
+      }
+      if (failed.length > 0) {
+        step({ kind: 'checks', state: 'failed', text: 'a service that they need is not there' })
+        return { ok: false, fix: false, why: `Nothing shows that the code works: ${needWords(failed)}.` }
       }
       // A check that writes, like a formatter, has changed what is merged.
       if ((await treeNow()) !== tree) {
@@ -2995,11 +3542,17 @@ export class Runner {
       step({ kind: 'local', state: 'failed', text: 'none on this computer' })
       return { ok: false, why: 'the project has no CI on this computer.' }
     }
-    if (commands.some(({ container }) => container) && !(await dockerRuns())) {
-      step({ kind: 'local', state: 'failed', text: 'Docker does not run' })
-      return { ok: false, why: 'Docker does not run, which its CI on this computer needs.' }
-    }
     const running = this.#runningFor(signal)
+    if (commands.some(({ container }) => container)) {
+      const why = 'the CI of the project on this computer runs in a container'
+      const { ok, text } = this.#services
+        ? await this.#bringUp(turn, running, { ports: null, onlyDocker: true, why, tellsMissing: true })
+        : { ok: await dockerRuns(), text: '' }
+      if (!ok) {
+        step({ kind: 'local', state: 'failed', text: 'Docker does not run' })
+        return { ok: false, why: `Docker does not run, which its CI on this computer needs. ${text}`.trim() }
+      }
+    }
     const shown = commands.map(({ name, command }) => ({ name: `${name} (CI here)`, command }))
     const leave = await this.#turnToCheck(turn, running, shown)
     if (!leave) return { ok: false, why: 'Vecdo stopped before its CI on this computer was done.' }
@@ -3032,33 +3585,55 @@ export class Runner {
     }: { sha: string; tree: string; commands: CiCommand[]; signal: AbortSignal; step: (step: MergeStep) => void },
   ): Promise<LocalCiResult> {
     const { workspaceId } = this.#store.getChat(turn.chatId)
-    const { projectId, path } = this.#store.getWorkspace(workspaceId)
+    const { path } = this.#store.getWorkspace(workspaceId)
     const short = sha.slice(0, 7)
     const names = andList(commands.map(({ name }) => name))
     step({ kind: 'local', state: 'running', text: `${names} ${commands.length === 1 ? 'runs' : 'run'} on ${short}` })
-    // With Full access the checks run as the agents do, without the guard, like the tests of Vecdo itself need.
-    // Those of a task of Vecdo Bot in the minimum guard, like its agent.
-    const guard =
-      fullGuardOf(this.#store, projectId, turn.chatId) ??
-      withDocker(throughProxy(this.#guard, await this.#proxyOf(workspaceId), path), this.#dockerOf(turn))
+    const { guard, closed } = await this.#guardOfChecks(turn, path)
     for (const { name, command, container, image } of commands) {
       // A stop that came while nothing ran: no command starts any more.
       if (signal.aborted) return { ok: false, why: 'Vecdo stopped before its CI on this computer was done.' }
       const shown = `${name} (CI here)`
-      this.#store.append(turn, { type: 'check.started', name: shown, command })
-      running.check = new AbortController()
-      const writable = [path, gitCommonDir(path)]
-      const { signal: stop } = running.check
-      // A container of the CI is started by the engine itself, with a copy of the commit and no folder of this
-      // computer. A script of the project that starts one gets it through the filter of Docker of the task.
-      const { ok, seconds, output } = await (container
-        ? runInContainer({ repository: path, sha, image: image ?? '', command, signal: stop, timeoutMs: LOCAL_CI_MS })
-        : runCheck(command, path, guard, writable, stop, LOCAL_CI_MS)
-      ).catch((error: unknown) => ({ ok: false, seconds: 0, output: (error as Error).message }))
-      running.check = null
-      this.#store.append(turn, { type: 'check.finished', name: shown, ok, seconds, output: ok ? '' : output })
+      const run = async (): Promise<FailedCheck> => {
+        this.#store.append(turn, { type: 'check.started', name: shown, command })
+        running.check = new AbortController()
+        const writable = [path, gitCommonDir(path)]
+        const { signal: stop } = running.check
+        // A container of the CI is started by the engine itself, with a copy of the commit and no folder of this
+        // computer. A script of the project that starts one gets it through the filter of Docker of the task.
+        const result: CheckResult = await (container
+          ? runInContainer({ repository: path, sha, image: image ?? '', command, signal: stop, timeoutMs: LOCAL_CI_MS })
+          : runCheck(command, path, guard, writable, stop, LOCAL_CI_MS)
+        ).catch((error: unknown) => ({ ok: false, seconds: 0, output: (error as Error).message }))
+        const lack = result.ok ? null : await this.#lackOf(turn, running, shown, result, closed)
+        running.check = null
+        const ended = { name: shown, command, ...result, lack }
+        this.#ended(turn, ended)
+        return ended
+      }
+      let ended = await run()
+      let why = ''
+      while (ended.lack) {
+        const before = await this.#workspaces.tree(workspaceId)
+        const { there, missing } = await this.#supplied(turn, running, [ended], true)
+        why = missing?.text ?? ''
+        if (there.length === 0) break
+        // Exactly the commit that is merged, also after it waited for a service.
+        if ((await this.#workspaces.tree(workspaceId)) !== before) {
+          step({ kind: 'local', state: 'failed', text: 'the files changed' })
+          return { ok: false, why: 'the files of the task changed meanwhile.' }
+        }
+        // A stop that came while Vecdo looked at them: it does not run again.
+        if (signal.aborted) break
+        ended = await run()
+      }
       if (signal.aborted) return { ok: false, why: 'Vecdo stopped before its CI on this computer was done.' }
-      if (!ok) {
+      if (ended.lack) {
+        step({ kind: 'local', state: 'failed', text: `${name} needs ${ended.lack.text}` })
+        const says = `its CI on this computer says nothing of the code, because ${needWords([ended])}.`
+        return { ok: false, why: `${says} ${why}`.trim() }
+      }
+      if (!ended.ok) {
         step({ kind: 'local', state: 'failed', text: `${name} fails on ${short}` })
         return { ok: false, why: `its CI on this computer failed: ${name}.` }
       }
@@ -3099,7 +3674,7 @@ export class Runner {
       goesAlong: [],
       ...{ done: Promise.resolve(), over: Promise.resolve(), clock: null, leave: () => {}, left: null },
       ...{ check: null, toldChecking: '', declined: false },
-      ...{ pausing: null, safe: null, settle: null, wake: null, own: new Set<string>(), resumes: null },
+      ...{ pausing: null, safe: null, settle: null, wake: null, own: new Set<string>(), resumes: null, chosen: null },
       docker: false,
       tries: noTries(),
     }
@@ -3125,14 +3700,14 @@ export class Runner {
     for (;;) {
       // A stop that came while the request was made, before the reviewer runs.
       if (running.stoppedBy) return { text: '', failed: 'Stopped' }
-      const over = this.#overBudget(id)
-      if (over) return { text: '', failed: over.message }
-      const { capped, session, ...result } = await this.#reviewRun(turn, running, run, ms)
-      if (!capped) return result
-      // A key spends only what the user has allowed for the task, also in a review, and asks at the cap, like the work.
-      const more = await this.#allowSpending(turn, id)
+      const { over, goesOn, session, ...result } = await this.#reviewRun(turn, running, run, ms)
+      if (over?.is === 'used' && !over.onlyHere) this.#tellBudget(turn, id, true)
+      if (over?.is === 'used' || over?.is === 'unticked' || (!over && !goesOn)) return result
+      if (over?.is === 'held') await this.#untilFree(turn, running, input, over.why)
+      // A key without a budget spends only what the user has allowed for the task, also in a review, and asks at the cap.
+      const refused = over?.is === 'asks' && !(await this.#allowSpending(turn, id))
       if (running.stoppedBy) return { text: '', failed: 'Stopped' }
-      if (!more) {
+      if (refused) {
         running.declined = true
         return { text: '', failed: `the task does not spend more with "${label}", as you chose` }
       }
@@ -3146,53 +3721,56 @@ export class Runner {
   }
 
   /**
-   * One run of a reviewer. `capped`: a key stopped at what the user has allowed for the task, before it answered.
-   * `session`: its own conversation, which it can go on with.
+   * One run of a reviewer. `over`: why its key may not spend more, before it answered. `goesOn`: its CLI has spent all
+   * that it was given, and there is more by now. `session`: its own conversation, which it can go on with.
    */
   async #reviewRun(
     turn: Turn,
     running: Running,
     input: TurnInput,
     ms: number,
-  ): Promise<{ text: string; failed: string | null; capped: boolean; session: string | null }> {
-    const { id, kind, budget, spent } = this.#store.getAccount(input.account.id)
-    const taskLeft = kind === 'key' ? this.#taskLeft(turn.chatId, id) : Number.POSITIVE_INFINITY
+  ): Promise<{ text: string; failed: string | null; over: Over | null; goesOn: boolean; session: string | null }> {
+    const { id } = input.account
     const session = input.session?.id ?? null
-    if (taskLeft === 0) return { text: '', failed: 'The task has spent what the user allowed', capped: true, session }
-    const monthLeft = (budget ?? 0) - spent
-    const key = kind === 'key' ? { command: this.#secrets.command(id), left: Math.min(monthLeft, taskLeft) } : null
     const maintenance = await this.#untilCliReady(input.account.family, () => running.stoppedBy !== null)
     if (maintenance) {
       const doing = maintenance === 'update' ? 'updating' : 'installing'
       return {
         text: '',
         failed: `Vecdo is ${doing} ${FAMILY_NAMES[input.account.family]}. Try again in a moment.`,
-        capped: false,
-        session,
+        ...{ over: null, goesOn: false, session },
       }
     }
+    // A key only reviews its own work, so what it costs belongs to the account of the turn.
+    const spender = this.#spends(turn, running, input)
+    if (spender && 'is' in spender) return { text: '', failed: spender.why, over: spender, goesOn: false, session }
     let text = ''
     let failed: string | null = 'The reviewer ended without a result'
+    let atLimit = false
     let started = session
     const active = { family: input.account.family }
     this.#reviewing.add(active)
     const timer = setTimeout(() => running.run?.stop(), ms)
     try {
+      if (spender) this.#logSpending(turn, input.account)
+      const key = spender && { command: this.#secrets.command(id), left: spender.left }
       running.run = this.#adapters[input.account.family].run({ ...input, key })
       for await (const event of running.run.events) {
         if (event.type === 'session.started') started = event.nativeSessionId
         if (event.type === 'text.delta') text += event.text
         if (event.type === 'cost') {
-          // A key only reviews its own work, so the cost belongs to the account of the turn.
           this.#store.append(turn, event)
-          // Other tasks spend from the same budget, and this task only what the user has allowed.
-          if (this.#overBudget(id) || (kind === 'key' && this.#taskLeft(turn.chatId, id) === 0)) running.run?.stop()
+          spender?.spent(event.usd)
+          this.#tellBudget(turn, id, spender?.over?.is === 'used')
+          // It only reads, so nothing of it is left half done.
+          if (spender?.over) running.run?.stop()
         }
         if (event.type === 'usage') {
           this.#store.recordUsage({ turnId: turn.id, accountId: id, model: input.model, kind: 'review', ...event })
         }
         if (event.type === 'turn.finished') failed = null
         if (event.type === 'turn.failed') failed = event.message
+        atLimit = event.type === 'turn.failed' && event.reason === 'limit'
         if (event.type === 'turn.finished' || event.type === 'turn.failed') break
       }
     } catch (error) {
@@ -3201,12 +3779,12 @@ export class Runner {
       this.#reviewing.delete(active)
       clearTimeout(timer)
       running.run = null
+      spender?.end()
     }
-    if (failed === null) return { text, failed, capped: false, session: started }
-    const over = this.#overBudget(id)
-    // At the cap of the task by what Vecdo counts itself, see `#attempt`.
-    const capped = kind === 'key' && !over && !running.stoppedBy && this.#taskLeft(turn.chatId, id) === 0
-    return { text, failed: over?.message ?? failed, capped, session: started }
+    if (failed === null) return { text, failed, over: null, goesOn: false, session: started }
+    const over = spender?.over ?? null
+    const goesOn = !over && atLimit && spender?.usedAll === true
+    return { text, failed: over?.why ?? failed, over, goesOn, session: started }
   }
 
   /**
@@ -3261,6 +3839,7 @@ export class Runner {
    */
   async #turnToCheck(turn: Turn, running: Running, checks: Check[]): Promise<(() => void) | null> {
     if (running.stoppedBy) return null
+    this.#inRound(turn, running)
     const stop = new AbortController()
     running.check = stop
     this.#waitToCheck.add(turn.id)
@@ -3280,13 +3859,8 @@ export class Runner {
    * Those of the other repositories say where they ran, like "test in backend". `null` when they cannot run on this
    * computer.
    */
-  async #check(
-    turn: Turn,
-    running: Running,
-    folders: Checked[],
-    setUp: Set<string>,
-  ): Promise<(Check & CheckResult)[] | null> {
-    const failed: (Check & CheckResult)[] = []
+  async #check(turn: Turn, running: Running, folders: Checked[], setUp: Set<string>): Promise<FailedCheck[] | null> {
+    const failed: FailedCheck[] = []
     for (const folder of folders) {
       if (folder.checks.length === 0) continue
       const { path } = folder
@@ -3299,15 +3873,15 @@ export class Runner {
         this.#store.append(turn, { type: 'check.started', name: check.name, command: check.command })
         running.check = new AbortController()
         let result: CheckResult
+        let lack: Lack | null = null
         try {
-          // With Full access the checks run as the agents do, without the guard, like the tests of Vecdo itself need.
-          const { workspaceId } = this.#store.getChat(turn.chatId)
-          const { projectId } = this.#store.getWorkspace(workspaceId)
-          // Those of a task of Vecdo Bot in the minimum guard, like its agent.
-          const guard =
-            fullGuardOf(this.#store, projectId, turn.chatId) ??
-            withDocker(throughProxy(this.#guard, await this.#proxyOf(workspaceId), path), this.#dockerOf(turn))
+          const { guard, closed } = await this.#guardOfChecks(turn, path)
           result = await runCheck(check.command, path, guard, [path, gitCommonDir(path)], running.check.signal)
+          // Cut off, as the user wants no more checks, it neither passed nor failed.
+          if (running.stoppedBy === 'enough') return failed
+          // Packages come from no service of the project, and are not installed once more with one.
+          if (own === setup) delete result.unreached
+          else if (!result.ok) lack = await this.#lackOf(turn, running, check.name, result, closed)
         } catch (error) {
           // Like on a computer without the data guard.
           const output = (error as Error).message
@@ -3317,14 +3891,158 @@ export class Runner {
         } finally {
           running.check = null
         }
-        const { ok, seconds, output } = result
-        this.#store.append(turn, { type: 'check.finished', name: check.name, ok, seconds, output: ok ? '' : output })
+        this.#ended(turn, { ...check, ...result, lack })
         if (running.stoppedBy) return failed
-        if (!ok) failed.push({ ...check, ...result })
-        if (!ok && own === setup) break // without the packages the others fail as well
+        if (!result.ok) failed.push({ ...check, ...result, lack })
+        if (!result.ok && own === setup) break // without the packages the others fail as well
       }
     }
     return failed
+  }
+
+  #ended(turn: Turn, { name, ok, seconds, output, lack }: FailedCheck): void {
+    const needs = lack ? { needs: lack.text } : {}
+    this.#store.append(turn, { type: 'check.finished', name, ok, seconds, output: ok ? '' : output, ...needs })
+  }
+
+  /**
+   * The guard of the checks of a turn, and whether Docker is closed in it. With Full access they run as the agents do,
+   * without the guard, like the tests of Vecdo itself need; those of a task of Vecdo Bot in the minimum guard, like its
+   * agent.
+   */
+  async #guardOfChecks(turn: Turn, path: string): Promise<{ guard: Guard; closed: boolean }> {
+    const { workspaceId } = this.#store.getChat(turn.chatId)
+    const { projectId } = this.#store.getWorkspace(workspaceId)
+    const full = fullGuardOf(this.#store, projectId, turn.chatId)
+    if (full) return { guard: full, closed: accessOf(this.#store, projectId, turn.chatId).led }
+    const docker = this.#dockerOf(turn)
+    const guard = withDocker(throughProxy(this.#guard, await this.#proxyOf(workspaceId), path), docker)
+    return { guard, closed: docker === null }
+  }
+
+  /** The service of the project that a check needed and did not find. `null`: as far as Vecdo can tell the code failed. */
+  async #lackOf(
+    turn: Turn,
+    running: Running,
+    check: string,
+    { unreached, output, seconds }: CheckResult,
+    closed: boolean,
+  ): Promise<Lack | null> {
+    if (!this.#services || !unreached?.any) return null
+    const { workspaceId } = this.#store.getChat(turn.chatId)
+    const { projectId } = this.#store.getWorkspace(workspaceId)
+    const failed = { project: projectId, task: workspaceId, unreached, output, seconds, closed }
+    const lack = await this.#services.lacking(failed, running.check?.signal).catch((error) => {
+      console.error('Vecdo could not look for what a check needs', error)
+      return null
+    })
+    // It ran once more with the service already, so what it says now it says of the code.
+    return lack?.back && lacksOf({ name: check, lack }).every((each) => running.served?.get(each)) ? null : lack
+  }
+
+  /**
+   * Checks that failed because a service of the project is not there, like its database in a Docker that is closed: Vecdo
+   * brings it up and runs only these once more, as the owner asked on 2026-12-29, with those that may have failed by it
+   * too (`isUnsure`). The checks of other tasks need not wait meanwhile, because Docker may take minutes. One that finds
+   * only then what else it needs, like the database once Docker itself is there, gets that too. What a check still lacks
+   * after that the chat says, and nobody is asked to change the code for it.
+   *
+   * When somebody changes files meanwhile, like the user, all checks run again, because the others have not seen these.
+   * With `onlyThese`, for a merge, none does (`changed`): the files of before are what is merged, and an agent would be
+   * asked to commit what the user is writing, as if the checks had written it.
+   */
+  async #withServices(
+    turn: Turn,
+    running: Running,
+    folders: Checked[],
+    setUp: Set<string>,
+    first: FailedCheck[] | null,
+    { onlyThese = false } = {},
+  ): Promise<{ failed: FailedCheck[] | null; changed: boolean }> {
+    const { workspaceId } = this.#store.getChat(turn.chatId)
+    const missed: Missing[] = []
+    let failed = first
+    for (;;) {
+      const lacking = failed?.filter(isLacking) ?? []
+      if (!failed || lacking.length === 0 || running.stoppedBy) return { failed, changed: false }
+      const beside = lackBeside(lacking)
+      const unsure = beside ? failed.filter(isUnsure) : []
+      for (const one of unsure) {
+        one.lack = beside
+        // Said of its run that has ended already, so that nobody takes that for a failure of the code meanwhile.
+        this.#ended(turn, { ...one, seconds: 0, output: '' })
+      }
+      const trees = await this.#workspaces.trees(workspaceId).catch(() => null)
+      const { there, missing } = await this.#supplied(turn, running, lacking)
+      if (missing) missed.push(missing)
+      if (there.length === 0) {
+        const all = [...lacking, ...unsure]
+        const lacks = all.flatMap(lacksOf)
+        // What was tried just now has a line in the chat that needs an end. Else the chat hears only what is new.
+        const isNews = missed.length > 0 || lacks.some((each) => !running.lacked?.has(each))
+        if (isNews && !running.stoppedBy) this.#store.append(turn, { type: 'notice', ...couldNotTell(all, missed) })
+        running.lacked = new Set([...(running.lacked ?? []), ...lacks])
+        return { failed, changed: false }
+      }
+      const those = [...there, ...unsure]
+      const isOne = (folder: Checked, check: Check) => those.some(({ name }) => name === namedIn(folder, check).name)
+      const again = folders.map((all) => ({ ...all, checks: all.checks.filter((check) => isOne(all, check)) }))
+      const leave = await this.#turnToCheck(turn, running, again.flatMap(checksOf))
+      if (!leave) return { failed, changed: false }
+      try {
+        // Files that changed meanwhile are not those that the other checks have seen.
+        const changed = (await this.#changed(workspaceId, folders, trees)).length > 0
+        if (changed && onlyThese) return { failed, changed }
+        const others = changed ? [] : failed.filter((one) => !those.includes(one))
+        const second = await this.#check(turn, running, changed ? folders : again, setUp)
+        failed = second && [...others, ...second]
+      } finally {
+        leave()
+      }
+    }
+  }
+
+  /**
+   * Of checks that lack a service those that find it now, because it is there again or Vecdo brings it up: each by its own
+   * service, and each of these once in a turn, so that a check that never finds it does not run twice at each fix.
+   * `missing`: why the others do not, which the chat hears from here only with `tellsMissing`.
+   */
+  async #supplied(
+    turn: Turn,
+    running: Running,
+    lacking: FailedCheck[],
+    tellsMissing = false,
+  ): Promise<{ there: FailedCheck[]; missing: Missing | null }> {
+    const served = running.served ?? new Map<string, boolean>()
+    running.served = served
+    // One whose service could not be had runs again too once that is there by itself.
+    const first = lacking.filter((one) =>
+      lacksOf(one).some((each) => !served.has(each) || (one.lack?.back && !served.get(each))),
+    )
+    const wanted = first.filter(({ lack }) => lack?.helps && !lack.back)
+    const brought = wanted.length > 0 ? await this.#bringUp(turn, running, { ...needOf(wanted), tellsMissing }) : null
+    if (running.stoppedBy) return { there: [], missing: null }
+    const there = first.filter((one) => isSupplied(one, brought ? brought.up : []))
+    for (const one of first) for (const each of lacksOf(one)) served.set(each, there.includes(one))
+    return { there, missing: brought?.ok === false && brought.text ? brought : null }
+  }
+
+  /** Opens Docker where it is closed and starts what a turn needs of its project, until it is there or cannot be had. */
+  async #bringUp(turn: Turn, running: Running, need: CheckNeed): Promise<Brought> {
+    if (!this.#services) return { ok: false, up: null, text: '', short: '' }
+    const { workspaceId } = this.#store.getChat(turn.chatId)
+    const { projectId } = this.#store.getWorkspace(workspaceId)
+    const stop = new AbortController()
+    running.check = stop
+    if (running.stoppedBy) stop.abort()
+    try {
+      return await this.#services.bringUp({
+        ...{ ...need, turn, project: projectId, task: workspaceId, signal: stop.signal },
+        tell: (said) => this.#store.append(turn, { type: 'notice', ...said }),
+      })
+    } finally {
+      running.check = null
+    }
   }
 
   /**
@@ -3366,6 +4084,7 @@ export class Runner {
         } else {
           input = this.#handOver(turn, running, plain, next, worked)
           plain = input
+          if (next.by === 'user') running.chosen = next.account.id
           // Who the user chose begins anew, also with what it may try at its own limit.
           tried.clear()
           limit = undefined
@@ -3396,16 +4115,31 @@ export class Runner {
       let { end } = attempt
       worked ||= attempt.worked
       began ||= attempt.began
+      // Without a word and without a step nothing is done, whatever its CLI says: such an end is never shown as "Done".
+      const isSilent = end.type === 'turn.finished' && !attempt.worked && !this.#mayBeSilent(turn)
+      if (isSilent) end = { type: 'turn.failed', reason: 'other', message: SILENT_END }
       // It got somewhere: errors that pass are counted anew after that. Not those of no known kind, and not all of the
       // turn, or an error that comes back after every step would be tried without end.
       if (attempt.progressed) running.tries.row = 0
+      // It has done the last that the user wanted, so nobody checks, reviews or fixes anything after it.
+      if (running.isLast && takesMessages && end.type === 'turn.finished') running.stoppedBy ??= 'enough'
       // A stopped agent often reports a failure. The stop is the real reason.
       if (running.stoppedBy) return end.type === 'turn.finished' ? end : running.stoppedBy
       // It was stopped for the one that the user chose, or could not go on before that.
       if (running.next && takesMessages && end.type !== 'turn.finished') continue
 
-      // A key spends only as much as the user has allowed for this task, and asks at the cap.
-      if (attempt.capped) {
+      // A key with a budget spends as far as that, and nobody is asked (key-budget.ts). While what is left of it is held
+      // for others that work with it now, the task waits for them.
+      const { over } = attempt
+      if (over?.is === 'used' && !over.onlyHere) this.#tellBudget(turn, account.id, true)
+      if (over?.is === 'held') {
+        await this.#untilFree(turn, running, input, over.why, takesMessages)
+        if (running.stoppedBy) return running.stoppedBy
+        again('what was left of the budget of its API key was held for other agents, and there is room again')
+        continue
+      }
+      // One without a budget spends only as much as the user has allowed for this task, and asks at the cap.
+      if (over?.is === 'asks') {
         const more = await this.#allowSpending(turn, account.id)
         if (running.stoppedBy) return running.stoppedBy
         if (!more) {
@@ -3414,6 +4148,10 @@ export class Runner {
           return 'user'
         }
         again('the user has allowed more money for this task')
+        continue
+      }
+      if (attempt.goesOn) {
+        again('the budget of its API key has room again')
         continue
       }
 
@@ -3447,16 +4185,18 @@ export class Runner {
         if (checked?.info?.signedIn) {
           this.#notice(
             turn,
-            `The login of ${account.label} could not be renewed in the data guard, which keeps the keychain closed, so Vecdo renewed it outside. The agent goes on.`,
+            `The sign-in of ${account.label} could not be renewed in the data guard, which keeps the keychain closed, so Vecdo renewed it outside. The agent goes on.`,
           )
-          again('the login had to be renewed', { account: checked })
+          again('the sign-in had to be renewed', { account: checked })
           continue
         }
       }
 
-      // What a CLI calls a short limit of requests is the usage limit of the plan when the login has nothing left: then
-      // it goes the way of limits, which waits for the reset or goes on with another account, and is not tried again.
-      if (end.type === 'turn.failed' && end.reason === 'rate' && (await this.#usedUp(input))) {
+      // What a CLI calls a short limit of requests, or says in words that nobody knows, is the usage limit of the plan
+      // when the login has nothing left: then it goes the way of limits, which waits for the reset or goes on with
+      // another account, and is not tried again. The words of a CLI change with an update of it, what is left does not.
+      const isUnclear = end.type === 'turn.failed' && (end.reason === 'rate' || end.reason === 'other')
+      if (end.type === 'turn.failed' && isUnclear && !attempt.final && (await this.#usedUp(input))) {
         end = { ...end, reason: 'limit' }
       }
       if (running.stoppedBy) return running.stoppedBy
@@ -3465,20 +4205,41 @@ export class Runner {
       // by what the user does about it.
       if (attempt.final) return end
 
+      // It did nothing: it is asked again, as seldom as after an error that nobody knows the kind of.
+      if (isSilent && end.type === 'turn.failed') {
+        const go = await this.#tryAgain(turn, running, account, end, 'silent')
+        if (go !== true) return typeof go === 'string' ? go : { ...end, message: staysSilent(running.tries.silent > 0) }
+        input = this.#afterSilence(turn, plain, worked)
+        continue
+      }
+
       // An error that passes, and a little of one that nobody knows the kind of.
       if (end.type === 'turn.failed' && retriesOf(end.reason) > 0) {
         const go = await this.#tryAgain(turn, running, account, end, end.reason === 'other' ? 'unknown' : 'row')
-        if (go !== true) return go
-        again(cutOffBy(end.reason), {}, true)
-        continue
+        if (go === true) {
+          again(cutOffBy(end.reason), {}, true)
+          continue
+        }
+        // A login that is refused through all of the tries is at a limit, whatever its CLI calls it: another one goes on,
+        // or the task waits and goes on much later. With a key, which costs money, it stays the user's.
+        const isLimit = typeof go === 'object' && go.type === 'turn.failed' && go.reason === 'rate'
+        if (!isLimit || account.kind !== 'login') return go
+        end = { ...go, reason: 'limit' }
       }
 
       const unusable = end.type === 'turn.failed' && UNUSABLE.has(end.reason)
       if (end.type === 'turn.failed' && end.reason === 'limit') limit ??= end
       const next = limit && unusable ? await this.#nextAccount(turn.chatId, input, tried) : null
       if (running.stoppedBy) return running.stoppedBy
-      if (!next) return unusable && limit ? limit : end
+      // What it was told first, but with the reset of the login that was tried last: that one is waited for. A key resets
+      // nothing, so what ended with one says why.
+      if (!next) {
+        if (over || !unusable || !limit) return end
+        return { ...limit, resetsAt: end.type === 'turn.failed' ? end.resetsAt : undefined }
+      }
+      if (over) this.#notice(turn, `${over.why}.`)
       this.#store.append(turn, { type: 'account.switched', from: account.id, to: next.id })
+      running.tries.row = 0 // the errors of another login are its own
       again('the usage limit of the account was reached, and now continue with another account', { account: next })
     }
   }
@@ -3499,7 +4260,7 @@ export class Runner {
     const checked = await this.check(account.id).catch(() => null)
     if (!checked) return false
     const { left, sure } = leftNow(checked, model)
-    return sure && left === 0
+    return sure && left !== null && left < 1
   }
 
   /**
@@ -3513,13 +4274,13 @@ export class Runner {
     running: Running,
     account: Account,
     failure: Failure,
-    kind: 'row' | 'unknown',
+    kind: TryKind,
   ): Promise<true | End> {
     const host = this.#adapters[account.family].reaches ?? null
     const { reason, message } = failure
     const { tries } = running
     // Each kind has its own count: tries after lost connections take none of the two after an error nobody knows.
-    const of = kind === 'unknown' ? RETRIES_UNKNOWN : RETRIES
+    const of = kind === 'row' ? RETRIES : RETRIES_UNKNOWN
     let offline = !(await this.#online(host).catch(() => true))
     if (running.stoppedBy) return running.stoppedBy
     if (!offline) {
@@ -3572,7 +4333,7 @@ export class Runner {
     if (by === 'user') return account.removedAt === null ? null : 'was removed'
     // With the same login only the model or the effort changes.
     if (id === now) return null
-    return closedFor(account, model, this.#store.ledByBot(chatId) ? botRules(this.#store) : { logins: [id], keep: 0 })
+    return closedFor(account, model, chosenBy(this.#store, chatId, account, this.#store.ledByBot(chatId)))
   }
 
   /**
@@ -3619,6 +4380,36 @@ export class Runner {
     // The conversation has the files already, when the agent has worked.
     if (worked) return { ...input, session, text: goOn(why, this.#store.readTurn(turn.id)), attachments: [] }
     return began && session ? { ...input, session, text: sameAgain(why) + input.text } : { ...input, session }
+  }
+
+  /** The same turn once more for an agent that ended it without a word and without a step, which it is told. */
+  #afterSilence(turn: Turn, input: TurnInput, worked: boolean): TurnInput {
+    const session = this.#sessionOf(turn, input.account.family)
+    if (worked) return { ...input, session, text: goOnAfterSilence(this.#store.readTurn(turn.id)), attachments: [] }
+    return { ...input, session, text: session ? SILENT_AGAIN + input.text : input.text }
+  }
+
+  /**
+   * Whether the agent of a turn may end it without a word: only Vecdo Bot when Vecdo woke it, which is told to end its turn
+   * when there is nothing to do, and only where the user waits for no answer.
+   */
+  #mayBeSilent({ id, chatId }: Turn): boolean {
+    return this.#isBot(chatId) && !this.#isAwaited(id, 'message.read')
+  }
+
+  /**
+   * Whether the user waits for an answer of Vecdo Bot in a turn: they began it, wrote in it (`wrote`) or pressed Resume on
+   * the bot, or it goes on with such a turn that was cut off, like by a limit or a restart. There what they wrote counts
+   * also when the bot had not read it, because it is told of it now.
+   */
+  #isAwaited(turnId: string, wrote: 'message.read' | 'message.added'): boolean {
+    const isTheirs = (event: TurnEvent) => event.type === wrote || (event.type === 'turn.started' && !event.byVecdo)
+    if (this.#store.readTurn(turnId).some(isTheirs)) return true
+    return this.#store
+      .listWakes({ turnId })
+      .some(({ kind, about }) =>
+        kind === 'bot.cut' ? this.#isAwaited(about.turnId, 'message.added') : kind === 'bot.resumed',
+      )
   }
 
   /**
@@ -3668,18 +4459,15 @@ export class Runner {
     let progressed = false
     // Nothing waits between here and the start of the agent, so that an update never begins beside one.
     await this.#cliReady(turn, running, input.account.family)
-    if (running.stoppedBy) return { end, worked, hung, began, progressed, capped: false }
-    // A key keeps its budget and the cap of the task on every try.
-    const overBudget = this.#overBudget(input.account.id)
-    if (overBudget) return { end: overBudget, worked, hung, began, progressed, capped: false }
-    const { id, kind, budget, spent } = this.#store.getAccount(input.account.id)
-    const taskLeft = kind === 'key' ? this.#taskLeft(turn.chatId, id) : Number.POSITIVE_INFINITY
-    if (taskLeft === 0) return { end, worked, hung, began, progressed, capped: true }
-    const monthLeft = (budget ?? 0) - spent
-    const key = kind === 'key' ? { command: this.#secrets.command(id), left: Math.min(monthLeft, taskLeft) } : null
-    const busy = new Set<string>()
+    if (running.stoppedBy) return { end, worked, hung, began, progressed, over: null, goesOn: false }
+    const { id } = input.account
     /** How many events of the turn the answers before this one account for: each answer hands over its own. */
     let handedUntil = this.#store.readTurn(turn.id).length
+    // A key keeps its budget on every try, together with all others that work with it.
+    const spender = this.#spends(turn, running, input)
+    if (spender && 'is' in spender)
+      return { end: noBudget(spender.why), worked, hung, began, progressed, over: spender, goesOn: false }
+    const busy = new Set<string>()
     const timer = setTimeout(() => {
       if (busy.size > 0) return void timer.refresh()
       hung = true
@@ -3744,6 +4532,16 @@ export class Runner {
     const settled = () => {
       if (running.pausing && !running.stoppedBy && running.safe?.()) this.#pauseNow(turn.id, running, false)
     }
+    /** What its steps cost comes although none has ended: something of it spends meanwhile, like agents of its own. */
+    let spendsMeanwhile = false
+    let stepEnded = false
+    /**
+     * Its key has no room for one more step: it ends once no step of it runs, so that no command and no file is left half
+     * done. Its model goes on only after all of them, so that costs nothing, but where something spends meanwhile.
+     */
+    const endsForBudget = () => {
+      if (spender?.over && !running.stoppedBy && (steps.size === 0 || spendsMeanwhile)) running.run?.stop()
+    }
     if (takesMessages) running.settle = settled
     const thoughts = new Thoughts(
       (text) => this.#store.append(turn, { type: 'thinking', text }),
@@ -3761,9 +4559,11 @@ export class Runner {
       })
     }
     try {
+      if (spender) this.#logSpending(turn, input.account)
+      this.#lines?.starts(turn.id, id)
       running.run = this.#adapters[input.account.family].run({
         ...input,
-        key,
+        key: spender && { command: this.#secrets.command(id), left: spender.left },
         log: (line) => {
           timer.refresh()
           input.log(line)
@@ -3772,19 +4572,28 @@ export class Runner {
           // Shown to the user when they are asked, so without what is secret in it, of which nothing is kept here.
           const hide = (line: string) => hideInChat(line, { fence: null }, () => null, 0, known())
           const state = this.#tried.ended(turn.chatId, tool, ok, printed, hide)
+          this.#lines?.ended(turn.id, tool, ok, printed)
           const step = letRun.get(tool)
           letRun.delete(tool)
           if (step) this.#store.endAside(step.used, endOf(step.command, ok, state === 'blocked'))
           if (step && ok && state !== 'blocked')
             settleRan(this.#store, turn.chatId, step.command, step.folder, this.isUnguarded(turn.id))
         },
+        // What the agent wants here is work, and not every CLI says that it began a step for it, like Claude with its own
+        // tool for questions. Taken for an agent that did nothing, it would do the same once more.
+        useTool: (server, tool, args) => {
+          worked = true
+          return input.useTool(server, tool, args)
+        },
         ask: (question, inWords) => {
+          worked = true
           const asked = wait(input.ask(question, inWords))
           // The user is asked: a pause need not wait any longer.
           settled()
           return asked
         },
         permit: async (command, folder, about, shell, tool) => {
+          worked = true
           if (tool) asking.add(tool)
           else askingUnnamed++
           let permission: Permission
@@ -3797,14 +4606,19 @@ export class Runner {
             if (tool) asking.delete(tool)
             else askingUnnamed--
           }
-          const refused = !permission.allowed || running.stoppedBy !== null
+          // An agent that ends what it fixes, as the user ended the work, still needs its commands for that.
+          const isStopped = running.stoppedBy !== null && running.stoppedBy !== 'enough'
+          const refused = !permission.allowed || isStopped
           const at = folder === null ? null : resolve(input.cwd, folder ?? '')
           if (tool && !input.readOnly && !this.isUnguarded(turn.id))
             this.#tried.begins(turn.chatId, tool, command, at, shell, refused)
           const used = permission.allowed ? (permission.used ?? []) : []
-          if (tool && !input.readOnly && !refused) letRun.set(tool, { command, folder: at, used })
+          if (tool && !input.readOnly && !refused) {
+            letRun.set(tool, { command, folder: at, used })
+            this.#lines?.begins(turn.id, tool, { line: withoutShell(command), folder: at })
+          }
           // Stopped or paused while it was asked: it must not start now, also when nothing had to be asked.
-          if (running.stoppedBy) return { allowed: false, message: 'The turn was stopped, so this did not run.' }
+          if (isStopped) return { allowed: false, message: 'The turn was stopped, so this did not run.' }
           if (!permission.allowed && permission.instead && tool) notRun.set(tool, permission.instead)
           if (!permission.allowed || !permission.told) return permission
           told.after(command, permission.told, tool)
@@ -3850,11 +4664,11 @@ export class Runner {
         if (event.type === 'tool.started' && event.kind === 'command') told.started(event.id, event.title)
         // An agent that waits for its jobs in the background is quiet until one ends, which may take hours.
         if (event.type === 'jobs') {
-          if (event.waiting && event.jobs.length > 0) busy.add(JOBS)
+          running.resting = event.waiting && event.jobs.length > 0
+          if (running.resting) busy.add(JOBS)
           else busy.delete(JOBS)
         }
-        if (!['session.started', 'notice', 'cost', 'context.updated', 'message.read'].includes(event.type))
-          worked = true
+        worked ||= isWork(event)
         // A password or a key in what the agent writes is kept and hidden before it is stored, as the owner decided
         // on 2026-12-10 (5a). Words that wait for the end of their line go before anything else, so the order holds.
         if (event.type === 'text.delta') {
@@ -3878,15 +4692,19 @@ export class Runner {
         }
         running.makeWay()
         settled()
+        if (event.type === 'tool.finished') stepEnded = true
+        if (event.type === 'cost') {
+          spendsMeanwhile = steps.size > 0 && !stepEnded
+          stepEnded = false
+          spender?.spent(event.usd)
+          this.#tellBudget(turn, id, spender?.over?.is === 'used')
+        }
+        endsForBudget()
         // An answer that ended while its jobs still run hands over now, not when they end, which may be hours later. Also
         // one after which the agent goes on because they have just ended: its next answer has only its own list.
         if (event.type === 'jobs' && event.waiting) handedUntil = await this.#delivery.note(turn, handedUntil)
-        // Other tasks spend from the same budget, and this task only what the user has allowed.
-        if (
-          event.type === 'cost' &&
-          (this.#overBudget(id) || (kind === 'key' && this.#taskLeft(turn.chatId, id) === 0))
-        )
-          running.run?.stop()
+        // It has answered that the user stopped the work, and what it waits for is not wanted either, or not now.
+        if (running.resting && !running.stoppedBy && this.#store.isStopped(turn.chatId)) this.#cut(turn.id, running)
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
@@ -3899,8 +4717,10 @@ export class Runner {
       const passes = !final && retry === 'often' && !(error instanceof RequestError)
       end = { type: 'turn.failed', reason: passes ? 'crashed' : 'other', message }
     }
-    shownAll()
+    // First of all, so that nothing that fails here holds what is left of the budget of its key.
+    spender?.end()
     clearTimeout(timer)
+    shownAll()
     thoughts.end()
     // What the CLI never said the end of may have run: told rather than kept from the user.
     told.rest()
@@ -3910,32 +4730,90 @@ export class Runner {
     running.makeWay = null
     running.safe = null
     running.settle = null
+    // One that ended well has read each answer that it waited for.
+    if (end.type !== 'turn.finished') {
+      this.#decisions.runEnded(turn.id)
+      this.#tried.runEnded(turn.id)
+    }
+    running.resting = false
     // The next run gets what this one did not take in.
     for (const message of running.messages) message.given &&= message.read
     // What the answer hands over shows with it, before the checks and the review, which may take long.
     if (end.type === 'turn.finished' && !running.stoppedBy) await this.#delivery.note(turn, handedUntil)
-    if (end.type === 'turn.failed') end = this.#overBudget(id) ?? end
-    // At the cap of the task the CLI stops itself, because it was its budget, or the engine has stopped it, and only
-    // what Vecdo counts itself says so. A CLI also reports a rate limit or a billing error as a limit: that goes the way
-    // of limits, and nobody is asked for more money, which would not help.
-    const capped =
-      kind === 'key' && end.type !== 'turn.finished' && !this.#overBudget(id) && this.#taskLeft(turn.chatId, id) === 0
-    return { end, worked, hung, final, began, progressed, capped }
+    // Only what Vecdo counts itself says that a budget ended it. A CLI also reports a rate limit or a billing error as a
+    // limit: that goes the way of limits. And where its CLI has spent all that it was given and there is more by now, like
+    // in a new month, it goes on.
+    const over = end.type === 'turn.finished' ? null : (spender?.over ?? null)
+    if (over) end = noBudget(over.why)
+    const goesOn = !over && end.type === 'turn.failed' && end.reason === 'limit' && spender?.usedAll === true
+    return { end, worked, hung, final, began, progressed, over, goesOn }
   }
 
-  /** What a task may still spend with a key, in US dollars. */
-  #taskLeft(chatId: string, accountId: string): number {
-    const { allowed, spent } = this.#store.taskSpending(chatId, accountId)
-    return allowed - spent < NOTHING_USD ? 0 : allowed - spent
+  /**
+   * As whom an agent spends with the key that it works with, or why it may not begin (key-budget.ts). `null`: a login.
+   * Whatever starts a turn or goes on with one comes through here, so nothing works by itself with a key that the user did
+   * not tick, where it has to be ticked: also when they unticked it while the task waited, or since it was chosen. Nor
+   * with one that Vecdo took by itself, once they turned that off.
+   */
+  #spends(turn: Turn, { chosen }: Running, input: TurnInput): Spender | Over | null {
+    const { account } = input
+    if (account.kind !== 'key') return null
+    const unticked = chosen === account.id ? null : untickedKey(this.#store, turn.chatId, account)
+    return unticked ? { is: 'unticked', why: unticked.why } : this.#budget.begin(this.#wantsOf(turn, input))
   }
 
-  /** Asks how much more the task may spend with a key, and keeps the answer. `false`: nothing more. */
-  async #allowSpending(turn: Turn, accountId: string): Promise<boolean> {
+  /** For whom it spends, with how long the conversation is that its agent takes along, which the first step may pay anew. */
+  #wantsOf({ chatId }: Turn, { account, model, session }: TurnInput): Wants {
+    const tokens = session ? this.#store.sessionTokens(chatId, session.id) : 0
+    return { chatId, accountId: account.id, model, tokens }
+  }
+
+  /** Nobody is asked while the budget of a key has room, so the log says once in a month that a task spends with it. */
+  #logSpending(turn: Turn, { id }: Account): void {
+    const account = this.#store.getAccount(id)
+    const { kind, label, budget } = account
+    if (kind !== 'key' || budget === null || this.#store.saysSpending(turn.chatId, id)) return
+    const detail = `${leftOfBudget(account)} is left for this month, and the agents that work with it end before they pass that.`
+    this.#store.pass(
+      turn,
+      { category: 'spend', title: `Work with the API key "${label}"?`, detail, by: 'budget' },
+      'passed',
+    )
+  }
+
+  /**
+   * Says once in a month that 80% of the budget of a key is spent, in the chat of who spent it, and keeps when it is used
+   * up (`isUsed`), which the end of the turn says, or its going on with a login. The apps tell both once, by the account.
+   */
+  #tellBudget(turn: Turn, accountId: string, isUsed = false): void {
+    if (this.#store.tellBudget(accountId, isUsed)?.part !== 80) return
     const { label, budget, spent } = this.#store.getAccount(accountId)
-    const left = Math.max(0, Math.floor(((budget ?? 0) - spent) * 100) / 100)
+    this.#notice(
+      turn,
+      `80% of the budget of "${label}" for this month is spent: ${dollars(spent)} of ${dollars(budget ?? 0)}.`,
+    )
+  }
+
+  /**
+   * Waits for the others that work with the same key, which hold what is left of its budget (key-budget.ts), and says so.
+   * A stop and a pause end that at once, and where the user may switch the agent that waits (`switches`), that too.
+   */
+  async #untilFree(turn: Turn, running: Running, input: TurnInput, why: string, switches = false): Promise<void> {
+    const wants = this.#wantsOf(turn, input)
+    const waits = () => !running.stoppedBy && !(switches && running.next) && this.#budget.waits(wants)
+    if (waits()) this.#notice(turn, `${why}. The task waits, and goes on by itself as soon as there is room.`)
+    const enough = this.#budget.whenFree(wants.accountId, () => running.wake?.())
+    // The month ends and a budget is changed without a word of the others.
+    while (waits()) await this.#sleep(running, KEY_LOOK_MS)
+    enough()
+  }
+
+  /** Asks how much more the task may spend with a key that has no budget, and keeps the answer. `false`: nothing more. */
+  async #allowSpending(turn: Turn, accountId: string): Promise<boolean> {
+    const { label } = this.#store.getAccount(accountId)
     const { allowed } = this.#store.taskSpending(turn.chatId, accountId)
     const id = randomUUID()
-    const asked = { id, label, offer: Math.min(TASK_CAP_USD, left), left, budget: budget ?? 0, allowed }
+    const asked = { id, label, offer: TASK_CAP_USD, allowed }
     // Asked again when the task goes on after a pause and still has nothing left, so a pause does not keep it.
     const running = this.#running.get(turn.id)
     running?.own.add(id)
@@ -3949,23 +4827,9 @@ export class Runner {
     // waits for them, and only it. They did not say that it may not spend more.
     if (usd === null && (this.#store.isOnList(id) || this.#store.isLeftOut(id)))
       void this.pause(turn.id, 'user', spendAside(label, this.#store.isOnList(id)))
-    if (usd === null || left === 0) return false
-    const granted = Math.min(usd, left)
-    this.#store.allowSpending({ id, chatId: turn.chatId, accountId, usd: granted })
-    if (granted < usd)
-      this.#notice(turn, `Only ${dollars(left)} of "${label}" is left this month, so the task may spend that.`)
+    if (usd === null) return false
+    this.#store.allowSpending({ id, chatId: turn.chatId, accountId, usd })
     return true
-  }
-
-  /** The failure of a turn whose API key has nothing left for this month. */
-  #overBudget(accountId: string): Failure | null {
-    const { kind, label, budget, spent } = this.#store.getAccount(accountId)
-    if (kind !== 'key' || spent < (budget ?? 0)) return null
-    return {
-      type: 'turn.failed',
-      reason: 'limit',
-      message: `The budget of "${label}" for this month is used up ($${budget})`,
-    }
   }
 
   /** Who reviews, as the user chose it. `null`: the agent that did the work, also while the chosen account is paused. */

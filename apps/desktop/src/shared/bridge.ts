@@ -35,6 +35,8 @@ export interface BrowserBridge {
   /** Loads an address, a whole one with http or https, into the page of `tab`, which is made first. */
   go(tab: string, url: string): void
   act(tab: string, action: BrowserAction): void
+  /** Gives the keys to the page of `tab` while it is shown, for what the user opened there. No page takes them itself. */
+  focus(tab: string): void
   /** Shows the page of `tab` at `bounds`, in the pixels of the window's page, and hides the others. `null` hides all. */
   place(tab: string | null, bounds: Bounds | null): void
   /** What the page of `tab` shows now, `null` when it has none yet. */

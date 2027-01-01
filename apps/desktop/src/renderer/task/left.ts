@@ -37,10 +37,10 @@ export interface CardLeft {
 export type CardSource = 'decider' | 'agent'
 
 /**
- * Sends the answers of a card as one message, with its id. `isTheirs`: the user answered what an agent wrote in its
- * answer, so the app signs the message as words of theirs (`EngineClient.write`).
+ * Sends the answers of a card as one message, with its id. The user gave each of them, so the app signs it as words of
+ * theirs (`EngineClient.write`), whoever wrote what they answer: the engine tells that apart.
  */
-export type SendsAnswers = (words: string, id: string, isTheirs: boolean) => Promise<void>
+export type SendsAnswers = (words: string, id: string) => Promise<void>
 
 /** What happens with the answers to the points of the agent, on the button that sends them. */
 export const AGENT_NEXT = 'The agent goes on with your answers.'
@@ -162,7 +162,7 @@ export function signInProblem(server: McpServer, accountId: string | null): stri
   if (server.status === 'direct') {
     const login = server.logins.find((one) => one.accountId === accountId)
     if (login?.state === 'signedIn') return null
-    return login?.error ? `${name}: ${login.error}` : `The login of this task did not sign in to ${name}. ${later}`
+    return login?.error ? `${name}: ${login.error}` : `The account of this task did not sign in to ${name}. ${later}`
   }
   if (server.status === 'login' || server.status === 'failed') {
     return server.error ? `${name}: ${server.error}` : `Vecdo is not signed in to ${name}. ${later}`
@@ -245,11 +245,17 @@ export function quietWords(
   count: number,
   answered: number,
   question: string | null,
-  { skipped = 0, dropped = false, again = false }: { skipped?: number; dropped?: boolean; again?: boolean } = {},
+  {
+    skipped = 0,
+    dropped = false,
+    again = false,
+    ended = false,
+  }: { skipped?: number; dropped?: boolean; again?: boolean; ended?: boolean } = {},
 ): string {
   if (question !== null) return `Answered: ${question}`
   if (dropped) return 'No longer asked: its turn ended'
   if (again) return count === 1 ? 'Asked again below' : `${count} things · asked again below`
+  if (ended && answered + skipped === 0) return 'No longer asked: you ended the work here'
   if (answered + skipped === 0)
     return count === 1 ? 'You replied in the chat' : `${count} things · you replied in the chat`
   if (answered === 0) return count === 1 ? 'Skipped' : `All ${count} skipped`
@@ -393,7 +399,7 @@ export function asksAll(earlier: CardLeft, later: CardLeft): boolean {
 export function carriedAnswers(
   left: CardLeft,
   carry: Carried[],
-  keptOf: (id: string) => { answers: Answers; drafts?: string[]; sent: boolean } | null,
+  keptOf: (id: string) => { answers: Answers; drafts?: (string | undefined)[]; sent: boolean } | null,
 ): { answers: Answers; drafts: string[] } | null {
   // The newest last, as the cards come in the chat.
   const sources = carry.flatMap((card) => {
@@ -458,6 +464,29 @@ export type CardState = 'answering' | 'ready' | 'sent'
 export function cardState(answers: Answers, count: number, sent: boolean): CardState {
   if (sent) return 'sent'
   return nextOpen(answers, count, -1) === null ? 'ready' : 'answering'
+}
+
+/**
+ * Whether the user picked an answer to all that a card asks and none of it went, because its chat went on before they
+ * pressed Send. The card says so then and keeps its Send: left out, they would think that the agent has their answers, and
+ * sent along, a click by mistake would go too.
+ */
+export function isUnsent(
+  { open, again = false, left, replyId = null }: UnsentCard,
+  kept: { answers: Answers; message: string | null; sent: boolean } | null,
+): boolean {
+  if (open || again || !left || left.decisionId !== null || !kept || kept.sent) return false
+  // The message that closed it was its own, also when the app did not hear back.
+  if (replyId !== null && kept.message === replyId) return false
+  const count = left.items.length
+  return answeredCount(kept.answers, count) > 0 && cardState(kept.answers, count, false) === 'ready'
+}
+
+interface UnsentCard {
+  open: boolean
+  again?: boolean | undefined
+  left: CardLeft | null
+  replyId?: string | null | undefined
 }
 
 /**

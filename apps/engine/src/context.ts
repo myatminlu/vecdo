@@ -24,18 +24,37 @@ import {
   parseMemory,
   RequestError,
   type Turn,
+  type TurnEvent,
   takeFactsOf,
   utf8Bytes,
   type Workspace,
 } from '@vecdo/protocol'
+import { docsTold } from './docs-offer.ts'
 import { gitEnv, gitProgram, unguardedGit } from './guard.ts'
+import { inPieces, OnceAtATime } from './in-pieces.ts'
 import { computerPlace, instructions, type Notes, type Rules } from './instructions.ts'
 import { withoutSecrets } from './masking.ts'
 import { notCommitted } from './not-committed.ts'
 import { isOwnFolder, makeOwnFolder, readOwn, writeOwn } from './own-files.ts'
 import { linkFolder, linkTargetOf, samePath } from './platform.ts'
 import { execFile } from './processes.ts'
-import { addedIn, begunIn, brief, conversation, decisionLog, progress, taskList } from './reports.ts'
+import {
+  addedIn,
+  begunIn,
+  DETAILED_TURNS,
+  type DoneTurn,
+  decisionLog,
+  LISTED_TASKS,
+  type ListedTask,
+  NOTED,
+  type Now,
+  writesBrief,
+  writesConversation,
+  writesDecisions,
+  writesProgress,
+  writesTasks,
+} from './reports.ts'
+import { staysTold } from './stays-yours.ts'
 import type { Store } from './store.ts'
 import { toldAccess } from './vecdo-bot-rules.ts'
 
@@ -66,6 +85,8 @@ const AUTOMATION_NOTES = 'notes.md'
 const DECIDED = 'decided.md'
 /** Asking git about every turn would take too long in a task that goes on for weeks. */
 const TURNS_WITH_COMMITS = 30
+/** Between how many commits the engine keeps what git said, see `#commits`. */
+const MOST_COMMITS_KEPT = 5_000
 
 /** What the user can look at. `conversation.md` is only for agents, the user has the chat itself. */
 const FILES = {
@@ -83,6 +104,10 @@ export class Context {
   readonly #root: string
   /** Vecdo's data, which the agents of This computer leave alone. */
   readonly #dataDir: string
+  /** The notes of a task or a project that are being written, by its id. */
+  readonly #writes = new OnceAtATime()
+  /** The commits between two others, which never change: without it, each start and end of a turn asks git 30 times. */
+  readonly #commits = new Map<string, string[]>()
 
   constructor(store: Store, root: string, dataDir = dirname(root)) {
     this.#store = store
@@ -158,9 +183,11 @@ export class Context {
     const main = folder || computer ? null : await mainOf(workspace.path).catch(() => null)
     const rules = this.#rules(project)
     const { access, led, unasked, free } = toldAccess(this.#store, project.id, chatId, readOnly)
+    const theirs = chatId === null || readOnly ? null : staysTold(this.#store, chatId)
     const place = [folder, repositories, access, computer, main] as const
+    const docs = docsTold(this.#store, chatId, readOnly)
     return {
-      instructions: instructions(notes, rules, checks, ...place, skills, led, unasked, free),
+      instructions: instructions(notes, rules, checks, ...place, skills, led, unasked, free, theirs, docs),
       notes,
       writable: [folders.task, ...(kept ? [kept] : [])],
     }
@@ -208,28 +235,43 @@ export class Context {
     return this.#store.listTurns(workspaceId).map((turn) => this.#store.quoted(turn.chatId, turn))
   }
 
-  /** What the user decided in the tasks of a project, the same. */
-  #decisions(projectId: string): ReturnType<Store['listProjectDecisions']> {
-    return this.#store.listProjectDecisions(projectId).map((decision) => this.#store.quoted(decision.chatId, decision))
+  /** What the user was asked in the tasks of a project, or in one of them, and answered: the same. */
+  #decisions(projectId: string, workspaceId?: string): ReturnType<Store['listAnswers']> {
+    return this.#store
+      .listAnswers(projectId, workspaceId)
+      .map((decision) => this.#store.quoted(decision.chatId, decision))
   }
 
-  /** Writes the notes that are made from the work log. */
+  /**
+   * Writes the notes that are made from the work log, those of the project and of the task. In pieces, because it comes
+   * at each start and end of a turn: nobody who writes or answers in another chat waits for it.
+   */
   async refresh(workspaceId: string): Promise<void> {
+    await this.#refreshProject(this.#store.getWorkspace(workspaceId).projectId)
+    await this.#writes.do(workspaceId, () => this.#refreshTask(workspaceId))
+  }
+
+  async #refreshTask(workspaceId: string): Promise<void> {
     const { workspace, project, folders } = this.#find(workspaceId)
     this.#own(folders.task)
-    this.#refreshProject(project)
     const turns = this.#turns(workspaceId)
-    const decisions = this.#decisions(project.id).filter((d) => d.workspaceId === workspaceId)
-    const reading = turns.map(async (turn, n) => {
+    // Of a long task only the last turns are read in full, and of the others what the notes have of them.
+    const noted = this.#store.readKinds(workspaceId, NOTED)
+    const inFull = new Map<string, TurnEvent[]>()
+    const eventsOf = ({ turn }: Pick<DoneTurn, 'turn'>) => {
+      const events = inFull.get(turn.id) ?? this.#store.quoted(turn.chatId, this.#store.readTurn(turn.id))
+      inFull.set(turn.id, events)
+      return events
+    }
+    const reading = turns.map(async (turn, n): Promise<DoneTurn> => {
       const { family } = this.#store.getAccount(turn.accountId)
-      const next = turns.slice(n + 1).find(({ head }) => head)?.head ?? 'HEAD'
+      const next = turns.slice(n + 1).find(({ head }) => head)?.head ?? null
       const recent = n >= turns.length - TURNS_WITH_COMMITS
-      const commits = recent && turn.head !== next ? await commitsBetween(workspace.path, turn.head, next) : []
       return {
         turn,
         who: `${family} ${turn.model}`,
-        events: this.#store.quoted(turn.chatId, this.#store.readTurn(turn.id)),
-        commits,
+        events: this.#store.quoted(turn.chatId, noted.get(turn.id) ?? []),
+        commits: recent && turn.head !== next ? await this.#commitsBetween(workspace.path, turn.head, next) : [],
       }
     })
     const done = await Promise.all(reading)
@@ -240,15 +282,18 @@ export class Context {
         started?.type === 'turn.started' && started.quote ? [[turn.id, started.quote] as const] : [],
       ),
     )
-    replace(join(folders.task, 'brief.md'), brief(turns, decisions, added, byVecdo, quotes), this.#root)
-    replace(join(folders.task, 'conversation.md'), conversation(done), this.#root)
+    const write = async (name: string, note: Generator<void, string>) =>
+      replace(join(folders.task, name), await inPieces(note), this.#root)
+    const decisions = this.#decisions(project.id, workspaceId)
+    await write('brief.md', writesBrief(turns, decisions, added, byVecdo, quotes))
+    await write('conversation.md', writesConversation(done, eventsOf))
     // One file is one line, whatever its name is.
     const named = (name: string) => (/\p{Cc}/u.test(name) ? JSON.stringify(name) : name)
     const changedIn = async (folder: string) =>
       (await notCommitted(folder).catch(() => []))
         .slice(0, 50)
         .map(({ state, path, from }) => `${state} ${from ? `${named(from)} -> ` : ''}${named(path)}`)
-    const now = { branch: workspace.branch, changed: await changedIn(workspace.path) }
+    const now: Now = { branch: workspace.branch, changed: await changedIn(workspace.path) }
     const there = workspace.repositories.filter(({ path }) => existsSync(path))
     const others = await Promise.all(
       there.map(async ({ repository, path, branch }) => ({
@@ -256,22 +301,59 @@ export class Context {
         changed: await changedIn(path),
       })),
     )
-    replace(join(folders.task, 'progress.md'), progress(done, now, others), this.#root)
+    const detailed = done.map((one, n) => (n < done.length - DETAILED_TURNS ? one : { ...one, events: eventsOf(one) }))
+    await write('progress.md', writesProgress(detailed, now, others))
   }
 
-  #refreshProject(project: Project): void {
-    const folder = this.#folderOf(project)
-    this.#own(folder)
-    const decisions = this.#decisions(project.id)
-    replace(join(folder, 'decisions.md'), decisionLog(decisions), this.#root)
-    const workspaces = this.#store.listWorkspaces(project.id)
-    const lined = new Set(this.#store.listChats().flatMap((chat) => (chat.lined ? [chat.workspaceId] : [])))
-    const tasks = workspaces.map((workspace) => {
-      return { workspace, turns: this.#turns(workspace.id), soon: lined.has(workspace.id) }
+  /** The commits from one to another, or to where the task is now. Of two that are known it is asked once. */
+  async #commitsBetween(cwd: string, from: Turn['head'], to: string | null): Promise<string[]> {
+    if (!from) return []
+    const key = `${from}..${to}`
+    const known = to && this.#commits.get(key)
+    if (known) return known
+    const log = await git(
+      cwd,
+      'log',
+      '--reverse',
+      '--max-count=50',
+      '--format=%h %s',
+      `${from}..${to ?? 'HEAD'}`,
+    ).catch(() => null)
+    const commits = log?.split('\n').filter(Boolean) ?? []
+    if (to && log !== null) {
+      if (this.#commits.size >= MOST_COMMITS_KEPT) this.#commits.clear()
+      this.#commits.set(key, commits)
+    }
+    return commits
+  }
+
+  /** The notes of a project, once for all of its tasks that start or end a turn at the same moment. */
+  #refreshProject(projectId: string): Promise<void> {
+    return this.#writes.do(projectId, async () => {
+      const project = this.#store.getProject(projectId)
+      const folder = this.#folderOf(project)
+      this.#own(folder)
+      const decisions = await inPieces(writesDecisions(this.#decisions(projectId)))
+      replace(join(folder, 'decisions.md'), decisions, this.#root)
+      replace(join(folder, 'tasks.md'), await inPieces(this.#writesTasks(projectId)), this.#root)
+      if (!read(join(folder, 'memory.md'), this.#root))
+        replace(join(folder, 'memory.md'), `${MEMORY_TITLE}\n\n## Pinned\n\n## Key Facts\n`, this.#root)
     })
-    replace(join(folder, 'tasks.md'), taskList(tasks), this.#root)
-    if (!read(join(folder, 'memory.md'), this.#root))
-      replace(join(folder, 'memory.md'), `${MEMORY_TITLE}\n\n## Pinned\n\n## Key Facts\n`, this.#root)
+  }
+
+  *#writesTasks(projectId: string): Generator<void, string> {
+    const soon = this.#store.linedTasks()
+    const tasks: ListedTask[] = []
+    for (const workspace of this.#store.listWorkspaces(projectId).toReversed()) {
+      if (tasks.length === LISTED_TASKS) break
+      const ends = this.#store.endsOfTurns(workspace.id)
+      if (ends) {
+        const [first, last] = ends.map((turn) => this.#store.quoted(turn.chatId, turn)) as typeof ends
+        tasks.unshift({ workspace, first, last, soon: soon.has(workspace.id) })
+      }
+      yield
+    }
+    return yield* writesTasks(tasks)
   }
 
   #memoryFolder(project: Project): string {
@@ -449,7 +531,7 @@ export class Context {
     }
     if (!projectId) return filesIn(this.#root, FILES.all, this.#root)
     const project = this.#store.getProject(projectId)
-    this.#refreshProject(project)
+    await this.#refreshProject(projectId)
     return filesIn(this.#folderOf(project), FILES.project, this.#root)
   }
 
@@ -662,12 +744,6 @@ async function exclude(workspace: string, paths: string[]): Promise<void> {
   if (missing.length === 0 || !makeOwnFolder(dirname(file), gitFolder)) return
   const newline = lines.at(-1) ? '\n' : ''
   writeOwn(file, `${said}${newline}${missing.join('\n')}\n`, { root: gitFolder, mode: 0o644 })
-}
-
-async function commitsBetween(cwd: string, from: Turn['head'], to: string): Promise<string[]> {
-  if (!from) return []
-  const log = await git(cwd, 'log', '--reverse', '--max-count=50', '--format=%h %s', `${from}..${to}`).catch(() => '')
-  return log.split('\n').filter(Boolean)
 }
 
 async function git(cwd: string, ...args: string[]): Promise<string> {

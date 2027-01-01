@@ -105,28 +105,44 @@ test('C-1, B5: a delete over ssh or kubectl exec is asked also with Full access,
   for (const command of [
     // B5a
     `ssh prod "sudo find /var/lib/app -name '*.db' -delete"`,
-    // B5b: statements that Vecdo cannot read there.
-    'ssh prod "psql -f /srv/app/reset.sql"',
+    // B5b
     `ssh prod "psql -c 'DROP TABLE users'"`,
-    // And the same class: rm, a > that empties a file, git that discards, docker there, a shell there.
+    // And the same class: rm, git that discards, docker there, a shell there.
     'ssh prod "rm -rf /srv/app/uploads"',
     'ssh -p 2222 deploy@prod.example.com rm -rf /srv/app/uploads',
-    'ssh prod "echo > /srv/app/data.json"',
     'ssh prod "cd /srv/app && git reset --hard origin/main"',
     'ssh prod "docker compose down -v"',
     `ssh prod "bash -c 'rm -rf /srv/app/cache'"`,
-    `ssh prod "python3 -c 'import shutil; shutil.rmtree(\\"/srv\\")'"`,
     'ssh -L 5433:localhost:5432 prod "rm -rf /srv/x"',
   ]) {
     deletesThere(command, folder, `Delete data on ${command.includes('deploy@') ? 'deploy@prod.example.com' : 'prod'}?`)
   }
-  // B5c: what comes through the pipe may be anything.
-  deletesThere('cat drop.sql | ssh prod psql shop', folder, 'Delete data on prod?')
-  deletesThere('ssh prod sh < cleanup.sh', folder, 'Delete data on prod?')
+  // What only may delete says that, and what it is, as the owner asked on 2026-12-29: statements and code that Vecdo
+  // cannot read there (B5b), and what comes through the pipe, which may be anything (B5c).
+  const unread = (what: string, where = 'prod') =>
+    `Run ${what} on ${where}? Vecdo cannot read it first, and it may delete data there.`
+  deletesThere('ssh prod "psql -f /srv/app/reset.sql"', folder, unread('psql -f /srv/app/reset.sql'))
+  deletesThere('cat drop.sql | ssh prod psql shop', folder, unread('psql shop'))
+  deletesThere('ssh prod sh < cleanup.sh', folder, unread('sh'))
+  deletesThere(
+    `ssh prod "python3 -c 'import shutil; shutil.rmtree(\\"/srv\\")'"`,
+    folder,
+    unread('python3 -c "import shutil; shutil.rmtree(\\"/srv\\")"'),
+  )
+  // So does a > that empties a file.
+  deletesThere(
+    'ssh prod "echo > /srv/app/data.json"',
+    folder,
+    'Run echo > /srv/app/data.json on prod? It may write over data there.',
+  )
   // B5d
   deletesThere('kubectl exec -n prod api -- sudo find / -delete', folder, 'Delete data in api of the cluster?')
   deletesThere(`kubectl exec -n prod db -- psql -c 'TRUNCATE orders'`, folder, 'Delete data in db of the cluster?')
-  deletesThere('cat drop.sql | kubectl exec -i -n prod db -- psql shop', folder, 'Delete data in db of the cluster?')
+  deletesThere(
+    'cat drop.sql | kubectl exec -i -n prod db -- psql shop',
+    folder,
+    unread('psql shop', 'db of the cluster'),
+  )
   // What only reads there stays free, and what changes but deletes nothing stays deploy, which Full access lets
   // through, like a restart. A script there by its name Vecdo cannot read first, so it is asked with what and where
   // (C-1, the rest).

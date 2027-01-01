@@ -557,7 +557,7 @@ test('a file with passwords, keys or tokens is never kept for the chat, by show_
   // them would be free to read, which `cat` of the key itself is not.
   for (const file of [key, login, hosts, link]) {
     expect(await say(tool('show_file', { path: file }))).toBe(
-      `Failed: Vecdo does not show ${basename(file)}: it holds passwords, keys or logins, which agents never read and the chat never keeps`,
+      `Failed: Vecdo does not show ${basename(file)}: it holds passwords, keys or sign-ins, which agents never read and the chat never keeps`,
     )
   }
   // By a command that would open it in another app: Vecdo does not show it, and the command goes its usual way, which
@@ -618,7 +618,7 @@ onMac(
     const key = join(data, 'engine.json')
     expect(readFileSync(key, 'utf8')).toContain('token')
     const closed = (name: string) =>
-      `Vecdo does not show ${name}: agents may not read it, like the key of the engine or the login of another account. open did not run.`
+      `Vecdo does not show ${name}: agents may not read it, like the key of the engine or the sign-in of another account. open did not run.`
 
     // The key of the engine itself, by its path and as the address of a file.
     expect(await say(`run open ${key}`)).toBe(closed('engine.json'))

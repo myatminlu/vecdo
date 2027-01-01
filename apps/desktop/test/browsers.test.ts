@@ -6,6 +6,8 @@ import { beforeEach, expect, test, vi } from 'vitest'
 
 const fake = await vi.hoisted(async () => {
   const { EventEmitter } = await import('node:events')
+  /** Who has the keys of the window: its own page, where the user writes, or one of the browser, by its id. */
+  const keys = { inFront: true, at: 'the message box' as string | number }
   /** The DevTools protocol of a page: what was sent, and how it answers. */
   class Debugger {
     attached = false
@@ -34,9 +36,16 @@ const fake = await vi.hoisted(async () => {
     readonly debugger = new Debugger()
     entries: string[] = []
     active = -1
+    readonly #focusOnNavigation: boolean
+    constructor({ focusOnNavigation = true }: { focusOnNavigation?: boolean } = {}) {
+      super()
+      this.#focusOnNavigation = focusOnNavigation
+    }
     readonly navigationHistory = {
       canGoBack: () => this.active > 0,
       canGoForward: () => this.active < this.entries.length - 1,
+      goBack: () => this.#arrives(this.entries[--this.active] ?? ''),
+      goForward: () => this.#arrives(this.entries[++this.active] ?? ''),
       getActiveIndex: () => this.active,
       getEntryAtIndex: (index: number) => (this.entries[index] ? { url: this.entries[index], title: '' } : undefined),
       removeEntryAtIndex: (index: number) => {
@@ -61,11 +70,25 @@ const fake = await vi.hoisted(async () => {
       return this.destroyed
     }
     setWindowOpenHandler() {}
-    async loadURL(url: string) {
+    /**
+     * Another page has come. As Electron does it (`ReadyToCommitNavigation`, measured in 45.6.1), it takes the keys of a
+     * window that has them, also while nobody sees it, unless it was told not to.
+     */
+    #arrives(url: string) {
       this.url = url
+      if (keys.inFront && this.#focusOnNavigation) keys.at = this.id
+      this.emit('did-navigate', {}, url)
+    }
+    async loadURL(url: string) {
       this.entries = [...this.entries.slice(0, this.active + 1), url]
       this.active = this.entries.length - 1
-      this.emit('did-navigate', {}, url)
+      this.#arrives(url)
+    }
+    reload() {
+      this.#arrives(this.url)
+    }
+    focus() {
+      keys.at = this.id
     }
     close() {
       this.destroyed = true
@@ -76,8 +99,9 @@ const fake = await vi.hoisted(async () => {
     static made: View[] = []
     visible = true
     bounds = { x: 0, y: 0, width: 0, height: 0 }
-    readonly webContents = new Contents()
-    constructor() {
+    readonly webContents: Contents
+    constructor({ webPreferences }: { webPreferences?: { focusOnNavigation?: boolean } } = {}) {
+      this.webContents = new Contents(webPreferences)
       View.made.push(this)
     }
     setBackgroundColor() {}
@@ -95,7 +119,7 @@ const fake = await vi.hoisted(async () => {
       return this.bounds
     }
   }
-  return { View }
+  return { View, keys }
 })
 
 /** Whether the app is ready, and what reached the storage of the browser: Electron throws for it before ready. */
@@ -125,9 +149,16 @@ const { Browsers, clearBrowsingData, keepBrowsingData } = await import('../src/m
 
 const window = {
   contentView: { addChildView() {}, removeChildView() {} },
-  webContents: { send() {}, getZoomFactor: () => 1, focus() {} },
+  webContents: {
+    send() {},
+    getZoomFactor: () => 1,
+    focus() {
+      fake.keys.at = 'the message box'
+    },
+  },
   getContentSize: () => [1440, 900],
   isDestroyed: () => false,
+  isFocused: () => fake.keys.inFront,
 }
 const LAPTOP = { width: 1280, height: 800, deviceScaleFactor: 0, mobile: false }
 const PANEL = { x: 10, y: 10, width: 500, height: 400 }
@@ -138,6 +169,7 @@ const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 let browsers: InstanceType<typeof Browsers>
 beforeEach(() => {
   fake.View.made = []
+  Object.assign(fake.keys, { inFront: true, at: 'the message box' })
   browsers = new Browsers(window as never, { devtoolsMs: 30, settleMs: SETTLE })
 })
 
@@ -477,4 +509,35 @@ test('a key of the app held down in a page acts once', () => {
   } finally {
     window.webContents.send = before
   }
+})
+
+test('a page of an agent takes no keys from the message box, whatever opens in it, seen or not', async () => {
+  // As the owner had it: the cursor was gone while they wrote, and what they typed went into a page that nobody saw.
+  await browsers.open('shop', 'http://localhost:3000/')
+  await browsers.open('shop', 'http://localhost:3000/cart')
+  const { contents } = pageOf('shop')
+  contents.navigationHistory.goBack()
+  contents.reload()
+  // A link that the agent pressed, or the page itself.
+  await contents.loadURL('http://localhost:3000/orders')
+  expect(fake.keys.at).toBe('the message box')
+  browsers.place('shop', PANEL)
+  await browsers.open('shop', 'http://localhost:3000/cart')
+  contents.reload()
+  expect(fake.keys.at).toBe('the message box')
+})
+
+test('a page that the user opened gets the keys once the panel shows it, and only of a window in front', () => {
+  browsers.go('mine', 'http://localhost:3000/')
+  const { contents } = pageOf('mine')
+  browsers.focus('mine')
+  expect(fake.keys.at).toBe('the message box')
+  browsers.place('mine', PANEL)
+  // The user is in another app by then: it would come to the front of what they do there.
+  fake.keys.inFront = false
+  browsers.focus('mine')
+  expect(fake.keys.at).toBe('the message box')
+  fake.keys.inFront = true
+  browsers.focus('mine')
+  expect(fake.keys.at).toBe(contents.id)
 })

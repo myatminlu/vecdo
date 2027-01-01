@@ -199,9 +199,9 @@
   padding: 0 8px;
 }
 
-.noIcon {
-  flex: none;
-  width: 16px;
+/* As wide as the icon of a file. */
+.checkMark {
+  margin: 0 2px;
 }
 
 .checkName {
@@ -211,6 +211,12 @@
 .failed {
   composes: ui cut from "../type.module.css";
   color: var(--status-danger);
+}
+
+/* A check that lacked a service of the project: amber, because it says nothing of the change. */
+.lacks {
+  composes: ui cut from "../type.module.css";
+  color: var(--status-waiting);
 }
 
 .quiet {

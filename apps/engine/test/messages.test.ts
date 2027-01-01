@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { type ChatEvent, CONTINUE, type Family, type Turn } from '@vecdo/protocol'
@@ -11,6 +11,7 @@ import { echoAdapter } from '../src/adapters/echo.ts'
 import { Backups } from '../src/backups.ts'
 import { startEngine } from '../src/engine.ts'
 import { conversation } from '../src/reports.ts'
+import { ASKED_INSTRUCTIONS } from '../src/vecdo-bot-words.ts'
 import { addAccount, collect, connect, ended, memorySecrets, newChat, temporaryFolder, textOf } from './helpers.ts'
 
 // What the user writes while an agent works goes to it at its next step, without stopping it.
@@ -27,6 +28,13 @@ const deaf = (delayMs: number): AgentAdapter => {
       return { events, stop }
     },
   }
+}
+
+/** Echo that is the independent check too, which finds in "Go on" that they want the work to go on after a stop. */
+const letsGoOn = (): AgentAdapter => {
+  const echo = echoAdapter({ delayMs: 40 })
+  const text = JSON.stringify({ says: 'yes', words: 'Go on', why: 'They want it to go on.' })
+  return { ...echo, run: (input) => echo.run(input.instructions === ASKED_INSTRUCTIONS ? { ...input, text } : input) }
 }
 
 /** Echo that takes messages as `echo`, echo that cannot as `antigravity`, and the stand-ins for Claude and Codex. */
@@ -70,7 +78,12 @@ async function setup({
     client.request('turn.start', { id, chatId: chat.id, accountId, model: 'any', text })
   const seen = (test: (event: ChatEvent['event']) => boolean) =>
     vi.waitFor(() => expect(events.some(({ event }) => test(event))).toBe(true), { timeout: 10_000 })
-  return { client, account, chat, events, send, seen }
+  /** What the CLIs said, as the engine keeps it. */
+  const heard = () => {
+    const logs = join(folder, 'data/logs')
+    return readdirSync(logs).map((name) => readFileSync(join(logs, name), 'utf8'))
+  }
+  return { client, account, chat, events, send, seen, heard }
 }
 
 const added = (events: ChatEvent[]) => events.flatMap(({ event }) => (event.type === 'message.added' ? [event] : []))
@@ -115,17 +128,28 @@ test('what an agent cannot take in while it works goes to it after its run, stil
   )
 })
 
+const { settleEnv } = Backups.prototype
+
+/** In the moment in which the next turn ends: its agent is done, and Vecdo still looks what became of the env files. */
+function asItEnds(events: ChatEvent[], does: (turnId: string) => Promise<unknown>) {
+  // Vecdo looks once more after a turn has ended, which on a slow computer comes only now for the turn before.
+  const before = new Set(events.map(({ turnId }) => turnId))
+  let next = true
+  const settles = vi.spyOn(Backups.prototype, 'settleEnv').mockImplementation(async function (this: Backups, id) {
+    if (next && !before.has(id)) {
+      next = false
+      await does(id)
+    }
+    return settleEnv.call(this, id)
+  })
+  onTestFinished(() => settles.mockRestore())
+}
+
 test('what the user writes in the moment in which a turn ends is read in it too, and never left there', async () => {
   const { account, events, send } = await setup()
   const echo = await account('echo')
   const message = randomUUID()
-  // The agent is done, and Vecdo still looks what became of the env files, which waits for those of other tasks.
-  const { settleEnv } = Backups.prototype
-  const settles = vi.spyOn(Backups.prototype, 'settleEnv').mockImplementationOnce(async function (this: Backups, id) {
-    await send(echo, 'And use tabs', message)
-    return settleEnv.call(this, id)
-  })
-  onTestFinished(() => settles.mockRestore())
+  asItEnds(events, () => send(echo, 'And use tabs', message))
   const turn = await send(echo, 'Use pnpm')
   await ended(events)
 
@@ -135,6 +159,50 @@ test('what the user writes in the moment in which a turn ends is read in it too,
   expect(textOf(events)).toContain('the user wrote this. Take it into account and go on:\n\nAnd use tabs')
   expect(events.at(-1)?.event.type).toBe('turn.finished')
 })
+
+test.each([
+  ['Pause', 'turn.paused'],
+  ['Stop', 'turn.stopped'],
+])(
+  'what they write there is not left behind by a turn that says "Done" when they press %s right after it',
+  async (press, end) => {
+    const { client, account, chat, events, send } = await setup({ echo: letsGoOn() })
+    const echo = await account('echo')
+    const stops: Promise<unknown>[] = []
+    const presses = async (id: string) => {
+      if (press === 'Pause') return client.request('pause.start', { id: randomUUID(), chatIds: [chat.id] })
+      // Stop is answered when the turn has ended, which waits for this: only until the engine has heard of it.
+      stops.push(client.request('turn.stop', { id }))
+      await client.request('pause.look', { chatIds: null })
+    }
+    asItEnds(events, async (id) => {
+      await send(echo, 'And use tabs')
+      await presses(id)
+    })
+    await send(echo, 'Use pnpm')
+    await ended(events)
+    expect(read(events)).toEqual([])
+    expect(events.at(-1)?.event.type).toBe(end)
+
+    const from = events.length
+    if (press === 'Pause') await client.request('pause.resume', { id: randomUUID(), chatIds: [chat.id] })
+    else await send(echo, 'Go on')
+    await ended(events, 2)
+    expect(textOf(events.slice(from))).toContain('And use tabs')
+
+    // With nothing left to read it is done, whatever they press then, and Resume does not start it again. Their press
+    // stands all the same, so nobody else begins there by itself.
+    asItEnds(events, presses)
+    await send(echo, 'Thanks')
+    await ended(events, 3)
+    expect(events.at(-1)?.event).toEqual({ type: 'turn.finished' })
+    await Promise.all(stops)
+    const [now] = (await client.request('chat.list', {})).filter(({ id }) => id === chat.id)
+    expect(now).toMatchObject({ status: 'finished', enough: { now: true } })
+    await client.request('pause.resume', { id: randomUUID(), chatIds: null })
+    expect(starts(events)).toHaveLength(3)
+  },
+)
 
 test('what the agent has not taken in when the turn is stopped goes with the next message', async () => {
   const slowly = echoAdapter({ delayMs: 60_000 })
@@ -163,8 +231,10 @@ test('what the agent has not taken in when the turn is stopped goes with the nex
   const next = events.length
   await send(await account('antigravity'), 'Go')
   await ended(events, 2)
-  expect(textOf(events.slice(next))).toBe(
-    '(While the last turn ran, the user also wrote this, which the agent did not get before it ended:\n\nNever mind the colours)\n\nGo',
+  const stopped =
+    'at … the user had stopped the work here. When this message only asks something, answer it, change nothing, and it stays so. Go on with the work only as far as the message asks for it.'
+  expect(textOf(events.slice(next)).replace(/\bat \d{4}(-\d\d){2} \d\d:\d\d /, 'at … ')).toBe(
+    `(While the last turn ran, the user also wrote this, which the agent did not get before it ended:\n\nNever mind the colours)\n\n(Vecdo, the app: ${stopped})\n\nGo`,
   )
 })
 
@@ -399,18 +469,46 @@ test('claude: a message goes to the queue of the CLI, which takes it in at the n
   expect(events.filter(({ event }) => event.type === 'turn.finished')).toHaveLength(1)
 })
 
-test('claude: the next message is answered also after a command was left running in the background', async () => {
+// The CLI first reports the commands as stopped, in a round without the message, and answers it in the next round. That
+// first round is over before it has read the message at all, or while the message is in its queue. The first is how a
+// task said "Done" after Resume and had done nothing.
+test.each([
+  ['before it has read the message', 'background Render the frames'],
+  ['of several commands', 'background Render the frames\nWatch the CI'],
+  ['while the message is in its queue', 'background Render the frames, read first'],
+])('claude: a round of the CLI for what was left in the background is not the end: %s', async (_, first) => {
   const { account, events, send } = await setup()
   const claude = await account('claude')
-  await send(claude, 'background Render the frames')
+  await send(claude, first)
   await ended(events)
   const turn = await send(claude, 'Is it done?')
   await ended(events, 2)
 
-  // The CLI first reported the command as stopped, in a round without the message, and answered it in the next round.
   const second = events.filter(({ turnId }) => turnId === turn.id)
-  expect(textOf(second)).toBe('background Render the frames|Is it done?')
+  expect(textOf(second)).toBe(`${first.replaceAll('\n', '|')}|Is it done?`)
   expect(second.filter(({ event }) => event.type === 'turn.finished')).toHaveLength(1)
+  expect(second.some(({ event }) => event.type === 'retry')).toBe(false)
+})
+
+test('claude: what it had not read yet when the task was paused comes again, also after that round of the CLI', async () => {
+  const { account, client, chat, events, send, heard } = await setup()
+  const claude = await account('claude')
+  await send(claude, 'background Render the frames, no answer')
+  await ended(events)
+  // The CLI has reported the command, and waits for Anthropic before it reads the message.
+  await send(claude, 'Use pnpm, not npm')
+  await vi.waitFor(() => expect(heard().join('\n')).toContain('unfinished_at_resume'), { timeout: 10_000 })
+  await client.request('pause.start', { id: randomUUID(), chatIds: [chat.id] })
+  await ended(events, 2)
+  expect(events.at(-1)?.event.type).toBe('turn.paused')
+
+  const from = events.length
+  await client.request('pause.resume', { id: randomUUID(), chatIds: [chat.id] })
+  await ended(events, 3)
+  const words = textOf(events.slice(from))
+  expect(words).toContain('Use pnpm, not npm')
+  expect(words).toContain('cut off before any agent had begun with it')
+  expect(words).toContain(CONTINUE)
 })
 
 test('claude: the turn waits for a command the agent left running in the background, and the agent goes on after it', async () => {
@@ -652,6 +750,26 @@ test('claude: what the CLI says about its queue decides whether the run waits fo
   expect(inbox.read(frame('u3', 'queued'))).toBeNull()
   expect(inbox.pending).toBe(true)
   expect(inbox.read(frame('u3', 'started'))).toBeNull()
+  expect(inbox.pending).toBe(false)
+})
+
+test('claude: a CLI that names what it can do has a message from the moment it was sent, also before it has read it', () => {
+  const start = JSON.stringify({ type: 'system', subtype: 'init', capabilities: ['x', 'msg_lifecycle_v1'], tools: [] })
+  const inbox = new Inbox()
+  inbox.sent('u1', null)
+  // Words of a command that only name it are no such line.
+  const summary = 'grep "msg_lifecycle_v1" src'
+  expect(inbox.read(JSON.stringify({ type: 'system', subtype: 'task_notification', summary }))).toBeNull()
+  expect(inbox.pending).toBe(false)
+  expect(inbox.read(start)).toBeNull()
+  expect([inbox.pending, inbox.begun]).toEqual([true, false])
+  const frame = (state: string) => JSON.stringify({ type: 'command_lifecycle', command_uuid: 'u1', state })
+  inbox.read(frame('queued'))
+  expect([inbox.pending, inbox.begun]).toEqual([true, false])
+  inbox.read(frame('started'))
+  expect([inbox.pending, inbox.begun]).toEqual([false, true])
+  // The next round names it again, and nothing waits any more.
+  inbox.read(start)
   expect(inbox.pending).toBe(false)
 })
 

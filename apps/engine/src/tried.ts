@@ -86,9 +86,14 @@ export class Tried {
     return step.state === 'refused' ? { state: 'refused' } : { state: step.state, said: step.said }
   }
 
+  /** The run of the agent of a turn ended, so the next one is told what this one may not have read. */
+  runEnded(turnId: string): void {
+    this.#told.delete(turnId)
+  }
+
   /**
    * Whether an agent is told now to try a command in the guard, or to look at how it ended there: once for each command
-   * of a turn, and a few times in all, so that it never goes around in circles. After that it is asked as it is.
+   * of a run, and a few times in all, so that it never goes around in circles. After that it is asked as it is.
    */
   isNew(turnId: string, command: string, folder: string, dialect: Dialect = 'sh'): boolean {
     const told = newest(this.#told, turnId, () => new Set<string>(), MOST_CHATS)

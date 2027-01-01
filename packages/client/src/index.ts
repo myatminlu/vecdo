@@ -2,6 +2,7 @@ import {
   type Change,
   type Chat,
   type ChatEvent,
+  type ChatPart,
   type Decision,
   type Device,
   type DeviceSigner,
@@ -18,6 +19,7 @@ import {
   ServerMessage,
   type Subject,
   type Turn,
+  type Wanted,
   WORDS,
   type Workspace,
 } from '@vecdo/protocol'
@@ -41,6 +43,8 @@ export class EngineClient {
   readonly #listeners = new Map<string, (event: ChatEvent) => void>()
   /** Whether the engine knows `chat.unwatch`. One from before it is asked once. */
   #unwatches = true
+  /** The same of `chat.part`. */
+  #parts = true
   readonly #decisionListeners = new Set<(decision: Decision) => void>()
   readonly #changeListeners = new Set<(change: Change) => void>()
   readonly #terminalListeners = new Set<(message: TerminalMessage) => void>()
@@ -100,6 +104,11 @@ export class EngineClient {
     })
   }
 
+  /** Whether the connection has ended: nothing can be asked over it any more, and nothing is answered. */
+  get isClosed(): boolean {
+    return this.#socket.readyState >= WebSocket.CLOSING
+  }
+
   /** What this connection may do: `read` without a device that the engine knows. */
   get level(): Level {
     return this.#level
@@ -133,23 +142,24 @@ export class EngineClient {
     return { at, signature: await this.#signer.sign(at, method, params) }
   }
 
-  request<M extends Method>(method: M, params: Params<M>): Promise<Result<M>> {
+  /** `once`: the same for a request that is asked again over another connection, see `ClientMessage`. */
+  request<M extends Method>(method: M, params: Params<M>, { once }: { once?: string } = {}): Promise<Result<M>> {
     if (this.#socket.readyState !== WebSocket.OPEN) {
       return Promise.reject(new Error('The connection to the engine is not open'))
     }
     // What grants something carries the signature of this device, which the engine keeps with what it granted.
     if (this.#signer && isProven(method)) {
       const said = this.#withGrants(method, params)
-      return this.signFor(method, said).then((proof) => this.#send(method, said, proof))
+      return this.signFor(method, said).then((proof) => this.#send(method, said, { proof, once }))
     }
-    return this.#send(method, params)
+    return this.#send(method, params, { once })
   }
 
   /**
    * Sends a message that the user wrote themselves in the box of an app, with the signature of the app over their words
-   * (`WORDS`): what they ask for with it, Vecdo Bot and the tasks may do. Also for their answers to the points of an
-   * agent, which the engine finds in what that agent wrote and tells from their own words (whose-words.ts), but for no
-   * other message that the app puts together for them: `request` sends that one.
+   * (`WORDS`): what they ask for with it, Vecdo Bot and the tasks may do. Also for the answers that they gave in a card,
+   * of an agent or of the Decider: the engine finds what they answer in what that wrote, and tells it from their own
+   * words (whose-words.ts). But for no other message that the app puts together for them: `request` sends that one.
    */
   async write(params: Params<'turn.start'>): Promise<Turn> {
     const { id, chatId, text } = params
@@ -184,7 +194,11 @@ export class EngineClient {
     } else this.#lasting.delete(decision.id)
   }
 
-  #send<M extends Method>(method: M, params: Params<M>, proof?: { at: number; signature: string }): Promise<Result<M>> {
+  #send<M extends Method>(
+    method: M,
+    params: Params<M>,
+    also: { proof?: { at: number; signature: string } | undefined; once?: string | undefined },
+  ): Promise<Result<M>> {
     if (this.#socket.readyState !== WebSocket.OPEN) {
       return Promise.reject(new Error('The connection to the engine is not open'))
     }
@@ -202,8 +216,24 @@ export class EngineClient {
         },
         reject,
       })
-      this.#socket.send(JSON.stringify(proof ? { id, method, params, proof } : { id, method, params }))
+      // What is not there is left out.
+      this.#socket.send(JSON.stringify({ id, method, params, ...also }))
     })
+  }
+
+  /**
+   * The part of a chat that ends with the event `until`, so that a long one opens with its end (`chat.part`). `watch`
+   * goes on after it. `null`: the engine is from before the parts, and gives a chat only with all of its events.
+   */
+  async part(chatId: string, until: number, wanted: Wanted): Promise<ChatPart | null> {
+    if (!this.#parts) return null
+    try {
+      return await this.request('chat.part', { chatId, until, wanted })
+    } catch (error) {
+      if (!(error instanceof RequestError) || error.code !== 'invalid') throw error
+      this.#parts = false
+      return null
+    }
   }
 
   /**
@@ -350,3 +380,7 @@ export async function createTask(
   const chat = await client.request('chat.create', { id: ids.chatId, workspaceId: workspace.id, title: name })
   return { workspace, chat }
 }
+
+export * from './phone.ts'
+export * from './phone-link.ts'
+export * from './phone-screen.ts'

@@ -9,6 +9,12 @@
   composes: meta soft from "../type.module.css";
   flex: 1;
   min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Why it did not work can be copied, like for somebody who helps. */
+.text[role="alert"] {
+  user-select: text;
 }
 
 .strong {
@@ -25,6 +31,26 @@
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.close {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+}
+
+.close:hover {
+  background: var(--line-card);
+}
+
+.close:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
 }
 
 /* Below it, for an agent that takes a code of its sign-in page too. */
@@ -115,7 +141,7 @@
   margin-top: 4px;
 }
 
-@container (max-width: 460px) {
+@container (max-width: 500px) {
   .signingIn {
     flex-direction: column;
     align-items: stretch;

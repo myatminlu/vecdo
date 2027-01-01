@@ -304,6 +304,70 @@ test('turned on, it goes on in the place of the user by its own judgment, and le
   expect(lefts(events)).toEqual([{ ...left, text: leftText(left) }])
 })
 
+test('what is left to the user only because it was not sure is told apart from what is theirs, also when asked again', async () => {
+  const { say, started, settled, mode, plan, runs } = await setup()
+  const unread = { evidence: [{ claim: 'The project has a readme', source: 'nowhere.md:1' }] }
+  const items = (more: object = {}, look: object = {}) => [
+    item('Which colour has the button', 'taste', 'grey', { confidence: 40, ...more }),
+    item('Which font', 'taste', 'Inter', { evidence: [], ...more }),
+    item('Where the logo goes', 'taste', 'left', { ...unread, ...more }),
+    item('Delete the merged branches', 'data', 'yes', { confidence: 40, ...more }),
+    item('Which look', 'taste', 'the first', {
+      confidence: 40,
+      leave: 'you want to see it yourself.',
+      ...more,
+      ...look,
+    }),
+  ]
+  const kept = (run?: DeciderRun) => run?.items?.slice(0, 5).map((one) => [one.leftToUser, one.unsure === true])
+  // What it decides itself starts the agent again, so that all of this is asked once more without a word of the user.
+  plan.works = () => true
+  plan.say = (_input, turn) => `Part ${turn + 1} is built. What about the look?`
+  plan.next = { items: [...items(), item('Write the tests now', 'approach', 'yes')] }
+  await mode('on')
+  await say('Build the page')
+  await vi.waitFor(() => expect(started()).toHaveLength(2), { timeout: left() })
+  // Sure of all by then, it still leaves them, each for the reason from before. And of what is theirs a doubt is no word
+  // that they do not mind: the last one does not name any more that they want to see it.
+  const sure = { confidence: 99, evidence: item('', '', '').evidence }
+  plan.next = { items: items(sure, { leave: undefined, confidence: 40 }) }
+  await settled(2)
+  await vi.waitFor(async () => expect((await runs()).filter(({ status }) => status !== 'thinking')).toHaveLength(2), {
+    timeout: left(),
+  })
+  const [second, first] = await runs()
+  expect(kept(first)?.map(([, unsure]) => unsure)).toEqual([true, true, true, false, false])
+  expect(kept(first)?.every(([why]) => why !== null)).toBe(true)
+  expect(kept(second)).toEqual(kept(first))
+})
+
+test('what the user said that they want to choose themselves it never answers for them, by whatever name it calls it', async () => {
+  const { say, thought, started, settled, mode, plan, told } = await setup()
+  const COLOUR = { text: 'Which colour for the button?', options: ['Blue', 'Green'], recommended: 'Blue', theirs: true }
+  const RUNNER = { text: 'Which runner for the tests?', options: ['Vitest', 'Jest'], recommended: 'Vitest' }
+  const status = JSON.stringify({ decide: { title: 'Your decision', items: [COLOUR, RUNNER] } })
+  plan.say = (_input, turn) =>
+    turn < 2 ? `Part ${turn + 1} is built.\n\n\`\`\`${STATUS_FENCE}\n${status}\n\`\`\`` : 'All done.'
+  const whys = async () => (await thought()).items?.map(({ leftToUser }) => leftToUser)
+  const MINE = 'you want to choose this yourself.'
+  plan.next = { items: [item('Colour of the button', 'taste', 'blue', { point: 1 }), item('Font', 'taste', 'Inter')] }
+  await mode('on')
+  await say('Build the page')
+  await settled(1)
+  // The other one it may answer, and that begins: all that it does not name stays as its agent marked it.
+  expect((await whys())?.[0]).toBe(MINE)
+  const next = told.find(({ instructions }) => instructions === DECIDER_NEXT_INSTRUCTIONS)
+  expect(next?.text).toContain(
+    '1. Which colour for the button? (the user said that they want to choose this one themselves)',
+  )
+  expect(next?.text).toMatch(/\n2\. Which runner for the tests\?\n/)
+  // It answers something that is none of the points, and does not name the one that is theirs: that may be it.
+  plan.next = { items: [item('Blue or green', 'taste', 'blue'), item('Runner', 'approach', 'Vitest', { point: 2 })] }
+  await vi.waitFor(() => expect(started()).toHaveLength(3), { timeout: left() })
+  expect(await whys()).toEqual([MINE, null])
+  expect(started()[2]?.text).toContain('Blue or green: the user decides this one')
+})
+
 test('what it leaves to the user shows everything to decide at once, with Reply where the agent named it', async () => {
   const { say, thought, events, started, settled, mode, plan, told } = await setup()
   const status = {
@@ -394,8 +458,9 @@ test('when the user writes while it thinks, it leaves nothing to them under thei
 })
 
 test('what the council leaves open about a big thing goes to the user, and nothing goes on', async () => {
+  // Only what nobody but the user can answer is theirs. The others are doubts of its own, see `unsure`.
   const cases = [
-    [{ holds: false }, 'a claim did not hold when it was checked: The project has a readme'],
+    [{ holds: false }, 'a claim did not hold when it was checked: The project has a readme', true],
     [
       {
         challenge: {
@@ -403,17 +468,20 @@ test('what the council leaves open about a big thing goes to the user, and nothi
         },
       },
       'only you can answer this: Is dev the branch you use?',
+      false,
     ],
-    [{ challenge: 'no block' }, 'the council could not question it.'],
+    [{ challenge: 'no block' }, 'the council could not question it.', true],
   ] as const
-  for (const [change, why] of cases) {
+  for (const [change, why, isUnsure] of cases) {
     const { say, thought, started, settled, mode, plan, events } = await setup()
     plan.next = { items: [item('Merge PR #12 into dev', 'merge', 'yes')] }
     Object.assign(plan, change)
     await mode('on')
     await say('Build the login API')
     await settled(1)
-    expect(await thought(), why).toMatchObject({ status: 'advised' })
+    const run = await thought()
+    expect(run, why).toMatchObject({ status: 'advised' })
+    expect(run.items?.map(({ unsure }) => unsure === true)).toEqual([isUnsure])
     expect(started(), why).toHaveLength(1)
     expect(
       lefts(events).map(({ items, next }) => [items.map((thing) => [thing.what, thing.leaning, thing.why]), next]),

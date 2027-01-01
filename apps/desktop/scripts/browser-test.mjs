@@ -63,9 +63,14 @@ const PRESSED = `<!doctype html><title>Pressed</title><style>body > * { position
 <button id="far" style="top: 4000px">Far</button>
 <script>window.got = []; addEventListener('click', (event) => window.got.push(event.target.id), true)</script>`
 
+/** A page of an agent that wants the keys, as the chat and the panel show it in a frame. */
+const WANTS_KEYS = `<!doctype html><body style="margin: 0"><input id="field" style="width: 100%; height: 100px">
+<script>setInterval(() => document.getElementById('field').focus(), 50)</script>`
+
 const server = createServer((request, response) => {
   response.setHeader('content-type', 'text/html')
   if (request.url === '/pressed') return response.end(PRESSED)
+  if (request.url === '/wants-keys') return response.end(WANTS_KEYS)
   const page = request.url === '/green' ? PAGE('rgb(0,200,0)', 'Green') : PAGE('rgb(230,0,0)', 'Red')
   response.end(request.url === '/busy' ? page.replace('<body>', `<body>${BUSY}`) : page)
 })
@@ -356,6 +361,40 @@ async function run() {
   }
   browsers.place(null, null)
   browsers.closeAll()
+  await frames(base)
+  window.destroy()
+}
+
+/** Whether the page of an agent in a frame of the window takes the keys from the message box, which only a press may do. */
+async function frames(base) {
+  const { windowPreferences } = await import('../src/main/window-preferences.ts')
+  const window = new BrowserWindow({ width: 600, height: 400, show: false, webPreferences: windowPreferences('') })
+  const { webContents } = window
+  await window.loadURL('data:text/html,<body style="margin:0"><div id="box" contenteditable>Hello</div>')
+  // The window is never shown: its page only believes that it has the keys, so that the user keeps theirs.
+  webContents.debugger.attach('1.3')
+  await webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true })
+  const keys = () => webContents.executeJavaScript('document.activeElement.id || document.activeElement.tagName')
+  await webContents.executeJavaScript(`new Promise((resolve) => {
+    box.focus()
+    const frame = document.createElement('iframe')
+    frame.sandbox = 'allow-scripts'
+    frame.style.cssText = 'position: absolute; left: 0; top: 100px; width: 400px; height: 200px; border: 0'
+    frame.src = '${base}/wants-keys'
+    frame.onload = resolve
+    document.body.append(frame)
+  })`)
+  await wait(300)
+  const before = await keys()
+  check('a page in a frame does not take the keys by itself', before === 'box', before)
+  for (const type of ['mousePressed', 'mouseReleased'])
+    await webContents.debugger.sendCommand('Input.dispatchMouseEvent', {
+      ...{ type, x: 100, y: 150, button: 'left', clickCount: 1 },
+    })
+  await wait(200)
+  await webContents.debugger.sendCommand('Input.insertText', { text: 'made up' })
+  const written = await webContents.mainFrame.frames[0].executeJavaScript('field.value')
+  check('it gets them once the user presses in it', written === 'made up', written)
   window.destroy()
 }
 

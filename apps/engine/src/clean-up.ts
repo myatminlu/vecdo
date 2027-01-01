@@ -99,6 +99,7 @@ const WENT = 'It was cleaned up already'
 export const wentElsewhere = ({ state, why }: CleanUpOutcome) => state === 'gone' && (why === DELETED || why === WENT)
 const STOPPED = 'You stopped it before its turn'
 const KEPT = 'You kept it when you last cleaned up'
+const HIDDEN = 'It is hidden, not finished with'
 /** What only a folder has, for the bot. */
 const SOME_FILES = 'some files'
 /** How long a reason is at most, with the names in it, and the name of a task. */
@@ -126,6 +127,7 @@ export class CleanUp {
   readonly #eyes: ComputerEyes | null
   readonly #docker: LocalEyes['containers']
   readonly #shells: (workspaceId: string) => number[]
+  readonly #open: (workspaceId: string) => string | null
   readonly #mounts: typeof mounted
   readonly #frees: typeof freesOf
   readonly #measureMs: number
@@ -134,6 +136,7 @@ export class CleanUp {
   /**
    * `folder`: where the folders of the tasks are, whose disk gets free. `eyes`: how the engine sees what runs, `null`
    * when it cannot, so that nothing may go. `shells`: the shells of the terminals of a task, which end with its folder.
+   * `open`: what is open in a task, so that it is not done (task-states.ts).
    */
   constructor(parts: {
     store: Store
@@ -143,6 +146,7 @@ export class CleanUp {
     eyes: ComputerEyes | null
     docker: LocalEyes['containers'] | null
     shells?: (workspaceId: string) => number[]
+    open?: (workspaceId: string) => string | null
     mounts?: typeof mounted
     frees?: typeof freesOf
     measureMs?: number
@@ -155,6 +159,7 @@ export class CleanUp {
     this.#eyes = parts.eyes
     this.#docker = parts.docker ?? (async () => null)
     this.#shells = parts.shells ?? (() => [])
+    this.#open = parts.open ?? (() => null)
     this.#mounts = parts.mounts ?? mounted
     this.#frees = parts.frees ?? freesOf
     this.#measureMs = parts.measureMs ?? MEASURE_MS
@@ -399,6 +404,8 @@ export class CleanUp {
     if (chats.some((chat) => this.#store.listWakes({ chatId: chat.id, status: ['waiting'] }).length > 0))
       return keptBy('It is about to be told of something and goes on then')
     if (this.#isAwaited(chats)) return keptBy('The chat that waits for it has not heard yet that it finished')
+    const open = this.#open(id)
+    if (open) return keptBy(`It is not done: ${open}`)
     const copy = this.#store
       .localThings(task.projectId)
       .find((one) => one.copyOf !== null && one.madeBy === id && one.status !== 'removed' && one.status !== 'gone')
@@ -582,7 +589,7 @@ export class CleanUp {
       because: finishedText(task, of.copy),
       unread: chats.some(({ lastSeq, readSeq }) => readSeq !== undefined && lastSeq > readSeq),
       asks: this.#asksOf(workspaceId),
-      doubt: keptBefore ? KEPT : this.#mainWorks(of),
+      doubt: keptBefore ? KEPT : this.#doubts(of),
     }
   }
 
@@ -590,7 +597,12 @@ export class CleanUp {
   #against(id: string): string | null {
     const asks = this.#asksOf(id)
     if (asks > 0) return `Its last answer left you ${asks === 1 ? '1 point' : `${asks} points`}`
-    return this.#mainWorks(this.#store.getWorkspace(id))
+    return this.#doubts(this.#store.getWorkspace(id))
+  }
+
+  /** That somebody may still want a task as it is. One that the user hid is only out of sight, for later. */
+  #doubts(task: Workspace): string | null {
+    return task.hiddenAt ? HIDDEN : this.#mainWorks(task)
   }
 
   /** How many points the last answers in a task left to the user. */

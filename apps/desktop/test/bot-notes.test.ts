@@ -73,11 +73,11 @@ async function start(lists: Partial<EngineData> = {}) {
   const wait = () => act(() => void vi.advanceTimersByTime(2_000))
   return {
     went,
-    says: (bot: Partial<VecdoBot>, more: Partial<EngineData> = {}) => {
+    says: (bot: Partial<VecdoBot>, more: Partial<EngineData> = {}, waits = true) => {
       const said = { on: true, chatId: 'bot', board: { goals: [] }, ...bot } as unknown as VecdoBot
       const data = { ...NO_DATA, loaded: true, bot: said, ...lists, ...more }
       act(() => root.render(createElement(Window, { useIt, state, data, go: (route) => went.push(route) })))
-      wait()
+      if (waits) wait()
     },
     decides: (decision: Partial<Decision>) => {
       act(() => decided(decision as Decision))
@@ -129,6 +129,23 @@ test('a task that fails while everything is handed over waits for the summary, a
   expect(shown.map(({ title }) => title)).toEqual(['Checkout stopped'])
 })
 
+test('a question that somebody looks at first after all is told once, when they leave it to the user', async () => {
+  const { says } = await start()
+  const chatIs = (status: string, state: object) => {
+    const lastTurn = { id: 't-1', accountId: 'a-1', result: null, failure: null }
+    const chat = { id: 'chat-1', workspaceId: 'w-1', title: 'Checkout', status, lastTurn }
+    return { ...task, chats: [{ ...chat, state: { what: null, detail: null, at: NOW, ...state } }] } as never
+  }
+  const asks = { is: 'needs', waitsFor: 'answer', detail: 'Which runner?', asks: { count: 1, at: NOW } }
+  says({}, chatIs('running', { is: 'works' }))
+  // The Decider begins to look at it a moment after the turn has ended, before the notification is there.
+  says({}, chatIs('finished', asks), false)
+  says({}, chatIs('finished', { is: 'watches', waitsFor: 'decider', detail: 'Which runner?' }))
+  expect(shown).toEqual([])
+  says({}, chatIs('finished', asks))
+  expect(shown.map(({ title }) => title)).toEqual(['Checkout needs you'])
+})
+
 test('an answer of Vecdo in a task that was handed over with everything is not told one by one', async () => {
   const { says, decides } = await start(chatOf('running'))
   const answered = { id: 'd-1', chatId: 'chat-1', status: 'answered', byVecdo: true, title: 'Which?' } as const
@@ -170,8 +187,8 @@ test('a goal that is done is told once with a sound, also after a restart, and a
   expect(shown.map(({ id }) => id)).toEqual([`bot:goals:${goalNews.at}`, `bot:day:${told.at}`])
   act(() => answer({ id: `bot:goals:${goalNews.at}`, kind: 'click' }))
   expect(second.went).toEqual([{ kind: 'bot' }])
-  second.says({ goalNews: { ...goalNews, at: NOW, title: 'Vecdo Bot: 1 goal stuck', stuck: true }, told })
-  expect(shown.at(-1)?.title).toBe('Vecdo Bot: 1 goal stuck')
+  second.says({ goalNews: { ...goalNews, at: NOW, title: 'Vecdo Bot: 1 goal needs you', stuck: true }, told })
+  expect(shown.at(-1)?.title).toBe('Vecdo Bot: 1 goal needs you')
 })
 
 test('a step that fails on the way to a goal calls nobody, and a task of no goal still does', async () => {
@@ -199,6 +216,9 @@ test('who turned the notifications of Vecdo Bot off hears of the tasks of a goal
   decides(answered)
   says(goalOf('stuck'), chatOf('failed'))
   // Nothing tells them of the goal itself.
-  says({ ...goalOf('stuck'), goalNews: { at: NOW, title: 'Vecdo Bot: 1 goal stuck', text: 'It is so.', stuck: true } })
+  says({
+    ...goalOf('stuck'),
+    goalNews: { at: NOW, title: 'Vecdo Bot: 1 goal needs you', text: 'It is so.', stuck: true },
+  })
   expect(shown.map(({ title }) => title)).toEqual(['Vecdo answered for you', 'Checkout stopped'])
 })

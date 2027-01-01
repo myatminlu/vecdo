@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import type { FinishedTask } from './index.ts'
+import type { FinishedTask, TaskLosses } from './index.ts'
 
 // Cleaning up finished tasks: the words that the app's own list and the card of Vecdo Bot share, and what is on that
 // card. The bot only names tasks, or leaves it to the engine to find them, as the owner chose on 2026-12-23 (D1). All
@@ -83,11 +83,12 @@ export const tasksText = (many: number) => count(many, 'task')
 export function reasonOf(task: FinishedTask, copy: boolean): string {
   if (task.unknown) return 'Vecdo could not read its folder'
   const reasons = [
+    // What is open says more than that its last turn did not finish.
+    task.open ?? (task.cutOff && 'its last turn did not finish'),
     task.commits > 0 && `${count(task.commits, 'commit')} not in the main branch`,
     task.files > 0 &&
       (copy ? `${count(task.files, 'file')} not in your folder` : `${count(task.files, 'file')} not committed`),
     task.terminal && 'a program runs in its terminal',
-    task.cutOff && 'its last turn did not finish',
     task.leads > 0 && `${count(task.leads, 'task')} it split off ${task.leads === 1 ? 'is' : 'are'} still here`,
   ].filter((reason) => reason !== false)
   if (reasons.length === 0) return task.changed ? finishedText(task, copy) : 'Nothing changed in it yet'
@@ -115,3 +116,9 @@ export function stayedText(stayed: readonly { name: string; why: string }[]): st
 /** What a finished task has that no git and no backup has, by names: ".env, data/ and 2 more". */
 export const namesText = (all: readonly string[]) =>
   all.length > 3 ? `${all.slice(0, 2).join(', ')} and ${all.length - 2} more` : all.join(', ')
+
+/** Why a task is not archived without a word: what would go for good with it. `null`: nothing would. */
+export function lossText({ names, known }: Pick<TaskLosses, 'names' | 'known'>): string | null {
+  if (!known) return 'Vecdo could not read its folder'
+  return names.length > 0 ? `only its folder has ${namesText(names)}` : null
+}

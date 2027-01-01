@@ -1,9 +1,8 @@
 import { createTask, taskTitle } from '@vecdo/client'
 import { type Account, ago, EFFORT_NAMES, type GithubRepo, type Project, type ProjectBranch } from '@vecdo/protocol'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
-import { isSamePath, lastName } from '../../shared/paths.ts'
+import { folderOf, isSamePath, lastName } from '../../shared/paths.ts'
 import { isLow } from '../accounts/plan.ts'
-import { useSignIns } from '../accounts/sign-ins.ts'
 import { Mark } from '../appearance/Brand.tsx'
 import iconBranch from '../assets/icon-branch.svg'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
@@ -15,14 +14,20 @@ import iconPlus from '../assets/icon-plus-14.svg'
 import iconRepository from '../assets/icon-repository.svg'
 import { uploadsOf } from '../composer/attachments.ts'
 import { Composer } from '../composer/Composer.tsx'
-import { outgoing } from '../composer/chips.ts'
+import { outgoing, titledBy } from '../composer/chips.ts'
 import { activeChoice, pickedOf, startChoice } from '../composer/choice.ts'
 import { type Command, ownCommand } from '../composer/commands.ts'
+import { leavesKeys } from '../composer/cursor.ts'
 import { useDraft, useDraftPick } from '../composer/drafts.ts'
+import { focusComposer } from '../composer/MessageEditor.tsx'
 import { useMentions } from '../composer/useMentions.ts'
 import { bridge } from '../engine.ts'
+import { ConnectGithubDialog } from '../git/ConnectGithubDialog.tsx'
+import { GitLine } from '../git/GitLine.tsx'
+import { useGit } from '../git/useGit.ts'
+import { isNotConnected } from '../git/useGithub.ts'
 import { Menu, type MenuSection } from '../parts/Menu.tsx'
-import { Button, Icon, projectIcon } from '../parts/parts.tsx'
+import { Icon, projectIcon } from '../parts/parts.tsx'
 import { PermissionChip } from '../permission/FullPermission.tsx'
 import { onComputerWords } from '../permission/plan.ts'
 import { shortPath } from '../settings/plan.ts'
@@ -33,6 +38,9 @@ import type { EngineState } from '../state/engine-state.ts'
 import type { StartData } from '../state/same.ts'
 import type { PendingTask } from '../task/StartingTaskView.tsx'
 import { thisComputer } from '../where.ts'
+import { useClones } from './clones.ts'
+import { CloneLine, Examples, NotSetUp } from './FirstTime.tsx'
+import { useFirstWords, wordsFor } from './first-words.ts'
 import { keepPlace, readPlace } from './kept-place.ts'
 import styles from './NewConversation.module.css'
 import {
@@ -73,7 +81,8 @@ const ONE_LINE_NAME = 28
 /**
  * Screen "6 New conversation": what to do, with which account and model, in which folder and from which branch. Send
  * makes the task, starts its agent and opens it. `inTab`: only the composer and the branch, for a new conversation in a
- * tab beside the open tasks of its project, which the tab bar shows already.
+ * tab beside the open tasks of its project, which the tab bar shows already. Right after the setup it has the cursor, the
+ * folder that was chosen there and three examples, and the other choices stand behind "More choices".
  */
 export const NewConversation = memo(function NewConversation({
   state,
@@ -89,6 +98,7 @@ export const NewConversation = memo(function NewConversation({
   onAddAccount,
   onOpenAccounts,
   onCommand,
+  onSetUp,
 }: {
   state: EngineState
   data: StartData
@@ -105,10 +115,13 @@ export const NewConversation = memo(function NewConversation({
   onOpenAccounts: () => void
   /** What the composer does itself, like "/mcp". */
   onCommand: (command: Command) => void
+  /** The setup is not over, and this goes back to it: nothing can be sent before. */
+  onSetUp?: (() => void) | undefined
 }) {
   const { client } = state
+  const clones = useClones(client, data.projects)
   // What the user chose here last, also when nothing was sent then.
-  const [kept] = useState(() => readPlace(data.projects))
+  const [kept] = useState(() => readPlace(data.projects, clones))
   const [chosen, setChosen] = useState(projectId ?? kept?.projectId ?? null)
   const keptHere = kept && kept.projectId === chosen ? kept : null
   const [place, setPlace] = useState<Place>(initialPlace ?? keptHere?.place ?? FROM_CURRENT)
@@ -120,7 +133,6 @@ export const NewConversation = memo(function NewConversation({
   const [branches, setBranches] = useState<ProjectBranch[] | null>(null)
   const [sending, setSending] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
-  const signsIn = useSignIns(client).length > 0
   /** What the composer needs for the files and folders of its chips: the engine looks at folders and keeps sent files. */
   const chips = useMemo(
     () => ({
@@ -136,6 +148,9 @@ export const NewConversation = memo(function NewConversation({
   /** The repositories of the user's GitHub account, `null` before the menu of repositories asked for them. */
   const [github, setGithub] = useState<GithubRepo[] | null>(null)
   const [githubProblem, setGithubProblem] = useState<string | null>(null)
+  /** GitHub is not connected, which the user can do from the menu of repositories. */
+  const [lacksGithub, setLacksGithub] = useState(false)
+  const [connectsGithub, setConnectsGithub] = useState(false)
   /** The addresses of the repositories that are being cloned for this product now. */
   const [cloningNow, setCloningNow] = useState<string[]>([])
   const [bounces, setBounces] = useState(0)
@@ -157,7 +172,7 @@ export const NewConversation = memo(function NewConversation({
   useEffect(() => {
     if (openedFor.current === projectId) return
     openedFor.current = projectId
-    const last = readPlace(data.projects)
+    const last = readPlace(data.projects, clones)
     const next = projectId ?? last?.projectId ?? null
     if (next === project?.id) return
     setChosen(next)
@@ -167,7 +182,20 @@ export const NewConversation = memo(function NewConversation({
   useEffect(() => {
     if (text.trim()) handedOff.current = null
   }, [text])
-  const project = defaultProject(data.projects, chosen)
+  /** The chosen repository is still on its way. Nothing else takes its place meanwhile. */
+  const clone = clones.find(({ id }) => id === chosen) ?? null
+  /** So often Send was pressed while it is not here. */
+  const [cloneNudges, setCloneNudges] = useState(0)
+  const project = clone ? null : defaultProject(data.projects, chosen)
+  const git = useGit(client)
+  const { first, over } = useFirstWords()
+  const [more, setMore] = useState(false)
+  /** Nobody who sends their first message has to know what a branch or a model is. */
+  const isSimple = first !== null && !more && !inTab
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once, when it opens after the setup
+  useEffect(() => {
+    if (first && !inTab && !onSetUp) focusComposer()
+  }, [])
   const mentions = useMentions(client, project?.id ?? null, null, data.settings?.skillsOff)
 
   // Warm origin ref in the background while the user writes so Send can create the worktree without waiting on fetch.
@@ -193,11 +221,12 @@ export const NewConversation = memo(function NewConversation({
   const account = choice?.account ?? null
   const left = choice ? usageLeft(choice.account, choice.model) : null
 
-  const choose = (next: Project) => {
+  const choose = (next: Pick<Project, 'id'>) => {
     setChosen(next.id)
     setPlace(FROM_CURRENT)
     setAlso([])
     setProblem(null)
+    setCloneNudges(0)
     keepPlace({ projectId: next.id, place: FROM_CURRENT, also: [] })
   }
   const choosePlace = (next: Place) => {
@@ -250,13 +279,17 @@ export const NewConversation = memo(function NewConversation({
     }
   }
 
-  /** The menu of repositories, which asks for those of the GitHub account the first time. */
+  /** The menu of repositories, which asks for those of the GitHub account until it has them. */
   const openRepositories = () => {
     if (menu === 'also') return setMenu(null)
     setMenu('also')
-    if (github !== null) return
+    if (github === null) lookInGithub()
+  }
+  const lookInGithub = () => {
     setGithubProblem(null)
+    setLacksGithub(false)
     client.request('github.repos', {}).then(setGithub, (error: unknown) => {
+      if (isNotConnected(error)) return setLacksGithub(true)
       setGithub([])
       setGithubProblem(messageOf(error))
     })
@@ -311,6 +344,7 @@ export const NewConversation = memo(function NewConversation({
       setText('')
       return onCommand(command)
     }
+    if (clone) return setCloneNudges(cloneNudges + 1)
     if (!project) return setProblem('Choose a folder for the task first.')
     const sendWith = other && choice ? { ...choice, account: other } : choice
     if (!sendWith) {
@@ -333,6 +367,7 @@ export const NewConversation = memo(function NewConversation({
     const repositories = alsoChosen(also, project)
     // The next one starts in the same folder. The branch of this task has its folder then, so it is not kept.
     keepPlace({ projectId: project.id, place: place.kind === 'on' ? FROM_CURRENT : place, also: repositories })
+    over()
     if (onStart) {
       handedOff.current = text
       ids.current = null
@@ -341,7 +376,7 @@ export const NewConversation = memo(function NewConversation({
       onStart({
         ...these,
         projectId: project.id,
-        title: taskTitle(words),
+        title: taskTitle(titledBy(text)),
         fromDraftId,
         storageKey,
         rawText: text,
@@ -360,7 +395,7 @@ export const NewConversation = memo(function NewConversation({
     setSending(true)
     setProblem(null)
     try {
-      const { chat, workspace } = await createTask(client, project, words, {
+      const { chat, workspace } = await createTask(client, project, titledBy(text), {
         ...placeParams(place),
         repositories,
         ids: these,
@@ -421,7 +456,17 @@ export const NewConversation = memo(function NewConversation({
       key: 'recent',
       heading: 'Recent',
       searched: true,
-      rows: folders.filter(({ hiddenAt }) => hiddenAt === null).map(folderRow),
+      rows: [
+        ...clones.map(({ id, name, problem: why }) => ({
+          key: id,
+          icon: iconRepository,
+          name,
+          detail: why ? 'Did not come' : 'On its way',
+          selected: id === chosen,
+          onPick: () => choose({ id }),
+        })),
+        ...folders.filter(({ hiddenAt }) => hiddenAt === null).map(folderRow),
+      ],
     },
     ...(hiddenProjects.length > 0
       ? [{ key: 'hidden', heading: 'Hidden from the sidebar', searched: true, rows: hiddenProjects.map(folderRow) }]
@@ -550,25 +595,40 @@ export const NewConversation = memo(function NewConversation({
           ]
         : [],
     },
-    {
-      key: 'github',
-      heading: 'Clone from GitHub',
-      searched: true,
-      note: github === null ? 'Looking at your repositories…' : (githubProblem ?? undefined),
-      rows: (github ?? [])
-        // Not one that is a project here already.
-        .filter((repo) => !project || !isProject(cloneFolder(project, repo.url), data.projects))
-        .map((repo) => ({
-          key: `github:${repo.url}`,
-          icon: iconPlus,
-          name: repo.name,
-          under: cloningNow.includes(repo.url)
-            ? 'Cloning…'
-            : [repo.private ? 'Private' : null, `pushed ${ago(repo.pushedAt)} ago`].filter(Boolean).join(' · '),
-          toggles: true,
-          onPick: () => void cloneRepository(repo),
-        })),
-    },
+    lacksGithub
+      ? {
+          key: 'connect',
+          heading: 'Clone from GitHub',
+          searched: false,
+          rows: [
+            {
+              key: 'connect',
+              icon: iconRepository,
+              name: 'Connect GitHub…',
+              under: 'To find your repositories there',
+              onPick: () => setConnectsGithub(true),
+            },
+          ],
+        }
+      : {
+          key: 'github',
+          heading: 'Clone from GitHub',
+          searched: true,
+          note: github === null ? 'Looking at your repositories…' : (githubProblem ?? undefined),
+          rows: (github ?? [])
+            // Not one that is a project here already.
+            .filter((repo) => !project || !isProject(cloneFolder(project, repo.url), data.projects))
+            .map((repo) => ({
+              key: `github:${repo.url}`,
+              icon: iconPlus,
+              name: repo.name,
+              under: cloningNow.includes(repo.url)
+                ? 'Cloning…'
+                : [repo.private ? 'Private' : null, `pushed ${ago(repo.pushedAt)} ago`].filter(Boolean).join(' · '),
+              toggles: true,
+              onPick: () => void cloneRepository(repo),
+            })),
+        },
   ]
 
   const composer = (
@@ -576,12 +636,18 @@ export const NewConversation = memo(function NewConversation({
       text={text}
       onText={setText}
       draftKey={storageKey}
-      placeholder={project?.computer ? 'Ask anything, also about this computer' : 'Describe a task'}
+      placeholder={
+        project?.computer
+          ? 'Ask anything, also about this computer'
+          : isSimple
+            ? 'Write what you want, in any language'
+            : 'Describe a task'
+      }
       mentions={mentions}
       account={account}
       onOpenAccounts={onOpenAccounts}
-      model={account && choice ? modelName(account, choice.model) : null}
-      effort={choice?.effort ? EFFORT_NAMES[choice.effort] : null}
+      model={account && choice && !isSimple ? modelName(account, choice.model) : null}
+      effort={choice?.effort && !isSimple ? EFFORT_NAMES[choice.effort] : null}
       left={left}
       low={choice ? isLow(choice.account, choice.model) : false}
       sending={sending}
@@ -621,23 +687,23 @@ export const NewConversation = memo(function NewConversation({
     />
   )
   const placeLine = (
-    <div className={styles.placeLine}>
+    <div className={styles.placeLine} {...leavesKeys}>
       {!inTab && (
         <button
           ref={folderButton}
           type="button"
           className={styles.place}
-          aria-label={`Folder: ${project?.name ?? 'none'}`}
+          aria-label={`Folder: ${clone?.name ?? project?.name ?? 'none'}`}
           aria-haspopup="menu"
           aria-expanded={menu === 'folders'}
           onClick={() => setMenu(menu === 'folders' ? null : 'folders')}
         >
-          <Icon src={project ? projectIcon(project) : iconFolder} />
-          <span className={styles.placeLabel}>{project?.name ?? 'Choose a folder'}</span>
+          <Icon src={clone ? iconRepository : project ? projectIcon(project) : iconFolder} />
+          <span className={styles.placeLabel}>{clone?.name ?? project?.name ?? 'Choose a folder'}</span>
           <Icon src={iconChevronDown} size={12} />
         </button>
       )}
-      {project?.git && (
+      {project?.git && !isSimple && (
         <button
           ref={branchButton}
           type="button"
@@ -652,7 +718,7 @@ export const NewConversation = memo(function NewConversation({
           <Icon src={iconChevronDown} size={12} />
         </button>
       )}
-      {project?.git && (
+      {project?.git && !isSimple && (
         <button
           ref={alsoButton}
           type="button"
@@ -676,10 +742,32 @@ export const NewConversation = memo(function NewConversation({
       )}
       {project?.computer ? (
         <span className={styles.noGit}>{onComputerWords(data.settings, project)}</span>
+      ) : isSimple ? (
+        project && (
+          <span className={styles.noGit}>
+            {first?.empty === project.id && 'New folder, '}in {shortPath(folderOf(project.path), home)}
+          </span>
+        )
       ) : (
         project && !project.git && <span className={styles.noGit}>No git · Vecdo keeps the history</span>
       )}
+      {first && !inTab && (
+        <button type="button" className={styles.more} aria-expanded={more} onClick={() => setMore(!more)}>
+          <span className={styles.placeLabel}>{more ? 'Fewer choices' : 'More choices'}</span>
+        </button>
+      )}
     </div>
+  )
+  // What did not come is said wherever the user is by then, and what still comes where it was chosen.
+  const lines = (
+    <>
+      {clones
+        .filter(({ id, problem: why }) => why !== null || id === chosen)
+        .map((one) => (
+          <CloneLine key={one.id} client={client} clone={one} nudges={one.id === chosen ? cloneNudges : 0} />
+        ))}
+      {!project?.computer && <GitLine git={git} asks />}
+    </>
   )
   const menus = (
     <>
@@ -707,6 +795,17 @@ export const NewConversation = memo(function NewConversation({
       {cleaning !== null && project && (
         <CleanUp client={client} projectId={project.id} names={cleaning} onClose={() => setCleaning(null)} />
       )}
+      {connectsGithub && (
+        <ConnectGithubDialog
+          client={client}
+          onDone={() => {
+            setConnectsGithub(false)
+            setMenu('also')
+            lookInGithub()
+          }}
+          onBack={() => setConnectsGithub(false)}
+        />
+      )}
       {cloning && (
         <CloneDialog
           client={client}
@@ -721,28 +820,17 @@ export const NewConversation = memo(function NewConversation({
     </>
   )
 
-  // Who came here from the setup without a login writes first and hears only then that nobody can work on it.
-  const nobody = data.accounts.every(({ kind, info }) => kind === 'login' && !info?.signedIn)
-  const noLogin = nobody && (
-    <div className={styles.noLogin} role="status">
-      <p className={styles.noLoginText}>
-        {signsIn
-          ? 'A sign-in waits for your browser. Your task can start when it is done.'
-          : 'No agent is signed in yet. Sign in to one, and your task can start.'}
-      </p>
-      <Button look="secondary" onClick={data.accounts.length > 0 ? onOpenAccounts : onAddAccount}>
-        {signsIn ? 'Show it' : 'Sign in'}
-      </Button>
-    </div>
-  )
-
   if (inTab)
     return (
       <>
         {composer}
         {placeLine}
-        {noLogin}
-        {problem && <p className={styles.problem}>{problem}</p>}
+        {lines}
+        {problem && (
+          <p className={styles.problem} role="alert">
+            {problem}
+          </p>
+        )}
         {menus}
       </>
     )
@@ -750,12 +838,32 @@ export const NewConversation = memo(function NewConversation({
     <div className={styles.page}>
       <div className={styles.above} />
       <div className={styles.content}>
-        <Mark className={styles.mark} />
-        <h1 className={styles.heading}>What should we work on?</h1>
-        {composer}
-        {placeLine}
-        {noLogin}
-        {problem && <p className={styles.problem}>{problem}</p>}
+        {onSetUp ? (
+          <NotSetUp accounts={data.accounts} onSetUp={onSetUp} />
+        ) : (
+          <>
+            <Mark className={styles.mark} />
+            <h1 className={styles.heading}>What should we work on?</h1>
+            {composer}
+            {placeLine}
+            {lines}
+            {problem && (
+              <p className={styles.problem} role="alert">
+                {problem}
+              </p>
+            )}
+            {first && (
+              <Examples
+                words={wordsFor({ empty: project !== null && first.empty === project.id, git: project?.git ?? true })}
+                text={text}
+                onPick={(words) => {
+                  setText(words)
+                  requestAnimationFrame(() => focusComposer())
+                }}
+              />
+            )}
+          </>
+        )}
       </div>
       <div className={styles.below} />
       {menus}

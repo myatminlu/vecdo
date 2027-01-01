@@ -123,6 +123,8 @@ test('a folder without git is a project whose tasks work in copies, and never ge
   // The folder itself is not touched, until the user says so.
   expect(existsSync(join(folder, 'february.md'))).toBe(false)
   expect(existsSync(join(folder, '.git'))).toBe(false)
+  const left = async () => (await client.request('workspace.leftToApply', { id: workspace.id })).files
+  expect(await left()).toEqual(['february.md', 'notes/ideas.txt'])
 
   expect(await client.request('workspace.apply', { id: workspace.id })).toEqual({
     written: ['february.md', 'notes/ideas.txt'],
@@ -138,6 +140,42 @@ test('a folder without git is a project whose tasks work in copies, and never ge
     removed: [],
     conflicts: [],
   })
+  expect(await left()).toEqual([])
+})
+
+test('what a task put in counts as put in, whatever the user does with it there, until they take it out again', async () => {
+  const { client, task } = await setup()
+  const folder = plainFolder()
+  writeFileSync(join(folder, 'old.md'), 'Old\n')
+  const project = await client.request('project.add', { id: randomUUID(), path: folder })
+  const { workspace, say } = await task(project.id)
+  const { id } = workspace
+  const left = async () => (await client.request('workspace.leftToApply', { id })).files
+  expect(await left()).toEqual([])
+
+  await say('january.md=January by the task; april.md=April; old.md=')
+  expect((await left()).sort()).toEqual(['april.md', 'january.md', 'old.md'])
+  await client.request('workspace.apply', { id })
+  expect(await left()).toEqual([])
+  // The user goes on with one of them, and wants the one back that the task removed.
+  writeFileSync(join(folder, 'january.md'), 'January by the user\n')
+  writeFileSync(join(folder, 'old.md'), 'Old again\n')
+  expect(await left()).toEqual([])
+  // What the task does after that is new.
+  await say('april.md=April, once more')
+  expect(await left()).toEqual(['april.md'])
+
+  await client.request('workspace.unapply', { id, keep: { 'january.md': 'folder', 'old.md': 'folder' } })
+  expect(existsSync(join(folder, 'april.md'))).toBe(false)
+  expect(await left()).toContain('april.md')
+})
+
+test('only a task in a copy has something that its folder lacks', async () => {
+  const { client, task } = await setup()
+  const repository = temporaryRepository(temporaryFolder())
+  const project = await client.request('project.add', { id: randomUUID(), path: repository })
+  const { workspace } = await task(project.id)
+  await expect(client.request('workspace.leftToApply', { id: workspace.id })).rejects.toThrow('merge the branch')
 })
 
 test('the files of a task of a folder without git leave out what its history leaves out', async () => {
@@ -198,6 +236,30 @@ test('a file that the folder changed as well is only written when the user says 
     conflicts: [],
   })
   expect(readFileSync(join(folder, 'january.md'), 'utf8')).toBe('January by the task')
+})
+
+test('nothing of a task is put into the folder while git would leave out a part of it, and it says which', async () => {
+  const { client, task } = await setup()
+  const folder = plainFolder()
+  const project = await client.request('project.add', { id: randomUUID(), path: folder })
+  const { workspace, say } = await task(project.id)
+  await say('february.md=February')
+  // A repository without a commit: git adds nothing of what is in it.
+  const begun = join(workspace.path, 'begun')
+  mkdirSync(begun)
+  writeFileSync(join(begun, 'plan.md'), 'Plan\n')
+  inFolder(begun, 'init', '--quiet')
+  await expect(client.request('workspace.apply', { id: workspace.id })).rejects.toThrow(
+    /^Git could not do its part: .*begun/,
+  )
+  expect(existsSync(join(folder, 'february.md'))).toBe(false)
+  // Without that these are files of the task like any other.
+  rmSync(join(begun, '.git'), { recursive: true, maxRetries: 10 })
+  expect(await client.request('workspace.apply', { id: workspace.id })).toEqual({
+    written: ['begun/plan.md', 'february.md'],
+    removed: [],
+    conflicts: [],
+  })
 })
 
 test('every task starts from the folder as it is then, and undo works in its copy', async () => {

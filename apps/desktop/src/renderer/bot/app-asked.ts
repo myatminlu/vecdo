@@ -4,6 +4,7 @@ import { isNewer, type RestartWhen, type UpdateStatus } from '../../shared/updat
 import type { AppearancePrefs } from '../appearance/plan.ts'
 import type { NotePrefs } from '../notify/plan.ts'
 import type { Route } from '../shell/plan.ts'
+import { waitsFor } from '../shell/update-plan.ts'
 
 // What Vecdo Bot asks of the app itself, because the user wrote so (`app.asked`): to open a place, to change what only the
 // app keeps, like its theme, and to update itself. It stands as a line in its chat, and each app does it once: what it did
@@ -32,6 +33,7 @@ export function routeOf(place: AppPlace): Route {
     case 'aside':
     case 'done':
       return { kind: 'decisions', tab: place.kind }
+    case 'board':
     case 'automations':
     case 'ideas':
       return { kind: place.kind }
@@ -196,8 +198,10 @@ export function updateState(status: UpdateStatus | null, from: string): string |
     case 'downloading':
       return `It downloads ${state.progress?.version ? `Vecdo ${state.progress.version}` : 'the new version'}.`
     case 'ready':
-      return waitingFor
-        ? `Vecdo ${state.version} is ready, and it starts again when ${waitingFor === 1 ? 'the task that works is' : `the ${waitingFor} tasks that work are`} done.`
+      if (waitingFor)
+        return `Vecdo ${state.version} is ready, and it starts again when ${waitingFor === 1 ? 'the task that works is' : `the ${waitingFor} tasks that work are`} done.`
+      return waitingFor === 0
+        ? `Vecdo ${state.version} is ready, and it starts again after ${waitsFor(status)}.`
         : `Vecdo ${state.version} is ready.`
     case 'failed':
       return `It did not work: ${state.message}`

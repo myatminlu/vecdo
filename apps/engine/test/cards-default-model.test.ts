@@ -70,7 +70,7 @@ test('new tasks start with what the card says, once the user pressed it, and not
     ],
     notes: [
       'Tasks that have begun keep what they have, and you can still choose something else for each new one.',
-      'The model and effort count for new tasks on every login of Claude, and for what Vecdo Bot and the Decider start there, unless something else is set for that.',
+      'The model and effort count for new tasks on every account of Claude, and for what Vecdo Bot and the Decider start there, unless something else is set for that.',
     ],
     back: 'Ask Vecdo Bot for it, or choose something else in Settings › Accounts.',
     button: 'Use it for new tasks',
@@ -105,7 +105,7 @@ test('new tasks start with what the card says, once the user pressed it, and not
   // And back to how Vecdo starts.
   const back = await shown('As it was at first.', { login: 'auto', model: 'auto' })
   expect(back.words).toMatchObject({
-    title: 'Start new tasks with no model set for Claude, on the login of your last message?',
+    title: 'Start new tasks with no model set for Claude, on the account of your last message?',
     rows: [
       { label: 'Account', now: 'YEC (Claude)', will: 'That of your last message, now Saya (Claude)' },
       { label: 'Model', now: 'Opus 5.5', will: 'Sonnet 5.5, as in your last message to Claude' },
@@ -136,7 +136,7 @@ test('it is only about what is there and can be used, and says which one it is',
     ),
   )
   for (const why of [
-    'There is no login “Nobody”.',
+    'There is no account “Nobody”.',
     '“Key (Claude)” is an API key, which costs money',
     '“Other (Claude)” is paused.',
     'New tasks start like that already.',
@@ -157,7 +157,7 @@ test('it is only about what is there and can be used, and says which one it is',
   // Of two with one name neither is taken for the other, and the card tells them apart.
   await pause(other, false)
   await client().request('account.rename', { id: other, label: 'YEC' })
-  expect(await tell('YEC please.', card({ login: 'YEC' }))).toContain('Several logins have this name')
+  expect(await tell('YEC please.', card({ login: 'YEC' }))).toContain('Several accounts have this name')
   const second = await shown('The second YEC.', { login: other })
   expect(second.words.title).toMatch(/^Start new tasks on YEC \(Claude\), \S+\?$/)
   const first = await shown('No, the first.', { login: idOf('YEC') })

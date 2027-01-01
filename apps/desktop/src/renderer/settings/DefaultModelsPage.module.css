@@ -106,6 +106,15 @@
   composes: meta quiet cut from "../type.module.css";
 }
 
+/* A model of an account that is signed out for now, which keeps its place. */
+.off .cardName {
+  color: var(--text-quiet);
+}
+
+.off .cardTop > :first-child {
+  opacity: 0.45;
+}
+
 /* Every model, a column for each agent. */
 .agents {
   display: grid;

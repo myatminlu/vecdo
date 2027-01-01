@@ -57,6 +57,8 @@ test.runIf(process.platform === 'darwin')('existing files outside the workspace 
   expect(sh('echo more >> "$1/keep"')).toBe(false)
   expect(sh('echo x > mine && mv -f mine "$1/keep"')).toBe(false)
   expect(sh('mv "$1/keep" stolen')).toBe(false)
+  // Nor under another name, by which it would lie in the open folder.
+  expect(sh('ln "$1/keep" other && echo gone > other')).toBe(false)
   expect(sh('rm -rf "$1"')).toBe(false)
   expect(sh('cd "$1" && echo 1 > .config && echo 2 > .config.new && mv -f .config.new .config')).toBe(true)
   expect(sh('cd "$1" && echo 1 > xconfig && echo 2 > xconfig')).toBe(false) // the dot is a dot
@@ -150,7 +152,7 @@ test.runIf(process.platform === 'darwin')('a reviewer runs pnpm and builds, but 
   expect(readFileSync(join(worktree, 'README.md'), 'utf8')).toBe('original\n')
 })
 
-test.runIf(process.platform === 'darwin')('nothing may make what starts programs at the next login or terminal', () => {
+test.runIf(process.platform === 'darwin')('nothing may make what starts programs at every sign-in or terminal', () => {
   const home = realpathSync(mkdtempSync(join(base, '.guard-home-')))
   onTestFinished(() => rmSync(home, { recursive: true, force: true }))
   const { HOME } = process.env
@@ -428,7 +430,7 @@ test.runIf(process.platform === 'darwin')(
 )
 
 test.runIf(process.platform === 'darwin')(
-  'in the guard an agent reads the folder of its own account, not the logins of the others',
+  'in the guard an agent reads the folder of its own account, not the sign-ins of the others',
   async () => {
     const data = realpathSync(mkdtempSync(join(base, '.guard-accounts-')))
     onTestFinished(() => rmSync(data, { recursive: true, force: true }))
@@ -533,7 +535,7 @@ test.runIf(process.platform === 'darwin')(
 )
 
 test.runIf(process.platform === 'darwin')(
-  'the default login of a CLI outside the data of Vecdo is read only by the agents of that login',
+  'the default sign-in of a CLI outside the data of Vecdo is read only by the agents of that account',
   () => {
     const home = realpathSync(mkdtempSync(join(tmpdir(), 'vh-')))
     onTestFinished(() => rmSync(home, { recursive: true, force: true }))
@@ -731,7 +733,15 @@ test.runIf(process.platform === 'darwin')(
       secret: [
         '.aws/credentials',
         '.netrc',
+        '.git-credentials',
         '.config/gcloud/application_default_credentials.json',
+        '.azure/msal_token_cache.json',
+        '.vault-token',
+        '.pypirc',
+        '.cargo/credentials.toml',
+        '.terraform.d/credentials.tfrc.json',
+        '.password-store/shop.gpg',
+        '.gnupg/private-keys-v1.d/0123.key',
         'Library/Application Support/Google/Chrome/Default/Login Data',
         'Library/Application Support/Google/Chrome/Profile 1/Cookies',
         'Library/Application Support/Firefox/Profiles/abc.default/logins.json',

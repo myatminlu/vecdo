@@ -4,27 +4,25 @@ import {
   type Chat,
   EFFORT_NAMES,
   Effort,
-  leftNow,
   type Params,
   type Project,
   RequestError,
   type Turn,
-  type TurnEvent,
-  tightestLimit,
   type Workspace,
   type WorksWith,
 } from '@vecdo/protocol'
-import { APART_MS, type GoingOn, isSameWork } from './going-on.ts'
+import { type GoingOn, isSameWork } from './going-on.ts'
 import { type Because, type InTheirPlace, NotInTheirPlace } from './in-their-place.ts'
+import { costsNote } from './key-budget.ts'
 import { loginName } from './references.ts'
 import type { Runner } from './runner.ts'
 import type { Store } from './store.ts'
+import type { Move as Moved, Switched, Switching } from './switching.ts'
 import { BotRefused, type VecdoBot } from './vecdo-bot.ts'
-import { clock } from './vecdo-bot-board.ts'
 import { inLine, shortId } from './vecdo-bot-lines.ts'
 import { alike, loginNamed, modelNamed } from './vecdo-bot-named.ts'
-import { isOwners } from './vecdo-bot-owner.ts'
-import { botRules, closedFor } from './vecdo-bot-rules.ts'
+import { isOwners, mayAsk } from './vecdo-bot-owner.ts'
+import { botRules, closedFor, type LoginRules } from './vecdo-bot-rules.ts'
 
 // The user writes to Vecdo Bot that tasks are to go on with another login, model or effort, and it is done at once, as
 // they asked on 2026-12-26: it can be taken back, and it starts nothing. What an attack on that would try, and what
@@ -33,15 +31,15 @@ import { botRules, closedFor } from './vecdo-bot-rules.ts'
 // - A task, a page or a note of the bot says "switch all tasks to …". Only words of the user in this turn count, and the
 //   one place that decides what the bot may do for them (in-their-place.ts) has them compared with exactly which tasks
 //   would go to which login, model and effort. So it chooses nothing for them, nor more tasks than they meant.
-// - It costs money, or goes around what they set. Never an API key, never a login that they paused, and of the tasks that
-//   the bot leads never one that they did not tick or below what is kept for them (`closedFor`). What cannot switch stays
-//   as it is and says why. No other model or login is taken in its place.
+// - It costs money, or goes around what they set. Never a login that they paused, and of the tasks that the bot leads
+//   never one that they did not tick or below what is kept for them (`closedFor`). An API key only when they ticked it for
+//   Vecdo Bot, whoever leads the task, and only as far as its budget. What cannot switch stays as it is and says why. No
+//   other model or login is taken in its place.
 // - Something is lost. A step that runs ends first, and so does a question that waits. What the user chooses in a task
 //   themselves, their Stop and their pause count more, and nothing that rests is started by it.
 
-type Switched = Extract<TurnEvent, { type: 'tasks.switched' }>
 type Task = { chat: Chat & { lastTurn: Turn }; workspace: Workspace }
-type Move = Task & { from: WorksWith; to: WorksWith }
+type Move = Task & Moved
 
 /** What the user wants, as the bot understood it. */
 export interface SwitchAsked {
@@ -68,16 +66,18 @@ export class BotSwitches {
   readonly #store: Store
   readonly #bot: Pick<VecdoBot, 'mayAct' | 'is' | 'noteAction' | 'freshen'>
   readonly #place: Pick<InTheirPlace, 'do'>
-  readonly #runner: Pick<Runner, 'switch' | 'check'>
-  readonly #goingOn: Pick<GoingOn, 'goesOn' | 'chosen'>
+  readonly #runner: Pick<Runner, 'check'>
+  readonly #goingOn: Pick<GoingOn, 'goesOn'>
+  readonly #switching: Pick<Switching, 'move' | 'warning'>
   readonly #now: () => number
 
   constructor(parts: {
     store: Store
     bot: Pick<VecdoBot, 'mayAct' | 'is' | 'noteAction' | 'freshen'>
     place: Pick<InTheirPlace, 'do'>
-    runner: Pick<Runner, 'switch' | 'check'>
-    goingOn: Pick<GoingOn, 'goesOn' | 'chosen'>
+    runner: Pick<Runner, 'check'>
+    goingOn: Pick<GoingOn, 'goesOn'>
+    switching: Pick<Switching, 'move' | 'warning'>
     now?: (() => number) | undefined
   }) {
     this.#store = parts.store
@@ -85,13 +85,14 @@ export class BotSwitches {
     this.#place = parts.place
     this.#runner = parts.runner
     this.#goingOn = parts.goingOn
+    this.#switching = parts.switching
     this.#now = parts.now ?? Date.now
   }
 
   /** Switches the tasks that the user named to what they named. What it did, for the bot. */
   async switch(turn: Turn, asked: SwitchAsked): Promise<string> {
     if (!asked.login && !asked.model && !asked.effort)
-      throw new BotRefused('Say to which login, model or effort, as the owner named it.')
+      throw new BotRefused('Say to which account, model or effort, as the owner named it.')
     const named = asked.tasks.length + asked.projects.length > 0
     if (asked.everything === named) throw new BotRefused('Say which tasks or projects, or everything, and never both.')
     this.#bot.mayAct()
@@ -100,10 +101,10 @@ export class BotSwitches {
     if (login && asked.model) modelNamed(login, asked.model)
     // What is left is asked again first, because it decides what may switch, and the chat says it.
     await Promise.all([this.#bot.freshen(), login && this.#runner.check(login.id).catch(() => null)])
-    const closed = login && this.#closed(this.#store.getAccount(login.id), null, false)
+    const closed = login && this.#closed(this.#store.getAccount(login.id), null, { led: false, moves: true })
     if (closed)
       throw new BotRefused(
-        `${loginName(login)} ${closed}, so nothing was switched. Tell the owner, and take no other login.`,
+        `${loginName(login)} ${closed}, so nothing was switched. Tell the owner, and take no other account.`,
       )
     this.#mustBeNew(turn)
     const found: Found = { ...asked, login, from, effort }
@@ -111,7 +112,8 @@ export class BotSwitches {
     if (meant.length === 0) return 'There is no such task. Nothing was changed.'
     const before = counted(meant.map((task) => this.#name(this.#chosenIn(task))))
     const work = (because: Because) => this.#switch(turn, found, because)
-    return this.#asks(() => this.#place.do(turn, 'turn.switch', this.#order(found, meant), { work, before }))
+    const known = login?.kind === 'key' ? [costsNote(this.#store.getAccount(login.id))] : []
+    return this.#asks(() => this.#place.do(turn, 'turn.switch', this.#order(found, meant), { work, before, known }))
   }
 
   /**
@@ -131,7 +133,7 @@ export class BotSwitches {
       ...(from ? { onlyFrom: from.id } : {}),
       ...{
         howMany: meant.length,
-        to: { login: login?.id ?? 'stays', model: model || 'stays', effort: effort ?? 'stays' },
+        to: { account: login?.id ?? 'stays', model: model || 'stays', effort: effort ?? 'stays' },
       },
     }
     return order as unknown as Params<'turn.switch'>
@@ -155,9 +157,14 @@ export class BotSwitches {
       const from = this.#chosenIn(task)
       const to = this.#target(now, login, asked.model, effort, led.has(task.chat.id))
       if (typeof to === 'string') not.push({ chatId: task.chat.id, why: to })
-      else if (isSameWork(from, to)) same++
-      else if (this.#choseSince(task, at)) not.push({ chatId: task.chat.id, why: 'was changed by you since' })
-      else moves.push({ ...task, from, to })
+      else if (isSameWork(from, to)) {
+        same++
+        this.#namesKey(task.chat.id, from, login)
+      } else if (this.#choseSince(task, at)) not.push({ chatId: task.chat.id, why: 'was changed by you since' })
+      else {
+        moves.push({ ...task, from, to })
+        this.#namesKey(task.chat.id, from, login)
+      }
     }
     const model = asked.model && (moves[0] ? this.#modelName(moves[0].to) : inLine(asked.model, 60))
     const what = [login && loginName(login), model, effort && EFFORT_NAMES[effort]].filter(Boolean).join(' · ')
@@ -165,6 +172,16 @@ export class BotSwitches {
     if (moves.length + not.length === 0) return `${already || 'There is no such task. '}Nothing was changed.`
     const event = this.#do(turn, { id: randomUUID(), said: words, moves, not, what })
     return already + this.#told(event, asked.everything)
+  }
+
+  /**
+   * They named an API key for a task, so it goes on with that one while they have it ticked, also where Vecdo had taken it
+   * by itself. One that they put there themselves stays theirs.
+   */
+  #namesKey(chatId: string, { accountId }: WorksWith, login: Account | null): void {
+    if (login?.kind !== 'key') return
+    if (accountId !== login.id || this.#store.keyCame(chatId, login.id))
+      this.#store.setKeyCame(chatId, login.id, 'words')
   }
 
   /** Gives the tasks of the last switch back what they had, because the user wrote so. */
@@ -186,7 +203,7 @@ export class BotSwitches {
     } catch (error) {
       if (!(error instanceof NotInTheirPlace) || error.may.how !== 'card') throw error
       throw new BotRefused(
-        'Nothing was switched. Full permission is off there, so only the owner does this: in the composer of a task, which has its login, model and effort, or with Undo of a switch in this chat.',
+        'Nothing was switched. Full permission is off there, so only the owner does this: in the composer of a task, which has its account, model and effort, or with Undo of a switch in this chat.',
       )
     }
   }
@@ -196,7 +213,7 @@ export class BotSwitches {
     const found = loginNamed(this.#store, which)
     if (!found) {
       const all = this.#store.listAccounts().filter(({ removedAt }) => removedAt === null)
-      throw new BotRefused(`There is no login "${inLine(which, 60)}". There are: ${all.map(loginName).join(', ')}.`)
+      throw new BotRefused(`There is no account "${inLine(which, 60)}". There are: ${all.map(loginName).join(', ')}.`)
     }
     return found
   }
@@ -221,7 +238,11 @@ export class BotSwitches {
       const account = this.#store.getAccount(to.accountId)
       // Where it has not begun on the other login yet, nothing begins anew on this one: also when it is at its limit.
       const has = task.chat.lastTurn.accountId === to.accountId
-      const closed = has ? (account.removedAt === null ? null : 'was removed') : this.#closed(account, to.model, false)
+      const closed = has
+        ? account.removedAt === null
+          ? null
+          : 'was removed'
+        : closedFor(account, to.model, itsOwn(account), this.#now())
       const why = isSameWork(this.#chosenIn(task), from) ? this.#stays(account, closed) : 'was changed again since'
       if (why) not.push({ chatId, why })
       else moves.push({ ...task, from, to })
@@ -233,7 +254,7 @@ export class BotSwitches {
   #mustBeNew(turn: Turn): void {
     const after = this.#takenBackAt(turn)
     if (after === null) return
-    if (!this.#store.eventsOf(turn.id).some(({ at, event }) => isOwners(event) && at > after))
+    if (!this.#store.eventsOf(turn.id).some(({ at, event }) => mayAsk(event) && at > after))
       throw new BotRefused(
         'The owner took the last switch back after they wrote this. Only what they write now counts.',
       )
@@ -287,7 +308,7 @@ export class BotSwitches {
     const models = account.info?.models ?? []
     const model = models.find((one) => (wanted ? isModel(one, wanted) : one.id === from.model))
     const moves = account.id !== from.accountId
-    const why = this.#closed(account, model?.id ?? null, moves && led)
+    const why = this.#closed(account, model?.id ?? null, { led, moves })
     if (why) return this.#stays(account, why) ?? why
     if (!model) return `stays, because ${loginName(account)} has no model ${inLine(wanted || from.model, 60)}`
     if (effort && !model.efforts.includes(effort)) return `stays, because ${model.name} has no ${EFFORT_NAMES[effort]}`
@@ -296,12 +317,13 @@ export class BotSwitches {
   }
 
   /**
-   * Why a login may not be chosen for the user. `led`: for a task that the bot leads, which gets only what they ticked
-   * for it, above what is kept for them. One that stays on its own login keeps it, as when they handed it over.
+   * Why an account may not be chosen for the user. `led`: for a task that the bot leads, which gets only what they ticked
+   * for it, above what is kept for them. A key costs money, so it has to be ticked for any task. One that stays on its own
+   * keeps it, as when they handed it over.
    */
-  #closed(account: Account, model: string | null, led: boolean): string | null {
-    if (account.kind === 'key') return 'is an API key, which costs money, so it is chosen only in the task itself'
-    return closedFor(account, model, led ? botRules(this.#store) : { logins: [account.id], keep: 0 }, this.#now())
+  #closed(account: Account, model: string | null, { led, moves }: { led: boolean; moves: boolean }): string | null {
+    const ticked = moves && (led || account.kind === 'key')
+    return closedFor(account, model, ticked ? botRules(this.#store) : itsOwn(account), this.#now())
   }
 
   #stays = (account: Account, why: string | null): string | null =>
@@ -318,28 +340,7 @@ export class BotSwitches {
       ? `Gave ${tasks(n)} back what ${n === 1 ? 'it' : 'they'} had.`
       : `Switched ${tasks(n)} to ${what}.`
     const title = n > 0 ? done : back ? 'Nothing was taken back.' : `Nothing was switched to ${what}.`
-    let running = 0
-    const moved = moves.map(({ chat, from, to }): Switched['moved'][number] => {
-      const { id: chatId, lastTurn } = chat
-      if (lastTurn.status === 'running') {
-        try {
-          this.#runner.switch({ id: lastTurn.id, ...to }, 'bot', running * APART_MS)
-          if (isSameWork(lastTurn, to)) return { chatId, from, to, when: 'kept' }
-          running++
-          return { chatId, from, to, when: 'step' }
-        } catch {
-          // Its answer has ended in this moment: then it is for what comes next there, like for the others.
-        }
-      }
-      this.#store.choose(chatId, isSameWork(lastTurn, to) ? null : { ...to, by: 'bot' })
-      return {
-        chatId,
-        from,
-        to,
-        when: this.#store.held(chatId) || this.#goingOn.goesOn(chatId) === 'no' ? 'next' : 'soon',
-      }
-    })
-    this.#goingOn.chosen(moved.flatMap(({ chatId, when }) => (when === 'soon' ? [chatId] : [])))
+    const moved = this.#switching.move(moves, 'bot')
     const of = (when: Switched['moved'][number]['when']) => moved.filter((one) => one.when === when).length
     const [step, kept, soon, next] = [of('step'), of('kept'), of('soon'), of('next')]
     const parts = [
@@ -354,35 +355,11 @@ export class BotSwitches {
     const event: Switched = {
       ...{ type: 'tasks.switched', id, said: inLine(said, 600), moved, not },
       text: [title, parts.length > 0 ? `${parts.join(', ')}.` : '', stay].filter(Boolean).join(' '),
-      warning: this.#warning(moved),
+      warning: this.#switching.warning(moved),
       ...(back ? { back } : {}),
     }
     this.#store.append(turn, event)
     return event
-  }
-
-  /** What many tasks on one login mean for it, as far as Vecdo knows. */
-  #warning(moved: Switched['moved']): string | null {
-    const came = moved.filter(
-      ({ from, to, when }) => from.accountId !== to.accountId && (when === 'step' || when === 'soon'),
-    )
-    const chats = came.length > 0 ? this.#store.listChats().filter(({ id }) => !this.#bot.is(id)) : []
-    const lines = [...new Set(came.map(({ to }) => to.accountId))].map((id) => {
-      const account = this.#store.getAccount(id)
-      const model = came.find(({ to }) => to.accountId === id)?.to.model ?? null
-      const { left } = leftNow(account, model, this.#now())
-      const resets = tightestLimit(account.info?.limits ?? [], model, this.#now())?.resetsAt
-      const works = chats.filter(({ id: chatId, status, lastTurn }) => {
-        const goesOn = status === 'running' || status === 'waiting' || this.#goingOn.goesOn(chatId) !== 'no'
-        return goesOn && lastTurn && this.#store.goesOnAs(lastTurn).accountId === id
-      }).length
-      const has = left === null ? 'nobody knows how much is left there' : `${Math.floor(left)}% is left there`
-      const until = resets ? `, and its limit resets at ${clock(resets)}` : ''
-      const together = works > 1 ? ' Together they may use it up at the same time.' : ''
-      return `With this, ${tasks(works)} ${works === 1 ? 'works' : 'work'} on ${loginName(account)}: ${has}${until}.${together}`
-    })
-    if (lines.length === 0) return null
-    return `${lines.join(' ')} The first step on another login uses more, because it reads the conversation from the beginning.`
   }
 
   #modelName({ accountId, model }: WorksWith): string {
@@ -417,13 +394,18 @@ export class BotSwitches {
       ...(warning ? [warning] : []),
       ...names,
       ...more,
-      'The owner sees this in the chat, with Undo. Do not ask them whether it is right. Say in a sentence or two what matters: what waits for its step, what stays and what they can do about it. They tick a login for you in Settings › Vecdo Bot, lend what is kept with ask_to_borrow, and choose anything else in the task itself.',
+      'The owner sees this in the chat, with Undo. Do not ask them whether it is right. Say in a sentence or two what matters: what waits for its step, what stays and what they can do about it. They tick an account or an API key for you in Settings › Vecdo Bot, lend what is kept with ask_to_borrow, and choose anything else in the task itself.',
       ...(everything
-        ? ['Your own login is not among them: only the owner changes it, in your composer or in Settings › Vecdo Bot.']
+        ? [
+            'Your own account is not among them: only the owner changes it, in your composer or in Settings › Vecdo Bot.',
+          ]
         : []),
     ].join('\n')
   }
 }
+
+/** By these an account may stay with who has it already, or get back who had it: nothing is chosen for the user. */
+const itsOwn = ({ id }: Account): LoginRules => ({ logins: [id], keys: [id], keep: 0 })
 
 const isModel = ({ id, name }: { id: string; name: string }, wanted: string): boolean =>
   alike(id) === alike(wanted) || alike(name) === alike(wanted)

@@ -1,26 +1,30 @@
 // The way of a user who is in the middle of the setup of an older Vecdo and opens the installer of a newer one: they come
 // out of the setup, what they had is still there, and an agent answers. A sign-in waits in the setup, for which its page
-// is open in the browser: with 0.1.7 "Start using Vecdo" is dead then, and nothing cancels it.
+// is open in the browser: with 0.1.7 "Start using Vecdo" is dead then, and nothing cancels it. Until 0.1.10 the setup was
+// one page, which began with what a folder or a sign-in is; the newer one asks one thing on each screen.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   AGENTS,
   addFolder,
   ask,
+  asked,
   before,
   closeBrowsers,
   computer,
   data,
-  follow,
+  followOld,
   forget,
   fullAccess,
   GUARD,
   hi,
+  inOldSetup,
   inSetup,
   install,
   inVecdo,
   leave,
   named,
+  oldSetup,
   open,
   openBrowsers,
   ours,
@@ -30,19 +34,17 @@ import {
   putFakes,
   quit,
   reading,
-  START,
-  setUp,
+  screenNow,
   setup,
   setupShows,
   shown,
   signIn,
   step,
+  throughSetup,
   uninstall,
   until,
   vecdo,
-  vecdoShows,
   version,
-  view,
 } from './user.mjs'
 
 const projects = () => reading((client) => client.request('project.list', {}))
@@ -50,6 +52,8 @@ const accounts = () => reading((client) => client.request('account.list', {}))
 const words = async () =>
   `projects: ${(await projects()).map(({ name }) => name).join(', ') || 'none'}; accounts: ${(await accounts()).map(({ label, info }) => `${label} ${info?.signedIn ? 'signed in' : 'not signed in'}`).join(', ') || 'none'}`
 const marker = join(data, 'journey.txt')
+/** What the setup says to who is signed in to Claude Code and Codex already. */
+const CONNECTED = '^Your accounts are connected'
 
 await computer()
 await ask('git')
@@ -63,13 +67,15 @@ await step('setup-before', 'The setup before, left while a sign-in waits', async
   await open()
   await setupShows()
   writeFileSync(marker, 'kept')
-  await follow(see, 60, ({ rows }) => /Signed in/.test(rows[0].says) && /Signed in/.test(rows[1].says))
-  await addFolder(see, PROJECTS[0])
+  const isOld = await inOldSetup()
+  if (isOld) {
+    await followOld(see, 60, ({ rows }) => /Signed in/.test(rows[0].says) && /Signed in/.test(rows[1].says))
+    await addFolder(see, PROJECTS[0])
+  } else await asked(CONNECTED, 60)
   closeBrowsers()
   // On a Windows with the guard 0.1.7 does not get as far as the page.
   await signIn(see, AGENTS[2], new Set(programs().map(({ pid }) => pid))).catch((error) => see(error.message))
-  const { rows, start } = await setUp()
-  see(`${rows.map(({ says }) => says).join(' | ')} | Start: ${start}`)
+  see(isOld ? (await oldSetup()).rows.map(({ says }) => says).join(' | ') : (await screenNow())?.says)
   await shot('waits')
   screen('screen')
   had = await projects()
@@ -89,10 +95,10 @@ await step('out-of-setup', 'The user comes out of the setup, with what they had'
   see(`${version()} shows ${(await inSetup()) ? 'the setup' : 'the sidebar'}`)
   await shot('opened')
   if (await inSetup()) {
-    await follow(see, 60, ({ rows, start }) => start === 'can be pressed' && /Signed in/.test(rows[0].says))
+    const { says } = await asked(CONNECTED, 60)
+    see(says)
     await shot('setup')
-    await view.click({ like: START }, 60)
-    await vecdoShows()
+    await throughSetup(see, shot, PROJECTS[0])
   }
   see(`It shows: ${await shown()}`)
   see(await words())

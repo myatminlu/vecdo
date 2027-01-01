@@ -1,14 +1,4 @@
-/*
- * What is set aside for the user, at the end of the chat of Vecdo Bot and in the chats of its tasks: a quiet card, with a
- * row for each. In the chat of the bot it stands as wide as the chat, where the end of that leaves its room.
- */
-.end {
-  width: 740px;
-  max-width: 100%;
-  margin: -34px auto 0;
-  padding-bottom: 52px;
-}
-
+/* What is set aside for the user, in the Decision Box and in the chats of its tasks: a quiet card, with a row for each. */
 .card {
   container-type: inline-size;
   display: flex;
@@ -25,22 +15,15 @@
   flex: none;
 }
 
-/* In the chat all of it is one line, which opens. */
-.fold {
+/* In the chat of its task all of one is a line, which opens and says which one it is. */
+.foldWhole {
   display: flex;
   align-items: center;
   gap: 8px;
-  align-self: flex-start;
   padding: 0;
   border: none;
   background: transparent;
   text-align: left;
-}
-
-/* The same in the chat of a task, where it also says which one it is. */
-.foldWhole {
-  composes: fold;
-  align-self: stretch;
 }
 
 .foldWhich {
@@ -52,20 +35,6 @@
   white-space: nowrap;
 }
 
-/* With full permission: only told, so it is no card. */
-.quiet {
-  container-type: inline-size;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 0 14px;
-}
-
-.quietHeading {
-  composes: ui quiet from "../type.module.css";
-}
-
-.quietHead,
 .ways {
   display: flex;
   align-items: center;
@@ -248,7 +217,6 @@
 }
 
 .task:focus-visible,
-.fold:focus-visible,
 .foldWhole:focus-visible,
 .line:focus-visible,
 .more:focus-visible {
@@ -261,7 +229,7 @@
   color: var(--status-danger);
 }
 
-/* Narrow, like beside the board: the answers stand under the words, and a line says no more whose it is. */
+/* Narrow, like beside an open panel: the answers stand under the words, and a line says no more whose it is. */
 @container (width < 420px) {
   .whose {
     display: none;

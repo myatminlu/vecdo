@@ -1,7 +1,9 @@
-// What the fake CLIs do with the hub and the skills, after each has found them in its own way.
+// What the fake CLIs do with a message, the hub and the skills, after each has found them in its own way.
 import { readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
+
+export { askedFor } from './asked-for.mjs'
 
 /** The names of the tools of the hub, as an agent sees them. */
 export async function hubTools(url, headers) {

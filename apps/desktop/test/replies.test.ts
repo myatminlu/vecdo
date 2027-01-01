@@ -5,11 +5,13 @@ import {
   type Chat,
   type ChatEvent,
   type Decision,
+  type LeftStep,
   type Project,
   type Quote,
   quotedWho,
   quoteLine,
   type Settings,
+  sayYes,
   type VecdoBot,
   type Workspace,
 } from '@vecdo/protocol'
@@ -21,9 +23,11 @@ import { NO_PAGES } from '../src/renderer/panel/pages.ts'
 import { PANEL_START } from '../src/renderer/panel/tools.ts'
 import type { Task } from '../src/renderer/shell/plan.ts'
 import { type EngineData, type EngineState, NO_DATA } from '../src/renderer/state/engine-state.ts'
+import { NOT_READ } from '../src/renderer/state/feed.ts'
 import conversation from '../src/renderer/task/Conversation.module.css'
 import { partOf, placeOf, quoteOfBlock, replyToOf, showLater } from '../src/renderer/task/replies.ts'
 import { transcript } from '../src/renderer/task/transcript.ts'
+import { MEANT_MS } from '../src/renderer/voice/presses.ts'
 
 // Replying to a message, as the owner chose on 2026-12-23 (A1): Reply under each message of the user and of an agent,
 // the quote over the words in the composer, and in the sent message, whose click shows where it was said.
@@ -233,7 +237,7 @@ test('a sent reply shows its quote, and a click on that shows where it was said'
 })
 
 test('a quoted message of another chat shows as soon as that chat is there', async () => {
-  showLater({ chatId: 'c', seq: 1 })
+  showLater({ chatId: 'c', seq: 1, at: 1 })
   const holder = await draw(chatOf([]))
   expect(scrolledTo).toEqual([])
   await holder.render(chatOf(talk('c')))
@@ -275,9 +279,16 @@ const settings = {
 /** The engine as a window has it, with these events of each chat, which writes down what is asked of it. */
 function engine(events: Record<string, ChatEvent[]>) {
   const asked: { method: string; params: Record<string, unknown> }[] = []
-  const none: ChatEvent[] = []
   const tabs = new Set<string>()
-  const read: number[] = []
+  // What is before the first of them is not read.
+  const reads = new Map(
+    Object.entries(events).map(([chatId, all]) => {
+      const start = (all[0]?.seq ?? 1) - 1
+      return [chatId, { ...NOT_READ, opened: true, start, events: all }]
+    }),
+  )
+  /** How far back the window wanted to read. */
+  const back: (number | undefined)[] = []
   const state = {
     client: {
       write(params: Record<string, unknown>) {
@@ -295,11 +306,11 @@ function engine(events: Record<string, ChatEvent[]>) {
     browsed: { subscribe: () => () => {}, tabs: () => tabs },
     subscribeEvents: () => () => {},
     onDecision: () => () => {},
-    events: (chatId: string) => events[chatId] ?? none,
-    eventsProblem: () => null,
-    readFrom: (_chatId: string, seq: number) => void read.push(seq),
+    read: (chatId: string) => reads.get(chatId) ?? NOT_READ,
+    earlier: async (_chatId: string, _shows: string, more?: { seq?: number }) => void back.push(more?.seq),
+    cut: () => {},
   } as unknown as EngineState
-  return { state, read, sent: () => asked.filter(({ method }) => method === 'turn.start').map(({ params }) => params) }
+  return { state, back, sent: () => asked.filter(({ method }) => method === 'turn.start').map(({ params }) => params) }
 }
 
 const dataOf = (tasks: Task[], projects: Project[], more: Partial<EngineData> = {}): EngineData => ({
@@ -341,6 +352,27 @@ test('in a task the quote stands over the words until it is sent or taken away, 
   expect(sent()[1]).not.toHaveProperty('replyTo')
 })
 
+test('in a task the yes to what was left out is a reply to exactly its card, also where a newer one stands below', async () => {
+  const shop = project('shop')
+  const alone = task(shop, 'c', 'Prices')
+  const left = (seq: number, id: string) => {
+    const step: LeftStep = {
+      ...{ id, chatId: 'c', workspaceId: 'w-c', task: 'Prices', project: 'shop', title: 'Start a workflow?' },
+      ...{ detail: `gh workflow run ${id}.yml`, why: 'It goes live.', by: 'words' },
+    }
+    return event('c', seq, { type: 'notice', text: 'A step was left out.', steps: [step], asks: [id] })
+  }
+  const { state, sent } = engine({ c: [...talk('c'), left(8, 'page'), left(9, 'mails')] })
+  const holder = await draw(viewOf(state, dataOf([alone], [shop]), alone))
+  expect(buttons('Yes, do it', holder)).toHaveLength(2)
+  // In the first moment nobody has read what the button says.
+  await act(() => new Promise((resolve) => setTimeout(resolve, MEANT_MS + 100)))
+  await click(button('Yes, do it', holder.querySelector('[data-message="8"]') as HTMLElement))
+  // Without the reply the same words are a yes to the newest step that Vecdo showed, which is another one.
+  const [yes, ...more] = sent()
+  expect([yes?.chatId, yes?.text, yes?.replyTo, more]).toEqual(['c', sayYes(1), { seq: 8 }, []])
+})
+
 test('in a main chat a reply goes to the task that it is of, for that message only, unless To says another', async () => {
   const shop = project('shop')
   const main = task(shop, 'main', 'Build the shop')
@@ -375,7 +407,7 @@ test('"@2" before a reply sends it to that task, with the message of the other o
   const shop = project('shop')
   const main = task(shop, 'main', 'Build the shop')
   const [one, two] = [task(shop, 'c', 'Checkout', 'main'), task(shop, 'd', 'Emails', 'main')]
-  const { state, sent } = engine({ main: talk('main'), c: talk('c') })
+  const { state, sent } = engine({ main: talk('main'), c: talk('c'), d: [] })
   saveDraft('chat:main', '@2 Do it like this')
   const holder = await draw(viewOf(state, dataOf([main, one, two], [shop]), main))
   await click(button('Reply', holder.querySelector('[data-message^="member:1:"]') as HTMLElement))
@@ -435,7 +467,7 @@ test('the chat of Vecdo Bot replies the same way, and reads further back for a q
     ...later,
     event('bot', 4_100, { type: 'turn.started', text: 'How is it?', quote: old, accountId: 'a', model: 'opus' }, 'u'),
   ]
-  const { state, sent, read } = engine({ bot: events })
+  const { state, sent, back } = engine({ bot: events })
   const bot = {
     ...{ on: true, projectId: computer.id, workspaceId: own.workspace.id, chatId: 'bot', stopped: null },
     ...{ worksOn: { accountId: 'a', model: 'opus' }, problem: null, board: { goals: [] } },
@@ -458,7 +490,7 @@ test('the chat of Vecdo Bot replies the same way, and reads further back for a q
   expect(composerIn(holder).textContent).toContain('Vecdo Bot · ')
   await click(button('Send', holder))
   expect(sent()).toMatchObject([{ chatId: 'bot', text: 'Start with this', replyTo: { seq: 4_005 } }])
-  const before = read.at(-1) ?? 0
+  expect(back).toEqual([])
   await click(holder.querySelector('button[title="Show where it was said"]') as HTMLElement)
-  expect(read.at(-1)).toBeLessThan(Math.min(before, 13))
+  expect(back).toEqual([12])
 })

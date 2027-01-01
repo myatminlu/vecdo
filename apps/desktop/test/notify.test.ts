@@ -5,6 +5,7 @@ import {
   type Decision,
   type FollowUp,
   PERMISSION,
+  type TaskState,
   type Turn,
   type VecdoBot,
 } from '@vecdo/protocol'
@@ -13,6 +14,7 @@ import {
   answerOf,
   badgeOf,
   botNotes,
+  budgetNotes,
   changesOf,
   DEFAULT_PREFS,
   decidedNote,
@@ -22,6 +24,7 @@ import {
   together,
   waitingFor,
 } from '../src/renderer/notify/plan.ts'
+import { asking, stands } from './states.ts'
 
 const [work, personal] = [crypto.randomUUID(), crypto.randomUUID()]
 
@@ -138,9 +141,148 @@ test('a task that is done or stops says so, but not one that the user stopped', 
     body: limit.message,
   })
   expect(changesOf(running, seen({ chats: [chat({ status: 'stopped' })] }), prefs()).show).toEqual([])
+  // Nor one in which they ended the work themselves, or let it rest. But one that answered them there meanwhile does.
+  const ended = { ...finished, enough: { at: 5, left: [] }, state: stands('done') }
+  expect(changesOf(running, seen({ chats: [ended] }), prefs()).show).toEqual([])
+  // "Stop and leave it as it is", where its checks went on failing: they were there and said so.
+  const checks = { reason: 'checks' as const, message: 'These checks fail: lint' }
+  const broken = chat({ status: 'failed', lastTurn: turn({ status: 'failed', failure: checks }) })
+  expect(changesOf(running, seen({ chats: [broken] }), prefs()).show).toHaveLength(1)
+  const left = { ...broken, enough: { at: 5, left: [], now: true as const }, state: stands('paused') }
+  expect(changesOf(running, seen({ chats: [left] }), prefs()).show).toEqual([])
+  // What they ask there after that is answered as anywhere, and so is said when it could not be.
+  const asked = (more: Partial<Chat>) => changesOf(running, seen({ chats: [chat(more)] }), prefs()).show
+  const later = turn({ status: 'finished', result: 'Three files.', createdAt: 6 })
+  const since = { enough: { at: 5, left: [] }, state: stands('done') }
+  expect(asked({ status: 'finished', lastTurn: later, ...since })).toMatchObject([
+    { title: 'Login page has answered', body: 'Three files.' },
+  ])
+  const unanswered = { status: 'failed' as const, lastTurn: { ...later, status: 'failed' as const, failure: limit } }
+  expect(asked({ ...unanswered, ...since })).toMatchObject([{ body: limit.message }])
+  const rests = chat({ status: 'paused', lastTurn: turn({ status: 'paused', result: 'Three files.' }) })
+  expect(changesOf(running, seen({ chats: [rests] }), prefs()).show).toEqual([])
+  const answered = changesOf(running, seen({ chats: [{ ...rests, answered: true, state: stands('paused') }] }), prefs())
+  expect(answered.show).toMatchObject([{ title: 'Login page has answered', body: 'Three files.', sound: false }])
   // Another turn of the chat is not this one finishing.
   const next = chat({ status: 'finished', lastTurn: turn({ id: 'turn-2', status: 'finished' }) })
   expect(changesOf(running, seen({ chats: [next] }), prefs()).show).toEqual([])
+})
+
+/** The task after its turn, as the engine says that it stands. */
+const over = (state: TaskState, more: Partial<Chat> = {}) =>
+  chat({
+    status: 'finished',
+    lastTurn: turn({ status: 'finished', endedAt: 5, result: 'It is built.' }),
+    state,
+    ...more,
+  })
+/** The titles of what is shown for a change from the one to the other. */
+const told = (before: Partial<Seen>, after: Partial<Seen>, wants = prefs()) =>
+  changesOf(seen(before), seen(after), wants).show.map(({ title }) => title)
+
+test('of a turn that ended the user hears once, by what is open in its task then', () => {
+  const asks = { chats: [over(asking('Which green?', 5, 3))] }
+  expect(changesOf(seen(), seen(asks), prefs()).show).toEqual([
+    {
+      ...{ id: 'asks:chat-1:5', title: 'Login page needs you', body: 'Which green? (and 2 more)' },
+      ...{ sound: true, actions: [], reply: false, group: 'chat-1' },
+    },
+  ])
+  const quiet = prefs({ kinds: { ...DEFAULT_PREFS.kinds, needs: false } })
+  expect(told({}, asks, quiet)).toEqual([])
+  const step = over(stands('needs', { waitsFor: 'step', detail: 'Publish the page', at: 7 }))
+  expect(changesOf(seen(), seen({ chats: [step] }), prefs()).show[0]).toMatchObject({
+    ...{ id: 'asks:chat-1:7', title: 'Login page needs you', body: 'Publish the page' },
+  })
+
+  // Its pull request is still open: its agent has answered, and the task is not done.
+  const pull = over(stands('watches', { waitsFor: 'pull', what: '#12 is not merged yet' }))
+  expect(told({}, { chats: [pull] })).toEqual(['Login page has answered'])
+  expect(told({}, { chats: [over(stands('problem', { what: 'Checks failed on #12' }))] })).toEqual([
+    'Login page has answered',
+  ])
+  expect(told({}, { chats: [over(stands('done'))] })).toEqual(['Login page is done'])
+
+  // It is not known yet: GitHub is asked first, or Vecdo Bot looks at the question before them. Then it is told, once.
+  for (const waitsFor of ['github', 'bot', 'decider', 'main'] as const) {
+    const looks = { chats: [over(stands('watches', { waitsFor }))] }
+    expect(told({}, looks)).toEqual([])
+    expect(told(looks, looks)).toEqual([])
+    expect(told(looks, asks)).toEqual(['Login page needs you'])
+    expect(told(looks, { chats: [over(stands('done'))] })).toEqual(['Login page is done'])
+  }
+
+  // One that waits for its limit has not stopped, and one that nothing goes on with needs them.
+  const limit = turn({ status: 'failed', failure: { reason: 'limit', message: 'It is used up.' } as Turn['failure'] })
+  const at = (state: TaskState) => ({ chats: [chat({ status: 'failed', lastTurn: limit, state })] })
+  expect(told({}, at(stands('watches', { waitsFor: 'limit' })))).toEqual(['Login page waits for its limit to reset'])
+  expect(told({}, at(stands('needs', { waitsFor: 'you' })))).toEqual(['Login page needs you'])
+  expect(told({}, at(stands('problem')))).toEqual(['Login page stopped'])
+})
+
+test('a task that asks says when it goes on without the user, so that they know whether they have to hurry', () => {
+  const now = new Date(2026, 11, 31, 15, 30).getTime()
+  const goesOn = { at: now + 15 * 60_000, turnId: 'turn-1', asks: [1] }
+  const asks = (more: object, text = 'Which green?', count = 1) =>
+    changesOf(seen(), seen({ chats: [over({ ...asking(text, 5, count), ...more })] }), prefs(), now).show[0]
+  expect(asks({ goesOn: { ...goesOn, asks: [1, 2, 3] } }, 'Which green?', 3)).toMatchObject({
+    ...{ id: 'asks:chat-1:5', title: 'Login page asks you', sound: true },
+    body: 'Which green? (and 2 more) Goes on by itself at 3:45 pm.',
+  })
+  // Where something of it waits for them, they are needed, and what goes on meanwhile stands behind it.
+  expect(asks({ goesOn }, 'Release it?', 3)).toMatchObject({
+    title: 'Login page needs you',
+    body: 'Release it? (and 2 more) 1 of 3 goes on at 3:45 pm, the rest waits for you.',
+  })
+  // A long question leaves room for it, because that is what they look for.
+  const { body = '' } = asks({ goesOn }, 'ခလုတ်အရောင် ဘာထားမလဲ '.repeat(20)) ?? {}
+  expect(body).toMatch(/… Goes on by itself at 3:45 pm\.$/)
+  expect(body.length).toBeLessThanOrEqual(180)
+  const { body: part = '' } = asks({ goesOn }, 'ခလုတ်အရောင် ဘာထားမလဲ '.repeat(20), 2) ?? {}
+  expect(part).toMatch(/… 1 of 2 goes on at 3:45 pm, the rest waits for you\.$/)
+  expect(part.length).toBeLessThanOrEqual(180)
+  // Its time is over by then, like after a night without the app: then it is as any question.
+  expect(asks({ goesOn: { ...goesOn, at: now } })).toMatchObject({
+    title: 'Login page needs you',
+    body: 'Which green?',
+  })
+
+  // That it does not go on by itself any more, or later, is no news.
+  const later = { chats: [over({ ...asking('Which green?', 5), goesOn: { ...goesOn, at: goesOn.at + 60_000 } })] }
+  const first = { chats: [over({ ...asking('Which green?', 5), goesOn })] }
+  expect(changesOf(seen(first), seen(later), prefs(), now)).toEqual({ show: [], close: [] })
+  expect(changesOf(seen(first), seen({ chats: [over(asking('Which green?', 5))] }), prefs(), now).show).toEqual([])
+})
+
+test('that tasks stand otherwise later calls nobody: not after an update, nor when a question is settled', () => {
+  // As it was on 2026-12-30: 35 tasks from before that ask something, which an older app had under "Done".
+  const names = Array.from({ length: 35 }, (_, at) => `chat-${at}`)
+  const before = names.map((id) => chat({ id, title: id, status: 'finished', lastTurn: turn({ status: 'finished' }) }))
+  const after = before.map((one) => ({ ...one, state: asking('Merge it?', 5) }))
+  expect(changesOf(seen({ chats: before }), seen({ chats: after }), prefs())).toEqual({ show: [], close: [] })
+
+  // Its pull request was merged, so the question is gone: its notification goes from the screen, and none comes for it.
+  const [asks, done] = [seen({ chats: [over(asking('Merge #12?', 5))] }), seen({ chats: [over(stands('done'))] })]
+  expect(changesOf(asks, done, prefs())).toEqual({ show: [], close: ['asks:chat-1:5'] })
+  const watched = seen({ chats: [over(stands('watches', { waitsFor: 'pull' }))] })
+  expect(changesOf(watched, done, prefs())).toEqual({ show: [], close: [] })
+  expect(changesOf(watched, seen({ chats: [over(stands('problem'))] }), prefs())).toEqual({ show: [], close: [] })
+})
+
+test('while everything is handed over what tasks ask is only counted: nothing calls the user', () => {
+  const unasked = { chats: new Set(['chat-1']), projects: new Set<string>() }
+  const asks = { chats: [over(asking('Which green?', 5))], unasked }
+  expect(changesOf(seen({ unasked }), seen(asks), prefs())).toEqual({ show: [], close: [] })
+  const looks = { chats: [over(stands('watches', { waitsFor: 'bot' }))], unasked }
+  expect(told(looks, asks)).toEqual([])
+  // One of a goal that asks the user calls them as any other, and that it is done does not.
+  const goals = new Set(['chat-1'])
+  expect(told({ goals }, { chats: [over(asking('Which green?', 5))], goals })).toEqual(['Login page needs you'])
+  expect(told({ goals }, { chats: [over(stands('done'))], goals })).toEqual([])
+  const looked = new Set(['chat-1'])
+  expect(told({ looked }, { chats: [over(asking('Which green?', 5))], looked })).toEqual(['Login page needs you'])
+  // A click opens the task.
+  expect(placeOf('asks:chat-1:5', [chat()])).toEqual({ kind: 'task', workspaceId: 'workspace-1' })
 })
 
 test('another account at a limit is told only when the user wants it', () => {
@@ -155,21 +297,71 @@ test('another account at a limit is told only when the user wants it', () => {
   })
 })
 
-test('a key says when it has used 80% of its budget, and when all of it', () => {
-  const key = (spent: number) => account({ id: 'key', kind: 'key', label: 'Main key', budget: 50, spent })
-  const spending = (from: number, to: number) =>
-    changesOf(seen({ accounts: [key(from)] }), seen({ accounts: [key(to)] }), prefs()).show
-  expect(spending(30, 39)).toEqual([])
-  expect(spending(39, 41)).toEqual([
+const NOON = new Date(2026, 11, 30, 12, 0).getTime()
+/** A key with what the engine says that it told of its budget. */
+const spending = (spent: number, part: 80 | 100 | null, at = NOON - 1000, budget = 50) =>
+  account({
+    ...{ id: 'key', kind: 'key', label: 'Main key', budget, spent },
+    budgetTold: part && { part, at, month: new Date(2026, 11, 1).getTime(), budget },
+  })
+
+test('a key says once that 80% of its budget is used, and once that all of it is, as the engine says it', () => {
+  const [at80, at100] = [NOON - 60_000, NOON - 1000]
+  // What it has spent alone says nothing: the engine tells when, and other apps of the user hear the same.
+  expect(budgetNotes([spending(45, null)], {}, prefs(), false, NOON)).toEqual({ show: [], last: {} })
+  const first = budgetNotes([spending(41, 80, at80)], {}, prefs(), false, NOON)
+  expect(first).toEqual({
+    show: [
+      {
+        id: 'budget:key:80',
+        title: 'Main key has used 80% of its budget',
+        body: '$41 of $50 spent this month.',
+        ...{ sound: true, actions: [], reply: false, group: 'budget' },
+      },
+    ],
+    last: { key: at80 },
+  })
+  // Not again with each cent, nor after a restart of the app, which keeps when it told the last one.
+  expect(budgetNotes([spending(44.5, 80, at80)], first.last, prefs(), false, NOON)).toEqual({
+    show: [],
+    last: { key: at80 },
+  })
+  // An agent stops before the last of it: what is spent then says so, and rounds down.
+  const all = budgetNotes([spending(49.128, 100, at100)], first.last, prefs(), false, NOON)
+  expect(all.show).toEqual([
     {
-      id: 'budget:key:0.8',
-      title: 'Main key has used 80% of its budget',
-      body: '$41 of $50 this month.',
+      id: 'budget:key:100',
+      title: 'Main key has used its budget',
+      body: '$49.12 of $50 spent this month. Its tasks stopped, and nothing is lost.',
       ...{ sound: true, actions: [], reply: false, group: 'budget' },
     },
   ])
-  expect(spending(39, 50).map(({ title }) => title)).toEqual(['Main key has used its budget'])
-  expect(spending(41, 45)).toEqual([])
+  expect(budgetNotes([spending(49.5, 100, at100)], all.last, prefs(), false, NOON).show).toEqual([])
+})
+
+test('what is told of a budget waits for no later moment: not when it is off, handed over or old news', () => {
+  const at = NOON - 1000
+  const off = prefs({ kinds: { ...DEFAULT_PREFS.kinds, budget: false } })
+  const none = { show: [], last: { key: at } }
+  expect(budgetNotes([spending(50, 100, at)], {}, off, false, NOON)).toEqual(none)
+  expect(budgetNotes([spending(50, 100, at)], {}, prefs(), true, NOON)).toEqual(none)
+  // Turned on, or taken back, a moment later: it is not told after all.
+  expect(budgetNotes([spending(50, 100, at)], none.last, prefs(), false, NOON).show).toEqual([])
+  const yesterday = NOON - 25 * 60 * 60_000
+  expect(budgetNotes([spending(50, 100, yesterday)], {}, prefs(), false, NOON)).toEqual({
+    show: [],
+    last: { key: yesterday },
+  })
+  // A new month or another budget: the engine has told nothing of it yet, and what it tells then is told.
+  const quiet = budgetNotes([spending(50, null, at, 100)], none.last, prefs(), false, NOON)
+  expect(quiet).toEqual(none)
+  expect(budgetNotes([spending(81, 80, NOON, 100)], quiet.last, prefs(), false, NOON).show).toHaveLength(1)
+  // A key that is gone, and one that is new, are told of each for itself.
+  expect(budgetNotes([], none.last, prefs(), false, NOON).last).toEqual({})
+  // A silent app shows it without a sound.
+  expect(budgetNotes([spending(41, 80)], {}, prefs({ sound: false }), false, NOON).show[0]).toMatchObject({
+    sound: false,
+  })
 })
 
 test('an automation that Vecdo turned off says why, once, and its click opens it', () => {
@@ -277,7 +469,7 @@ test('a button or a written answer answers the decision, a click opens what it i
   expect(placeOf(id(question), [chat()])).toEqual({ kind: 'task', workspaceId: 'workspace-1' })
   expect(placeOf('done:chat-1:turn-1', [chat()])).toEqual({ kind: 'task', workspaceId: 'workspace-1' })
   expect(placeOf('waiting', [])).toEqual({ kind: 'decisions' })
-  expect(placeOf('budget:key:1', [])).toEqual({ kind: 'accounts' })
+  expect(placeOf('budget:key:100', [])).toEqual({ kind: 'accounts' })
   expect(badgeOf(seen({ waiting }), prefs())).toBe(2)
   expect(badgeOf(seen({ waiting }), prefs({ badge: false }))).toBe(0)
 })
@@ -305,18 +497,17 @@ test('while everything is handed over nothing of it calls the user, but a decisi
     status: 'finished',
     rests: { since: 5, todo: { text: 'Sign in', count: 1, at: 5 } },
   } as Partial<Chat>)
-  const key = (spent: number) => account({ id: 'key', kind: 'key', label: 'Main key', budget: 50, spent })
   const automation = { id: 'a-1', projectId: 'project-1', name: 'Nightly', on: true, stopped: null } as Automation
   const off = { ...automation, on: false, stopped: 'It could not start.' }
   const look = { id: 'f-1', chatId: 'chat-1', title: 'Look at the deploy', status: 'waiting', reason: null } as FollowUp
   const lost = { ...look, status: 'failed' as const, reason: 'No login.' }
   const all = { ...DEFAULT_PREFS.kinds, switched: true }
-  const before = seen({ accounts: [key(10)], automations: [automation], followUps: [look] })
+  const before = seen({ automations: [automation], followUps: [look] })
   const told = (more: Partial<Seen>) => {
-    const after = seen({ accounts: [key(50)], automations: [off], followUps: [lost], ...more })
+    const after = seen({ automations: [off], followUps: [lost], ...more })
     return changesOf(before, after, prefs({ kinds: all })).show.map(({ id }) => id.split(':')[0])
   }
-  expect(told({ chats: [failed] })).toEqual(['failed', 'automation', 'followup', 'budget'])
+  expect(told({ chats: [failed] })).toEqual(['failed', 'automation', 'followup'])
   expect(told({ chats: [failed], unasked })).toEqual([])
   const moved = chat({ lastTurn: turn({ accountId: personal }) })
   expect(told({ chats: [moved] })).toContain('switched')
@@ -325,7 +516,7 @@ test('while everything is handed over nothing of it calls the user, but a decisi
   expect(badgeOf(seen({ chats: [rests], unasked }), prefs())).toBe(badgeOf(seen({ chats: [rests] }), prefs()))
   // Like one of This computer, or of a project that they took back: the engine asks them, so it is told.
   expect(told({ waiting: [decision()], unasked })).toEqual(['decision'])
-  // What is not handed over is told as always, but money: that is in the summary.
+  // What is not handed over is told as always.
   const other = { chats: new Set(['chat-9']), projects: new Set(['project-9']) }
   expect(told({ chats: [failed], unasked: other })).toEqual(['failed', 'automation', 'followup'])
   const answered = decision({ status: 'answered', answer: 'Red', byVecdo: true })

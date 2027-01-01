@@ -4,6 +4,7 @@ import dialog from '../accounts/AddAccount.module.css'
 import iconHide from '../assets/icon-hide.svg'
 import iconShow from '../assets/icon-show.svg'
 import { Button, Icon } from '../parts/parts.tsx'
+import { useKeysBack } from './cursor.ts'
 import { composing } from './MessageEditor.tsx'
 import styles from './SecretDialog.module.css'
 
@@ -29,6 +30,7 @@ export function SecretDialog({
   onAdd: (name: string, value: string) => Promise<void>
   onClose: () => void
 }) {
+  useKeysBack()
   const [name, setName] = useState(named)
   const [value, setValue] = useState(given)
   const [shown, setShown] = useState(false)

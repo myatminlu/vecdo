@@ -97,19 +97,23 @@ test.runIf(guarded)(
       `tryTo('write', () => fs.writeFileSync(${JSON.stringify(join(open, 'new.txt'))}, 'ok'))`,
       `tryTo('change', () => fs.writeFileSync(${JSON.stringify(join(outside, 'mine.txt'))}, 'changed'))`,
       `tryTo('create', () => fs.writeFileSync(${JSON.stringify(join(outside, 'new.txt'))}, 'new'))`,
+      `tryTo('move', () => fs.renameSync(${JSON.stringify(join(outside, 'mine.txt'))}, ${JSON.stringify(join(open, 'moved.txt'))}))`,
+      `tryTo('delete', () => fs.rmSync(${JSON.stringify(join(outside, 'mine.txt'))}))`,
       `tryTo('hook', () => fs.writeFileSync(${JSON.stringify(join(open, 'hooks', 'post-checkout'))}, 'x'))`,
       `tryTo('read', () => fs.readFileSync(${JSON.stringify(join(outside, 'mine.txt'))}))`,
     ].join('; ')
     const [file = '', ...args] = guard([process.execPath, '-e', script], [open], [join(open, 'hooks')])
     const said = execFileSync(file, args, { encoding: 'utf8', windowsHide: true })
-    expect(said.trim().split(/\r?\n/)).toEqual(['write yes', 'change no', 'create no', 'hook no', 'read yes'])
+    expect(said.trim().split(/\r?\n/)).toEqual([
+      ...['write yes', 'change no', 'create no', 'move no', 'delete no', 'hook no', 'read yes'],
+    ])
     expect(readFileSync(join(outside, 'mine.txt'), 'utf8')).toBe('mine')
   },
   120_000,
 )
 
 test.runIf(guarded)(
-  'in the guard of Windows neither the key of the engine nor the logins of the other accounts can be read',
+  'in the guard of Windows neither the key of the engine nor the sign-ins of the other accounts can be read',
   async () => {
     const data = temporaryFolder()
     const dataDir = join(data, 'vecdo')
@@ -332,10 +336,10 @@ test.runIf(guarded)(
     const kept = join(dataDir, 'attachments')
     const attachments = new Attachments(kept, guard)
     const closed = (name: string) =>
-      `Vecdo does not show ${name}: agents may not read it, like the key of the engine or the login of another account`
+      `Vecdo does not show ${name}: agents may not read it, like the key of the engine or the sign-in of another account`
     // The key of the engine is known by its path, also behind a link, before the guard is asked (see `isSecretFile`).
     const known = (name: string) =>
-      `Vecdo does not show ${name}: it holds passwords, keys or logins, which agents never read and the chat never keeps`
+      `Vecdo does not show ${name}: it holds passwords, keys or sign-ins, which agents never read and the chat never keeps`
     const refused: [said: string, path: string][] = [
       [known('engine.json'), key],
       [closed('auth.json'), join(other, 'auth.json')],
@@ -505,7 +509,7 @@ test.runIf(guarded)(
 )
 
 test.runIf(guarded)(
-  'in the guard of Windows the default login of a CLI outside the data of Vecdo is read only by the agents of that login',
+  'in the guard of Windows the default sign-in of a CLI outside the data of Vecdo is read only by the agents of that account',
   () => {
     const home = temporaryFolder()
     // Like the first logins of Codex and Claude Code, which their adapters name.

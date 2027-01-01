@@ -111,6 +111,15 @@ function setup() {
 }
 const short = ({ kind, name, what }: OpenThing) => `${kind} ${name}: ${what}`
 
+test('a check that lacked a service is told with what it needs, but not where GitHub tested the same', () => {
+  const { did, pull, open } = setup()
+  const lacks = { ...check(false), needs: 'shop-db on port 5432' } as TurnEvent
+  did('Lacks', NOW - 3 * HOUR, lacks, says('It is ready.'), FINISHED)
+  const green = did('Green', NOW - 3 * HOUR, lacks, says('It is ready.'), FINISHED)
+  pull(green.workspaceId, 'merged', NOW - 2 * HOUR, { passed: true, covers: green.turn.id })
+  expect(open()).toEqual([expect.stringContaining('finished, but its check test needs shop-db on port 5432')])
+})
+
 test('what was found by hand on 2026-12-26 is in the list, the first that counts first', () => {
   const { store, did, pull, open, at, known, task, turn } = setup()
   // 1. "Plan it again, design it again": the task ended without a word, twelve days ago.
@@ -149,6 +158,23 @@ test('what was found by hand on 2026-12-26 is in the list, the first that counts
     'pull After 0.1.7: its pull request #325 conflicts with the branch that it goes into, so its checks do not run any more',
     'pull Waits 30 hours: its pull request #7 is green and not merged (the 1st to go)',
     'left After 0.1.7: finished and named 1 thing that is left to do',
+  ])
+})
+
+test('a step that waits until a time is told once that has come, and one that the owner put off never', () => {
+  const { known, open } = setup()
+  // It is the 26th, at noon.
+  known.todo = [
+    '# Later',
+    '- [ ] Ask again for the numbers of 2026-12-20 (waits: 2026-12-26 12:05)',
+    '- [ ] Write to them (waits: 2026-12-27)',
+    '- [ ] Tell them on 2026-12-26 (put off)',
+  ].join('\n')
+  expect(open()).toEqual([])
+  expect(open(NOW + 5 * MINUTE)).toEqual(['due Your todo list: a step of your todo list waited until 2026-12-26 12:05'])
+  expect(open(NOW + 12 * HOUR)).toEqual([
+    'due Your todo list: a step of your todo list waited until 2026-12-27',
+    'due Your todo list: a step of your todo list waited until 2026-12-26 12:05',
   ])
 })
 

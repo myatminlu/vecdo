@@ -6,6 +6,7 @@ import {
   type EngineInfo,
   FAMILY_NAMES,
   Family,
+  isOutOfSight,
   type Params,
   RequestError,
   type Result,
@@ -25,6 +26,7 @@ import { Cards } from './cards.ts'
 import type { Crowded } from './check-queue.ts'
 import { Checker } from './checker.ts'
 import { CleanUp } from './clean-up.ts'
+import { closesInTime } from './closing.ts'
 import { codeOf } from './code.ts'
 import { Computer } from './computer.ts'
 import type { ComputerEyes } from './computer-look.ts'
@@ -37,10 +39,17 @@ import { DEVICE_KEYS, TERMINAL_KEY } from './device-key.ts'
 import { Devices } from './devices.ts'
 import { collectDiagnostics, type DiagnosticsAsk, lastTaskOf } from './diagnostics.ts'
 import { DockerFilter } from './docker-filter.ts'
+import { DocsOffers } from './docs-offer.ts'
 import { putAllBack } from './doubles.ts'
+import { EndedPulls } from './ended-pulls.ts'
+import { SaidEnough } from './enough.ts'
+import { notMerged } from './enough-words.ts'
 import { FileFinder } from './find-files.ts'
+import { lookAt } from './folder-look.ts'
 import { FollowUps } from './follow-ups.ts'
 import { GitHub, repositoryOf } from './github.ts'
+import { GithubForGit } from './github-git.ts'
+import { GithubSignIn } from './github-sign-in.ts'
 import { type Awake, GoingOn, systemAwake } from './going-on.ts'
 import {
   findPrograms,
@@ -62,11 +71,26 @@ import { Hub } from './hub.ts'
 import { Ideas } from './ideas.ts'
 import { Importer } from './importer.ts'
 import { InTheirPlace } from './in-their-place.ts'
-import { type CliFamily, ensureCliReady, findGit, type Installing, install, needGit } from './install.ts'
+import {
+  type CliFamily,
+  cancelInstall,
+  ensureCliReady,
+  findGit,
+  type Installing,
+  install,
+  installsNow,
+  needGit,
+  unpacks,
+  wasCancelled,
+} from './install.ts'
+import { LateAsks } from './late-asks.ts'
+import { LeftSteps } from './left-steps.ts'
 import { LetDo } from './let-do.ts'
 import { LimitWatch } from './limit-watch.ts'
-import type { LocalEyes } from './local-look.ts'
+import { LinesRead } from './lines-read.ts'
+import { type LocalEyes, serviceFiles } from './local-look.ts'
 import { LocalSetup } from './local-setup.ts'
+import { Many } from './many.ts'
 import { McpServers } from './mcp-servers.ts'
 import { Merging } from './merging.ts'
 import { Moves } from './moves.ts'
@@ -75,13 +99,18 @@ import { networkProbe, type Online } from './online.ts'
 import { OpenHere } from './open-here.ts'
 import { OwnBranches } from './own-branches.ts'
 import { createOwn, makeOwnFolder, renameOver } from './own-files.ts'
+import { findGh, getGh, isOldGh, tidyOwnGhs } from './own-gh.ts'
 import { isOldGit, tidyOwnGits } from './own-git.ts'
 import { OwnMerges } from './own-merges.ts'
+import type { OwnRelease } from './own-programs.ts'
 import { Pauses } from './pauses.ts'
-import { realPath, systemProgram, withLongPaths, withoutModulesOfPowerShell7 } from './platform.ts'
+import { openPhoneDoor, type PhoneDelays, Phones } from './phones.ts'
+import { foundProgram, realPath, systemProgram, withLongPaths, withoutModulesOfPowerShell7 } from './platform.ts'
 import { byTurns, setupFiles } from './policy.ts'
 import { Preferences } from './preferences.ts'
 import { execFile } from './processes.ts'
+import { type DockerHands, ProjectServices, type ServiceTimes } from './project-services.ts'
+import type { Lookup } from './public-address.ts'
 import { followPath } from './registered-path.ts'
 import { type Adapters, Runner } from './runner.ts'
 import { keepFromAgents } from './secret-paths.ts'
@@ -89,6 +118,8 @@ import { hostSecrets, type Secrets } from './secrets.ts'
 import { startServer } from './server.ts'
 import type { Service } from './service.ts'
 import { SetAside } from './set-aside.ts'
+import { SettledAsks } from './settled-asks.ts'
+import { sharedWith } from './shared-folders.ts'
 import type { Asker } from './sign-ins.ts'
 import { SkillInstaller } from './skill-install.ts'
 import { Skills } from './skills.ts'
@@ -96,7 +127,9 @@ import { StandingOrder } from './standing-order.ts'
 import { type LineTimes, roomIn } from './start-line.ts'
 import { StorageOfData } from './storage.ts'
 import { Store } from './store.ts'
+import { Switching } from './switching.ts'
 import { TaskSecrets } from './task-secrets.ts'
+import { TaskStates } from './task-states.ts'
 import { TaskTools } from './task-tools.ts'
 import { Terminals } from './terminals.ts'
 import { TheirMerges } from './their-merges.ts'
@@ -119,6 +152,8 @@ import { isMadeAgain, Workspaces } from './workspaces.ts'
 export interface Engine extends EngineInfo {
   /** Where it keeps everything, with the key of the terminal among its own files. */
   dataDir: string
+  /** Where the user's phones call. `null` when it opened no door for them. */
+  phoneUrl: string | null
   close(): Promise<void>
   /** What its end waits for now, for the log of one that does not end. `null` before it closes. */
   closingAt(): string | null
@@ -161,14 +196,17 @@ interface Options {
   awake?: Awake
   /** Whether the internet is there, for tries after an error and before tasks are resumed. A fake in tests. */
   online?: Online
+  /** To which addresses the name of a server leads, for the addresses that a script gets. Told in tests. */
+  lookup?: Lookup
   /** How long a pause waits for the step that runs, and how long the tries after an error wait. Shorter in tests. */
   pauseGraceMs?: number
   /** How long a turn that was told to stop may take to end, before it ends without what works on it. Shorter in tests. */
   stopWithinMs?: number
   retryWait?: (attempt: number) => number
   networkPollMs?: number
-  /** How long a task waits for a limit to reset when the CLI says no time. Shorter in tests. */
+  /** How long a task waits for a limit to reset when the CLI says no time, and how often it looks. Shorter in tests. */
   goOnRetryMs?: number
+  goOnTickMs?: number
   /** After how long nobody has used a task it counts as unused for the storage. 30 days but in tests. */
   unusedMs?: number
   /**
@@ -188,6 +226,8 @@ interface Options {
   startLine?: LineTimes
   /** For how long what agents start waits at most until this computer has room for it. Shorter in tests. */
   roomMs?: number
+  /** How often it is looked for what goes on without an answer of the user (late-asks.ts), and the clock. In tests. */
+  lateAsks?: { tickMs?: number; now?: () => number }
   /** How the engine starts with the user's session. Not set up in tests. */
   service?: Service
   /** What `engine.quit` does: the program of the engine ends. Only the engine closes in tests. */
@@ -201,8 +241,10 @@ interface Options {
   watchLimits?: boolean
   /** Let the production engine maintain installed CLIs. Tests use their own installer fixtures. */
   maintainClis?: boolean | { idleCheckMs: number }
-  /** The git that the engine gets by itself where a task needs one and there is none (own-git.ts). None in tests. */
+  /** The git that the engine gets where a task needs one and there is none (own-git.ts). None in tests. */
   ownGit?: Pick<Installing, 'git' | 'get' | 'retryMs' | 'free'>
+  /** The GitHub CLI that the engine gets once the user connects GitHub and has none (own-gh.ts). None in tests. */
+  ownGh?: { release: OwnRelease | null } & Pick<Installing, 'get' | 'retryMs' | 'free'>
   /** How often an update of a CLI that waits looks whether its CLI rests now. Shorter in tests. */
   cliWaitMs?: number
   /** The GitHub CLI, which lists the repositories of the user and merges what the Decider decided. `gh` by default. */
@@ -217,6 +259,16 @@ interface Options {
    */
   computer?: ComputerEyes
   computerGapMs?: number
+  /**
+   * How it opens Docker and starts the containers of a project when a check or a task needs them (project-services.ts),
+   * with a clock and times that are others in tests. Without it nothing is opened or started.
+   */
+  services?: {
+    hands: DockerHands
+    now?: () => number
+    wait?: (ms: number) => Promise<unknown>
+    times?: Partial<ServiceTimes>
+  }
   /**
    * Gets what says for a waiting question whether the engine kept what its command takes away and proved it
    * (`Decisions.keepFor`), which whoever answers for the user asks first. Tests ask it.
@@ -244,6 +296,8 @@ interface Options {
    * which always holds it.
    */
   wakes?: Partial<WakeDelays> & { now?: () => number; held?: (chatId: string) => boolean }
+  /** How often it is looked at how all tasks stand, and how long what changed gathers, which are others in tests. */
+  states?: { tickMs?: number; soonMs?: number }
   /** How long after a turn a chat goes to the project of its tasks (`Moves`), which is another time in tests. */
   moveAfterMs?: number
   /** How long Vecdo Bot waits for what, and its clock, which are others in tests. */
@@ -256,6 +310,11 @@ interface Options {
     /** The kinds of cards that it can prepare (cards/kinds.ts). */
     cards?: readonly AnyCardKind[]
   }
+  /**
+   * Opens a door for the user's phones on this computer (`phones.ts`): on which port, for which pages, and how long it
+   * waits for what. Only in tests and for the pretended phone of `pnpm phone:try`. The released engine has none yet.
+   */
+  phones?: { port?: number; origins?: readonly string[] } & Partial<PhoneDelays>
   /**
    * Another Google, and other times, for the voice in tests. Never from the environment: the key of the user goes there.
    */
@@ -274,6 +333,8 @@ const CLI_IDLE_CHECK_MS = 60_000
 const CLI_UPDATE_EVERY_MS = 24 * 60 * 60_000
 /** How often an update that waits for its CLI looks whether it rests now. */
 const CLI_WAIT_MS = 2_000
+/** So long the end of the engine waits for a git that only reads, like in a big folder. Then nothing is lost without it. */
+const GIT_ENDS_WITHIN_MS = 10_000
 
 /** The last 4 letters of an API key, which the screens show. Never more of it leaves the keychain. */
 const hintOf = (secret: string) => secret.slice(-4)
@@ -336,9 +397,10 @@ export async function startEngine(
   // outside every guard.
   keepPrograms(...ownPrograms())
   // The git that the engine runs itself, by its whole path, found before any agent runs. Also the one that Vecdo got
-  // itself on a Windows without one.
+  // itself on a computer without one.
   findPrograms()
   findGit(dataDir)
+  findGh(dataDir)
   // Every PowerShell that it starts, and the CLIs, checks and terminals that it starts, takes the modules of its own,
   // also when a terminal of PowerShell 7 started Vecdo and left its modules first.
   if (process.platform === 'win32') {
@@ -446,6 +508,7 @@ export async function startEngine(
     minuteMs: options.minuteMs,
     secretsOf: (chatId) => taskSecrets.folderOf(chatId),
     minimum: options.vecdoBot?.minimum,
+    lookup: options.lookup,
   })
   // Its words follow how the user wants to be talked to, like in Burmese, from the notes made below.
   const decider = new Decider(store, adapters, {
@@ -482,8 +545,10 @@ export async function startEngine(
   // What was copied to be looked at before the engine last ended is not used again. It never keeps the engine from
   // starting, whatever was left there.
   await installer.forgetStaged()
-  // Nor an older git that Vecdo got itself, or one that broke off. Now that this engine has the data folder alone.
+  // Nor an older git or GitHub CLI that Vecdo got itself, or one that broke off. Now that this engine has the data
+  // folder alone.
   tidyOwnGits(dataDir)
+  tidyOwnGhs(dataDir)
   const skills = new Skills(userSkills, {
     ...{ linkDir: join(dataDir, 'skills'), off: () => store.getSettings().skillsOff },
     others: skillSources,
@@ -521,7 +586,7 @@ export async function startEngine(
   })
   const pauses = new Pauses({ store, runner, adapters, online })
   const preferences = new Preferences(store)
-  const ideas = new Ideas({ store, attachments, describe: (path) => runner.describeFolder(path) })
+  const ideas = new Ideas({ store, attachments, look: () => sharedWith(dataDir) })
   const followUps = new FollowUps({ store, workspaces, runner, ...options.automations })
   // Work goes on while the user is away, with the same login: after a limit has reset and after a shutdown.
   const goingOn = new GoingOn({
@@ -530,7 +595,8 @@ export async function startEngine(
     check: (id) => runner.check(id),
     start: (params, byHand) => runner.start(params, 'vecdo', '', [], null, byHand),
     instead: (turn) => accountPauses.instead(turn),
-    retryMs: options.goOnRetryMs,
+    pause: (turn) => void runner.pauseAtRest(turn, 'user'),
+    ...{ retryMs: options.goOnRetryMs, tickMs: options.goOnTickMs },
     line: { crowded: options.checkQueue?.crowded, ...options.startLine },
   })
   // At the time that the user set, the agents of an account stop and their tasks go on with another login.
@@ -539,6 +605,17 @@ export async function startEngine(
     waits: (chatId) => goingOn.goesOn(chatId) === 'yes',
   })
   const github = new GitHub(options.githubCommand)
+  const githubCli = () => {
+    const found = foundProgram('gh')
+    return options.githubCommand ?? (found ? [found] : null)
+  }
+  const githubForGit = new GithubForGit({ dataDir, github, command: githubCli })
+  workspaces.useGithub(githubForGit)
+  const { release: ghRelease = null, ...gettingGh } = options.ownGh ?? {}
+  const githubSignIn = new GithubSignIn({
+    ...{ dataDir, github, git: githubForGit, command: githubCli, open: openBrowser },
+    ...{ release: ghRelease, getting: gettingGh },
+  })
   // What waited while something was held goes on: what waited for a limit or was cut off, what is due, and the chats that
   // have news of their tasks. The wake queue after going on, which may have gone on with what a shutdown cut off.
   const released = () => {
@@ -560,20 +637,48 @@ export async function startEngine(
     },
   })
   runner.useLine(goingOn, roomIn(computer, options.checkQueue?.crowded, options.roomMs))
+  // The pull requests of all tasks as GitHub says them, by which it is known how a task stands and what of its questions
+  // is settled. The clock of Vecdo Bot looks at them, also while it is off.
+  const pulls = new BotPulls({
+    ...{ store, github, origin: (id, repository) => workspaces.origin(id, repository) },
+    isAllIn: (id, commit) => workspaces.isAllIn(id, commit),
+    ended: (pull, chatId) => {
+      vecdoBot.pullEnded(pull, chatId)
+      enough.pullEnded(pull, chatId)
+    },
+  })
+  const settledAsks = new SettledAsks({
+    ...{ store, github, repositoriesOf: (id) => pulls.repositories(id), pullsOf: (id) => pulls.of(id) },
+  })
+  // What became of those that ended, for good, for the chats that still link to them.
+  const endedPulls = new EndedPulls({
+    ...{ store, github, pulls, origin: (id) => pulls.read(() => workspaces.originOfProject(id)) },
+  })
   // Vecdo Bot, off until the user turns it on (vecdo-bot.ts).
-  const vecdoBot = new VecdoBot({
+  const vecdoBot: VecdoBot = new VecdoBot({
     ...{ store, workspaces, runner, pauses, computer, released, skills, notes: join(dataDir, 'context') },
     rules: () => context.rulesForAll(),
-    pulls: (ended) => {
-      const folders = {
-        origin: (id: string) => workspaces.origin(id),
-        isAllIn: (id: string, commit: string) => workspaces.isAllIn(id, commit),
-      }
-      return new BotPulls({ store, github, ended, ...folders })
+    ...{ pulls, stateOf: (chat) => states.of(chat) },
+    looked: async (now) => {
+      await settledAsks.look(now)
+      await endedPulls.look(now)
     },
     github,
-    goesOn: (chatId) => goingOn.goesOn(chatId) !== 'no',
+    goesOn: (chatId) => goingOn.goesOn(chatId) !== 'no' && !goingOn.waitsForUser(chatId),
+    stateBy: (chat, pull) => states.by(chat, pull),
     ...{ delays: options.vecdoBot, now: options.vecdoBot?.now },
+  })
+  // How each task stands, for all that shows it (task-states.ts).
+  const states: TaskStates = new TaskStates({
+    ...{ store, pulls, ended: endedPulls, stands: (turnId) => vecdoBot.stands(turnId) },
+    goesOn: (chatId) => goingOn.goesOn(chatId),
+    ...{ late: (chat, log) => lateAsks.stands(chat, log), delays: options.states, now: options.vecdoBot?.now },
+  })
+  // What tasks ask at the end of an answer and nobody answers goes on with what their agents recommend (late-asks.ts).
+  const lateAsks: LateAsks = new LateAsks({
+    ...{ store, stateOf: (chat) => states.of(chat), changed: () => states.lookSoon() },
+    goOn: (ended, text, wentOn) => runner.goOnBy(ended, text, 'vecdo', wentOn),
+    ...{ minuteMs: options.minuteMs, now: options.vecdoBot?.now, ...options.lateAsks },
   })
   // A chat that split off tasks is told when one of them finishes, asks or fails, with the login that worked there.
   // Nothing wakes a chat that the user paused, nor any chat after "Pause all": what waits stays in the queue, and is
@@ -582,10 +687,10 @@ export async function startEngine(
     store,
     start: (params, woke) => {
       // What it is told has words of its tasks, also of one that read text from outside.
-      for (const { chatId } of woke.tasks) authority.spreads(chatId, params.chatId)
+      for (const { chatId } of woke.tasks) if (store.outsideOf(chatId, 'said')) authority.spreads(chatId, params.chatId)
       runner.start(params, 'vecdo', '', [], woke)
     },
-    goesOn: (chatId) => goingOn.goesOn(chatId),
+    goesOn: (chatId) => (goingOn.waitsForUser(chatId) ? 'no' : goingOn.goesOn(chatId)),
     held: (chatId) => store.held(chatId) || options.wakes?.held?.(chatId) === true,
     ...{ delays: options.wakes, now: options.wakes?.now, bot: vecdoBot },
   })
@@ -595,11 +700,30 @@ export async function startEngine(
     ...{ store, backups, eyes: options.local ?? null, find: options.keeping?.servers ?? findServer },
     ...{ foldersOf: (projectId) => workspaces.keptFolders(projectId), now: options.keeping?.now },
   })
+  // Docker for the checks and the tasks of a project, which Vecdo opens itself when it is closed.
+  const services = options.services
+    ? new ProjectServices({
+        ...{ ...options.services, store, folders: () => workspaces.foldersOfProjects() },
+        usesDocker: (workspaceId) => docker?.isUsedBy(workspaceId) === true,
+        files: async (projectId) => {
+          const { path, repositories } = store.getProject(projectId)
+          return serviceFiles(path, ...repositories)
+        },
+      })
+    : null
+  if (services) runner.useServices(services)
   // What Vecdo Bot may answer for the user, and the independent check before what it lets go on in some cases.
   const checker = new Checker({
     ...{ store, adapters, dataDir, folder: join(dataDir, 'check') },
     ...{ checkMs: options.vecdoBot?.checkMs, now: options.vecdoBot?.now },
   })
+  // What a line of an agent runs is read before anybody is asked about it, with the login with which that agent works.
+  const lines = new LinesRead({
+    ...{ store, adapters, checker, now: options.vecdoBot?.now },
+    style: () => context.style(),
+  })
+  decisions.useLines(lines)
+  runner.useLines(lines)
   // A task that wants too much of what is the user's: only they let it go on.
   const pause = (turnId: string, why: string) => {
     runner.pause(turnId, 'user', why).catch((error) => console.error(`The turn ${turnId} could not be paused`, error))
@@ -625,10 +749,17 @@ export async function startEngine(
     tell: (text) => vecdoBot.saysLeftOut(text),
   })
   decisions.useSetAside(setAside)
-  const switches = new BotSwitches({
-    ...{ store, bot: vecdoBot, place: inTheirPlace, runner, now: options.vecdoBot?.now },
+  // Tasks that go on with another account, model or effort, as the user chose it in the app or wrote it to Vecdo Bot.
+  const switching = new Switching({
+    ...{ store, runner, now: options.vecdoBot?.now },
     goingOn: { goesOn: (chatId) => goingOn.goesOn(chatId), chosen: (chatIds) => goingOn.chosen(chatIds) },
   })
+  const switches = new BotSwitches({
+    ...{ store, bot: vecdoBot, place: inTheirPlace, runner, switching, now: options.vecdoBot?.now },
+    goingOn: { goesOn: (chatId) => goingOn.goesOn(chatId) },
+  })
+  // What the user does to many tasks with one request.
+  const many = new Many({ store, workspaces, open: (workspaceId) => states.openIn(workspaceId) })
   // What the user lets a task do from the list of what was set aside for them.
   const letDo = new LetDo({
     ...{ store, runner, pauses, bot: vecdoBot, now: options.vecdoBot?.now },
@@ -642,11 +773,22 @@ export async function startEngine(
       setAside.tick()
     },
   })
+  // What the user stopped goes on only when they let it (enough.ts).
+  const enough: SaidEnough = new SaidEnough({
+    ...{ store, checker, runner, workspaces, pulls, followUps, letDo, goingOn, decider, wakes },
+    ...{ bot: vecdoBot, waits: vecdoBot.waits },
+  })
+  runner.useEnough(enough)
+  pauses.useEnough(enough)
+  followUps.useEnough(enough)
+  // The documents that finished work leaves behind are offered to them once.
+  const docs = new DocsOffers({ store, workspaces, runner })
+  runner.useDocs(docs)
   const taskTools = new TaskTools({
     local: localSetup,
     ...{ store, workspaces, runner, decisions, context, attachments, dataDir, taskSecrets },
     ...{ followUps, preferences, wakes },
-    ...{ trash: options.trash, network: options.network, bot: vecdoBot },
+    ...{ trash: options.trash, network: options.network, bot: vecdoBot, guard, services, enough },
   })
   // What the bot prepares for one press of the user, for what only they change.
   const cards = new Cards({
@@ -662,13 +804,19 @@ export async function startEngine(
   const order = new StandingOrder({
     ...{ store, github, workspaces, checker, bot: vecdoBot, now: options.vecdoBot?.now },
   })
+  // What was left out is shown to them once, with the reason and what gets it done.
+  const leftSteps = new LeftSteps({ store, now: options.vecdoBot?.now })
+  store.onDecision((decision) => leftSteps.changed(decision))
+  vecdoBot.useSteps(leftSteps)
+  runner.useSteps(leftSteps)
   hub.useBot({
     is: (chatId) => vecdoBot.is(chatId),
     tools: new BotTools({
       ...{ bot: vecdoBot, gate: authority, store, workspaces, runner, tasks: taskTools },
       ...{ computer, attachments, skills, cards, switches },
       place: inTheirPlace,
-      order,
+      ...{ order, services, enough },
+      steps: leftSteps,
       app: new BotApp({ store, place: inTheirPlace, pauses, runner, bot: vecdoBot }),
       now: options.vecdoBot?.now,
     }),
@@ -725,7 +873,11 @@ export async function startEngine(
   // And what a task asks to merge while the user handed over everything and is not asked.
   const ownMerges = new OwnMerges({
     ...{ store, github, merging, green, checker, order, ...options.merging },
-    whyNot: (turn) => authority.whyNotIn(turn),
+    // A stop of theirs counts more than what lets it merge.
+    whyNot: (turn) => {
+      const stop = store.stopOf(turn.chatId)
+      return stop && !stop.more ? notMerged(stop) : authority.whyNotIn(turn)
+    },
     note: (text, chatId) => vecdoBot.noteAction('merged', text, chatId),
   })
   decisions.useMerges(ownMerges)
@@ -756,7 +908,8 @@ export async function startEngine(
   }
   const changeAccount = async ({ id, budget, secret }: Params<'account.change'>): Promise<Account> => {
     const account = store.usableAccount(id)
-    if (account.kind !== 'key') throw new RequestError('invalid', `"${account.label}" is a login and has no budget`)
+    if (account.kind !== 'key')
+      throw new RequestError('invalid', `"${account.label}" is no API key, so it has no budget`)
     if (secret) {
       await saveKey(account, secret)
       store.setKeyHint(id, hintOf(secret))
@@ -775,7 +928,10 @@ export async function startEngine(
       const other = store.listAccounts().find((a) => a.family === account.family && a.id !== account.id)
       if (!other) return store.addAccount({ ...account, home: ownFolderOf(account) })
       const name = FAMILY_NAMES[account.family]
-      throw new RequestError('invalid', `${name} has one login for this computer, and that is "${other.label}" already`)
+      throw new RequestError(
+        'invalid',
+        `${name} has one account for this computer, and that is "${other.label}" already`,
+      )
     }
     if (home && !existsSync(home)) throw new RequestError('not_found', `No folder ${home}`)
     const folder = home === undefined ? join(dataDir, 'accounts', account.id) : home
@@ -805,6 +961,7 @@ export async function startEngine(
     if (startsOn === id) store.changeSettings({ startsOn: null })
     if (bot?.logins.includes(id))
       store.changeSettings({ vecdoBot: { logins: bot.logins.filter((login) => login !== id) } })
+    if (bot?.keys?.includes(id)) store.changeSettings({ vecdoBot: { keys: bot.keys.filter((key) => key !== id) } })
     if (account.kind === 'key') await secrets.remove(id)
     return {}
   }
@@ -817,7 +974,7 @@ export async function startEngine(
     if (account.home) return account // a repeated request
     const adapter = adapters[account.family]
     if (account.kind !== 'login' || adapter.hasOneLogin) {
-      throw new RequestError('invalid', `${FAMILY_NAMES[account.family]} has one login for the whole computer`)
+      throw new RequestError('invalid', `${FAMILY_NAMES[account.family]} has one account for the whole computer`)
     }
     const working = store
       .listChats()
@@ -873,7 +1030,11 @@ export async function startEngine(
   const countedNow = (family: CliFamily): Counted =>
     adapters[family].updatesBesideRunning?.() ? new Set(runner.cliWork(family).turns) : null
   const stopInstalls = new AbortController()
-  const installing = new Map<Params<'agent.install'>['what'], Promise<Result<'agent.install'>>>()
+  /** What is installed or updated. One that the user cancelled only ends still: who asks after that gets a new one. */
+  const installing = new Map<
+    Params<'agent.install'>['what'],
+    { work: Promise<Result<'agent.install'>>; cancelled: boolean }
+  >()
   /**
    * The updates that wait until the turns that they count have ended (`counted`, see `countedNow`), and since when.
    * While an update runs, new turns of that CLI wait for it and start on the new version (`#cliReady` of the runner),
@@ -921,8 +1082,12 @@ export async function startEngine(
   }
   // The moment its last turn ends is the one an update waits for: it begins then, before the next turn does.
   runner.whenTurnEnds(beginWaiting)
-  const cancelUpdate = ({ what }: Params<'agent.cancelUpdate'>): Result<'agent.cancelUpdate'> => {
+  const cancelUpdate = async ({ what }: Params<'agent.cancelUpdate'>): Promise<Result<'agent.cancelUpdate'>> => {
     waitingUpdates.delete(what)
+    const one = installing.get(what)
+    if (one) one.cancelled = true
+    await cancelInstall(dataDir, what)
+    await one?.work.catch(() => {}) // all of it, with what looks at the CLI after its installer
     return {}
   }
   /** `waited`: the turns that an update that waited counted, which it goes on with; without it, those of now. */
@@ -933,7 +1098,7 @@ export async function startEngine(
   ): Promise<Result<'agent.install'>> => {
     const { what, update } = params
     const existing = installing.get(what)
-    if (existing) return existing
+    if (existing && !existing.cancelled) return existing.work
     const counted = !update || what === 'git' ? null : waited !== undefined ? waited : countedNow(what)
     const beforeChange = () => {
       stopInstalls.signal.throwIfAborted()
@@ -961,14 +1126,16 @@ export async function startEngine(
       endedUpdates.delete(what)
     }
     const ended = (result: Result<'agent.install'>) => {
-      if (update && what !== 'git' && !stopInstalls.signal.aborted) {
+      if (update && what !== 'git' && !stopInstalls.signal.aborted && !result.cancelled) {
         const said = result.ok ? null : (result.output.split('\n').filter(Boolean).at(-1) ?? null)
         endedUpdates.set(what, { ok: result.ok, said, at: Date.now() })
       }
       return result
     }
-    const work = Promise.resolve()
+    // After the one that ends still.
+    const work: Promise<Result<'agent.install'>> = Promise.resolve(existing?.work.catch(() => {}))
       .then(() => {
+        if (one.cancelled && what !== 'git') return wasCancelled(what, update === true)
         beforeChange()
         return install(params, {
           ...options.ownGit,
@@ -1010,16 +1177,19 @@ export async function startEngine(
         }
         throw error
       })
-      .finally(() => installing.delete(what))
-    installing.set(what, work)
+      .finally(() => installing.get(what) === one && installing.delete(what))
+    const one = { work, cancelled: false }
+    installing.set(what, one)
     return work
   }
   /**
    * Waits until this computer has a git, which every task needs, as the owner decided on 2026-12-26: on a Windows
-   * without one Vecdo gets it by itself, once for all who wait. Fails with why it could not, and what the user can do.
+   * without one Vecdo gets it by itself, once for all who wait. On a Mac only the user begins that, and what needs git
+   * waits for one that comes. Fails with why it could not, and what the user can do.
    */
   const haveGit = async () => {
-    if (options.ownGit?.git && !findGit(dataDir).path) {
+    const { path, getting } = findGit(dataDir)
+    if (options.ownGit?.git && !path && (!options.ownGit.git.from || getting !== null)) {
       const { ok, output, help } = await manageCli({ what: 'git' })
       if (!ok) throw new RequestError('not_found', ['Every task needs Git.', output, help].filter(Boolean).join(' '))
     }
@@ -1029,6 +1199,13 @@ export async function startEngine(
   // One that Vecdo got before comes anew with a Vecdo that has a newer one, for the next start of the engine.
   if (options.ownGit?.git && isOldGit(dataDir, options.ownGit.git)) {
     void manageCli({ what: 'git', update: true }).catch((error) => console.warn('Git could not be updated', error))
+  }
+  if (ghRelease && isOldGh(dataDir, ghRelease)) {
+    const { signal } = stopInstalls
+    void getGh(ghRelease, dataDir, unpacks(signal), { get: fetch, ...gettingGh, signal }).then(
+      ({ ok, output }) => ok || console.warn('The GitHub CLI could not be updated', output),
+      (error) => console.warn('The GitHub CLI could not be updated', error),
+    )
   }
   /** The CLIs with what an update of each waits for, or how its last one ended. */
   const agents = async (params: Params<'agent.list'>): Promise<Result<'agent.list'>> => {
@@ -1048,7 +1225,10 @@ export async function startEngine(
     })
   }
   const terminals = new Terminals(store, options.terminals)
-  const voiceTools = new VoiceTools({ store, workspaces, runner, decisions, gate: authority })
+  const voiceTools = new VoiceTools({
+    ...{ store, workspaces, runner, decisions, gate: authority },
+    stateOf: (chat) => states.of(chat),
+  })
   const voice = new Voice({
     store,
     // The voice answers how the user wants every agent to, like in Burmese.
@@ -1082,12 +1262,14 @@ export async function startEngine(
     ...(options.finished?.afterMs === undefined ? {} : { finishedMs: options.finished.afterMs }),
     ...(options.finished?.fetchMs === undefined ? {} : { fetchMs: options.finished.fetchMs }),
     terminalRuns: (workspaceId) => terminals.busyTask(workspaceId),
+    open: (workspaceId) => states.openIn(workspaceId),
     removed: (workspaceId) => cleaner.goes(workspaceId),
   })
   const cleaner: CleanUp = new CleanUp({
     ...{ store, workspaces, storage, folder: join(dataDir, 'workspaces') },
     ...{ eyes: options.computer ?? null, docker: options.local?.containers ?? null },
     shells: (workspaceId) => terminals.shellsOf(workspaceId),
+    open: (workspaceId) => states.openIn(workspaceId),
   })
   cards.use({ store, workspaces, runner, automations, storage, github, dataDir, cleanUp: cleaner })
   let engine: Engine | null = null
@@ -1110,11 +1292,16 @@ export async function startEngine(
       storage,
       automations,
       followUps,
+      lateAsks,
       vecdoBot,
       cards,
       letDo,
       switches,
+      switching,
+      many,
       inTheirPlace,
+      enough,
+      docs,
       computer,
       pauses,
       ideas,
@@ -1125,12 +1312,16 @@ export async function startEngine(
       devices,
       confirmations,
       taskSecrets,
+      states,
     },
     ...{ addAccount, changeAccount, removeAccount, separateAccount },
-    ...{ install: manageCli, cancelUpdate, agents, findGit: () => findGit(dataDir) },
+    ...{ install: manageCli, cancelUpdate, agents, findGit: () => findGit(dataDir, options.ownGit?.git) },
+    installsNow: () => installsNow(dataDir),
     service: options.service ?? noService,
     voice,
     github,
+    githubSignIn,
+    look: (path: string) => lookAt(path, { store, dataDir }),
     finder: new FileFinder(store, workspaces),
     // Not before the engine is there, which a client cannot ask before it has started anyway.
     quit: () => (options.quit ? options.quit() : void engine?.close()),
@@ -1151,7 +1342,9 @@ export async function startEngine(
   const server = await startServer(parts, token)
   const info: EngineInfo = { url: server.url, token, pid: process.pid, code: codeOf() }
 
-  // Going on hears of an event first, so that the wake queue knows whether Vecdo goes on with a task by itself.
+  // Before all who would go on with a task: whether the user has ended the work in it.
+  store.onEvent((event) => enough.heard(event))
+  // Then going on, so that the wake queue knows whether Vecdo goes on with a task by itself.
   store.onEvent((event) => goingOn.heard(event))
   // The bot before the queue, which may wake it again at once when its turn ends.
   store.onEvent((event) => vecdoBot.heard(event))
@@ -1159,9 +1352,15 @@ export async function startEngine(
   store.onEvent((event) => letDo.heard(event))
   store.onEvent((event) => wakes.heard(event))
   store.onEvent((event) => moves.heard(event))
+  store.onEvent((event) => lateAsks.heard(event))
+  store.onEvent((event) => states.heard(event))
+  // The last, because it writes into the chat of the turn that ended.
+  store.onEvent((event) => leftSteps.heard(event))
   store.onChange((change) => {
     if (change.kind === 'settings') goingOn.refresh()
   })
+  pauses.onPaused((chatIds) => goingOn.paused(chatIds))
+  enough.begin()
   goingOn.begin()
   accountPauses.begin()
   // After "Resume all".
@@ -1172,6 +1371,18 @@ export async function startEngine(
   // Tasks that start by themselves at the times the user set. After going on, which may need the same folders.
   automations.begin()
   followUps.begin()
+  // After all that says which task goes on by itself.
+  states.onChange(() => vecdoBot.changed())
+  states.begin()
+  lateAsks.begin()
+  const isAway = (chatId: string): boolean => {
+    const chat = store.findChat(chatId)
+    const task = chat && store.findWorkspace(chat.workspaceId)
+    return chat && task?.hiddenAt ? isOutOfSight(task, { ...chat, state: states.of(chat) }) : false
+  }
+  // Last, so that a phone is told what everything else has heard already.
+  const phones = options.phones ? new Phones({ store, devices, bot: vecdoBot, isAway }, options.phones) : null
+  const phoneDoor = phones && (await openPhoneDoor(phones, options.phones))
 
   // Once a day, each CLI by itself: one that works now waits until it rests, like an update that the user asked for. A
   // failed download can be retried immediately from Accounts.
@@ -1188,8 +1399,9 @@ export async function startEngine(
       // One that waits already is the user's, or of the day before.
       if (waitingUpdates.has(family as CliFamily)) continue
       try {
-        const result = await manageCli({ what: family as CliFamily, update: true }, true)
-        if (!result.ok && !stopInstalls.signal.aborted) console.warn(`${FAMILY_NAMES[family]} could not be updated.`)
+        const { ok, cancelled } = await manageCli({ what: family as CliFamily, update: true }, true)
+        if (!ok && !cancelled && !stopInstalls.signal.aborted)
+          console.warn(`${FAMILY_NAMES[family]} could not be updated.`)
       } catch {
         if (!stopInstalls.signal.aborted) console.warn(`${FAMILY_NAMES[family]} could not be updated.`)
       }
@@ -1261,6 +1473,7 @@ export async function startEngine(
   engine = {
     ...info,
     dataDir,
+    phoneUrl: phoneDoor?.url ?? null,
     pauseAccount: (accountId) => pauses.pauseAccount(accountId),
     closingAt: () => closingAt,
     async close() {
@@ -1276,14 +1489,23 @@ export async function startEngine(
       clearInterval(cleaningUp)
       clearInterval(sweeping)
       stopInstalls.abort()
+      await end('the sign-in to GitHub', githubSignIn.close())
       rmSync(file, { force: true })
+      phones?.close()
+      await phoneDoor?.close()
       const shells = terminals.closeAll()
       voice.close()
       goingOn.rest()
       accountPauses.close()
       automations.close()
       followUps.close()
+      lateAsks.close()
+      enough.close()
       vecdoBot.close()
+      states.close()
+      settledAsks.close()
+      endedPulls.close()
+      const reading = pulls.close()
       wakes.close()
       moves.close()
       authority.close()
@@ -1292,14 +1514,16 @@ export async function startEngine(
       await end('a merge', ownMerges.close())
       await end('the independent check', checker.close())
       await end('the Decider', decider.close())
+      services?.end()
       await end('the agents', runner.close())
-      await end('an installer', Promise.allSettled(installing.values()))
+      await end('an installer', Promise.allSettled([...installing.values()].map(({ work }) => work)))
       docker?.closeAll()
       goingOn.close()
       await end('the clients', server.close())
       await end('the MCP servers', mcp.close())
       await end('the hub', hub.stop())
       await end('the terminals', shells)
+      await end('git in the folders of tasks', closesInTime(reading, GIT_ENDS_WITHIN_MS))
       store.close()
     },
   }

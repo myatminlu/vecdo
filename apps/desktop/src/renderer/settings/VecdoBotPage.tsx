@@ -1,11 +1,27 @@
-import { BOT_DEFAULTS, type BotSettings, FAMILY_NAMES, looksAround, type Settings } from '@vecdo/protocol'
+import type { EngineClient } from '@vecdo/client'
+import {
+  type Account,
+  BOT_DEFAULTS,
+  type BotSettings,
+  FAMILY_NAMES,
+  isPaused,
+  isUsedUp,
+  looksAround,
+  type Params,
+  type Settings,
+} from '@vecdo/protocol'
 import { useContext, useRef, useState } from 'react'
+import { BudgetField } from '../accounts/BudgetField.tsx'
+import { keyState, mostWith, usedUpWords } from '../accounts/plan.ts'
 import { botPicker, choiceNotes } from '../bot/choice.ts'
 import { useHanded } from '../bot/Everything.tsx'
 import { Everything } from '../bot/everything.ts'
 import { botLogins, haltedWords, loginDetail, mayDo, problemHere, typedNumber } from '../bot/plan.ts'
+import { openSetUp } from '../bot/setting-up.ts'
+import { SET_UP } from '../bot/setup.ts'
 import { WorksOn } from '../bot/WorksOn.tsx'
-import { Button, CheckBox, Tile, Toggle } from '../parts/parts.tsx'
+import { Connecting } from '../composer/ConnectAccount.tsx'
+import { AccountTile, Button, CheckBox, PauseMark, Tile, Toggle, WarnMark } from '../parts/parts.tsx'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import { BotEverything } from './BotEverything.tsx'
 import { BotLearned } from './BotLearned.tsx'
@@ -19,9 +35,12 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
 
 /**
  * Settings / Vecdo Bot, as the owner chose on 2026-12-19: whether it is on and answers for the user, what it may do, the
- * logins that it and its tasks may use, its brakes, the one button that stops all of it, and the notes that it keeps for
- * itself. Only the user changes what is here, or the bot with full permission when their own words of that turn ask for
- * it (in-their-place.ts in the engine).
+ * accounts that it and its tasks may use, the API keys that its tasks may use as far as their budget, its brakes, the one
+ * button that stops all of it, and the notes that it keeps for itself. Only the user changes what is here, or the bot with
+ * full permission when their own words of that turn ask for it (in-their-place.ts in the engine), but never the keys.
+ *
+ * It is turned on in its setup (bot/SetUp.tsx), as the owner chose on 2026-12-31, and here only off. Who never had it on
+ * finds just that button and what it may do: the rest is about a bot that is there.
  */
 export function VecdoBotPage({
   state,
@@ -46,14 +65,17 @@ export function VecdoBotPage({
   const own = settings.vecdoBot ?? BOT_DEFAULTS
   const [problem, setProblem] = useState<string | null>(null)
   const [switching, setSwitching] = useState(false)
+  const connecting = useContext(Connecting)
   /** Only what changes: the engine keeps the rest as it is. */
-  const change = async (changes: Partial<Omit<BotSettings, 'on'>>) => {
+  const set = async (changes: Params<'settings.set'>) => {
     setProblem(null)
-    await client.request('settings.set', { vecdoBot: changes }).catch((error: unknown) => setProblem(messageOf(error)))
+    await client.request('settings.set', changes).catch((error: unknown) => setProblem(messageOf(error)))
   }
-  /** The ids of its chat, made here, so that the same click sent again makes no second one. */
-  const ids = useRef({ projectId: crypto.randomUUID(), workspaceId: crypto.randomUUID(), chatId: crypto.randomUUID() })
+  const change = (changes: Partial<Omit<BotSettings, 'on'>>) => set({ vecdoBot: changes })
   const { ids: ticks, tick } = useTicks(own.logins, (logins) => change({ logins }))
+  const { ids: keyTicks, tick: tickKey } = useTicks(own.keys ?? [], (keys) => change({ keys }))
+  /** The key whose budget the user sets right in its row. */
+  const [budgeting, setBudgeting] = useState<string | null>(null)
   const here = useContext(Everything)
   /** Everything is handed over, so nothing asks the user now, unless the bot is stopped or all is paused (`asks`). */
   const unasked = useHanded(here).handed !== null
@@ -69,12 +91,13 @@ export function VecdoBotPage({
       </div>
     )
 
-  const turn = (on: boolean) => {
+  const turnOff = () => {
     setProblem(null)
     setSwitching(true)
+    // The ids are for the chat that the first time on makes, so here they stand for nothing.
+    const ids = { projectId: crypto.randomUUID(), workspaceId: crypto.randomUUID(), chatId: crypto.randomUUID() }
     client
-      // That it answers for the user is part of turning it on, unless they took that away before.
-      .request('bot.switch', { on, ...ids.current, ...(on ? { answers: own.answers ?? true } : {}) })
+      .request('bot.switch', { on: false, ...ids })
       .catch((error: unknown) => setProblem(messageOf(error)))
       .finally(() => setSwitching(false))
   }
@@ -83,9 +106,17 @@ export function VecdoBotPage({
     setProblem(null)
     client.request('bot.lend', { accountId, until: null }).catch((error: unknown) => setProblem(messageOf(error)))
   }
-  const picker = botPicker({ bot, accounts: data.accounts, settings }, (worksOn) => void change({ worksOn }))
+  const picker = botPicker({ bot, accounts: data.accounts, settings }, (worksOn) => void change({ worksOn }), {
+    onOrder: (order, chosen) => void set(chosen ? { menuModels: order } : { modelOrder: order }),
+    ...(connecting ? { onAddAccount: () => connecting.openAccounts(true) } : {}),
+  })
   const logins = botLogins(data.accounts, ticks)
   const ticked = logins.filter(({ id }) => ticks.includes(id)).length
+  // An engine from before the owner let its tasks use them has no keys on its board. In the settings there are none either
+  // where nobody ticked one yet, so those say nothing about the engine.
+  const keys = bot.board.keys === undefined ? [] : data.accounts.filter(({ kind }) => kind === 'key')
+  const tickedKeys = keys.filter(({ id }) => keyTicks.includes(id)).length
+  const most = mostWith(keys, keyTicks)
   const hindered = problemHere(bot, data.accounts, ticks)
   const { brakes } = bot.board
   /** Whether it answers, or would once it is on. While everything is handed over it does, whatever this says. */
@@ -93,37 +124,86 @@ export function VecdoBotPage({
   const full = settings.fullPermission === true
   const halted = bot.on && bot.halted ? haltedWords(bot.halted, unasked && !asks) : null
 
+  const intro = (
+    <>
+      <h1 className={page.title}>Vecdo Bot</h1>
+      <p className={page.intro}>
+        One chat that starts, watches and answers your tasks in every project.{' '}
+        {full
+          ? 'Only you change what is on this page, here or in your own words to the bot. It never does by itself.'
+          : 'Only you change what is on this page: the bot cannot.'}
+      </p>
+      <div className={page.gap} />
+    </>
+  )
+  const onOrOff = (
+    <SettingsRow
+      name="Vecdo Bot"
+      wrap
+      detail={
+        bot.on
+          ? 'On. Turned off, nothing wakes it, and its tasks work on as your own. Its chat and its notes stay.'
+          : bot.chatId
+            ? 'Off. Nothing wakes it, and its tasks work on as your own. Its chat and its notes stay.'
+            : 'Off. Choose the accounts it may use, and turn it on.'
+      }
+      control={
+        <span className={page.rowActions}>
+          {bot.chatId && (
+            <Button look="ghost" onClick={onOpen}>
+              Open its chat
+            </Button>
+          )}
+          {bot.on ? (
+            <Toggle on label="Vecdo Bot" disabled={switching} onChange={turnOff} />
+          ) : (
+            <Button look="ember" onClick={openSetUp}>
+              {SET_UP}
+            </Button>
+          )}
+        </span>
+      }
+    />
+  )
+  const may = (
+    <>
+      <SettingsHeading
+        title="What it may do"
+        note={full ? 'With full permission' : answers ? 'In the tasks that it leads' : 'Only while it answers'}
+      />
+      <SettingsList label="What it may do">
+        {mayDo({
+          ...{ full, askBefore: settings.askBefore, projects: data.projects, fullAccess: settings.fullAccess },
+        }).map(({ name, detail, how }) => (
+          <SettingsRow key={name} name={name} wrap detail={detail} control={<FixedValue>{how}</FixedValue>} />
+        ))}
+      </SettingsList>
+      <p className={page.note}>
+        Vecdo tells from the command itself what it is, never from what an agent says of it.{' '}
+        {full
+          ? 'What a script hides it does not see. A project that you set to ask first still asks.'
+          : 'What it cannot tell is yours.'}
+      </p>
+    </>
+  )
+  if (!bot.on && !bot.chatId)
+    return (
+      <div className={page.page}>
+        <div className={page.content}>
+          {intro}
+          <SettingsList label="Vecdo Bot">{onOrOff}</SettingsList>
+          <p className={page.note}>Its accounts, its default model and its limits are here once it is on.</p>
+          {may}
+        </div>
+      </div>
+    )
+
   return (
     <div className={page.page}>
       <div className={page.content}>
-        <h1 className={page.title}>Vecdo Bot</h1>
-        <p className={page.intro}>
-          One chat that starts, watches and answers your tasks in every project.{' '}
-          {full
-            ? 'Only you change what is on this page, here or in your own words to the bot. It never does by itself.'
-            : 'Only you change what is on this page: the bot cannot.'}
-        </p>
-        <div className={page.gap} />
+        {intro}
         <SettingsList label="Vecdo Bot">
-          <SettingsRow
-            name="Vecdo Bot"
-            wrap
-            detail={
-              bot.on
-                ? 'On. Turned off, nothing wakes it, and its tasks work on as your own. Its chat and its notes stay.'
-                : 'Off: nothing is woken. On: Vecdo wakes it when something happens, each time in a new session.'
-            }
-            control={
-              <span className={page.rowActions}>
-                {bot.chatId && (
-                  <Button look="ghost" onClick={onOpen}>
-                    Open its chat
-                  </Button>
-                )}
-                <Toggle on={bot.on} label="Vecdo Bot" disabled={switching} onChange={turn} />
-              </span>
-            }
-          />
+          {onOrOff}
           <SettingsRow
             name="Answers for you"
             wrap
@@ -160,7 +240,7 @@ export function VecdoBotPage({
             wrap
             detail={
               choiceNotes(bot, data.chats, data.allAccounts).join(' ') ||
-              'The default account, model and effort of the bot itself, not of its tasks: an Opus of a Claude login that you tick, never an API key. Change it any time, here, on its board or in its message box. It counts from its next turn. Left to Vecdo, it is the login with the most left.'
+              'The default account, model and effort of the bot itself, not of its tasks: an Opus of a Claude account that you tick, never an API key. Change it any time, here, beside its chat or in its message box. It counts from its next turn. Left to Vecdo, it is the account with the most left.'
             }
             control={<WorksOn own={own} picker={picker} />}
           />
@@ -175,28 +255,14 @@ export function VecdoBotPage({
           </div>
         )}
 
-        <SettingsHeading
-          title="What it may do"
-          note={full ? 'With full permission' : answers ? 'In the tasks that it leads' : 'Only while it answers'}
-        />
-        <SettingsList label="What it may do">
-          {mayDo({ full, askBefore: settings.askBefore, projects: data.projects }).map(({ name, detail, how }) => (
-            <SettingsRow key={name} name={name} wrap detail={detail} control={<FixedValue>{how}</FixedValue>} />
-          ))}
-        </SettingsList>
-        <p className={page.note}>
-          Vecdo tells from the command itself what it is, never from what an agent says of it.{' '}
-          {full
-            ? 'What a script hides it does not see. A project that you set to ask first still asks.'
-            : 'What it cannot tell is yours.'}
-        </p>
+        {may}
 
         {bot.learned && <BotLearned learned={bot.learned} />}
 
-        <SettingsHeading title="Logins it and its tasks may use" note={`${ticked} of ${logins.length} ticked`} />
-        <SettingsList label="Logins it may use">
+        <SettingsHeading title="Accounts it and its tasks may use" note={`${ticked} of ${logins.length} ticked`} />
+        <SettingsList label="Accounts it may use">
           {logins.length === 0 && (
-            <p className={styles.empty}>No login yet. Add one of Claude in Settings › Accounts first.</p>
+            <p className={styles.empty}>No account yet. Connect one of Claude in Settings › Accounts first.</p>
           )}
           {logins.map((account) => {
             const on = ticks.includes(account.id)
@@ -225,8 +291,60 @@ export function VecdoBotPage({
           })}
         </SettingsList>
         <p className={page.note}>
-          Its tasks start only on these, and move only to these at a limit. An API key is never among them.
+          Its tasks start only on these, and move only to these at a limit
+          {bot.board.keys === undefined
+            ? ', never on an API key.'
+            : keys.length > 0
+              ? '.'
+              : '. An API key only when you add one in Settings › Accounts and tick it here.'}
         </p>
+
+        {keys.length > 0 && (
+          <>
+            <SettingsHeading title="API keys its tasks may use" note={`${tickedKeys} of ${keys.length} ticked`} />
+            <SettingsList label="API keys its tasks may use">
+              {keys.map((account) => (
+                <KeyRow
+                  key={account.id}
+                  account={account}
+                  ticked={keyTicks.includes(account.id)}
+                  client={client}
+                  budgeting={budgeting === account.id}
+                  onBudget={(open) => setBudgeting(open ? account.id : null)}
+                  onTick={(now) => tickKey(account.id, now)}
+                />
+              ))}
+              <SettingsRow
+                name="Use an API key by itself when no account is left"
+                wrap
+                detail={
+                  <span id="bot-keys-cost">
+                    {tickedKeys === 0
+                      ? 'Tick a key first.'
+                      : most === null
+                        ? 'Nothing is left of the ticked keys this month.'
+                        : own.keysAtLimit
+                          ? `It may cost up to ${most} more this month.`
+                          : `Its tasks wait then. Turned on, it may cost up to ${most} more this month.`}
+                  </span>
+                }
+                control={
+                  <Toggle
+                    on={own.keysAtLimit ?? false}
+                    label="Use an API key by itself when no account is left"
+                    about="bot-keys-cost"
+                    disabled={tickedKeys === 0 && !own.keysAtLimit}
+                    onChange={(keysAtLimit) => void change({ keysAtLimit })}
+                  />
+                }
+              />
+            </SettingsList>
+            <p className={page.note}>
+              A ticked account always comes first. A task gets a key only when you write so to the bot, or by the switch
+              above. Only you tick keys.
+            </p>
+          </>
+        )}
 
         <SettingsHeading title="Brakes" note="They hold it instead of a question each time" />
         <SettingsList label="Brakes">
@@ -250,9 +368,9 @@ export function VecdoBotPage({
             }
           />
           <SettingsRow
-            name="Keep for you of every login"
+            name="Keep for you of every account"
             wrap
-            detail="The bot and its tasks start nothing new on a login below this."
+            detail="The bot and its tasks start nothing new on an account below this."
             control={
               <NumberField
                 label="Percent kept for you"
@@ -316,6 +434,78 @@ export function VecdoBotPage({
         {bot.chatId && <BotNotes client={client} />}
         {problem && <p className={page.problem}>{problem}</p>}
       </div>
+    </div>
+  )
+}
+
+/**
+ * An API key with a tick: how far it goes in dollars stands there always, because a tick lets agents spend them. One
+ * without a budget cannot be ticked, and there, as for one that is used up, the budget is changed right in the row.
+ */
+export function KeyRow({
+  account,
+  ticked,
+  client,
+  budgeting,
+  onBudget,
+  onTick,
+}: {
+  account: Account
+  ticked: boolean
+  client: Pick<EngineClient, 'request'>
+  budgeting: boolean
+  onBudget: (open: boolean) => void
+  onTick: (ticked: boolean) => void
+}) {
+  const row = useRef<HTMLDivElement>(null)
+  const { text, low } = keyState(account)
+  const none = account.budget === null
+  const does = none ? 'Set a budget' : 'Change the budget'
+  const id = `bot-key-${account.id}`
+  return (
+    <div ref={row}>
+      <label className={styles.login} htmlFor={id}>
+        <AccountTile account={account} />
+        <span className={styles.loginText}>
+          <span className={styles.loginName}>{account.label}</span>
+          <span id={`${id}-left`} className={styles.keyDetail}>
+            <span className={styles.loginDetail} data-low={low || undefined}>
+              {FAMILY_NAMES[account.family]} API · {text}
+            </span>
+            {isUsedUp(account) && <WarnMark words={usedUpWords()} />}
+            {isPaused(account) && <PauseMark />}
+          </span>
+        </span>
+        {(none || isUsedUp(account)) && !budgeting && (
+          <Button look="ghost" data-budget aria-label={`${does} for ${account.label}`} onClick={() => onBudget(true)}>
+            {does}
+          </Button>
+        )}
+        <CheckBox
+          id={id}
+          checked={ticked}
+          disabled={none && !ticked}
+          title={none && !ticked ? 'Set a budget first' : undefined}
+          label={`Tasks of Vecdo Bot may use the API key ${account.label}`}
+          about={`${id}-left`}
+          onChange={onTick}
+        />
+      </label>
+      {budgeting && (
+        <div className={styles.budgeting}>
+          <BudgetField
+            client={client}
+            account={account}
+            onClose={() => {
+              onBudget(false)
+              // Where the keys go on: the button again, or the tick, which a budget has just made possible.
+              requestAnimationFrame(() =>
+                row.current?.querySelector<HTMLElement>('[data-budget], input[type="checkbox"]')?.focus(),
+              )
+            }}
+          />
+        </div>
+      )}
     </div>
   )
 }

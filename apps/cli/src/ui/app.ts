@@ -28,12 +28,14 @@ import {
   CONTINUE,
   checksWaitFor,
   type Decision,
+  DOCS_ANSWERS,
+  DocsAnswer,
+  type DocsOffer,
   EFFORT_NAMES,
   Effort,
   FAMILY_NAMES,
   type FileChange,
   FULL_PERMISSION,
-  GOES_ON_SOON,
   hasFullPermission,
   isPaused,
   LOW_LEFT,
@@ -41,13 +43,13 @@ import {
   linedWords,
   modelKey,
   type Project,
+  stateOf,
   type Turn,
-  todoOf,
   type Workspace,
-  waitsForUser,
 } from '@vecdo/protocol'
 import { parseAnswer } from '../answer.ts'
 import { asideNote } from '../aside.ts'
+import { answeredDocs, describeOffer, offeredDocs } from '../docs.ts'
 import { editText } from '../edit.ts'
 import {
   botLooks,
@@ -71,13 +73,19 @@ import {
   createTask,
   cutOffTasks,
   defaultModel,
+  endTask,
+  goOnAsAsked,
+  inSight,
   leftOf,
+  leftStopped,
   listTasks,
+  needsOf,
   ONLY_KEYS,
   pauseTasks,
   projectAt,
   resumeTasks,
   type Start,
+  standsNow,
   startingFamilies,
   startWith,
   type Task,
@@ -186,7 +194,10 @@ class App {
   readonly #edit: (before: string, name: string) => Promise<string>
   readonly #copy: (text: string) => Promise<void>
   readonly #tui: TUI
-  readonly #transcript = new Transcript((id) => this.#nameOf(id))
+  readonly #transcript = new Transcript(
+    (id) => this.#nameOf(id),
+    (id) => this.#accounts.some((account) => account.id === id && account.kind === 'key'),
+  )
   readonly #slot = new Container()
   readonly #prompt: Prompt
   readonly #left = Promise.withResolvers<void>()
@@ -219,7 +230,11 @@ class App {
   #doing = ''
   /** What the checks of the turn wait for, until they start, whatever comes in between, like a message. */
   #checksWait = ''
+  /** The offer about documents that stands here for the open task, by its time: only that one is answered. */
+  #offered: number | null = null
   #waiting: Decision[] = []
+  /** The chats of the tasks that no list shows, because the user hid them (`inSight`): what waited in them then is known. */
+  #away = new Set<string>()
   #highlighted = 0
   /** While a list is open. */
   #closePicker: (() => void) | null = null
@@ -308,20 +323,20 @@ class App {
   async #greet(): Promise<void> {
     if (this.#accounts.length === 0) {
       this.#transcript.say(
-        'Leave with ctrl+d and add the login you already use in the terminal:\n\n' +
+        'Leave with ctrl+d and add the account you already use in the terminal:\n\n' +
           'vecdo accounts add claude "Main" --default\nvecdo accounts add codex "Main" --default\n' +
           'vecdo accounts add antigravity "Google"',
       )
       return
     }
-    const tasks = await listTasks(this.#client)
+    const tasks = await this.#listed()
     const count = (status: ChatStatus) => tasks.filter(({ chat }) => chat.status === status && !chat.lined).length
     const soon = tasks.filter(({ chat }) => chat.lined).length
-    const open = count('running')
-    const waiting = this.#waiting.filter((decision) => !botLooks(decision)).length
+    const working = tasks.filter(({ chat }) => stateOf(chat).is === 'works' && !chat.lined).length
+    const waiting = this.#waitingElsewhere + needsOf(tasks).length
     const lines = [
       waiting > 0 && `${amber(`${waiting} waiting for you`)}${quiet(' · /decisions')}`,
-      open > 0 && `${blue(`${open} running`)}${quiet(' · /tasks')}`,
+      working > 0 && `${blue(`${working} working`)}${quiet(' · /tasks')}`,
       soon > 0 && `${blue(`${soon} ${soon === 1 ? 'goes' : 'go'} on soon`)}${quiet(' · /tasks')}`,
       count('interrupted') > 0 && `${amber(`${count('interrupted')} cut off`)}${quiet(' · /continue')}`,
       count('paused') > 0 && `${amber(`${count('paused')} paused`)}${quiet(' · /unpause')}`,
@@ -407,7 +422,7 @@ class App {
           isPaused(account) && amber('paused'),
         ].filter(Boolean)
       : [usualAccounts(this.#accounts).length ? 'looking for the account with the most left' : 'no account chosen']
-    const others = this.#waiting.filter((d) => d.chatId !== this.#task?.chat.id && !botLooks(d)).length
+    const others = this.#waitingElsewhere
     const task = this.#task ? taskName(this.#task.workspace) : 'new task'
     const right = others ? amber(`${others} waiting · /decisions`) : quiet('? for help')
     return [
@@ -419,7 +434,7 @@ class App {
   #leftOf(account: Account): string {
     if (account.kind === 'key') {
       const { left, isLow } = describeBudget(account)
-      const text = `API key, ${dollars(left)} left`
+      const text = left === null ? 'API key, asks before it spends' : `API key, ${dollars(left)} left`
       return isLow ? amber(text) : text
     }
     if (!account.info?.limits.length) return ''
@@ -427,6 +442,12 @@ class App {
     if (!known.sure || known.left === null) return 'not sure what is left'
     const left = Math.round(known.left)
     return left <= LOW_LEFT ? amber(`${left}% left`) : `${left}% left`
+  }
+
+  /** How many questions wait for the user in the other tasks. */
+  get #waitingElsewhere(): number {
+    const { chat } = this.#task ?? {}
+    return this.#waiting.filter((d) => d.chatId !== chat?.id && !botLooks(d) && !this.#away.has(d.chatId)).length
   }
 
   /** The question that the open task waits for. */
@@ -608,6 +629,7 @@ class App {
     this.#turn = null
     this.#doing = ''
     this.#checksWait = ''
+    this.#offered = null
     this.#highlighted = 0
     this.#transcript.rule(taskName(task.workspace))
     this.#tui.terminal.setTitle(`${APP.name} · ${taskName(task.workspace)}`)
@@ -638,7 +660,26 @@ class App {
     const last = history.at(-1)
     if (last) this.#reading.shown(task.chat.id, last.seq, true)
     if (task.chat.lined) this.#transcript.say(linedWords(task.chat.lined, task.chat.status === 'running'))
+    // They stopped the work here, and something happened for which it would have to go on.
+    if (task.chat.goOn)
+      this.#transcript.say(`${task.chat.goOn.why} To go on: /continue · Done with it as it is: /enough`, amber)
+    if (task.chat.docs) this.#offer(task.chat.docs)
     history = null
+  }
+
+  /** The one question about documents that the work of the open task left behind. Nothing waits for it. */
+  #offer(offer: DocsOffer): void {
+    this.#offered = offer.at
+    const [question = '', ...rest] = describeOffer(offer, '/docs')
+    this.#transcript.say([question, ...rest.map(quiet)].join('\n'), (text) => text)
+    this.#tui.requestRender()
+  }
+
+  /** At the end of an answer, whether it asks about documents now, once for each time that it does. */
+  async #askDocs({ chat }: Task): Promise<void> {
+    const offer = await offeredDocs(this.#client, chat).catch(() => null)
+    const isHere = this.#task?.chat.id === chat.id && !this.#turn
+    if (offer && isHere && this.#offered !== offer.at) this.#offer(offer)
   }
 
   /** Something new in a task that was opened here. It may not be the open one any more. */
@@ -656,6 +697,7 @@ class App {
       this.#given = this.#picked()
     }
     if (!this.#turn && this.#account) this.#check(this.#account.id)
+    if (event.type === 'turn.finished') void this.#askDocs(this.#task)
     this.#tui.requestRender()
   }
 
@@ -691,7 +733,10 @@ class App {
 
   #decided(decision: Decision): void {
     this.#waiting = this.#waiting.filter(({ id }) => id !== decision.id)
-    if (decision.status === 'waiting') this.#waiting.push(decision)
+    if (decision.status === 'waiting') {
+      this.#waiting.push(decision)
+      this.#away.delete(decision.chatId)
+    }
     if (decision.chatId === this.#task?.chat.id) this.#highlighted = 0
     this.#tui.requestRender()
   }
@@ -803,7 +848,7 @@ class App {
       description: 'open another task',
       run: (name) => this.#pickTask(name),
       complete: async (prefix) =>
-        byName((await this.#taskItems()).filter(({ label }) => !prefix || fits(prefix, label))),
+        byName((await this.#taskItems(prefix !== '')).filter(({ label }) => !prefix || fits(prefix, label))),
     },
     { name: 'new', argument: '[what to do]', description: 'start another task', run: (text) => this.#newTask(text) },
     { name: 'decisions', description: 'what waits for you, in all tasks', run: () => this.#pickDecision() },
@@ -838,6 +883,28 @@ class App {
     },
     { name: 'stop', description: 'stop the agent, like esc', run: () => this.#stop() },
     {
+      name: 'enough',
+      argument: '[undo]',
+      description: 'good as it is: checks, review and fixes end, and nothing goes on here by itself',
+      run: (word) => this.#enough(word?.trim() ?? ''),
+      // Only once some of it is typed: enter after "/enough " is no undo.
+      complete: (prefix) =>
+        prefix && 'undo'.startsWith(prefix)
+          ? [{ value: 'undo', label: 'undo', description: 'open the work here again' }]
+          : [],
+    },
+    {
+      name: 'docs',
+      argument: '[yes|no|always]',
+      description: 'answer whether documents like the README are brought up to date with the work here',
+      run: (word) => this.#docs(word?.trim() ?? ''),
+      // Never one that is not typed so: enter would take it, and a "yes" begins something.
+      complete: (prefix) =>
+        DocsAnswer.options
+          .filter((answer) => prefix && answer.startsWith(prefix))
+          .map((value) => ({ value, label: value, description: DOCS_ANSWERS[value].means })),
+    },
+    {
       name: 'pause',
       argument: '[all|anyway]',
       description: 'pause this task at a safe point, "/pause all" everything that works',
@@ -851,10 +918,14 @@ class App {
       // Not "/resume", which opens another task here, like in the CLIs of the agents.
       name: 'unpause',
       argument: '[key|anyway]',
-      description: 'go on with everything that is paused',
+      description: 'go on with this task, and after "/pause all" with everything',
       run: (word) => this.#unpause(word?.trim() ?? ''),
       complete: () => [
-        { value: 'key', label: 'key', description: 'also what works with an API key, which costs money' },
+        {
+          value: 'key',
+          label: 'key',
+          description: 'also what works with an API key without a budget, which costs money',
+        },
         { value: 'anyway', label: 'anyway', description: 'also when the internet is not there' },
       ],
     },
@@ -923,7 +994,7 @@ class App {
     {
       name: 'budget',
       argument: '<dollars>',
-      description: 'what may be spent with this API key in a month',
+      description: 'the monthly budget of this API key: as far as that nobody is asked for money',
       run: (dollars) => this.#budget(dollars),
     },
     { name: 'help', description: 'keys and commands', run: () => this.#help() },
@@ -972,25 +1043,34 @@ class App {
     this.#tui.requestRender()
   }
 
-  /** All tasks, the newest first. */
-  async #taskItems(): Promise<SelectItem[]> {
-    const [tasks, projects] = await Promise.all([listTasks(this.#client), this.#client.request('project.list', {})])
+  /** The tasks that a list shows. What the user hid is left out, and found by its name. */
+  async #listed(all = false): Promise<Task[]> {
+    const tasks = await listTasks(this.#client)
+    const seen = inSight(tasks)
+    this.#away = new Set(tasks.filter((task) => !seen.includes(task)).map(({ chat }) => chat.id))
+    return all ? tasks : seen
+  }
+
+  /** The tasks of a list, or `all`, the newest first. */
+  async #taskItems(all: boolean): Promise<SelectItem[]> {
+    const [tasks, projects] = await Promise.all([this.#listed(all), this.#client.request('project.list', {})])
     const projectOf = ({ projectId }: Workspace) => projects.find((p) => p.id === projectId)?.name ?? ''
     const newest = tasks.toSorted((a, b) => (b.chat.lastTurn?.createdAt ?? 0) - (a.chat.lastTurn?.createdAt ?? 0))
     return newest.map(({ chat, workspace }) => {
-      const status = waitsForUser(chat) ? 'waiting for you' : chat.lined ? GOES_ON_SOON.toLowerCase() : chat.status
+      const { is, left } = standsNow(chat)
       const who = chat.lastTurn ? this.#nameOf(chat.lastTurn.accountId) : ''
+      const hidden = workspace.hiddenAt ? 'hidden' : null
       return {
         value: chat.id,
         label: taskName(workspace),
-        description: `${status} · ${projectOf(workspace)} · ${who}`,
+        description: [is, hidden, projectOf(workspace), who, left].filter((part) => part !== null).join(' · '),
       }
     })
   }
 
   async #pickTask(name: string): Promise<void> {
-    const items = await this.#taskItems()
-    if (items.length === 0) return this.#transcript.say('No tasks yet.')
+    const items = await this.#taskItems(name !== '')
+    if (items.length === 0) return this.#transcript.say(this.#away.size > 0 ? 'All tasks are hidden.' : 'No tasks yet.')
     const chosen = name
       ? this.#one(name, items, 'task', 'tasks')
       : await this.#pick('Tasks', items, this.#task?.chat.id)
@@ -1012,16 +1092,14 @@ class App {
   }
 
   async #pickDecision(): Promise<void> {
-    const tasks = await listTasks(this.#client)
-    const items = this.#waiting.map(({ chatId, title }) => {
+    const tasks = await this.#listed()
+    const waiting = this.#waiting.filter(({ chatId }) => !this.#away.has(chatId))
+    const items = waiting.map(({ chatId, title }) => {
       const task = tasks.find(({ chat }) => chat.id === chatId)
       return { value: chatId, label: task ? taskName(task.workspace) : 'unknown', description: title }
     })
-    // What the user has to do outside Vecdo, for which an agent only watches.
-    for (const { chat, workspace } of tasks) {
-      const todo = todoOf(chat)
-      if (todo) items.push({ value: chat.id, label: taskName(workspace), description: todo.text })
-    }
+    for (const { task, text } of needsOf(tasks))
+      items.push({ value: task.chat.id, label: taskName(task.workspace), description: text })
     if (items.length === 0) {
       const bot = await this.#client.request('bot.get', {}).catch(() => null)
       const aside = bot?.board?.aside ?? []
@@ -1176,8 +1254,8 @@ class App {
       const { workspace } = task
       const project = (await this.#client.request('project.list', {})).find((p) => p.id === workspace.projectId)
       const [chat] = (await this.#client.request('chat.list', { workspaceId: workspace.id })).slice(-1)
-      const status = chat?.lined ? GOES_ON_SOON.toLowerCase() : (chat?.status ?? 'new')
-      rows.push(['Task', `${taskName(workspace)} · ${status}`])
+      const { is, left } = standsNow(chat ?? task.chat)
+      rows.push(['Task', [taskName(workspace), is, left].filter((part) => part !== null).join(' · ')])
       rows.push(['Branch', workspace.branch])
       rows.push(['Folder', workspace.path.replace(homedir(), '~')])
       if (project) {
@@ -1202,7 +1280,7 @@ class App {
       'At a limit',
       autoSwitch ? 'go on with the account of the same agent that has the most left' : 'stop and wait for you',
     ])
-    const others = this.#waiting.filter((d) => d.chatId !== task?.chat.id && !botLooks(d)).length
+    const others = this.#waitingElsewhere
     if (others) rows.push(['Waiting', `${others} in other tasks · /decisions`])
     const width = Math.max(...rows.map(([name]) => name.length)) + 2
     this.#transcript.say(rows.map(([name, value]) => `${quiet(name.padEnd(width))}${value}`).join('\n'), (text) => text)
@@ -1274,12 +1352,39 @@ class App {
     this.#tui.requestRender()
   }
 
-  /** Goes on with everything that is paused. */
+  /** Goes on with the open task by its name, where the user paused it by itself, and after "Pause all" with everything. */
   async #unpause(word: string): Promise<void> {
     const words = word.split(/\s+/)
     const how = { anyway: words.includes('anyway'), keys: words.includes('key'), screen: true }
-    this.#transcript.say((await resumeTasks(this.#client, null, how)).join('\n'))
+    const { all, own = [] } = await this.#client.request('pause.get', {})
+    const here = this.#task && own.includes(this.#task.chat.id) ? [this.#task] : null
+    const lines = here ? await resumeTasks(this.#client, here, how) : []
+    if (!here || all !== null) lines.push(...(await resumeTasks(this.#client, null, how)))
+    this.#transcript.say(lines.join('\n'))
     this.#tui.requestRender()
+  }
+
+  /** The user is satisfied with the open task, or takes that back. */
+  async #enough(word: string): Promise<void> {
+    if (!this.#task) return this.#transcript.say('Open a task first: /tasks')
+    if (word && word !== 'undo') throw new Error('Say "/enough", or "/enough undo"')
+    this.#transcript.say(await endTask(this.#client, this.#task, { on: word !== 'undo', screen: true }))
+    this.#tui.requestRender()
+  }
+
+  /** What the user says to the offer about documents that stands here. */
+  async #docs(word: string): Promise<void> {
+    if (!this.#task) return this.#transcript.say('Open a task first: /tasks')
+    const answer = DocsAnswer.safeParse(word)
+    if (word && !answer.success) throw new Error('Say "/docs yes", "/docs no" or "/docs always"')
+    const { chat } = this.#task
+    const offer = await offeredDocs(this.#client, chat)
+    if (!offer) return this.#transcript.say('This task asks about no documents now.')
+    // One that came since is shown first: nobody says yes to what they have not seen.
+    if (!answer.success || this.#offered !== offer.at) return this.#offer(offer)
+    await this.#client.request('chat.docs', { id: chat.id, answer: answer.data, asked: offer.at })
+    const said = answeredDocs(answer.data)
+    if (said) this.#transcript.say(said)
   }
 
   async #retry(): Promise<void> {
@@ -1338,12 +1443,17 @@ class App {
       const now = (await this.#client.request('chat.list', { workspaceId: workspace.id })).find(
         ({ id }) => id === chat.id,
       )
+      const asked = now && (await goOnAsAsked(this.#client, { chat: now, workspace }))
+      if (asked) return this.#transcript.say(asked)
       if (now?.status !== 'paused') return this.#send(CONTINUE)
       const lines = await resumeTasks(this.#client, [this.#task], { anyway: false, keys: false, screen: true })
       return this.#transcript.say(lines.join('\n'))
     }
-    const { cutOff, soon } = cutOffTasks(await listTasks(this.#client))
+    const { cutOff, soon, stopped } = cutOffTasks(await listTasks(this.#client))
+    const left = leftStopped(stopped, true)
+    if (left) this.#transcript.say(left)
     if (cutOff.length === 0) {
+      if (left && soon === 0) return
       const what = soon > 0 ? 'What was cut off goes on by itself.' : 'Nothing was cut off.'
       return this.#transcript.say(`${what} Open a task with /tasks to go on with it now.`)
     }

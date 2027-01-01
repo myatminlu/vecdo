@@ -11,6 +11,12 @@ name: Release
 # before the draft it made is published (the environment "publish"), which they approve after the update was tested.
 # Until then the release is a draft, which no Vecdo sees: the feed of the app is the one of the newest published release.
 #
+# Between the two, the job `attest` signs which commit and which run every file of the draft comes from, so that anybody
+# can check a download (docs/verify-download.md). That is public and cannot be taken back: the repository, this workflow,
+# the commit and the address of the run stay in the log of Sigstore for good, also of a draft that is never published.
+# Without it nothing is published. When it fails, like while Sigstore is down, the draft stays, and "Re-run failed jobs"
+# tries again without building anything.
+#
 # The secrets of the environment "release": MAC_CERTIFICATE (the .p12 of the Developer ID certificate, in base64) and
 # MAC_CERTIFICATE_PASSWORD, and the App Store Connect API key that notarizes: NOTARY_KEY (the .p8), NOTARY_KEY_ID and
 # NOTARY_ISSUER (empty for an individual key). They only live in a keychain of the run, which goes at its end.
@@ -35,6 +41,7 @@ jobs:
       contents: write # the draft release
     outputs:
       version: ${{ steps.version.outputs.version }}
+      digests: ${{ steps.draft.outputs.digests }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -102,14 +109,21 @@ jobs:
             node scripts/update-files.mjs --arch $arch
           done
 
+      # The SHA-256 of each file goes to `attest` as an output of this job, and not by way of the draft, whose files can
+      # still be replaced.
       - name: A draft release
+        id: draft
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.version }}
         run: |
+          files=(apps/desktop/dist/Vecdo.dmg apps/desktop/dist/Vecdo-Intel.dmg apps/desktop/dist/release/*)
+          digests=$(shasum -a 256 "${files[@]}" | sed -E 's|^([0-9a-f]{64}) [ *].*/|\1  |')
           gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" \
-            --title "Vecdo $VERSION" --generate-notes \
-            apps/desktop/dist/Vecdo.dmg apps/desktop/dist/Vecdo-Intel.dmg apps/desktop/dist/release/*
+            --title "Vecdo $VERSION" --generate-notes "${files[@]}"
+          echo "$digests"
+          printf 'digests<<END\n%s\nEND\n' "$digests" >> "$GITHUB_OUTPUT"
 
       - name: The keychain goes
         if: always()
@@ -119,7 +133,8 @@ jobs:
 
   # Vecdo for Windows into the draft that `build` made: the same steps as windows-setup.yml, which makes the kit to try,
   # from the same commit. It uses no secret, so no environment: it starts when `build` has made the draft, which the owner
-  # approved. Run again on its own, it replaces its files in the draft.
+  # approved. Run again on its own, it replaces its files in the draft, and GitHub runs the jobs after it again, so that
+  # the new files are attested too. It never replaces the files of a release that is published.
   windows:
     needs: build
     if: github.ref == 'refs/heads/main'
@@ -127,6 +142,8 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: write # the draft release
+    outputs:
+      digests: ${{ steps.draft.outputs.digests }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -148,21 +165,78 @@ jobs:
           VERSION: ${{ needs.build.outputs.version }}
         run: node apps/desktop/scripts/win-release-files.mjs "$env:VERSION" --output
       - name: Into the draft
+        id: draft
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.build.outputs.version }}
           FILES: ${{ steps.files.outputs.files }}
-        run: gh release upload "v$VERSION" --repo "$GITHUB_REPOSITORY" --clobber $FILES
+        run: |
+          draft=$(gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)
+          if [ "$draft" != true ]; then
+            echo "::error::Vecdo $VERSION is published. Its files stay as they are: raise the version for new ones."
+            exit 1
+          fi
+          digests=$(sha256sum $FILES | sed -E 's|^([0-9a-f]{64}) [ *].*/|\1  |')
+          gh release upload "v$VERSION" --repo "$GITHUB_REPOSITORY" --clobber $FILES
+          echo "$digests"
+          printf 'digests<<END\n%s\nEND\n' "$digests" >> "$GITHUB_OUTPUT"
 
-  publish:
+  # Signs that the files of the draft were made by this workflow from this commit. It is a job of its own, because every
+  # program in a job with `id-token: write` can sign whatever it likes as this workflow, also an install script of a
+  # package in `build` or `windows`. So nothing of the repository or of npm runs here, and it can do nothing else: it does
+  # not even see the draft, only the digests that the two jobs gave.
+  attest:
     needs: [build, windows]
     runs-on: ubuntu-latest
-    environment: publish
     timeout-minutes: 10
     permissions:
-      contents: write
+      id-token: write # the certificate of Sigstore for this run
+      attestations: write # the attestation, kept by GitHub
     steps:
+      # GitHub leaves out an output that has a secret in it, so an empty one stops here.
+      - name: The SHA-256 of each file, from the job that made it
+        env:
+          MAC: ${{ needs.build.outputs.digests }}
+          WINDOWS: ${{ needs.windows.outputs.digests }}
+        run: |
+          printf '%s\n' "${MAC:?build gave no digests}" "${WINDOWS:?windows gave no digests}" > "$RUNNER_TEMP/digests"
+          cat "$RUNNER_TEMP/digests"
+      - uses: actions/attest@v4
+        with:
+          subject-checksums: ${{ runner.temp }}/digests
+
+  publish:
+    needs: [build, windows, attest]
+    runs-on: ubuntu-latest
+    environment: publish
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      attestations: read
+    steps:
+      # After the approval, because the draft may have waited for days: the same files, no more and no fewer, each with the
+      # digest that its job gave, and each passes the check that docs/verify-download.md tells everybody to make.
+      - name: The files of the draft are the ones that were built and attested
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+          MAC: ${{ needs.build.outputs.digests }}
+          WINDOWS: ${{ needs.windows.outputs.digests }}
+        run: |
+          printf '%s\n' "$MAC" "$WINDOWS" > digests
+          gh release download "v$VERSION" --repo "$GITHUB_REPOSITORY" --dir files
+          diff <(sed -E 's|^[0-9a-f]{64}  ||' digests | sort) <(ls -A files | sort)
+          cd files
+          shasum -a 256 --check --strict ../digests
+          for file in *; do
+            gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+              --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA" --deny-self-hosted-runners
+            echo "$file: attested"
+          done
+
       - name: The draft is published, and every Vecdo finds it
         env:
           GH_TOKEN: ${{ github.token }}

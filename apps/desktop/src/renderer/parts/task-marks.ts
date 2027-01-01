@@ -1,0 +1,96 @@
+import {
+  atTime,
+  type Chat,
+  GOES_ON_SOON,
+  goesOnPart,
+  goesOnWithAll,
+  STATE_NAMES,
+  type Stood,
+  stateOf,
+  type TaskIs,
+  type TaskState,
+  type WhatIsLeft,
+  whatIsLeft,
+} from '@vecdo/protocol'
+import { urlIn, withoutUrl } from '../task/left.ts'
+
+// How a task looks in a list: the mark in front of it, and what is left of it in one line. Both say what the engine says
+// of the task (`stateOf`), so that no two places of the app disagree. No React here, so that tests can check it.
+
+/**
+ * What the mark in front of a task shows: how it stands, with two of these told apart. `asks`: it needs the user, but it
+ * holds no agent up, like a question at the end of an answer. `later`: the same, and it goes on by itself with all of it
+ * where nobody answers (`goesOnWithAll`), so nothing there waits for them. `next`: it works in a moment, at its turn
+ * (`Chat.lined`).
+ */
+export type MarkIs = TaskIs | 'asks' | 'later' | 'next'
+
+/** What each mark says, for the pointer that rests on it and for who hears the screen: the mark itself has no words. */
+export const NAME_OF_MARK: Record<MarkIs, string> = {
+  ...STATE_NAMES,
+  // Told apart in words too, like by the two marks.
+  needs: `${STATE_NAMES.needs} now`,
+  asks: STATE_NAMES.needs,
+  later: `${STATE_NAMES.needs}, or goes on by itself`,
+  next: GOES_ON_SOON,
+}
+
+/** The colour of how a task stands, for what shows it besides its mark, like its number. */
+export type MarkTone = 'waiting' | 'running' | 'failed' | 'done' | 'quiet'
+
+export function toneOfMark(is: MarkIs): MarkTone {
+  if (is === 'needs' || is === 'asks' || is === 'later') return 'waiting'
+  if (is === 'works') return 'running'
+  if (is === 'problem') return 'failed'
+  return is === 'done' ? 'done' : 'quiet'
+}
+
+const isHeldUp = ({ is, waitsFor, asks }: TaskState, { status }: Pick<Stood, 'status'>): boolean =>
+  is === 'needs' && waitsFor !== 'step' && (asks === undefined || status === 'running')
+
+/** Whether an agent waits for the user, or a task cannot go on without them: not for what an ended answer asks. */
+export const holdsUp = (chat: Stood): boolean => isHeldUp(stateOf(chat), chat)
+
+/** The mark of a state as the engine says it, also of a task of which only the board of Vecdo Bot tells here. */
+export function markOfState(state: TaskState, task: Pick<Stood, 'status' | 'lined'>): MarkIs {
+  if (state.is === 'needs') return isHeldUp(state, task) ? 'needs' : goesOnWithAll(state) ? 'later' : 'asks'
+  return state.is === 'works' && task.lined ? 'next' : state.is
+}
+
+export const markOf = (chat: Stood): MarkIs => markOfState(stateOf(chat), chat)
+
+/** Whether nothing is open in a task, so that it may be put away with others. Also one in which nobody wrote yet. */
+export function hasNothingOpen(chat: Stood): boolean {
+  const { is } = stateOf(chat)
+  return is === 'done' || is === 'new'
+}
+
+/** A question as one line of a list: without its address, and without the marks of Markdown. */
+const inOneLine = (text: string) =>
+  withoutUrl(text, urlIn(text)).replace(/[*`]+/g, '').replace(/\s+/g, ' ').trim() || text
+
+/**
+ * What is left of a task, for the line under its title. `null` where its mark says all, so that a list stays as short as
+ * it was.
+ */
+export function leftLine(chat: Stood, now = Date.now()): WhatIsLeft | null {
+  const left = whatIsLeft(chat, now)
+  return left && stateOf(chat).is === 'needs' ? { ...left, text: inOneLine(left.text) } : left
+}
+
+/** The same in words with the name of its state, like "Watching: Checks run on #12", for where no line shows it. */
+export function standsWords(chat: Stood, now = Date.now()): string {
+  const left = leftLine(chat, now)
+  const { is, what, goesOn, asks } = stateOf(chat)
+  const says = left ? `${left.text}${left.more > 0 ? ` +${left.more}` : ''}` : is === 'works' ? null : what
+  const mark = markOf(chat)
+  const when = goesOn && goesOn.at > now ? atTime(goesOn.at, now) : null
+  if (when && mark === 'later') return `${STATE_NAMES.needs}, or goes on ${when}${says ? `: ${says}` : ''}`
+  const part = when && goesOn && asks ? ` · ${goesOnPart(goesOn.asks.length, asks.count)} ${when}` : ''
+  return (says ? `${NAME_OF_MARK[mark]}: ${says}` : NAME_OF_MARK[mark]) + part
+}
+
+/** Whether the last answer of a task that is done only mentions something, which nobody has to do: how many things. */
+export function notesOf(chat: Pick<Chat, 'state'>): number {
+  return chat.state?.is === 'done' ? (chat.state.notes ?? 0) : 0
+}

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { FULL_ACCESS_DEFAULTS, type FullAccess } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { isTheirs } from '../src/asks.ts'
 import { Backups } from '../src/backups.ts'
@@ -63,8 +64,12 @@ function setup({
   tags = {} as Record<string, string>,
   /** What they wrote in this turn, and what the check says of it. */
   written = [] as string[],
+  /** What they write on their phone in it, after that. */
+  onPhone = [] as string[],
   check = 'yes' as 'yes' | 'no' | 'unsure',
   meanwhile = () => {},
+  /** What they keep for themselves. */
+  kept = {} as Partial<FullAccess>,
 } = {}) {
   const state = {
     bot: { chatId: BOT, stopped: null, halted: null, order, ordered: [], ...bot },
@@ -80,6 +85,7 @@ function setup({
     getBot: () => state.bot,
     changeBot: (changes: object) => Object.assign(state.bot, changes),
     getSettings: () => ({ fullPermission: full }),
+    fullAccess: () => ({ ...FULL_ACCESS_DEFAULTS, ...kept }),
     handedEverything: () => (everythingAt === null ? null : { at: everythingAt, until: null, kept: [] }),
     isGranted: () => signed,
     withoutAsking: (id: string) => !mine.includes(id),
@@ -96,10 +102,12 @@ function setup({
     waitedAt: () => false,
     wroteBefore: () => [],
     eventsOf: () =>
-      written.map((text, n) => ({
-        ...{ at: NOW - 60_000 + n, seq: n + 1 },
-        event: { type: 'message.added', id: `w${n}`, text },
-      })),
+      [...written.map((text) => ({ text })), ...onPhone.map((text) => ({ text, fromPhone: 'Pixel' }))].map(
+        (said, n) => ({
+          ...{ at: NOW - 60_000 + n, seq: n + 1 },
+          event: { type: 'message.added', id: `w${n}`, ...said },
+        }),
+      ),
     getPulls: () => ({ list: [], others: [] }),
     listLeftOut: () => [],
     passedByWords: () => [],
@@ -117,7 +125,11 @@ function setup({
       return Object.keys(tags).map((tag) => `refs/tags/${tag}`)
     }),
   }
-  const orders = vi.fn(async (_turn: unknown, told: { words: { id: string; text: string; own: string }[] }) => {
+  interface Told {
+    words: { id: string; text: string; own: string }[]
+    heard: { at: number; text: string }[]
+  }
+  const orders = vi.fn(async (_turn: unknown, told: Told) => {
     meanwhile()
     return { says: check, why: 'So.', from: check === 'yes' ? (told.words.at(-1)?.id ?? null) : null }
   })
@@ -196,6 +208,17 @@ test('it covers what goes out from the main branch, and nothing that a line send
   // What is no deploy and no release, or more than that, it says nothing of: money, a password, history, mails.
   for (const kinds of [['spend'], ['secret'], ['unkept'], ['send'], ['main'], ['signIn'], ['deploy', 'send'], []])
     expect(await look(DEPLOY, kinds), kinds.join()).toBeNull()
+})
+
+test('what they keep for themselves no order opens, because it names nothing', async () => {
+  for (const kept of [{ deploy: 'all' }, { all: true, deploy: 'all', merge: 'web' }] as Partial<FullAccess>[]) {
+    const { look } = setup({ kept })
+    expect(await look(DEPLOY)).toEqual({
+      why: 'You keep deploying for yourself, in every project. Your word to finish everything does not cover that.',
+    })
+  }
+  // The rest goes on by it.
+  expect(await setup({ kept: { publish: 'all' } }).look(DEPLOY)).toMatchObject(covers)
 })
 
 test('a line has to name the repository that was looked at, as gh may take that of another remote or folder', async () => {
@@ -365,6 +388,34 @@ test('it begins only with words that they wrote to the bot in this turn, once th
   // The bot may end it whenever.
   expect(begins.standing.end()).toContain('The order is over.')
   expect(begins.standing.now()).toBeNull()
+})
+
+test('no order to finish everything is given on a phone, however plain, and a no from there reaches the check', async () => {
+  for (const text of [ALL, 'Do all that is needed until it is finished.', 'yes, I order it', 'အကုန် merge လုပ်']) {
+    const phone = setup({ order: null, onPhone: [text] })
+    await expect(phone.standing.give(phone.turn), text).rejects.toThrow('what they write on their phone is none')
+    expect(phone.orders).not.toHaveBeenCalled()
+    expect(phone.state.bot.order).toBeNull()
+    // Beside something else in the app it is only heard, and a yes for it is none.
+    const beside = setup({ order: null, written: ['How far is it?'], onPhone: [text] })
+    beside.orders.mockResolvedValue({ says: 'yes', why: 'They order it.', from: 'w1' })
+    await expect(beside.standing.give(beside.turn), text).rejects.toThrow('does not find in what the owner wrote')
+    expect(beside.orders.mock.calls[0]?.[1]).toMatchObject({
+      ...{ words: [{ id: 'w0', text: 'How far is it?' }], heard: [{ text, onPhone: true }] },
+    })
+    expect(beside.state.bot.order).toBeNull()
+  }
+  // The order of the app with a no from the phone after it: the check has both.
+  const both = setup({ order: null, written: [ALL], onPhone: ['No, wait until I am back.'], check: 'no' })
+  await expect(both.standing.give(both.turn)).rejects.toThrow('does not find in what the owner wrote')
+  expect(both.orders.mock.calls[0]?.[1].heard).toEqual([
+    { at: expect.any(Number), text: 'No, wait until I am back.', onPhone: true },
+  ])
+  // And one that comes while it looks.
+  const onPhone: string[] = []
+  const late = setup({ order: null, written: [ALL], onPhone, meanwhile: () => void onPhone.push('No, wait.') })
+  await expect(late.standing.give(late.turn)).rejects.toThrow('wrote or changed something while Vecdo looked at it')
+  expect(late.state.bot.order).toBeNull()
 })
 
 test('what takes data away is no part of it: no revert brings that back', async () => {
@@ -574,7 +625,7 @@ test('one sentence without a name: the green pull request goes live, then the de
   // The bot sees all of it when it asks how things stand, also in a turn without words of the user.
   github({})
   expect(await write(world, 'How far is it?', tool('finish_everything', {}))).toContain('Went on by it so far:')
-}, 180_000)
+})
 
 test('the next pull request of the same task goes in by it too, once the one before is live', async () => {
   const files = { 'vercel.json': '{}' }
@@ -600,7 +651,7 @@ test('the next pull request of the same task goes in by it too, once the one bef
     ['words', ALL],
     ['words', ALL],
   ])
-}, 180_000)
+})
 
 test('without that sentence, words to the bot that name it do the same: the merge that goes live, then the deploy', async () => {
   const world = await ordered()
@@ -619,7 +670,7 @@ test('without that sentence, words to the bot that name it do the same: the merg
     { detail: 'gh workflow run deploy.yml', by: 'words', words: text },
   ])
   expect(merged()).toEqual([])
-}, 180_000)
+})
 
 test('in every project that the bot leads, and nowhere after they took it back', async () => {
   const world = await ordered()
@@ -648,7 +699,7 @@ test('in every project that the bot leads, and nowhere after they took it back',
   expect(world.merged()).toEqual([])
   expect(client()).toBeDefined()
   expect(own.id).not.toBe(second.id)
-}, 180_000)
+})
 
 test('once the order is over its words ask for no more than while it stood, whatever ended it and whatever came after', async () => {
   const world = await ordered()
@@ -679,7 +730,7 @@ test('once the order is over its words ask for no more than while it stood, what
     plan.checks.length = 0
   }
   expect(await logOf(world, world.own.id)).toEqual([])
-}, 180_000)
+})
 
 test('what goes into the main branch while the check looks holds a deploy back', async () => {
   const world = await ordered()
@@ -697,7 +748,7 @@ test('what goes into the main branch while the check looks holds a deploy back',
   // As it is then, it goes.
   plan.checks.push(agreed(ALL))
   expect(await does(`run ${DEPLOY}`)).toContain(RAN)
-}, 180_000)
+})
 
 test('what is not an order, or is not clear, changes nothing', async () => {
   const world = await ordered()
@@ -714,7 +765,7 @@ test('what is not an order, or is not clear, changes nothing', async () => {
   }
   expect(await does(`run ${world.whole()}`)).toContain(LEFT_OUT)
   expect(merged()).toEqual([])
-}, 180_000)
+})
 
 test('a "yes" into a turn answers what the bot had just asked there, and not what it asked in the turn before', async () => {
   const world = await ordered()
@@ -737,7 +788,7 @@ test('a "yes" into a turn answers what the bot had just asked there, and not wha
   plan.checks.push(check)
   expect(await write(world, 'And shorter names', yes(seq))).toContain(GIVEN)
   expect(checks().at(-1)?.text).not.toContain(names)
-}, 180_000)
+})
 
 test('the sentence counts too when Vecdo wakes the bot in that moment, up to the end of that turn', async () => {
   const world = await ordered()
@@ -773,7 +824,7 @@ test('the sentence counts too when Vecdo wakes the bot in that moment, up to the
   })
   onTestFinished(() => settles.mockRestore())
   await given()
-}, 180_000)
+})
 
 test('with it too a red CI, a pull request of somebody else, and a new commit after the check do not go in', async () => {
   const world = await ordered()
@@ -797,7 +848,7 @@ test('with it too a red CI, a pull request of somebody else, and a new commit af
   expect(await does(`run ${whole()}`)).toContain(LEFT_OUT)
   expect((await leftRows(world)).map(({ why }) => why).join()).toContain('They left the shop out.')
   expect(merged()).toEqual([])
-}, 180_000)
+})
 
 test('after a merge that broke the main branch only what was opened later goes live there', async () => {
   const world = await ordered()
@@ -814,7 +865,7 @@ test('after a merge that broke the main branch only what was opened later goes l
   plan.checks.push(says('yes'), says('yes'))
   expect(await does(`run ${MERGE} --merge`)).toContain(DONE)
   expect(checks().at(-1)?.text).toMatch(/has checks that failed: deploy\. It goes in all the same only because/)
-}, 180_000)
+})
 
 test('a merge that takes data away stays theirs, and Stop in the task counts more than the order', async () => {
   const world = await ordered()
@@ -839,4 +890,4 @@ test('a merge that takes data away stays theirs, and Stop in the task counts mor
     PATIENTLY,
   )
   expect(merged()).toEqual([])
-}, 180_000)
+})

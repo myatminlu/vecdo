@@ -84,8 +84,8 @@ export function reportOf(store: Store, { since, steps, left }: KnownGoal, now: n
   }
   return {
     ...{ from, to: now },
-    steps: steps.map(({ text, chatId, now: { is, what, pull } }) => {
-      return { text: words(chatId, text), is, what, pull, workspaceId: placeOf(chatId) }
+    steps: steps.map(({ text, chatId, now: { is, what, pull, ended } }) => {
+      return { text: words(chatId, text), is, what, pull, ...(ended ? { ended } : {}), workspaceId: placeOf(chatId) }
     }),
     // The last ones show how it is now, and the same thing under the same name once.
     pictures: pictures.slice(-MOST.pictures),

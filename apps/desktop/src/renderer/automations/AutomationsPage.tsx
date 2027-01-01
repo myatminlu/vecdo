@@ -8,6 +8,7 @@ import iconTrash from '../assets/icon-trash.svg'
 import { Confirm } from '../parts/Confirm.tsx'
 import { Button, Icon, Tile, Toggle } from '../parts/parts.tsx'
 import { TaskMark } from '../parts/TaskMark.tsx'
+import { toneOfMark } from '../parts/task-marks.ts'
 import { useRowMenu } from '../parts/useRowMenu.tsx'
 import { useStartAtLogin } from '../settings/start-at-login.ts'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
@@ -127,8 +128,8 @@ export function AutomationsPage({
           <div className={styles.note}>
             <Icon src={iconClock} />
             <p className={styles.noteText}>
-              Automations run while Vecdo runs. Turn on <b>Start when you log in</b>, so that they also run after your
-              computer restarts.
+              Automations run while Vecdo runs. Turn on <b>Start with your computer</b>, so that they also run after a
+              restart.
             </p>
             <Button look="secondary" onClick={() => void act(startAtLogin(true))}>
               Turn on
@@ -269,19 +270,12 @@ export function AutomationsPage({
   )
 }
 
-const stateClass = (state: RunState) =>
-  state === 'waiting'
-    ? styles.waiting
-    : state === 'running'
-      ? styles.running
-      : state === 'failed'
-        ? styles.failed
-        : styles.quiet
+const stateClass = (state: RunState) => (state === 'skipped' ? undefined : styles[toneOfMark(state)]) ?? styles.quiet
 
 /** How a run is, with the marks of the tasks; a time that started nothing has a dashed ring. */
 function RunMark({ state }: { state: RunState }) {
   if (state === 'skipped') return <span className={styles.skipped} title="Skipped" />
-  return <TaskMark status={state} colour="var(--status-running)" done="var(--status-done)" />
+  return <TaskMark is={state} colour="var(--status-running)" done="var(--status-done)" />
 }
 
 function LastRun({ state, words }: { state: RunState; words: string }) {

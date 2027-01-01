@@ -1,0 +1,136 @@
+/*
+ * That a task goes on without the user: the line under the things of its card with when and the two buttons for it, the
+ * marks of what goes on and what waits, and the line of what it went on with.
+ */
+.line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  /* As high as with its buttons, so that nothing moves when they go. */
+  min-height: 24px;
+  margin: 0;
+}
+
+/* The clock stays by the first line of its words, also of Burmese, and the buttons go under them where it is narrow. */
+.says {
+  flex: 1 1 220px;
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  min-width: 0;
+}
+
+.says > :first-child {
+  flex: none;
+  margin-top: calc((1lh - 12px) / 2);
+}
+
+.words {
+  composes: meta soft from "../type.module.css";
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.now {
+  display: flex;
+}
+
+.button {
+  composes: meta main from "../type.module.css";
+  padding: 3px 10px;
+  border: none;
+  border-radius: 8px;
+  background: var(--bg-control);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.button:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}
+
+.button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.button:hover:enabled {
+  background: var(--line-card);
+}
+
+.problem {
+  composes: meta from "../type.module.css";
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--status-danger);
+}
+
+/* In a row of words, in the middle of their first line, also where the row goes by the line that its words stand on. */
+.mark {
+  display: inline-block;
+}
+
+.mark > span {
+  display: inline-block;
+  vertical-align: -2px;
+}
+
+/* With what it went on: each question with the choice, and what still waits for the user. */
+.went {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0 0 0 6px;
+  padding: 2px 0 2px 16px;
+  border-left: 1px solid var(--line-card);
+  list-style: none;
+  animation: vecdo-drop var(--motion-fast) var(--ease-out);
+}
+
+.one {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 8px;
+}
+
+.asked {
+  composes: ui soft from "../type.module.css";
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.answer {
+  composes: uiMedium main from "../type.module.css";
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.act {
+  composes: meta soft from "../type.module.css";
+  padding: 0 4px;
+  border: none;
+  background: transparent;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.act:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}
+
+.act:hover {
+  color: var(--text-main);
+}

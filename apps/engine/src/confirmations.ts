@@ -3,15 +3,22 @@ import {
   AT_ONCE,
   type Confirmation,
   doneAnyway,
+  FULL_ACCESS_KEEPS,
+  FULL_ACCESS_MEANS,
   FULL_PERMISSION_RISK,
+  type FullAccess,
+  getsFullAccess,
   isProven,
   LEFT_OUT_THEN,
   type Proof,
   RequestError,
+  STAYS,
   STILL_GUARDED,
+  type Stays,
 } from '@vecdo/protocol'
 import type { Store } from './store.ts'
 import { clock } from './vecdo-bot-board.ts'
+import { inLine } from './vecdo-bot-lines.ts'
 
 // What `vecdo` in a terminal asks that only an app grants, as the owner chose on 2026-12-19: the terminal waits, the app
 // shows what it would do, and nothing changes until the user says yes there (`devices.ts`).
@@ -148,13 +155,15 @@ const shown = (value: unknown): string => {
 }
 
 /** The risk of full permission, told before the user turns it on, in the words that the app says it in everywhere. */
-const riskOf = (store: Store): string =>
-  [
+const riskOf = (store: Store): string => {
+  const { askBefore, fullAccess } = store.getSettings()
+  return [
     `${FULL_PERMISSION_RISK.lead} ${FULL_PERMISSION_RISK.text}`,
-    ...[STILL_GUARDED, LEFT_OUT_THEN, doneAnyway(store.getSettings().askBefore), AT_ONCE],
+    ...[STILL_GUARDED, LEFT_OUT_THEN, doneAnyway(askBefore, fullAccess), AT_ONCE],
   ]
     .filter(Boolean)
     .join('\n')
+}
 
 /** How a switch is called after "From the terminal:", for the switches the user knows by name. */
 const SWITCHES: Record<string, [on: string, off: string]> = {
@@ -180,6 +189,8 @@ const SWITCHES: Record<string, [on: string, off: string]> = {
     'ask before scripts that Vecdo cannot read first',
     'stop asking before scripts that Vecdo cannot read first, in the data guard',
   ],
+  'docker.opens': ['open Docker by itself when work needs it', 'stop opening Docker by itself'],
+  'docker.closes': ['close Docker again when it opened it itself', 'leave Docker open that it opened itself'],
   'decider.merge': ['let the Decider merge when everything is green', 'stop the Decider from merging'],
 }
 
@@ -203,23 +214,44 @@ export function settingInWords(key: string, value: unknown): string[] {
       }
       if (part === 'logins') {
         const logins = Array.isArray(each) ? each.length : 0
-        return `let Vecdo Bot use ${logins} ${logins === 1 ? 'login' : 'logins'} that you ticked`
+        return `let Vecdo Bot use ${logins} ${logins === 1 ? 'account' : 'accounts'} that you ticked`
+      }
+      if (part === 'keys') {
+        const keys = Array.isArray(each) ? each.length : 0
+        if (keys === 0) return 'let the tasks of Vecdo Bot use no API key'
+        return `let the tasks of Vecdo Bot spend the budget of ${keys} ${keys === 1 ? 'API key' : 'API keys'} that you ticked`
+      }
+      if (part === 'keysAtLimit') {
+        return each
+          ? 'let the tasks of Vecdo Bot go on with a ticked API key by themselves when no ticked account has anything left'
+          : 'stop the tasks of Vecdo Bot from going on with an API key by themselves'
       }
       if (part === 'agents' && each === null)
         return 'let as many agents of Vecdo Bot work at once as this computer has room for'
       if (part === 'tasksADay' && each === null) return 'let Vecdo Bot start as many tasks a day as the work needs'
       if (part === 'agents') return `let ${String(each)} agents of Vecdo Bot work at once at most`
       if (part === 'worksOn')
-        return each === null ? 'let Vecdo choose the login of Vecdo Bot' : 'choose the login of Vecdo Bot'
-      if (part === 'keep') return `keep ${String(each)} percent of every login from Vecdo Bot`
+        return each === null ? 'let Vecdo choose the account of Vecdo Bot' : 'choose the account of Vecdo Bot'
+      if (part === 'keep') return `keep ${String(each)} percent of every account from Vecdo Bot`
       if (part === 'tasksADay') return `let Vecdo Bot start ${String(each)} tasks a day at most`
       return `set ${part} of Vecdo Bot to ${JSON.stringify(each)}`
     })
   }
-  if (key === 'askBefore' && value && typeof value === 'object') {
+  if (key === 'fullAccess' && value && typeof value === 'object') {
+    return Object.entries(value as Partial<FullAccess>).map(([part, each]) => {
+      if (part === 'all')
+        return each
+          ? 'give every project Full access, also those that you add later'
+          : 'take back Full access for every project'
+      const what = STAYS[part as Stays]
+      if (each === 'nowhere') return `let agents do this by themselves where they have Full access: ${what}`
+      return `keep ${what} yours ${each === 'web' ? 'in web frontends' : 'in every project'}`
+    })
+  }
+  if ((key === 'askBefore' || key === 'docker') && value && typeof value === 'object') {
     return Object.entries(value).map(([part, each]) => {
-      const words = SWITCHES[`askBefore.${part}`]
-      return words && typeof each === 'boolean' ? (each ? words[0] : words[1]) : `set askBefore.${part}`
+      const words = SWITCHES[`${key}.${part}`]
+      return words && typeof each === 'boolean' ? (each ? words[0] : words[1]) : `set ${key}.${part}`
     })
   }
   const words = SWITCHES[key]
@@ -229,7 +261,7 @@ export function settingInWords(key: string, value: unknown): string[] {
     return [value === null ? 'never answer a question by itself' : `answer a question after ${String(value)} minutes`]
   }
   if (key === 'startsOn') {
-    return [value === null ? 'start new tasks on the login of your last message' : 'choose the login of new tasks']
+    return [value === null ? 'start new tasks on the account of your last message' : 'choose the account of new tasks']
   }
   return [`change the setting ${key}`]
 }
@@ -242,6 +274,17 @@ function taskOf(store: Store, chatId: unknown): string {
   const chat = store.findChat(String(chatId))
   return (chat && store.findWorkspace(chat.workspaceId)?.name) || 'a task'
 }
+
+/** The tasks of a request for many by their names, which their ids say to nobody. */
+function those(store: Store, given: unknown): string {
+  const ids = Array.isArray(given) ? given.map((one: { workspaceId?: unknown }) => String(one?.workspaceId ?? '')) : []
+  const names = ids.map((id) => `“${inLine(store.findWorkspace(id)?.name ?? 'a task that is gone', 60)}”`)
+  const more = names.length > NAMED ? ` and ${names.length - NAMED} more` : ''
+  return `${ids.length} ${ids.length === 1 ? 'task' : 'tasks'}: ${names.slice(0, NAMED).join(', ')}${more},`
+}
+
+/** How many tasks a question names. */
+const NAMED = 12
 
 /** What a request would do, in words after "From the terminal:", and the exact request without secrets. */
 export function describe(store: Store, method: string, params: unknown): { title: string; detail: string | null } {
@@ -270,10 +313,12 @@ export function describe(store: Store, method: string, params: unknown): { title
         const changed = Object.entries(value).filter(([part, each]) => differs(each, was[part]))
         return changed.length > 0 ? settingInWords(key, Object.fromEntries(changed)) : []
       })
-    const risks = given.fullPermission === true && now.fullPermission !== true
+    const risks = given.fullPermission === true && now.fullPermission !== true ? [riskOf(store)] : []
+    if ((given.fullAccess as Partial<FullAccess> | undefined)?.all && !store.fullAccess().all)
+      risks.push(getsFullAccess(store.listProjects()), FULL_ACCESS_MEANS, FULL_ACCESS_KEEPS)
     return {
       title: words.join(', ') || 'keep the settings as they are',
-      detail: risks ? `${riskOf(store)}\n${detail}` : detail,
+      detail: [...risks, detail].join('\n'),
     }
   }
   if (method === 'project.fullPermission') {
@@ -311,7 +356,10 @@ export function describe(store: Store, method: string, params: unknown): { title
     'checks.set': `set the checks of ${named('project', given.projectId)}`,
     'ci.set': `set the CI on this computer of ${named('project', given.projectId)}`,
     'project.remove': `forget ${named('project', given.id)} and delete its tasks`,
+    'workspace.archive': 'archive a task with files that only its folder has, which go for good',
     'workspace.delete': 'delete a task with its folder',
+    'workspace.archiveMany': `archive ${those(store, given.tasks)} with files that only their folders have, which go for good`,
+    'workspace.deleteMany': `delete ${those(store, given.tasks)} with their folders`,
     'storage.clean': 'delete what Vecdo keeps on the disk',
     'branch.cleanup': `delete the merged branches of ${named('project', given.projectId)}`,
     'account.add': `add the account ${String(given.label ?? '')}${given.key ? ' with an API key' : ''}`,
@@ -362,8 +410,8 @@ export function describe(store: Store, method: string, params: unknown): { title
         : 'let a main chat manage its own tasks again, not Vecdo Bot',
     'bot.lend':
       given.until === null
-        ? 'take back what is kept for you of a login'
-        : 'let Vecdo Bot use what is kept for you of a login until its limit resets',
+        ? 'take back what is kept for you of an account'
+        : 'let Vecdo Bot use what is kept for you of an account until its limit resets',
     'bot.handOver': `let Vecdo Bot do this by itself from now on: ${String(given.rule || given.title || '')}`,
     'bot.note': given.text ? `change the note ${String(given.name ?? '')} of Vecdo Bot` : 'delete a note of Vecdo Bot',
   }

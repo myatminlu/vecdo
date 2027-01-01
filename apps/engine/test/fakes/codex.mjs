@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { appendFileSync, existsSync, globSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
-import { callHub, hubTools } from './agent-tools.mjs'
+import { askedFor, callHub, hubTools } from './agent-tools.mjs'
 import { deviceSignIn, noteProgram } from './device-sign-in.mjs'
 import { signIn, signOut } from './sign-in.mjs'
 
@@ -32,7 +32,7 @@ if (process.argv[2] === 'login') {
     process.exit(0)
   }
   const byCode = process.argv.includes('--device-auth')
-  noteProgram(home, byCode ? 'device' : 'browser')
+  await noteProgram(home, byCode ? 'device' : 'browser')
   if (byCode) deviceSignIn(home)
   else signIn(home)
   await new Promise(() => {})
@@ -79,6 +79,7 @@ const askUs = (method, params, then) => {
 }
 const steered = []
 let onSteer
+let endsBeforeStop = false
 
 const methods = {
   'turn/steer': ({ input }) => {
@@ -144,7 +145,8 @@ const methods = {
     return { thread: { id: threadId } }
   },
   'turn/start': ({ threadId, input, effort }) => {
-    const request = input[0].text
+    const said = input[0].text
+    const request = askedFor(said)
     // An error of its own, with what happened beside the words of JSON-RPC, which say nothing.
     if (request.startsWith('refuse')) throw { code: -32603, message: 'Internal error', data: request.slice(7) }
     turn++
@@ -170,6 +172,9 @@ const methods = {
         isActive = false
         const id = `turn${turn}`
         setTimeout(() => say({ method: 'turn/completed', params: { turn: { id, status: 'completed' } } }), 150)
+      } else if (request === 'question, and it ends just before it hears of the stop') {
+        askLater()
+        endsBeforeStop = true
       } else if (request.startsWith('The answer to your question')) answerWith(`new turn: ${request}`)
       else if (request.startsWith('pictures')) {
         const pictures = input
@@ -242,7 +247,7 @@ const methods = {
         }
       } else if (request === 'agents') {
         // What it is told about the agents that it starts.
-        answerWith(settings.filter((setting) => setting.startsWith('agents.')).join('; '))
+        answerWith(settings.filter((setting) => setting.startsWith('agents.')).join('; ') || 'nothing of its own')
       } else if (request === 'servers') {
         // The servers it connects to itself besides the hub, with how it asks before their tools, and those that are off.
         const own = settings.flatMap((setting) => {
@@ -317,10 +322,11 @@ const methods = {
         say(update)
         say(update)
         answerWith('used')
-      } else if (request === 'limit' || limited)
+      } else if (request === 'nothing') complete('completed')
+      else if (request === 'limit' || limited)
         complete('failed', { message: 'You have hit your usage limit', codexErrorInfo: 'usageLimitExceeded' })
       else if (request !== 'wait') {
-        appendFileSync(rollout(threadId), `${request}\n`)
+        appendFileSync(rollout(threadId), `${said}\n`)
         say({ method: 'item/started', params: { item: { type: 'agentMessage', id: 'm1', text: '' } } })
         const all = readFileSync(rollout(threadId), 'utf8').trim().split('\n').join('|')
         say({ method: 'item/agentMessage/delta', params: { itemId: 'm1', delta: all } })
@@ -330,7 +336,7 @@ const methods = {
     return { turn: { id: `turn${turn}` } }
   },
   'turn/interrupt': () => {
-    setImmediate(() => complete('interrupted'))
+    setImmediate(() => complete(endsBeforeStop ? 'completed' : 'interrupted'))
     return {}
   },
 }

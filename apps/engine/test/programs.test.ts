@@ -121,12 +121,18 @@ const PROGRAM_NAMES = new Set([
 
 /**
  * The files that read the commands of agents, to ask about them, to say what becomes of them with full permission
- * (`full-permission.ts`), to show in Vecdo what one would open in another app (`open-here.ts`) or to tell whether one can
- * be tried in the guard first (`tried.ts`), with the names of programs in them: they start none.
+ * (`full-permission.ts`), to show in Vecdo what one would open in another app (`open-here.ts`), to tell whether one can
+ * be tried in the guard first (`tried.ts`) or whether it only asks for a list, which the engine then looks up with a
+ * program by its whole path (`lists-here.ts`), to tell what a script loads (`script-loads.ts`) and where a step goes
+ * (`step-names.ts`, `goes-where.ts` and `shell-values.ts`), and to tell what all of a line runs and whether it only looks,
+ * for those who read it (`lines-read.ts`), with the names of programs in them: they start none.
  */
 const READS_COMMANDS = new Set([
   ...['open-here.ts', 'policy.ts', 'shell.ts', 'databases.ts', 'secret-paths.ts', 'full-permission.ts'],
-  ...['powershell.ts', 'tried.ts'],
+  ...['powershell.ts', 'tried.ts', 'step-names.ts', 'goes-where.ts', 'shell-values.ts'],
+  ...['lists-here.ts', 'over-there.ts', 'shell-sums.ts', 'script-loads.ts'],
+  ...['line-files.ts', 'line-gets.ts', 'line-names.ts', 'line-reader-words.ts', 'line-shown.ts', 'line-there.ts'],
+  ...['plain-lines.ts'],
 ])
 
 test('the engine starts no program by its name, only by a whole path', () => {
@@ -404,7 +410,8 @@ function enclosing(tokens: Token[], at: number): string {
 
 /**
  * Whether the token at `at` is somewhere in what is given to a function that finds a program by its whole path, like
- * `systemProgram(join('a', 'b'))`, or in the list of the programs found when the engine starts.
+ * `systemProgram(join('a', 'b'))`, or that is told that path, like `takeProgram`, or in the list of the programs found
+ * when the engine starts.
  */
 function foundByPath(tokens: Token[], at: number): boolean {
   let depth = 0
@@ -415,7 +422,7 @@ function foundByPath(tokens: Token[], at: number): boolean {
     else if ('([{'.includes(value) && depth-- === 0) {
       depth = 0
       const before = tokens[back - 1]?.value ?? ''
-      if (value === '(' && ['systemProgram', 'foundProgram', 'program'].includes(before)) return true
+      if (value === '(' && ['systemProgram', 'foundProgram', 'takeProgram', 'program'].includes(before)) return true
       if (value === '[' && before === '=' && tokens[back - 2]?.value === 'PROGRAMS') return true
     }
   }

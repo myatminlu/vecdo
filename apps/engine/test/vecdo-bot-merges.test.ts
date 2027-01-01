@@ -8,12 +8,14 @@ import { logOf } from './full-permission-setup.ts'
 import { temporaryFolder, textOf } from './helpers.ts'
 import {
   answers,
+  at,
   CI,
   CI_FILE,
   commit,
   DONE,
   git,
   MERGE,
+  madeAt,
   NOTES,
   type Plan,
   REPO,
@@ -23,8 +25,11 @@ import {
 } from './merges-setup.ts'
 import {
   afterTurns,
+  agreed,
+  cutOff,
   decide,
   does,
+  GOES_ON,
   gate,
   HOUR,
   hands,
@@ -142,6 +147,37 @@ test('what its agent can do something about it is told, once for the same commit
   expect(await listOf(world)).toEqual([])
 })
 
+/** When a run ends that asked for something. */
+const ENDS = [
+  { ends: 'while Vecdo looks at what it asked', atOnce: false },
+  { ends: 'in the moment in which it asked', atOnce: true },
+]
+
+test.each(ENDS)(
+  'what Vecdo says to a run that ended $ends, the run that goes on in the same turn is told as well',
+  async ({ atOnce }) => {
+    const world = await shop()
+    const { plan, does, github, push, whole, why, merged, calls } = world
+    push({})
+    github({ checks: [ran('CANCELLED')], rollup: 'FAILURE' })
+    const before = calls().length
+    const { asked, script } = cutOff(whole, () => atOnce || vi.waitUntil(() => calls().length > before, PATIENTLY))
+    plan.tasks.set('Merge it', script)
+    plan.tasks.set(GOES_ON, async function* (input, stopped) {
+      // Asked for while Vecdo still looks, it would only wait for the same answer.
+      await asked.heard
+      yield* uses(`run ${whole()}`, `run ${whole()}`)(input, stopped)
+    })
+    const said = await does('Merge it')
+    const what = 'check did not pass on GitHub. Look at why'
+    if (!atOnce) expect(await asked.heard).toContain(what)
+    // Once in that run too, and then it is the user's.
+    expect([times(said, what), times(said, FIRST), times(said, SET_ASIDE)]).toEqual([1, 1, 1])
+    expect(await why()).toBe('check did not pass on GitHub.')
+    expect(merged()).toEqual([])
+  },
+)
+
 test('a line that merges and does more, or names something else, never runs, whatever was allowed before', async () => {
   const settings = { review: true, askBefore: { push: false, publish: false, branch: false, backedUp: false } }
   const world = await shop({ settings })
@@ -184,8 +220,7 @@ test('a line that merges and does more, or names something else, never runs, wha
   expect(await does(`run ${MERGE} --match-head-commit ${'1'.repeat(40)}`)).toContain(`which is ${head}`)
   expect(merged()).toEqual([])
   expect(calls().filter(([, verb]) => verb === 'graphql')).toEqual([])
-  // Many turns, each with much git: a slow Mac of GitHub took up to 59 s for one of these tests, so they have their own time.
-}, 180_000)
+})
 
 test('nothing but its own pull request into the main branch of its project counts', async () => {
   const world = await shop()
@@ -204,7 +239,7 @@ test('nothing but its own pull request into the main branch of its project count
     expect(await why()).toContain(said)
   }
   expect([merged(), reviews()]).toEqual([[], []])
-}, 180_000)
+})
 
 /** A shop whose checks run a script, and how its task asks for a merge that is the user's. */
 async function shopWithScript() {
@@ -241,7 +276,7 @@ test('what changes its own checks is the user’s before anything runs for it', 
   expect(await asks({ files: { 'package.json': '{ "scripts": {} }' } })).toBe(its('package.json'))
   expect(await asks({ files: { 'scripts/test.mjs': '' } })).toBe(its('scripts/test.mjs'))
   expect([merged(), reviews(), checks()]).toEqual([[], [], []])
-}, 180_000)
+})
 
 test('what may go live is the user’s before anything runs for it', async () => {
   const { asks, repository, merged, reviews, checks } = await shopWithScript()
@@ -258,7 +293,7 @@ test('what may go live is the user’s before anything runs for it', async () =>
   })
   expect(await asks({})).toContain('the job "sync" of after.yml gets the secret KEY')
   expect([merged(), reviews(), checks()]).toEqual([[], [], []])
-}, 180_000)
+})
 
 test('a check that the user adds after the others passed runs before the same commit is merged', async () => {
   const { client, project, plan, does, whole, merged, cards } = await shop()
@@ -363,7 +398,7 @@ test('what changes while it is checked is looked at again, up to the moment of t
   expect(merged().map((call) => call.at(-1))).toEqual([git(path, 'rev-parse', 'HEAD')])
   expect(git(path, 'rev-parse', 'HEAD')).not.toBe(head)
   expect(await why()).toBeNull()
-}, 180_000)
+})
 
 test.each<[string, Plan | null, string]>([
   ['a deploy in the main branch', null, 'A merge into main goes live there: it has render.yaml'],
@@ -570,7 +605,7 @@ test('what the user lets its task do from their list is theirs, once, and what t
   await start(own.id, `run ${MERGE}`)
   expect(await afterTurns(world, own.id, 4)).toContain(DONE)
   expect(await listOf(world)).toEqual([])
-}, 180_000)
+})
 
 /** What the agent of a task was let to run, as it stands. */
 const ranIn = (said: string) => [...said.matchAll(/I would run it now: (gh pr merge.*)/g)].map(([, line]) => line ?? '')
@@ -687,7 +722,7 @@ test('what changes what agents may do is looked at once more, alone, and goes in
   expect(await does(`run ${MERGE}`)).toContain(DONE)
   expect(checks().map(({ instructions }) => instructions === WIDENS_INSTRUCTIONS)).toEqual([true, true, false])
   expect(stepsOf((await cards()).at(-1)).review).toBe('ok: found nothing, also for what agents may do')
-}, 60_000)
+})
 
 test('a merge that the user dropped is not on their list again for the next commit, until they write there', async () => {
   const world = await shop()
@@ -930,6 +965,21 @@ test('with full permission too only the engine merges then, and the log of what 
   expect(lines.filter(({ ok, instead }) => !ok && !instead)).toEqual([])
 })
 
+test('what is left out of a merge while nobody is asked says that it goes live, whatever else was in the way', async () => {
+  const files = { 'render.yaml': 'services: []\n' }
+  const world = await shop({ settings: { review: true, fullPermission: true }, files })
+  const { plan, does, github, head, merged, checks } = world
+  const same = { state: 'OPEN', isDraft: false, author: { login: 'me' }, isCrossRepository: false, baseRefName: 'main' }
+  const other = { number: 13, title: 'Cart', url: `https://${REPO}/pull/13`, headRefName: 'cart', headRefOid: head }
+  github({ more: [{ ...other, ...same, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN' }] })
+  plan.checks = []
+  expect(await does(`run gh pr merge 13 --repo ${REPO} --merge --match-head-commit ${head}`)).toContain(LEFT_OUT)
+  const [{ why = '' } = {}] = await leftRows(world)
+  expect(why).toContain('It is not the pull request of this task')
+  expect(why).toContain('A merge into main goes live there: it has render.yaml')
+  expect([merged(), checks()]).toEqual([[], []])
+})
+
 test('while the user leads it, their words merge exactly what GitHub shows, and nothing that comes after it', async () => {
   const world = await shop({ settings: { review: true, fullPermission: true } })
   const { client, own, plan, checks, whole, push, github, merged, idOf, has, eventsOf } = world
@@ -942,8 +992,6 @@ test('while the user leads it, their words merge exactly what GitHub shows, and 
     const { lastTurn } = await has('Shop', 'finished')
     return textOf((await eventsOf(own.id)).filter(({ turnId }) => turnId === lastTurn.id))
   }
-  const agreed = (words: string) => JSON.stringify({ says: 'yes', words, why: 'They asked for exactly this.' })
-
   // Without the commit it would merge whatever is pushed by then.
   const said = await writes('Merge it now.', `run ${MERGE} --merge`)
   expect(said).toContain(`exactly this line: ${whole()}`)
@@ -969,11 +1017,103 @@ test('while the user leads it, their words merge exactly what GitHub shows, and 
   // One of somebody else has to be named.
   github({ pr: { author: { login: 'bob' }, isCrossRepository: true } })
   expect(await writes('Do all that is left.', `run ${whole()}`)).toContain(LEFT_OUT)
-  expect((await leftRows(world)).map(({ why }) => why).join()).toContain(
-    'write in its chat that you want pull request #12 merged',
-  )
+  expect((await leftRows(world)).map(({ why }) => why).join()).toContain('your words do not name pull request #12.')
   expect(await logOf(world, own.id)).toHaveLength(1)
   expect(merged()).toEqual([])
+})
+
+/** A task that the user leads with full permission, in whose chat they write, and what its check says. */
+async function ledByThem() {
+  const world = await shop({ settings: { review: true, fullPermission: true } })
+  const { client, own, plan, idOf, has, eventsOf } = world
+  await hands(world).handEverything(false)
+  /** They write this themselves, and the agent does these lines or this script. */
+  const writes = async (text: string, ...does: (string | Script)[]) => {
+    const [first] = does
+    plan.tasks.set(text, typeof first === 'function' ? first : uses(...(does as string[])))
+    await client().write({ id: crypto.randomUUID(), chatId: own.id, accountId: idOf('Saya'), model: 'sonnet', text })
+    const { lastTurn } = await has('Shop', 'finished')
+    return textOf((await eventsOf(own.id)).filter(({ turnId }) => turnId === lastTurn.id))
+  }
+  return { ...world, writes }
+}
+const ONCE_GREEN = 'Merge #12 into main once its CI passed.'
+
+test.each(ENDS)(
+  'a merge that was let go on for a run that ended $ends is not used up, and one that went in is not done again',
+  async ({ atOnce }) => {
+    const { own, plan, checks, whole, github, writes, ...world } = await ledByThem()
+    const [reads, begins] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+    const { asked, script } = cutOff(whole, () => atOnce || reads.promise)
+    plan.tasks.set(GOES_ON, async function* (input, stopped) {
+      begins.resolve()
+      yield* uses(`run ${whole()}`)(input, stopped)
+    })
+    // What the first run asked for gets its yes only once the next one goes.
+    const late = () => {
+      reads.resolve()
+      return begins.promise
+    }
+    plan.checks.push(answers(agreed(ONCE_GREEN), late), answers(agreed(ONCE_GREEN)))
+    expect(await writes(ONCE_GREEN, script)).toContain(RAN)
+    expect(await asked.heard).toContain('The turn has ended')
+    // Neither the check nor the log takes it for done.
+    const heard = checks().at(-1)?.text ?? ''
+    expect(heard).toContain(`pull request #12 of ${REPO}`)
+    expect(heard).not.toMatch(/went on already|let go on by what they wrote/)
+    expect(await logOf(world, own.id)).toMatchObject([{ detail: whole(), by: 'words', words: ONCE_GREEN }])
+
+    github({ pr: { state: 'MERGED' } })
+    const before = checks().length
+    expect(await writes('What is left?', `run ${whole()}`)).toContain('is merged into main already')
+    expect(checks()).toHaveLength(before)
+    expect(await logOf(world, own.id)).toHaveLength(1)
+  },
+)
+
+test('words that tie a merge to its checks are read with how GitHub says that these stand, and ask for no other merge', async () => {
+  const { own, plan, checks, whole, github, writes, ...world } = await ledByThem()
+  const asked = () => checks().at(-1)?.text ?? ''
+  const RED = { checks: [ran('CANCELLED')], rollup: 'FAILURE' }
+  const GREEN = { checks: [ran('SUCCESS')], rollup: 'SUCCESS' }
+  github(RED)
+  plan.checks.push(says('no', 'Its CI did not pass.'))
+  expect(await writes(ONCE_GREEN, `run ${whole()}`)).toContain(LEFT_OUT)
+  expect(asked()).toContain('Its checks on GitHub failed: check.')
+  // By no word of its agent, and never the other one, another repository or another branch than they named.
+  github({
+    ...GREEN,
+    more: [{ number: 13, title: 'Cart', url: `https://${REPO}/pull/13`, headRefName: 'cart' }].map((other) => ({
+      ...{ ...other, state: 'OPEN', isDraft: false, author: { login: 'me' }, isCrossRepository: false },
+      ...{ baseRefName: 'main', headRefOid: git(world.path, 'rev-parse', 'HEAD') },
+      ...{ mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN' },
+    })),
+  })
+  const before = checks().length
+  const others = [whole().replace(' 12 ', ' 13 '), whole().replace(REPO, '127.0.0.1/me/other')]
+  const said = await writes('Go on.', ...others.map((line) => `run ${line}`))
+  expect([times(said, LEFT_OUT), checks().length]).toEqual([2, before])
+  expect((await leftRows(world)).slice(-2).map(({ why }) => why)).toEqual([
+    expect.stringContaining('your words do not name pull request #13'),
+    expect.stringContaining('your words do not name'),
+  ])
+  github({ pr: { baseRefName: 'dev' } })
+  plan.checks.push(says('no', 'It goes into dev.'))
+  expect(await writes('Go on now.', `run ${whole()}`)).toContain(LEFT_OUT)
+  expect(asked()).toContain(`it merges pull request #12 of ${REPO} into dev, which is not the main branch`)
+
+  // What they wrote after it counts more, and the check reads both.
+  github({ pr: { baseRefName: 'main' } })
+  plan.checks.push(says('no', 'They want it to wait.'))
+  const wait = 'ခဏရပ်ပါ၊ #12 ကို မ merge နဲ့ဦး'
+  expect(await writes(wait, `run ${whole()}`)).toContain(LEFT_OUT)
+  expect([asked().includes(ONCE_GREEN), asked().includes(wait)]).toEqual([true, true])
+  expect(await logOf(world, own.id)).toEqual([])
+  const now = 'ရပြီ၊ #12 ကို merge လုပ်ပါ'
+  plan.checks.push(answers(agreed(now)))
+  expect(await writes(now, `run ${whole()}`)).toContain(RAN)
+  expect(asked()).toContain('Its checks on GitHub passed: check.')
+  expect(await logOf(world, own.id)).toMatchObject([{ detail: whole(), by: 'words', words: now }])
 })
 
 const NEXT = 'gh pr merge 13'
@@ -1033,6 +1173,98 @@ test('a pull request from another branch is not its own where Vecdo did not see 
   github({ made: {} })
   expect(await world.does(`run ${whole(head)}`)).toContain(SET_ASIDE)
   expect((await rowOf(world, whole(head))).why).toBe(notTold('unsaid'))
+  expect(merged()).toHaveLength(1)
+})
+
+/** The user lets agents push without asking, so other branches than that of their task too. */
+const PUSHES = {
+  settings: { review: true, askBefore: { push: false, publish: false, branch: false, backedUp: false } },
+}
+
+test('the next pull request of a task that stayed on its branch and only pushed the new one is found by its number', async () => {
+  const { plan, opens, merged, does, path, first } = await second(PUSHES)
+  const stays = { begins: () => {} }
+  const push = (name: string) => `run git push origin HEAD:refs/heads/${name} 2>&1 | tail -3`
+  plan.checks.push(says('yes'))
+  const one = await opens('cart', () => [push('cart'), `run ${NEXT}`], stays)
+  expect(one.said).not.toContain('merged into main already')
+  expect(one.said).toContain('Vecdo has merged pull request #13 into main itself')
+  // In a later turn too, and nothing of what is checked is less for it.
+  const two = await opens('orders', () => [push('orders')], stays)
+  plan.checks.push(says('no'))
+  expect(await does(`run ${NEXT} --repo ${REPO} --merge --match-head-commit ${two.head}`)).toContain(SET_ASIDE)
+  plan.checks.push(says('yes'))
+  const three = await opens('sizes', () => [push('sizes')], stays)
+  expect(await does(`run ${NEXT}`)).toContain('Vecdo has merged pull request #13 into main itself')
+  expect(git(path, 'branch', '--show-current')).toBe(first)
+  expect(merged().map((call) => [call[2], call.at(-1)])).toEqual([
+    ['12', expect.any(String)],
+    ['13', one.head],
+    ['13', three.head],
+  ])
+})
+
+test('a pull request that the task did not open itself is never its own, whatever number its line names', async () => {
+  const world = await second(PUSHES)
+  const { plan, merged, github, path, does } = world
+  const head = commit(path, { 'cart.ts': 'export {}\n' })
+  /** Its agent asks for this one, of which GitHub says how its branch was made, with the times in seconds from now. */
+  const asks = (
+    way: string,
+    name: string,
+    { made = 0, opened = 1, by = 'me', which = '13', with: first = head } = {},
+  ) => {
+    const now = Date.now()
+    const pr = { number: 13, title: name, headRefName: name, headRefOid: head, createdAt: at(now, opened) }
+    const same = { isDraft: false, author: { login: 'me' }, isCrossRepository: false, baseRefName: 'main' }
+    const stands = { state: 'OPEN', mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN' }
+    github({
+      more: [{ ...pr, ...same, ...stands, url: `https://${REPO}/pull/13` }],
+      made: { [name]: madeAt(now + made * 1_000, by, first) },
+      ranAt: at(now, 60),
+    })
+    return `run gh pr merge ${which} ${way} --repo ${REPO} --match-head-commit ${head}`
+  }
+  /** Its agent does these in one turn, each as it is when it comes to it. */
+  const doesEach = (...lines: (() => string)[]) => {
+    plan.tasks.set('Ask for each', async function* (input, stopped) {
+      for (const line of lines)
+        for await (const event of uses(line())(input, stopped)) if (event.type !== 'turn.finished') yield event
+      yield { type: 'turn.finished' }
+    })
+    return does('Ask for each')
+  }
+  const said = await doesEach(
+    () => 'run git push origin HEAD:refs/heads/cart',
+    () => 'run git push origin HEAD:refs/heads/late — fails: rejected',
+    // It pushed no branch of this name, or not in the moment in which that was made, or somebody else made it, or the
+    // pull request is older. Or its push did not end well, whatever the branch was made with.
+    () => asks('--merge', 'theirs'),
+    () => asks('--squash', 'cart', { made: -3_600 }),
+    () => asks('--rebase', 'cart', { by: 'you' }),
+    () => asks('-m', 'cart', { opened: -5 }),
+    () => asks('-r', 'late'),
+  )
+  expect(said).not.toContain('merged into main already')
+  // Its push failed or went elsewhere, which its line hides or says, while the branch was made with what is not of the
+  // task. And one that GitHub does not know.
+  world.clock.ahead += 11 * MINUTE
+  const [other, address] = [{ with: '1'.repeat(40) }, `https://${REPO}/pull/13`]
+  await doesEach(
+    () => 'run git push origin HEAD:refs/heads/hidden 2>&1 | tail -3',
+    () => 'run git push https://127.0.0.1/me/other.git HEAD:refs/heads/away',
+    () => asks('-s', 'hidden', other),
+    () => asks('-s', 'away', { ...other, which: address }),
+    () => asks('-s', 'cart', { which: '14' }),
+  )
+  const why = 'It names something else than its own pull request, #12, which is merged already.'
+  const rows = await listOf(world)
+  expect(rows.map((row) => [row.detail?.split(' ').slice(3, 5).join(' '), row.why]).toSorted()).toEqual(
+    ['13 --merge', '13 --rebase', '13 --squash', '13 -m', '13 -r', '13 -s', '14 -s', `${address} -s`].map((one) => [
+      one,
+      why,
+    ]),
+  )
   expect(merged()).toHaveLength(1)
 })
 

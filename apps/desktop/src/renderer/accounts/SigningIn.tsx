@@ -1,10 +1,11 @@
 import type { EngineClient } from '@vecdo/client'
 import type { Family } from '@vecdo/protocol'
-import { type FormEvent, useEffect, useState } from 'react'
-import { Button } from '../parts/parts.tsx'
+import { type KeyboardEvent, useEffect, useState } from 'react'
+import iconClose from '../assets/icon-close-12.svg'
+import { Button, Icon, StateMark } from '../parts/parts.tsx'
 import { useMeant } from '../parts/useMeant.ts'
 import styles from './SigningIn.module.css'
-import { codeHelp, type EnterCode, NEEDS, type SignIn, WAITING_HELP } from './sign-ins.ts'
+import { codeHelp, type EnterCode, type FailedSignIn, NEEDS, type SignIn, WAITING_HELP } from './sign-ins.ts'
 
 /** Since when something runs, like "0:42", which shows that it is alive. Not told to who hears the screen: it never ends. */
 export function Since({ at }: { at: number }) {
@@ -83,7 +84,7 @@ export function SignInCode({ client, signIn, agent }: { client: EngineClient; si
 }
 
 /** How long something still counts, like "14:32". Not told to who hears the screen, as `Since`. */
-function Left({ until }: { until: number }) {
+export function Left({ until }: { until: number }) {
   const [now, setNow] = useState(Date.now)
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1_000)
@@ -159,8 +160,8 @@ function CodeToEnter({
       )}
       <p className={styles.enterNote}>Never share this code, and never enter one that somebody sent you.</p>
       <p className={styles.enterNote}>
-        Does the page say that device codes are off? Turn on device code login in the security settings of ChatGPT, or
-        ask the admin of your workspace, and then enter the code.
+        Does the page say that device codes are off? Turn them on in the security settings of ChatGPT, or ask the admin
+        of your workspace, and then enter the code.
       </p>
       <span className={styles.enterButtons}>
         {enter && !turning && (
@@ -205,11 +206,15 @@ function CodeOf({
       })
       .finally(() => by === 'browser' && setSent(false))
   }
-  const give = (event: FormEvent) => {
-    event.preventDefault()
-    if (sent || !code.trim()) return
+  const give = () => {
     ask(client.request('account.signInCode', { id, code }))
     setCode('')
+  }
+  // Enter presses the button, so that it counts as that does: not while it is off, and not in the moment it came.
+  const onEnter = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
+    event.preventDefault()
+    event.currentTarget.parentElement?.querySelector('button')?.click()
   }
   return (
     <div ref={meant} className={styles.code}>
@@ -223,7 +228,8 @@ function CodeOf({
           </Button>
         </>
       ) : (
-        <form className={styles.codeForm} onSubmit={give}>
+        // No form: in the setup it stands in one, and Chromium tells nobody outside that a form in a form was sent.
+        <div className={styles.codeForm}>
           <input
             className={styles.codeInput}
             value={code}
@@ -234,17 +240,53 @@ function CodeOf({
             spellCheck={false}
             disabled={sent}
             onChange={(event) => setCode(event.target.value)}
+            onKeyDown={onEnter}
           />
-          <Button type="submit" disabled={sent || !code.trim()}>
+          <Button disabled={sent || !code.trim()} onClick={give}>
             Continue
           </Button>
-        </form>
+        </div>
       )}
       {problem && (
         <p className={styles.codeProblem} role="alert">
           {problem}
         </p>
       )}
+    </div>
+  )
+}
+
+/**
+ * In the place of `SigningIn` once it did not work: why, and the way on. It stays until the user has read it, wherever in
+ * this window they were when it happened.
+ */
+export function SignInFailed({
+  failed,
+  family,
+  onAgain,
+  onClose,
+}: {
+  failed: FailedSignIn
+  family: Family
+  onAgain: () => void
+  onClose: () => void
+}) {
+  // A press on Cancel in that moment was meant for the sign-in that still waited.
+  const meant = useMeant(String(failed.at))
+  return (
+    <div className={styles.signingIn}>
+      <p className={styles.text} role="alert">
+        <StateMark is="failed" label="The sign-in did not work" />
+        {failed.why}
+      </p>
+      <span ref={meant} className={styles.buttons}>
+        <Button look="secondary" title={failed.wasIn ? undefined : NEEDS[family]} onClick={onAgain}>
+          Try again
+        </Button>
+        <button type="button" className={styles.close} aria-label="Close" onClick={onClose}>
+          <Icon src={iconClose} size={12} />
+        </button>
+      </span>
     </div>
   )
 }

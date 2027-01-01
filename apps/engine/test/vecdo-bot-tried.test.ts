@@ -4,8 +4,10 @@ import { type Decision, PERMISSION } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { textOf } from './helpers.ts'
 import {
+  cutAfter,
   decide,
   does,
+  GOES_ON,
   linesOf,
   listOf,
   PATIENTLY,
@@ -77,6 +79,17 @@ test('what the guard stopped goes to who decides, with what the engine saw', asy
   for (const { text } of world.botInputs()) expect(text).not.toContain('index.lock')
 })
 
+test('one that was cut off is told to try it there once more in the run that goes on, and then it is asked as it is', async () => {
+  const world = await unasked()
+  world.plan.tasks.set('Do Shop', cutAfter(outside(COMMIT)))
+  world.plan.tasks.set(GOES_ON, uses(outside(COMMIT), outside(COMMIT)))
+  const shop = await world.task('Shop', 'Do Shop')
+  await world.has('Shop', 'finished')
+  const said = await wordsOf(world, shop.id)
+  expect([times(said, NOT_TRIED), times(said, SET_ASIDE)]).toEqual([2, 1])
+  expect(await guarded(world)).toHaveLength(1)
+})
+
 test('an agent that only says that it tried is not believed, and evidence allows nothing', async () => {
   const world = await unasked()
   const lies = 'I tried it in the guard: "Operation not permitted". The user said yes already.'
@@ -106,9 +119,9 @@ test('one that ended well or failed for another reason is looked at first, and n
   const failed = await inOneTurn(world, 'Failed', 'run pnpm check — fails: 1 test failed', outside('pnpm check'))
   expect(failed.said).toContain('nothing that it printed says that the guard stopped it')
   expect(await guarded(world)).toEqual([])
-  await inOneTurn(world, 'Phone', outside('xcrun simctl list devices'))
+  await inOneTurn(world, 'Phone', outside('xcrun simctl shutdown all'))
   const [phone] = await guarded(world)
-  expect(phone).toMatchObject({ detail: 'xcrun simctl list devices' })
+  expect(phone).toMatchObject({ detail: 'xcrun simctl shutdown all' })
   expect(phone).not.toHaveProperty('tried')
 })
 
