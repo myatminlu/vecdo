@@ -78,6 +78,15 @@ const press = async (on: HTMLElement | null, { detail = 1, pointerType = 'mouse'
   await settles()
 }
 
+/** The middle button of the mouse (1), or the right one (2), which asks for a menu. */
+const otherButton = async (on: HTMLElement, which: 1 | 2) => {
+  const event = new MouseEvent(which === 1 ? 'auxclick' : 'contextmenu', {
+    ...{ bubbles: true, cancelable: true, button: which },
+  })
+  act(() => void on.dispatchEvent(event))
+  await settles()
+}
+
 /** Chat, which nobody closes, and two that can be closed, of which Stock is shown. What is pressed is written down. */
 async function drawThree() {
   const did: string[] = []
@@ -85,6 +94,7 @@ async function drawThree() {
     createElement(ViewTab, {
       ...{ key: name, icon: '', name, selected: name === 'Stock', onSelect: () => void did.push(`show ${name}`) },
       ...(closes ? { onClose: () => void did.push(`close ${name}`) } : {}),
+      ...(closes ? { onMenu: (at: HTMLElement) => void did.push(`menu at ${at.textContent}`) } : {}),
     })
   await draw([one('Chat', false), one('Plan', true), one('Stock', true)])
   return did
@@ -140,6 +150,16 @@ test('a press on Close never shows its tab, and the second half of a double clic
   await press(button('Close Plan'), { detail: 0, pointerType: '' })
   await press(tab('Plan'), { detail: 0, pointerType: '' })
   expect(did.splice(0)).toEqual(['close Plan', 'show Plan'])
+})
+
+test('a middle click and a right click do on Close what they do on the rest of its tab', async () => {
+  const did = await drawThree()
+  for (const name of ['Plan', 'Stock'])
+    for (const on of [tab(name), button(`Close ${name}`) as HTMLElement]) {
+      await otherButton(on, 1)
+      await otherButton(on, 2)
+      expect(did.splice(0)).toEqual([`close ${name}`, `menu at ${name}`])
+    }
 })
 
 test('a finger on the end of a tab shows it, as it never saw a Close there, and closes the one that is shown', async () => {
@@ -208,6 +228,20 @@ test('Close of a page or a tool that is not shown closes that one alone, and the
   // That of the page shown closes it as before, and the tab before it is shown.
   await press(button('Close Plan'))
   expect(row()).toEqual(['*Changes 0', 'Stock'])
+})
+
+test('a right click at the end of a tab, where its Close is, opens its menu at the tab, which has the keys after it', async () => {
+  await drawPanel(['changes', 'files'], pagesOf('Plan', 'Colours'))
+  await otherButton(button('Close Colours') as HTMLElement, 2)
+  const menu = () => document.querySelector<HTMLElement>('[role="menu"]')
+  expect(menu()?.textContent).toContain('Close others3')
+  act(() => void menu()?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
+  await act(async () => void (await new Promise((resolve) => requestAnimationFrame(resolve))))
+  expect(menu()).toBeNull()
+  expect(document.activeElement).toBe(tab('Colours'))
+  // The middle button closes it there too, and the page shown stays.
+  await otherButton(button('Close Colours') as HTMLElement, 1)
+  expect(row()).toEqual(['Changes 0', 'Files', '*Plan'])
 })
 
 test('Close of a Terminal that is not shown asks first while a program runs in it, as it does when it is shown', async () => {

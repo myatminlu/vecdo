@@ -406,7 +406,7 @@ export function ToolPanel({
               lit={menu === toolKey(tool)}
               onSelect={() => show(tool)}
               onClose={() => (tool === 'terminal' ? void closeTerminal() : close(tool))}
-              onMenu={(event) => openMenu(toolKey(tool), event.currentTarget)}
+              onMenu={(anchor) => openMenu(toolKey(tool), anchor)}
             />
           ))}
           {pages.list.map(({ name, title }) => (
@@ -421,7 +421,7 @@ export function ToolPanel({
               lit={menu === pageKey(name)}
               onSelect={() => onPages((open) => showPage(open, name))}
               onClose={() => onPages((open) => closePage(open, name))}
-              onMenu={(event) => openMenu(pageKey(name), event.currentTarget)}
+              onMenu={(anchor) => openMenu(pageKey(name), anchor)}
             />
           ))}
         </div>

@@ -1,4 +1,4 @@
-import type { MouseEvent } from 'react'
+import { type MouseEvent, useRef } from 'react'
 import iconClose from '../assets/icon-close-12.svg'
 import { Dot, Icon } from './parts.tsx'
 import { isSecondHalf } from './useMeant.ts'
@@ -46,14 +46,28 @@ export function ViewTab({
   dot?: string
   onSelect: () => void
   onClose?: () => void
-  /** Its menu, by a right click or the key of menus, like the tabs of a browser. */
-  onMenu?: (event: MouseEvent<HTMLElement>) => void
+  /** Its menu, by a right click or the key of menus, like the tabs of a browser. It opens at the tab, its `anchor`. */
+  onMenu?: (anchor: HTMLElement) => void
 }) {
   const kind = selected ? styles.selected : onClose ? styles.closes : styles.tab
   const classes = [kind, arriving && styles.arriving, scrolls && styles.kept]
+  const tab = useRef<HTMLButtonElement>(null)
+  /** What the other buttons of the mouse do on all of it, so also at its end, where its Close lies over it. */
+  const anywhere = {
+    onAuxClick: (event: MouseEvent) => {
+      if (event.button === 1) onClose?.()
+    },
+    onContextMenu:
+      onMenu &&
+      ((event: MouseEvent) => {
+        event.preventDefault()
+        if (tab.current) onMenu(tab.current)
+      }),
+  }
   return (
     <span className={[...classes, lit && styles.lit].filter(Boolean).join(' ')} data-tab>
       <button
+        ref={tab}
         type="button"
         role="tab"
         aria-selected={selected}
@@ -63,14 +77,7 @@ export function ViewTab({
         onClick={(event) => {
           if (!isSecondHalf(event)) onSelect()
         }}
-        onAuxClick={(event) => event.button === 1 && onClose?.()}
-        onContextMenu={
-          onMenu &&
-          ((event) => {
-            event.preventDefault()
-            onMenu(event)
-          })
-        }
+        {...anywhere}
       >
         <Icon src={icon} size={14} />
         <span className={styles.label}>
@@ -88,6 +95,7 @@ export function ViewTab({
             if (!selected && isFinger(event)) onSelect()
             else onClose()
           }}
+          {...anywhere}
         >
           <Icon src={iconClose} size={12} />
         </button>

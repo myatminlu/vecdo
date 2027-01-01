@@ -180,8 +180,8 @@ function Tabs({ pages, onPages, beside, onClose, whole, onWhole, news }: TabsPro
             lit={menu === tab.name}
             onSelect={() => show(tab.name)}
             onClose={() => onPages((now) => closePage(now, tab.name))}
-            onMenu={(event) => {
-              menuAnchor.current = event.currentTarget
+            onMenu={(anchor) => {
+              menuAnchor.current = anchor
               setListing(false)
               setMenu(tab.name)
             }}
