@@ -8,11 +8,15 @@ import type { AtEnd, Up } from './at-end.ts'
 import { lineOf, type NewLine, type Now, type Shown, sawOf, type Visit, visitOf } from './new-part.ts'
 import { bringTo, watchSide } from './to-line.ts'
 
-export interface NewPart {
-  /** The line in the chat: the block above which it stands, `null` for none. */
+/** The line as the chat draws it: the block above which it stands, `null` for none, and what the line itself is given. */
+export interface LineInChat {
   above: string | null
-  /** Given to that line. */
   line: RefObject<HTMLDivElement | null>
+}
+
+export interface NewPart {
+  /** The same object while the line stays where it is, because a letter in the composer draws nothing of the chat. */
+  inChat: LineInChat
   /**
    * The way to the line, as long as the user has not come to it: on which side it is, and how much is new. `more`: it is
    * further up than the chat is read, so there is more than that.
@@ -61,6 +65,7 @@ export function useNewPart({
   const found: NewLine | null = useMemo(() => lineOf(shown, { part, unread }), [shown, part, unread])
   const line = useRef<HTMLDivElement>(null)
   const above = found?.key ?? null
+  const inChat = useMemo<LineInChat>(() => ({ above, line }), [above])
   const of = part?.from ?? null
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: above another block it stands somewhere else
@@ -133,5 +138,5 @@ export function useNewPart({
   const at = place && place.of === of ? place.at : null
   const side = above === null ? 'above' : at === 'shows' ? null : at
   const way = found && side && !now?.passed ? { side, count: found.count, more: above === null } : null
-  return { above, line, way, go, toEnd }
+  return { inChat, way, go, toEnd }
 }

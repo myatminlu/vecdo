@@ -757,7 +757,7 @@ function BotChat({
               onQuote={readQuote}
               onYes={bot.on ? sayYes : undefined}
               onJump={followNoMore}
-              newLine={news}
+              newLine={news.inChat}
             />
           </KeepsPlace>
           {happened.away && (

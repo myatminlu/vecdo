@@ -171,7 +171,7 @@ import {
   workedFor,
 } from './transcript.ts'
 import { UnreadLine } from './UnreadLine.tsx'
-import type { NewPart } from './useNewPart.ts'
+import type { LineInChat } from './useNewPart.ts'
 import { AboutAnswer, QuietWakes, toldOf } from './WakeFold.tsx'
 import { VecdoLine, WakeLine } from './WakeLine.tsx'
 import { type Lead, type Wake, withWakesFolded } from './wakes.ts'
@@ -352,8 +352,8 @@ export const Conversation = memo(function Conversation({
   /** What of it waits for them all the same, with why (`TaskState.stays`). */
   stays?: WaitsYours | null
   onHold?: HoldsAsks | undefined
-  /** Above which block the line of what is new stands, `null` for none, and what it is given (useNewPart.ts). */
-  newLine?: Pick<NewPart, 'above' | 'line'> | null
+  /** The line above what is new (useNewPart.ts). */
+  newLine?: LineInChat | null
 }) {
   // Each chat for itself, because the lines of all chats have the same keys, and as the user left it when they come back.
   const [openedIn, setOpenedIn] = useState<Record<string, ReadonlySet<string>>>({})
