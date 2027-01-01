@@ -72,7 +72,7 @@ export const en = {
     today: 'done today',
     doneToday: 'Done today',
     add: 'New',
-    madeUp: 'Made-up tasks. No Mac is connected yet.',
+    madeUp: 'Sample tasks. No Mac is connected yet.',
   },
 
   stop: {
@@ -87,7 +87,7 @@ export const en = {
     title: 'Mac',
     here: 'Connected',
     gone: 'Does not answer',
-    demo: 'A pretended Mac',
+    demo: 'A sample Mac',
     demoWhy:
       'Nothing here is real but your ideas, and nothing leaves this phone. Try it until you can connect your own Mac.',
     since: (time: string) => `Last heard: ${time}`,
@@ -263,10 +263,10 @@ export const en = {
   },
 
   welcome: {
-    title: 'Your agents work.\nYou lead them from here.',
+    title: 'Your agents,\nled from your phone.',
     connect: 'Connect my Mac',
-    try: 'Try it without a Mac',
-    tryWhy: 'With a pretended Mac on this phone',
+    try: 'Try it first',
+    tryWhy: 'No Mac needed. It shows sample tasks.',
   },
 
   connect: {

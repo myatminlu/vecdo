@@ -7,13 +7,23 @@ name: The first page speaks both languages, and says what cannot be done yet
     visible: Connect my Mac
     timeout: 90000
 - takeScreenshot: 1-welcome
+- tapOn:
+    id: language
+- extendedWaitUntil:
+    visible: မြန်မာ
+    timeout: 5000
+- takeScreenshot: 1-languages
 - tapOn: မြန်မာ
 - extendedWaitUntil:
-    notVisible: Connect my Mac
+    visible: Mac နဲ့ ချိတ်မယ်
     timeout: 5000
 - takeScreenshot: 1-welcome-my
+- tapOn:
+    id: language
 - tapOn: English
-- assertVisible: Connect my Mac
+- extendedWaitUntil:
+    visible: Connect my Mac
+    timeout: 5000
 - tapOn:
     id: connect
 - extendedWaitUntil:
