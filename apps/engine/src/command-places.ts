@@ -36,6 +36,8 @@ interface Command {
   timer: NodeJS.Timeout | null
   /** The job that it is in the background, by the id of its CLI. */
   job: string | null
+  /** Aborted once it has ended or does not run at all, so that it waits for nothing any more. */
+  over: AbortController
 }
 
 export class CommandPlaces {
@@ -46,7 +48,7 @@ export class CommandPlaces {
   /** By the ids of their steps. */
   readonly #commands = new Map<string, Command>()
   /** Those that wait, the one that waits the longest first. */
-  readonly #waiting = new Map<string, Held>()
+  readonly #waiting = new Map<Command, Held>()
   readonly #over = new AbortController()
 
   constructor({
@@ -90,18 +92,23 @@ export class CommandPlaces {
 
   /** The place of a command that wants to run, by the id of its step, `undefined` for one that needs none. */
   of(tool: string, line: string, where: HeavyPlace): Place | undefined {
+    this.#forget(tool) // where its CLI asks once more, it begins anew
     const heavy = heavyIn(line, where)
     if (!heavy || this.#over.signal.aborted) return undefined
-    const command: Command = { heavy, leave: null, timer: null, job: null }
+    const command: Command = { heavy, leave: null, timer: null, job: null, over: new AbortController() }
     this.#commands.set(tool, command)
     return {
       comes: async () => {
         if (command.leave) return false
         const from = performance.now()
         const since = Date.now()
-        const waits = (waitsFor: Held['waitsFor']) => this.#tell(tool, { what: heavy.name, since, waitsFor })
-        const leave = await this.#queue.enter(this.#over.signal, waits, this.#by).finally(() => this.#tell(tool, null))
-        if (!leave) throw new TurnEnded()
+        const waits = (waitsFor: Held['waitsFor']) => this.#tell(command, { what: heavy.name, since, waitsFor })
+        const over = AbortSignal.any([this.#over.signal, command.over.signal])
+        const leave = await this.#queue.enter(over, waits, this.#by).finally(() => this.#tell(command, null))
+        if (!leave || over.aborted) {
+          leave?.()
+          throw new TurnEnded()
+        }
         this.#hold(command, leave)
         return performance.now() - from >= WHILE_MS
       },
@@ -115,12 +122,12 @@ export class CommandPlaces {
     if (command && !command.leave) this.#hold(command, this.#queue.take(this.#by))
   }
 
-  /** It has ended, or does not run at all. */
+  /**
+   * It has ended, or does not run at all. Claude says so too of one that still waits, when the agent that it had started
+   * itself for that was stopped (2.1.358): then it waits no more.
+   */
   ended(tool: string): void {
-    const command = this.#commands.get(tool)
-    if (!command || command.job !== null) return
-    this.#commands.delete(tool)
-    this.#leave(command)
+    if (this.#commands.get(tool)?.job === null) this.#forget(tool)
   }
 
   /** It goes on in the background, as the job `job` of its CLI: its step has an end then, and it has not. */
@@ -131,11 +138,7 @@ export class CommandPlaces {
 
   /** What its CLI has in the background now, by the ids of its jobs. */
   jobs(running: readonly string[]): void {
-    for (const [tool, command] of this.#commands) {
-      if (command.job === null || running.includes(command.job)) continue
-      this.#commands.delete(tool)
-      this.#leave(command)
-    }
+    for (const [tool, { job }] of this.#commands) if (job !== null && !running.includes(job)) this.#forget(tool)
   }
 
   /** The run was told to end: nothing of it waits any more. What runs has its place until it is over. */
@@ -146,8 +149,7 @@ export class CommandPlaces {
   /** The run is over, so all of its places are free. */
   close(): void {
     this.stops()
-    for (const command of this.#commands.values()) this.#leave(command)
-    this.#commands.clear()
+    for (const tool of this.#commands.keys()) this.#forget(tool)
   }
 
   get #by() {
@@ -163,6 +165,14 @@ export class CommandPlaces {
     command.timer = setTimeout(timeIsOver, command.heavy.ends ? MOST_MS : BUILDS_MS).unref()
   }
 
+  #forget(tool: string): void {
+    const command = this.#commands.get(tool)
+    if (!command) return
+    this.#commands.delete(tool)
+    command.over.abort()
+    this.#leave(command)
+  }
+
   #leave(command: Command): void {
     if (command.timer) clearTimeout(command.timer)
     command.timer = null
@@ -170,9 +180,9 @@ export class CommandPlaces {
     command.leave = null
   }
 
-  #tell(tool: string, held: Held | null): void {
-    if (held) this.#waiting.set(tool, held)
-    else if (!this.#waiting.delete(tool)) return
+  #tell(command: Command, held: Held | null): void {
+    if (held) this.#waiting.set(command, held)
+    else if (!this.#waiting.delete(command)) return
     this.#told([...this.#waiting.values()][0] ?? null)
   }
 }

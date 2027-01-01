@@ -4588,6 +4588,8 @@ export class Runner {
     /** The steps that wait for a permission of the user, so they have not run, and those whose step is not known. */
     const asking = new Set<string>()
     let askingUnnamed = 0
+    /** Those that ended before they had it, like of an agent that the CLI had started itself and that was stopped. */
+    const takenBack = new Set<string>()
     /** The commands that were let run, by their step, until they end. */
     const letRun = new Map<string, { command: string; folder: string | null; used: string[] }>()
     running.makeWay = () => {
@@ -4670,6 +4672,7 @@ export class Runner {
           input.log(line)
         },
         ended: (tool, ok, printed) => {
+          if (asking.has(tool)) takenBack.add(tool)
           places.ended(tool)
           this.#looksIdle(turn)
           // Shown to the user when they are asked, so without what is secret in it, of which nothing is kept here.
@@ -4718,7 +4721,7 @@ export class Runner {
           // An agent that ends what it fixes, as the user ended the work, still needs its commands for that.
           const isStopped = running.stoppedBy !== null && running.stoppedBy !== 'enough'
           const refused = !permission.allowed || isStopped
-          if (tool && refused) places.ended(tool)
+          if (tool && (takenBack.delete(tool) || refused)) places.ended(tool)
           else if (tool) places.begins(tool)
           this.#looksIdle(turn)
           const at = folder === null ? null : resolve(input.cwd, folder ?? '')

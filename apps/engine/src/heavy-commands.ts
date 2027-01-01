@@ -41,6 +41,8 @@ export interface HeavyPlace {
 const FOLLOW_MS = 300
 /** How deep a command in a word of another one is followed, like in `docker exec app sh -c 'timeout 60 pnpm test'`. */
 const DEEPEST = 6
+/** Among how many words behind `docker exec` and `docker run` the command in the container is looked for. */
+const MOST_WORDS = 200
 /** Programs that read each file by itself take a moment for so many that are named one by one. */
 const MOST_FILES = 10
 
@@ -259,6 +261,8 @@ interface Seen {
   stays: boolean
   /** It runs scripts that say more: those of a package.json, or files of the shell. */
   follows: boolean
+  /** What is looked at now runs in a container already. */
+  isInside: boolean
 }
 
 /** What a command starts: a line for a shell, or the words of another command. */
@@ -267,7 +271,7 @@ type Started = { line: string; dialect?: Dialect } | { words: readonly string[] 
 /** What of a command of an agent uses much of this computer, `null` for one of which nothing is known to. */
 export function heavyIn(line: string, { folders, folder, dialect = 'sh' }: HeavyPlace): Heavy | null {
   if (line.length > MAX_LINE) return null
-  const seen: Seen = { heavy: [], named: [], stays: false, follows: false }
+  const seen: Seen = { heavy: [], named: [], stays: false, follows: false, isInside: false }
   lookAt(callsOf(line, dialect) ?? [], seen)
   if (seen.follows) {
     const judge = () => concernsOf(line, folders, folder, 0, false, dialect)
@@ -422,19 +426,22 @@ function ofPython(args: readonly string[], seen: Seen): Started[] {
 function* ofContainer(args: readonly string[], seen: Seen): Generator<Started> {
   const at = args.findIndex((word) => IN_CONTAINERS.has(word) || ELSE_IN_CONTAINERS.has(word))
   const command = args[at] ?? ''
-  const rest = args.slice(at + 1)
+  const rest = args.slice(at + 1, at + 1 + MOST_WORDS)
   if (!IN_CONTAINERS.has(command) || args.includes('--help')) return
   if (command === 'build' || command === 'bake' || (command === 'up' && rest.includes('--build')))
     seen.heavy.push('docker build')
   if (command === 'up' && !['-d', '--detach', '--wait'].some((word) => rest.includes(word))) seen.stays = true
-  if (command !== 'exec' && command !== 'run') return
+  if ((command !== 'exec' && command !== 'run') || seen.isInside) return
   // Behind its options and the name of the container or the image stands the command. Which word is which only Docker
-  // knows, so the first that is known counts.
+  // knows, so the first that is known counts. Not one container in another: a line of nothing but these would be looked
+  // at in more ways than anybody can count.
   const before = seen.heavy.length + seen.named.length
+  seen.isInside = true
   for (const from of rest.keys()) {
-    if (seen.stays || seen.heavy.length + seen.named.length > before) return
+    if (seen.stays || seen.heavy.length + seen.named.length > before) break
     if (!rest[from]?.startsWith('-')) yield { words: rest.slice(from) }
   }
+  seen.isInside = false
 }
 
 function ofGradle(args: readonly string[], isWatched: boolean): Kind {

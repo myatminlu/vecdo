@@ -183,6 +183,46 @@ test('the end of a run ends all that waits and frees every place, and what comes
   expect(vi.getTimerCount()).toBe(0)
 })
 
+test('one that its CLI takes back while it waits waits no more, and no place is left behind for it', async () => {
+  const queue = new CheckQueue({ places: 1 })
+  const [a, b, c] = [run(queue, 'a'), run(queue, 'b'), run(queue, 'c')]
+  await a.asks('1', 'pnpm exec vitest run')
+  await b.asks('2', 'pytest')
+  await c.asks('3', 'jest')
+  b.places.ended('2') // it never ran, like where the agent that wanted it was stopped
+  await vi.advanceTimersByTimeAsync(0)
+  expect(b.ended).toEqual(['2'])
+  expect(b.told1()).toBeNull()
+  expect(b.places.isBusy).toBe(false)
+  a.places.ended('1')
+  await vi.advanceTimersByTimeAsync(0)
+  expect([b.began, c.began]).toEqual([[], ['3']])
+  // Also in the very moment in which its turn comes.
+  await b.asks('4', 'pytest')
+  c.places.ended('3')
+  b.places.ended('4')
+  await vi.advanceTimersByTimeAsync(0)
+  expect(b.ended).toEqual(['2', '4'])
+  await a.asks('5', 'pytest')
+  expect(a.began).toEqual(['1', '5'])
+})
+
+test('a step about which its CLI asks once more has one place, and not two', async () => {
+  const queue = new CheckQueue({ places: 1 })
+  const [a, b] = [run(queue, 'a'), run(queue, 'b')]
+  await a.asks('1', 'pnpm exec vitest run')
+  await a.asks('1', 'pnpm exec vitest run')
+  expect(a.began).toEqual(['1', '1'])
+  // It waits with the second one, and the chat says so also once the first one is gone.
+  await b.asks('2', 'pytest')
+  await b.asks('2', 'jest')
+  expect(b.ended).toEqual(['2'])
+  expect(b.told1()).toMatchObject({ what: 'jest' })
+  a.places.ended('1')
+  await vi.advanceTimersByTimeAsync(0)
+  expect(b.began).toEqual(['2'])
+})
+
 test('a step that did not run, or that nobody knows, changes nothing of the others', async () => {
   const queue = new CheckQueue({ places: 1 })
   const a = run(queue, 'a')

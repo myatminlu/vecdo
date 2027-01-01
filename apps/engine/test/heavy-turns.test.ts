@@ -182,6 +182,25 @@ test('a stop and a pause end the wait at once, and nothing of it is left in the 
   await again?.runs()
 })
 
+test('a command that its CLI takes back while it waits runs no more, and is in the way of nobody', async () => {
+  const { begins, until, now } = await setup()
+  const [a, b, c] = [await begins('a'), await begins('b'), await begins('c')]
+  const first = a.run.command('pnpm exec vitest run')
+  await first.runs()
+  const taken = b.run.command('pytest')
+  await until('b', ({ held }) => expect(held).toBeDefined())
+  const last = c.run.command('jest')
+  await until('c', ({ held }) => expect(held).toBeDefined())
+  // An agent of its own wanted it, and was stopped: its CLI says the end of a step that never ran.
+  taken.ends(false)
+  await vi.waitFor(() => expect(taken.is.now).toBe('over'), PATIENTLY)
+  expect((await now('b')).held).toBeUndefined()
+  first.ends()
+  await last.runs()
+  last.ends()
+  await b.run.command('pytest').runs()
+})
+
 test('an agent whose run breaks gives its places back, and the run after it asks anew', async () => {
   const { begins, runs } = await setup()
   const [a, b] = [await begins('a'), await begins('b')]

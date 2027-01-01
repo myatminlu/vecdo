@@ -13,7 +13,7 @@ const newTask = (project: { name: string }, name: string) =>
 /** The bot may have so many agents work at once, which do what the test says, each by the name of its task. */
 async function world(agents: number, more: Parameters<typeof setup>[0] = {}) {
   const made = await setup({
-    ...{ bot: { agents }, agentPlaces: { givesUpMs: 50, lookMs: 20 }, checkQueue: { places: 4, lookMs: 20 } },
+    ...{ bot: { agents }, agentPlaces: { givesUpMs: 50, lookMs: 20 }, checkQueue: { places: 1, lookMs: 20 } },
     ...more,
   })
   const runs: Run[] = []
@@ -159,6 +159,22 @@ test('a permission that waits for the user makes room too, and a stop ends the w
   expect(waiting.is.now).toBe('over')
   expect(await heldOf('Task 2')).toBeUndefined()
   three.ends()
+})
+
+test('tests that the CLI takes back while their agent waits for its place leave nothing behind', async () => {
+  const { begins, used, heldOf } = await world(1)
+  const one = await begins('Task 1')
+  one.rests('watches')
+  await vi.waitFor(async () => expect(await used()).toBe(0), PATIENTLY)
+  const two = await begins('Task 2')
+  one.rests()
+  const taken = one.command('pnpm exec vitest run')
+  await vi.waitFor(async () => expect(await heldOf('Task 1')).toBeDefined(), PATIENTLY)
+  taken.ends(false)
+  two.ends()
+  await vi.waitFor(() => expect(taken.is.now).not.toBe('asks'), PATIENTLY)
+  // Only one of these runs at once, so the next one would wait for it.
+  await one.command('pnpm exec vitest run').runs()
 })
 
 test('after a restart no more of them run commands at once than the user allows', async () => {

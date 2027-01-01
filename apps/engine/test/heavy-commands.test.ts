@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { expect, test } from 'vitest'
 import { type Heavy, heavyIn } from '../src/heavy-commands.ts'
+import { MAX_LINE } from '../src/policy.ts'
 import type { Dialect } from '../src/shell.ts'
 import { temporaryFolder } from './helpers.ts'
 
@@ -222,8 +223,16 @@ test('a line that nobody can read, or one made to take long, is no work and no m
   expect(heavy('echo "')).toBeNull()
   const nested = `${"sh -c '".repeat(40)}npx jest${"'".repeat(40)}`
   expect(() => heavy(nested)).not.toThrow()
-  const many = Array.from({ length: 3_000 }, (_, at) => `docker run --rm image${at} a b c d e f`).join(' && ')
-  const from = performance.now()
-  heavy(many.slice(0, 90_000))
-  expect(performance.now() - from).toBeLessThan(5_000)
+  // While the engine reads a line nothing else goes on. The first of these took ten seconds for 40 of them, and with each
+  // more it took longer.
+  for (const part of [
+    ...['docker run a ', 'docker exec a sh -c ', 'docker run a b c d e f && ', 'podman run a npx ', 'docker build . '],
+    ...['npx ', 'env ', 'timeout 60 ', 'xargs ', 'make a ', 'turbo run a=b,c ', 'vitest;', 'a:b-c_d.e/f#g'],
+  ]) {
+    const line = part.repeat(Math.floor(60_000 / part.length))
+    expect(line.length).toBeLessThan(MAX_LINE) // a longer one nobody looks at
+    const from = performance.now()
+    heavy(line)
+    expect(performance.now() - from, part).toBeLessThan(5_000)
+  }
 })
