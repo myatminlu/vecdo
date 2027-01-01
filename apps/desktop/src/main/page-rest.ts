@@ -1,0 +1,82 @@
+import { net, type WebContents } from 'electron'
+import { isLocal, opensInBrowser, type PressedKey } from '../shared/browser.ts'
+
+// A page of the browser that nobody uses rests: Vecdo ends its program and keeps its tab, its address, its history and
+// what it stored, and it loads again, where it was scrolled to, when somebody looks at it or its agent uses it. Every
+// page is a program of its own, and each stayed until its task was archived: on the Mac of the owner 25 of them took 3.7
+// of the 6.1 GB of Vecdo after half a day (2027-01-02). To slow a page down gives nothing back, only its end does.
+//
+// What somebody wrote, drew, chose or sent in a page is never lost by it, and neither is the work of a task: such a page
+// stays as it is, as every page did before. Only what was pressed open in it, like a menu, is gone when it comes back.
+
+/**
+ * How long nobody has used a page that rests, while the computer was awake: half a day of work, because a page whose dev
+ * server ended meanwhile does not come back.
+ */
+export const REST_MS = 4 * 60 * 60_000
+/** How often Vecdo looks which pages may rest. */
+export const REST_LOOK_MS = 5 * 60_000
+/** How far the mouse goes, held down, until it drew or moved something. A click moves a little too. */
+export const DREW_PX = 8
+
+/** A page that rests, or is about to, and where it comes back to. */
+export interface Rest {
+  url: string
+  x: number
+  y: number
+  /** Whether its program has ended, which takes a moment. */
+  ended: boolean
+  /** What is loaded into it once that has happened, because somebody used it in that moment. */
+  next: (() => void) | null
+}
+
+/** What a page says of itself before it rests (`restScript`). */
+export interface RestSays {
+  /** Somebody pressed something in it, or in a frame of it, the user or its agent. */
+  pressed: boolean
+  /** Something that was typed, chosen or dropped still stands in it. */
+  holds: boolean
+  x: number
+  y: number
+}
+
+/** Keys that write something where they are not a letter, like those of an input method. */
+const WRITES = new Set(['Backspace', 'Delete', 'Dead', 'Process', 'Compose', 'Unidentified'])
+
+/**
+ * Whether a key that the user pressed in a page may have written something there. Who only reads presses keys too, like
+ * the arrows, Space, Enter and ⌘C. With ⌘ or Ctrl only those write that paste, cut and undo; with Alt as well, as AltGr
+ * on Windows, a letter does.
+ */
+export function mayWrite({ key, meta, control, alt }: PressedKey): boolean {
+  if ((meta || control) && !alt) return ['v', 'x', 'z', 'y'].includes(key.toLowerCase())
+  return WRITES.has(key) || (key !== ' ' && [...key].length === 1)
+}
+
+/**
+ * Whether a page is one that could rest now: nothing goes on in it that anybody would miss, and its address loads again,
+ * for which a site needs the network of this computer.
+ */
+export function couldRest(contents: WebContents): boolean {
+  const url = contents.getURL()
+  if (!opensInBrowser(url) || url === 'about:blank' || (!isLocal(url) && !net.isOnline())) return false
+  return (
+    !contents.isCrashed() && !contents.isLoading() && !contents.isCurrentlyAudible() && !contents.isDevToolsOpened()
+  )
+}
+
+/**
+ * Whether something else would end with the program of a page: another page, or a frame of one, that Chromium put into
+ * the same one, or what pages of its site share to work for all of them.
+ */
+export function sharesProgram(contents: WebContents, others: WebContents[]): boolean {
+  const program = contents.getOSProcessId()
+  const site = new URL(contents.getURL()).origin
+  return (
+    contents.getAllSharedWorkers().some(({ url }) => URL.canParse(url) && new URL(url).origin === site) ||
+    others.some(
+      (other) =>
+        !other.isCrashed() && other.mainFrame.framesInSubtree.some(({ osProcessId }) => osProcessId === program),
+    )
+  )
+}

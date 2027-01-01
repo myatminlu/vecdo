@@ -63,6 +63,13 @@ const PRESSED = `<!doctype html><title>Pressed</title><style>body > * { position
 <button id="far" style="top: 4000px">Far</button>
 <script>window.got = []; addEventListener('click', (event) => window.got.push(event.target.id), true)</script>`
 
+/** A long page that shows what it is about a moment after it loaded, like an app that fetches it, and keeps a note. */
+const LONG = `<!doctype html><title>Long</title><body><input id="field">
+<button onclick="window.pressed = true">Press</button>
+<script>sessionStorage.visits = Number(sessionStorage.visits ?? 0) + 1
+setTimeout(() => { document.body.append(Object.assign(document.createElement('div'), { style: 'height: 6000px' })) }, 200)
+if (location.pathname === '/long/unsaved') onbeforeunload = () => 'There is something that you did not save'</script>`
+
 /** A page of an agent that wants the keys, as the chat and the panel show it in a frame. */
 const WANTS_KEYS = `<!doctype html><body style="margin: 0"><input id="field" style="width: 100%; height: 100px">
 <script>setInterval(() => document.getElementById('field').focus(), 50)</script>`
@@ -70,6 +77,7 @@ const WANTS_KEYS = `<!doctype html><body style="margin: 0"><input id="field" sty
 const server = createServer((request, response) => {
   response.setHeader('content-type', 'text/html')
   if (request.url === '/pressed') return response.end(PRESSED)
+  if (request.url.startsWith('/long')) return response.end(LONG)
   if (request.url === '/wants-keys') return response.end(WANTS_KEYS)
   const page = request.url === '/green' ? PAGE('rgb(0,200,0)', 'Green') : PAGE('rgb(230,0,0)', 'Red')
   response.end(request.url === '/busy' ? page.replace('<body>', `<body>${BUSY}`) : page)
@@ -361,8 +369,61 @@ async function run() {
   }
   browsers.place(null, null)
   browsers.closeAll()
+  await rests(window, base)
   await frames(base)
   window.destroy()
+}
+
+/** Pages that nobody uses rest: their programs end, and they come back as they were. In the app this takes 4 hours. */
+async function rests(window, base) {
+  const { Browsers } = await import('../src/main/browser.ts')
+  const { runForAgent } = await import('../src/main/agent-browser.ts')
+  const REST = 1_500
+  const browsers = new Browsers(window, { restMs: REST, restLookMs: 250 })
+  const agent = (tab, command) => runForAgent(browsers, tab, command)
+  const inPage = (tab, script) => browsers.existing(tab).executeJavaScript(script)
+  const program = (tab) => browsers.existing(tab).getOSProcessId()
+  const PANEL = { x: 10, y: 10, width: 500, height: 400 }
+
+  browsers.go('read', `${base}/red`)
+  await waitForTitle(browsers, 'read', 'Red')
+  for (const tab of ['read', 'unsaved']) browsers.go(tab, `${base}/long${tab === 'read' ? '' : '/unsaved'}`)
+  await agent('agent', { action: 'open', url: `${base}/long` })
+  await agent('typed', { action: 'open', url: `${base}/long` })
+  const field = (await agent('typed', { action: 'look' })).text.match(/\[?(e\d+)\]?[^\n]*/)?.[1]
+  const typed = await agent('typed', { action: 'type', ref: field, text: 'Not sent yet', enter: false })
+  check('an agent writes in a page', typed.ok && (await inPage('typed', 'field.value')) === 'Not sent yet', typed.error)
+  browsers.place(null, null)
+  await wait(400)
+  await inPage('read', 'scrollTo(0, 3000)')
+  await wait(REST + 1_500)
+
+  check('a page that nobody uses gives its program back', program('read') === 0 && program('agent') === 0)
+  const state = browsers.state('read')
+  check(
+    'and keeps its tab, its address and its history, without a word of a problem',
+    state.title === 'Long' && state.url === `${base}/long` && state.canGoBack && state.problem === null,
+    JSON.stringify(state),
+  )
+  check('one in which something is written stays', (await inPage('typed', 'field.value')) === 'Not sent yet')
+  check('and one that says that something would be lost', program('unsaved') > 0)
+
+  browsers.place('read', PANEL)
+  await waitForTitle(browsers, 'read', 'Long')
+  await wait(900)
+  const back = await inPage('read', '[scrollY, sessionStorage.visits, innerWidth].join()')
+  check('it comes back in the panel, where it was scrolled to, with what it kept', back === '3000,2,500', back)
+  browsers.act('read', 'back')
+  check('and goes back to the page before it', await waitForTitle(browsers, 'read', 'Red'))
+  browsers.place(null, null)
+
+  const look = await agent('agent', { action: 'look' })
+  check('its agent hears that it loaded again', look.ok && /loaded again just now/.test(look.text), look.error)
+  const own = await inPage('agent', "innerWidth + 'x' + innerHeight")
+  check('and has it at the size of a laptop', own === '1280x800', own)
+  const again = await agent('agent', { action: 'look' })
+  check('once', again.ok && !/loaded again just now/.test(again.text), again.error)
+  browsers.closeAll()
 }
 
 /** Whether the page of an agent in a frame of the window takes the keys from the message box, which only a press may do. */

@@ -5,6 +5,7 @@ import {
   clipboard,
   Menu,
   type MenuItemConstructorOptions,
+  type MouseInputEvent,
   type NativeImage,
   nativeImage,
   session,
@@ -28,7 +29,25 @@ import {
   UNSHOWN_SIZE,
   withinTime,
 } from '../shared/browser.ts'
-import { AGENT_WORLD, escapeCheckScript, escapeWatchScript } from './page-scripts.ts'
+import {
+  couldRest,
+  DREW_PX,
+  mayWrite,
+  REST_LOOK_MS,
+  REST_MS,
+  type Rest,
+  type RestSays,
+  sharesProgram,
+} from './page-rest.ts'
+import {
+  AGENT_WORLD,
+  escapeCheckScript,
+  escapeWatchScript,
+  leaveScript,
+  restScript,
+  scrollBackScript,
+  typedWatchScript,
+} from './page-scripts.ts'
 
 const mac = process.platform === 'darwin'
 
@@ -75,11 +94,21 @@ const metrics = ({ width, height }: { width: number; height: number }) => ({
   mobile: false,
 })
 
-/** Who hears of the requests of pages that failed: one listener of the storage for all pages. */
-const failedListeners = new Set<(contentsId: number, line: string) => void>()
+/** Who hears of the requests of pages: one listener of the storage for all pages. */
+interface RequestListener {
+  /** One that failed, for the logs that agents read. */
+  failed(contentsId: number, line: string): void
+  /** A page is about to come as the answer to a request with this method, or the one that says why it did not. */
+  coming(contentsId: number, method: string): void
+}
+const requestListeners = new Set<RequestListener>()
 const failed = (contentsId: number | undefined, line: string) => {
   if (contentsId === undefined) return
-  for (const listener of failedListeners) listener(contentsId, line)
+  for (const listener of requestListeners) listener.failed(contentsId, line)
+}
+const coming = (contentsId: number | undefined, method: string) => {
+  if (contentsId === undefined) return
+  for (const listener of requestListeners) listener.coming(contentsId, method)
 }
 
 /** What a page of the browser may use without asking: writing to the clipboard, like a button that copies a code. */
@@ -98,9 +127,14 @@ export function setUpBrowserSession(appToken: string): void {
   storage.webRequest.onCompleted(({ webContentsId, method, url, statusCode }) => {
     if (statusCode >= 400) failed(webContentsId, `${method} ${url} answered ${statusCode}`)
   })
-  storage.webRequest.onErrorOccurred(({ webContentsId, method, url, error }) => {
-    if (error !== 'net::ERR_ABORTED') failed(webContentsId, `${method} ${url} failed: ${error}`)
+  storage.webRequest.onErrorOccurred(({ webContentsId, method, url, error, resourceType }) => {
+    if (error === 'net::ERR_ABORTED') return
+    if (resourceType === 'mainFrame') coming(webContentsId, method)
+    failed(webContentsId, `${method} ${url} failed: ${error}`)
   })
+  storage.webRequest.onResponseStarted({ urls: ['<all_urls>'], types: ['mainFrame'] }, ({ webContentsId, method }) =>
+    coming(webContentsId, method),
+  )
 }
 
 /**
@@ -139,8 +173,9 @@ export async function keepBrowsingData(): Promise<void> {
 
 /**
  * The pages of the browser of the panel in a window: one for each tab, which goes on in the background while another
- * task or tool is shown, and ends when its tab is closed or the task is gone. A page is a view of its own over the
- * window, so the window says where it is, and hides it while a menu or dialog would be under it.
+ * task or tool is shown, rests when nobody uses it for long (page-rest.ts), and ends when its tab is closed or the task
+ * is gone. A page is a view of its own over the window, so the window says where it is, and hides it while a menu or
+ * dialog would be under it.
  */
 export class Browsers {
   readonly #window: BrowserWindow
@@ -166,21 +201,57 @@ export class Browsers {
   readonly #fitting = new Map<string, Promise<void>>()
   /** The pages that began with an empty page for their size, which leaves their history once the first one came. */
   readonly #blankFirst = new Set<string>()
+  /** The pages whose program Vecdo ended, or ends now, until somebody uses them again. */
+  readonly #resting = new Map<string, Rest>()
+  /** When somebody used each page last: looked at it, opened an address in it, or its agent did something in it. */
+  readonly #usedAt = new Map<string, number>()
+  /** The clock of `#usedAt`, which stands still while the computer sleeps, and when it was looked at last. */
+  #clock = 0
+  #clockAt = Date.now()
+  /**
+   * The pages that hold something which would be lost: the user wrote or drew something in them since they came, or they
+   * said so themselves.
+   */
+  readonly #holding = new Set<string>()
+  /** The pages that came as the answer to something that was sent, which loading them again would send once more. */
+  readonly #sent = new Set<string>()
+  /** With which method each page that comes next was asked for. */
+  readonly #coming = new Map<string, string>()
+  /** The pages of tasks whose agents work now, as the window said last. */
+  #working: ReadonlySet<string> = new Set()
+  #looksForRest = false
+  readonly #restTimer: ReturnType<typeof setInterval>
+  readonly #restMs: number
+  readonly #restLookMs: number
   /** How long a command of the DevTools protocol may take. */
   readonly #devtoolsMs: number
   readonly #settleMs: number
-  readonly #failed = (contentsId: number, line: string) => {
-    for (const [tab, view] of this.#pages) if (view.webContents.id === contentsId) this.#log(tab, `[request] ${line}`)
+  readonly #requests: RequestListener = {
+    failed: (contentsId, line) => {
+      for (const [tab, view] of this.#pages) if (view.webContents.id === contentsId) this.#log(tab, `[request] ${line}`)
+    },
+    coming: (contentsId, method) => {
+      for (const [tab, view] of this.#pages) if (view.webContents.id === contentsId) this.#coming.set(tab, method)
+    },
   }
 
   constructor(
     window: BrowserWindow,
-    { devtoolsMs = DEVTOOLS_MS, settleMs = HIDDEN_SETTLE_MS }: { devtoolsMs?: number; settleMs?: number } = {},
+    {
+      devtoolsMs = DEVTOOLS_MS,
+      settleMs = HIDDEN_SETTLE_MS,
+      restMs = REST_MS,
+      restLookMs = REST_LOOK_MS,
+    }: { devtoolsMs?: number; settleMs?: number; restMs?: number; restLookMs?: number } = {},
   ) {
     this.#window = window
     this.#devtoolsMs = devtoolsMs
     this.#settleMs = settleMs
-    failedListeners.add(this.#failed)
+    this.#restMs = restMs
+    this.#restLookMs = restLookMs
+    requestListeners.add(this.#requests)
+    this.#restTimer = setInterval(() => void this.#letRest(), restLookMs)
+    this.#restTimer.unref()
   }
 
   /** The page of a task, made when it has none, for what an agent does in it. */
@@ -210,10 +281,104 @@ export class Browsers {
   /** Loads an address into the page of a task, which is made first. Only pages of the web. */
   go(tab: string, url: string): void {
     if (!opensInBrowser(url)) return
+    const { webContents } = this.#page(tab)
     // A page that cannot be reached says so with did-fail-load.
-    this.#page(tab)
-      .webContents.loadURL(url)
-      .catch(() => {})
+    this.#loads(tab, () => void webContents.loadURL(url).catch(() => {}))
+  }
+
+  /**
+   * Somebody uses a page. One that rests loads again, where it was scrolled to: `true` says so, so that an agent waits
+   * for it and knows that what was open in it is gone.
+   */
+  wake(tab: string): boolean {
+    const rest = this.#resting.get(tab)
+    const contents = this.existing(tab)
+    if (!rest || !contents) {
+      if (contents) this.#usedAt.set(tab, this.#now())
+      return false
+    }
+    this.#loads(tab, () => {
+      contents.once('did-finish-load', () => {
+        if (contents.getURL() !== rest.url) return
+        void contents.executeJavaScriptInIsolatedWorld(AGENT_WORLD, [{ code: scrollBackScript(rest) }]).catch(() => {})
+      })
+      contents.reload()
+    })
+    return true
+  }
+
+  /** Loads something into a page that somebody uses. One whose program is just ending, to rest, takes it after that. */
+  #loads(tab: string, load: () => void): void {
+    this.#usedAt.set(tab, this.#now())
+    const rest = this.#resting.get(tab)
+    const now = () => {
+      this.#resting.delete(tab)
+      load()
+    }
+    if (rest && !rest.ended) rest.next = now
+    else now()
+  }
+
+  /**
+   * The time for which the computer was awake. Vecdo looks at it every few minutes, so a longer gap was sleep, and who
+   * opens the computer in the morning finds the pages that they left open in the evening.
+   */
+  #now(): number {
+    const now = Date.now()
+    this.#clock += Math.min(Math.max(now - this.#clockAt, 0), 2 * this.#restLookMs)
+    this.#clockAt = now
+    return this.#clock
+  }
+
+  /**
+   * Lets the pages rest that nobody used for long, one after the other. Each is asked first whether something in it would
+   * be lost, and one that does not answer stays as it is, like one at a question of its own.
+   */
+  async #letRest(): Promise<void> {
+    this.#now()
+    if (this.#looksForRest) return
+    this.#looksForRest = true
+    try {
+      for (const [tab, view] of [...this.#pages]) {
+        // A page that Electron says nothing of in this moment, like one that loads, is looked at the next time.
+        await this.#rests(tab, view).catch(() => {})
+      }
+    } finally {
+      this.#looksForRest = false
+    }
+  }
+
+  async #rests(tab: string, view: WebContentsView): Promise<void> {
+    const contents = view.webContents
+    const url = contents.getURL()
+    const used = this.#usedAt.get(tab) ?? this.#now()
+    // Looked at anew after each answer, because somebody may have used it meanwhile.
+    const mayRest = () => this.#usedAt.get(tab) === used && contents.getURL() === url && this.#mayRest(tab, view)
+    if (this.#now() - used < this.#restMs || !mayRest()) return
+    const ask = (code: string): Promise<unknown> =>
+      withinTime(contents.executeJavaScriptInIsolatedWorld(AGENT_WORLD, [{ code }]), this.#devtoolsMs)
+    const { pressed, holds, x, y } = (await ask(restScript())) as RestSays
+    // What was put into a frame of the page without a key, like from the menu, no script of Vecdo sees.
+    if (holds || !mayRest() || (pressed && contents.mainFrame.frames.length > 0)) return
+    // Asked once: one that says so, or that stands still at it, like at a question to the user, is left alone.
+    if (await ask(leaveScript()).catch(() => true)) this.#holding.add(tab)
+    if (!mayRest()) return
+    const program = contents.getOSProcessId()
+    // Never 0, which a page without a program has: that would end Vecdo itself.
+    if (!Number.isInteger(program) || program <= 0) return
+    this.#resting.set(tab, { url, x, y, ended: false, next: null })
+    try {
+      process.kill(program, 'SIGKILL')
+    } catch {
+      this.#resting.delete(tab)
+    }
+  }
+
+  #mayRest(tab: string, view: WebContentsView): boolean {
+    if (this.#pages.get(tab) !== view || this.#looked(tab, view)) return false
+    if ([this.#resting, this.#holding, this.#sent, this.#working].some((pages) => pages.has(tab))) return false
+    const others = [...this.#pages.values()].filter((other) => other !== view).map(({ webContents }) => webContents)
+    return couldRest(view.webContents) && !sharesProgram(view.webContents, others)
   }
 
   /**
@@ -228,10 +393,11 @@ export class Browsers {
   act(tab: string, action: BrowserAction): void {
     const contents = this.#pages.get(tab)?.webContents
     if (!contents) return
-    if (action === 'back' && contents.navigationHistory.canGoBack()) contents.navigationHistory.goBack()
-    if (action === 'forward' && contents.navigationHistory.canGoForward()) contents.navigationHistory.goForward()
-    if (action === 'reload') contents.reload()
     if (action === 'stop') contents.stop()
+    const history = contents.navigationHistory
+    if (action === 'back' && history.canGoBack()) this.#loads(tab, () => history.goBack())
+    if (action === 'forward' && history.canGoForward()) this.#loads(tab, () => history.goForward())
+    if (action === 'reload') this.#loads(tab, () => contents.reload())
   }
 
   /**
@@ -247,6 +413,8 @@ export class Browsers {
       const was = view.getVisible()
       if (shown) view.setBounds(this.#pixels(bounds))
       view.setVisible(shown)
+      // Seen until this moment, or from now on: then one that rests loads again.
+      if (name === tab || was) this.wake(name)
       if (name === tab && bounds === null) {
         this.#covered.add(name)
         clearTimeout(this.#settling.get(name))
@@ -277,6 +445,7 @@ export class Browsers {
   drive(tab: string): Promise<void> {
     if (!this.#pages.has(tab)) return Promise.resolve()
     this.#driven.add(tab)
+    this.#usedAt.set(tab, this.#now())
     clearTimeout(this.#settling.get(tab))
     this.#settling.delete(tab)
     return this.#fit(tab)
@@ -342,6 +511,8 @@ export class Browsers {
     // Before its first page has come, there is no renderer to take a size, and the command would wait for ever. The
     // first page calls this again.
     if (contents.getURL() === '') return
+    // Nor while it rests. The page that comes next calls this again.
+    if (this.#resting.has(tab)) return
     if (this.#settling.has(tab)) return
     const size = hiddenSize({ driven: this.#driven.has(tab), visible: this.#looked(tab, view) })
     if ((size !== null) === this.#emulated.has(tab) && !this.#unsure.has(tab)) return
@@ -436,6 +607,7 @@ export class Browsers {
     this.#problems.delete(tab)
     this.#logs.delete(tab)
     for (const pages of [this.#driven, this.#emulated, this.#unsure, this.#blankFirst, this.#covered]) pages.delete(tab)
+    for (const pages of [this.#resting, this.#usedAt, this.#holding, this.#sent, this.#coming]) pages.delete(tab)
     this.#fitting.delete(tab)
     clearTimeout(this.#settling.get(tab))
     this.#settling.delete(tab)
@@ -443,9 +615,10 @@ export class Browsers {
     view.webContents.close()
   }
 
-  /** Closes the pages of tasks that are gone or archived. */
-  keep(tabs: string[]): void {
+  /** Closes the pages of tasks that are gone or archived. Those of `working`, whose agents work now, do not rest. */
+  keep(tabs: string[], working: string[]): void {
     const kept = new Set(tabs)
+    this.#working = new Set(working)
     for (const tab of [...this.#pages.keys()]) if (!kept.has(tab)) this.close(tab)
   }
 
@@ -461,7 +634,8 @@ export class Browsers {
   }
 
   closeAll(): void {
-    failedListeners.delete(this.#failed)
+    requestListeners.delete(this.#requests)
+    clearInterval(this.#restTimer)
     for (const tab of [...this.#pages.keys()]) this.close(tab)
   }
 
@@ -509,9 +683,17 @@ export class Browsers {
     for (const name of ['did-stop-loading', 'did-navigate', 'did-navigate-in-page', 'page-title-updated'] as const) {
       contents.on(name as 'did-stop-loading', tell)
     }
+    /** Another page stands there now: what was written in the one before is gone with it. */
+    const came = () => {
+      this.#holding.delete(tab)
+      if ((this.#coming.get(tab) ?? 'GET') === 'GET') this.#sent.delete(tab)
+      else this.#sent.add(tab)
+      this.#coming.delete(tab)
+    }
     contents.on('did-fail-load', (_event, code, description, url, mainFrame) => {
       const problem = mainFrame ? problemOf(code, description, url) : null
       if (problem === null) return
+      came()
       this.#problems.set(tab, problem)
       tell()
     })
@@ -519,6 +701,7 @@ export class Browsers {
     // empty page that it may have begun with leaves the history.
     contents.on('did-navigate', (_event, url) => {
       this.#logs.delete(tab)
+      came()
       void this.#fit(tab)
       if (url === 'about:blank' || !this.#blankFirst.delete(tab)) return
       const history = contents.navigationHistory
@@ -532,10 +715,16 @@ export class Browsers {
       this.#log(tab, `[${level}] ${message}${source}`)
     })
     contents.on('render-process-gone', () => {
-      this.#problems.set(tab, 'The page stopped. Reload it to start it again.')
       // Chromium keeps the size it was asked for through the crash; the next fit asks again, for the renderer that
       // comes next.
       this.#unsure.add(tab)
+      const rest = this.#resting.get(tab)
+      if (rest) {
+        rest.ended = true
+        rest.next?.()
+        return
+      }
+      this.#problems.set(tab, 'The page stopped. Reload it to start it again.')
       tell()
     })
     // The keys of Vecdo, like ⌘K, belong to the window also while the page has the keys. Plain Esc stays with fields,
@@ -543,7 +732,17 @@ export class Browsers {
     // the window consumes it. Only inject the watcher into the isolated world of the top frame, never untrusted subframes.
     contents.on('did-frame-finish-load', (_event, isMainFrame) => {
       if (!isMainFrame) return
-      void contents.executeJavaScriptInIsolatedWorld(AGENT_WORLD, [{ code: escapeWatchScript() }]).catch(() => {})
+      const watches = [{ code: escapeWatchScript() }, { code: typedWatchScript() }]
+      void contents.executeJavaScriptInIsolatedWorld(AGENT_WORLD, watches).catch(() => {})
+    })
+    // What the user draws or moves with the mouse held down counts as written too, also in a frame of the page.
+    let held: { x: number; y: number } | null = null
+    contents.on('input-event', (_event, input) => {
+      if (input.type !== 'mouseDown' && input.type !== 'mouseMove') return
+      const { x, y, modifiers = [] } = input as MouseInputEvent
+      if (input.type === 'mouseDown') held = { x, y }
+      else if (!modifiers.includes('leftbuttondown')) held = null
+      else if (held && Math.hypot(x - held.x, y - held.y) > DREW_PX) this.#holding.add(tab)
     })
     contents.on('before-input-event', (event, input) => {
       const press = {
@@ -571,13 +770,17 @@ export class Browsers {
           .then((kept) => !kept && forward(), forward)
         return
       }
-      if (!isAppKey(press, mac)) return
+      if (!isAppKey(press, mac)) {
+        if (mayWrite(press)) this.#holding.add(tab)
+        return
+      }
       event.preventDefault()
       this.#window.webContents.focus()
       this.#window.webContents.send('vecdo:browser-key', press)
     })
     contents.on('context-menu', (_event, params) => this.#menu(tab, params))
     this.#pages.set(tab, view)
+    this.#usedAt.set(tab, this.#now())
     return view
   }
 

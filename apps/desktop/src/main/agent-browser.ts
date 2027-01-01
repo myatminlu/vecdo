@@ -73,6 +73,12 @@ async function settled(contents: WebContents): Promise<void> {
 const inWorld = (contents: WebContents, code: string) =>
   contents.executeJavaScriptInIsolatedWorld(AGENT_WORLD, [{ code }], true)
 
+/** What the page shows. To look is no press, for which Chromium would take a script with `true`, as above. */
+const lookAt = async (contents: WebContents): Promise<string> => {
+  const look = contents.executeJavaScriptInIsolatedWorld(AGENT_WORLD, [{ code: lookScript() }])
+  return String((await look.catch(() => '')) ?? '')
+}
+
 /** A picture of the page of a task, PNG, at most as wide as a screen, also while it is hidden. */
 async function picture(browsers: Browsers, tab: string): Promise<{ mediaType: string; data: string } | null> {
   let image = await browsers.picture(tab, Date.now() + PICTURE_MS)
@@ -100,13 +106,17 @@ const CHANGED =
   'Nothing was clicked: this element changed in that moment. Look at the page again with browser_look, and then click it.'
 const takenBy = (other: string) =>
   `Nothing was clicked: "${other}" would get the click there, and not this element. Click that one, or close what is in the way first.`
+const AGAIN =
+  'Nobody had used this page for a long time, so it loaded again just now: what was open or chosen in it is not any more.'
 const CLOSED = 'The user closed the browser of this task. Open the page again with browser_open when you need it.'
 
 /** Does what an agent asked in the page of `tab`, and answers with the page after it. */
 export async function runForAgent(browsers: Browsers, tab: string, command: BrowserCommand): Promise<BrowserReply> {
+  /** What the agent hears with the page when that rested until now and loaded again for it (page-rest.ts). */
+  let again = ''
   const reply = async (said: string, contents: WebContents, look = true): Promise<BrowserReply> => {
-    const page = look ? String((await inWorld(contents, lookScript()).catch(() => '')) ?? '') : ''
-    const text = [said, page].filter(Boolean).join('\n\n')
+    const page = look ? await lookAt(contents) : ''
+    const text = [look ? again : '', said, page].filter(Boolean).join('\n\n')
     return { ok: true, url: contents.getURL(), title: contents.getTitle(), text, picture: null }
   }
   if (command.action === 'where') {
@@ -130,6 +140,14 @@ export async function runForAgent(browsers: Browsers, tab: string, command: Brow
   const contents = browsers.existing(tab)
   if (!contents || contents.getURL() === '' || contents.getURL() === 'about:blank') {
     return failure('No page is open in the browser of this task. Open one with browser_open.')
+  }
+  // What the console said the app keeps itself. For all else a page that rests loads again first.
+  if (command.action !== 'logs' && browsers.wake(tab)) {
+    again = AGAIN
+    await wait(150)
+    await loaded(contents)
+    const problem = browsers.problem(tab)
+    if (problem) return failure(problem)
   }
   await browsers.drive(tab)
   switch (command.action) {

@@ -380,17 +380,21 @@ export function Shell({
   /** The task on the screen, whose browser the user may see in its panel. */
   const shownTask = route.kind === 'task' ? route.workspaceId : null
 
-  // The page of the browser of a task ends when the task is gone or archived, and so does its dot.
+  // The page of the browser of a task ends when the task is gone or archived, and so does its dot. That of a task whose
+  // agent works, or waits for an answer, stays as it is, however long that takes: others rest (main/page-rest.ts).
   const browsing = data.workspaces
     .filter((workspace) => workspace.archivedAt === null)
     .map((workspace) => workspace.id)
     .join(' ')
+  const atWork = data.chats
+    .filter(({ status }) => status === 'running' || status === 'waiting')
+    .map(({ workspaceId }) => workspaceId)
+    .join(' ')
   useEffect(() => {
     if (!data.loaded) return
-    const kept = browsing === '' ? [] : browsing.split(' ')
-    const pages = state.browsed.keep(kept)
-    bridge?.browser.keep(pages)
-  }, [state, data.loaded, browsing])
+    const ids = (joined: string) => (joined === '' ? [] : joined.split(' '))
+    bridge?.browser.keep(state.browsed.keep(ids(browsing)), ids(atWork))
+  }, [state, data.loaded, browsing, atWork])
 
   const realTasks = tasksOf(data.workspaces, data.chats)
   const pendingIds = new Set(pendingTasks.map((p) => p.workspaceId))
