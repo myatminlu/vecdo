@@ -54,6 +54,15 @@ export const nameOf = ({ number, beside }: Pick<KnownPull, 'number' | 'beside'>)
 export const pullWake = ({ workspaceId, sha, state }: Pick<BotPull, 'workspaceId' | 'sha' | 'state'>): string =>
   `pull:${workspaceId}:${sha}:${state}`
 
+/**
+ * Whether a pull request stands otherwise by now than when somebody was to be told of its checks (`pullWake`): at another
+ * commit, with checks that went otherwise since, or over. Who is told late, like after a limit, hears nothing of that.
+ */
+export function isPast(wakeId: string, url: string, pulls: readonly KnownPull[]): boolean {
+  const known = pulls.find((pull) => pull.url === url)
+  return known !== undefined && pullWake(known) !== wakeId
+}
+
 /** How much an open one holds up its task, the most first: its checks failed, it has conflicts, they still run, or none. */
 const holdsUp = ({ state, conflicts }: BotPull): number =>
   state === 'red' ? 0 : conflicts ? 1 : state === 'running' ? 2 : 3

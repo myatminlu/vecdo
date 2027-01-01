@@ -73,19 +73,47 @@ test('while the Decider thinks about a question in the middle of the work its ta
   store.addDecision(shop.turn, { ...asked, multiple: false })
   const needs = 'needs: Waits for your answer (Which colour?)'
   expect(line(world, shop.chatId)).toBe(needs)
-  const none = { topic: null, answer: null, confidence: null, reason: null, leftToUser: null, trace: null, items: null }
-  const by = { council: null, merge: null, userAnswer: null, agreed: null, model: 'opus', decidedAt: null }
-  const of = { id: randomUUID(), chatId: shop.chatId, turnId: shop.turn.id, kind: 'question', decisionId: asked.id }
-  store.addDeciderRun({ ...of, mode: 'on', status: 'thinking', ...none, ...by, accountId: world.accountId } as never)
+  store.setDeciding(asked.id, true)
   expect(world.stands(shop.chatId)).toMatchObject({
     ...{ is: 'works', waitsFor: 'decider', what: 'The Decider looks at what it asks', detail: 'Which colour?' },
   })
   // One that never ends, like after a crash, hides no question.
   clock.now += 31 * MINUTE
   expect(line(world, shop.chatId)).toBe(needs)
-  store.changeDeciderRun(of.id, { status: 'left' } as never)
   clock.now -= 31 * MINUTE
+  store.setDeciding(asked.id, false)
   expect(line(world, shop.chatId)).toBe(needs)
+})
+
+test('what somebody looks at first hides nothing that is the user’s already, neither beside it nor in a task of it', () => {
+  const world = setup()
+  const { store, clock, did, task, turn } = world
+  const ask = (of: ReturnType<typeof turn>, title: string, category: 'question' | 'push' = 'question') => {
+    clock.now += 1
+    const id = randomUUID()
+    store.addDecision(of, { id, category, title, detail: null, options: [], multiple: false })
+    return id
+  }
+  const looks = (id: string) => {
+    const nothing = { answer: null, why: null, left: null, changes: null, back: null, check: null, backup: null }
+    store.setBotAnswer(id, { ...nothing, did: 'looks', at: clock.now })
+  }
+  const shop = did('Shop')
+  const colour = ask(shop.turn, 'Which colour?')
+  store.setDeciding(colour, true)
+  expect(line(world, shop.chatId)).toBe('works: The Decider looks at what it asks (Which colour?)')
+  // Vecdo Bot looks at the next one: still nothing of it is theirs, and then the third is.
+  looks(ask(shop.turn, 'Which size?'))
+  expect(line(world, shop.chatId)).toBe('works: Vecdo Bot looks at what it asks (Which colour?)')
+  ask(shop.turn, 'Push to the server?', 'push')
+  expect(line(world, shop.chatId)).toBe('needs: Waits for your answer (Push to the server?)')
+
+  // A main chat whose own question is looked at, while one of its tasks waits for the user, needs them for that one.
+  const main = did('Checkout')
+  store.setDeciding(ask(main.turn, 'Which bank?'), true)
+  const part = task('Payment page', { leadChatId: main.chatId })
+  ask(turn(part.chatId), 'Which currency?')
+  expect(line(world, main.chatId)).toBe('needs: A question from one of its tasks (Which currency?)')
 })
 
 test('one that was stopped is done once all of its work went in, and else says what did not', () => {
@@ -99,7 +127,7 @@ test('one that was stopped is done once all of its work went in, and else says w
   pull(shop.workspaceId, 12, 'green')
   expect(now(IN)).toBe('stopped (#12 is green, not merged yet)')
   pull(shop.workspaceId, 12, 'red')
-  expect(now()).toBe('stopped (#12 is open, not merged yet)')
+  expect(now()).toBe('stopped (Checks failed on #12)')
 
   clock.now += MINUTE
   pull(shop.workspaceId, 12, 'merged')
@@ -123,6 +151,29 @@ test('one that was stopped is done once all of its work went in, and else says w
   // Another one of it is still open.
   pull(shop.workspaceId, 13, 'running')
   expect(now(IN)).toBe('stopped (Checks run on #13)')
+})
+
+test('the pull request by which a task stands is the first that clients get, whatever else holds it up', () => {
+  const world = setup()
+  const { did, pull, states, chat } = world
+  const { chatId, workspaceId } = did('Shop', FINISHED)
+  const all = states()
+  const told = () => {
+    // For one chat, and with all of them.
+    const [one, [listed]] = [all.withState(chat(chatId)), all.withStates([chat(chatId)])]
+    expect(listed).toEqual(one)
+    return [one.state?.what, one.pulls?.map(({ number }) => number)]
+  }
+  pull(workspaceId, 12, 'running')
+  expect(told()).toEqual(['Checks run on #12', [12]])
+  // These go on by themselves, and the other one only somebody brings on.
+  pull(workspaceId, 13, 'green')
+  expect(told()).toEqual(['Merge #13', [13, 12]])
+  pull(workspaceId, 14, 'none', { draft: true })
+  pull(workspaceId, 13, 'merged')
+  expect(told()).toEqual(['#14 is a draft', [14, 12, 13]])
+  pull(workspaceId, 12, 'red')
+  expect(told()).toEqual(['Checks failed on #12', [12, 14, 13]])
 })
 
 test('one that failed is done only when all of its work was let in after that', () => {

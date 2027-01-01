@@ -48,8 +48,12 @@ export const count = (n: number, what: string): string => `${n} ${what}${n === 1
 /** Words as the beginning of a sentence. */
 export const upperFirst = (text: string): string => `${text.charAt(0).toUpperCase()}${text.slice(1)}`
 
-/** Words as they go on in a sentence. */
-export const lowerFirst = (text: string): string => `${text.charAt(0).toLowerCase()}${text.slice(1)}`
+/** What keeps its first letter inside a sentence too. */
+const NAMES = ['Vecdo', 'GitHub', 'Docker', 'Claude', 'Codex', 'Antigravity']
+
+/** Words as they go on in a sentence. A name with which they begin stays as it is. */
+export const lowerFirst = (text: string): string =>
+  NAMES.some((name) => text.startsWith(name)) ? text : `${text.charAt(0).toLowerCase()}${text.slice(1)}`
 
 /** How the bot names a task: the start of the id of its chat, which is enough to find it and costs few tokens. */
 export const shortId = (id: string): string => id.slice(0, 8)

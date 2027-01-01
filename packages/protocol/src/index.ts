@@ -16,7 +16,7 @@ import { LeftOption, LeftToYou } from './left.ts'
 import { DidStep, DoneBy, LeftStep } from './left-out.ts'
 import { DAILY_DAY_RE, MemoryDay } from './memory.ts'
 import { TIME_OF_DAY } from './schedule.ts'
-import { PULL_NAMES, type TaskIs, TaskPull, TaskState } from './state.ts'
+import { needsForPull, PULL_NAMES, type TaskIs, TaskPull, TaskState } from './state.ts'
 import { VoiceEvent, VoiceHere, VoiceKeyState, VoiceKind, VoiceSettings } from './voice.ts'
 
 export const APP = { name: 'Vecdo', id: 'vecdo' } as const
@@ -1644,6 +1644,24 @@ export const Decision = z.object({
   doneBy: DoneBy.optional().catch(undefined),
 })
 export type Decision = z.infer<typeof Decision>
+
+/**
+ * Who looks at a question before the user is called to it. They may answer it too, at any time, but it is theirs only once
+ * it is left to them, and then this is `null`. One rule for the engine and every client, so that no list says that a task
+ * waits for them while another one says that it does not.
+ */
+export function whoLooksFirst({
+  status,
+  deciding,
+  bot,
+}: Pick<Decision, 'status' | 'deciding' | 'bot'>): 'Vecdo Bot' | 'The Decider' | null {
+  if (status !== 'waiting') return null
+  return bot?.did === 'looks' ? 'Vecdo Bot' : deciding ? 'The Decider' : null
+}
+
+/** Whether somebody looks at a question before the user is called to it (`whoLooksFirst`). */
+export const isLookedFirst = (decision: Pick<Decision, 'status' | 'deciding' | 'bot'>): boolean =>
+  whoLooksFirst(decision) !== null
 
 /**
  * Whether Vecdo itself answered a question of an agent, while the user handed over everything and is not asked: with what
@@ -4076,11 +4094,15 @@ export function stateOf({ status, lastTurn, waitingFor, rests, lined, updatedAt:
  * that a problem stopped since, is there all the same, because hiding it neither answers nor mends anything. When it came
  * to that is not always known, like of a turn in which nothing moves any more, so what counts is how it stood when it was
  * hidden: only of one that needed them then already the time says whether this is something new.
+ *
+ * That a pull request waits for somebody who merges it is no news either where it was so before they hid its task: first
+ * somebody else had looked at it, or an older engine called that watched.
  */
 export function isOutOfSight({ hiddenAt, hiddenNeeds }: Pick<Workspace, 'hiddenAt' | 'hiddenNeeds'>, chat: Stood) {
   if (!hiddenAt) return false
-  const { is, at } = stateOf(chat)
-  return (is !== 'needs' && is !== 'problem') || (hiddenNeeds === true && at <= hiddenAt)
+  const state = stateOf(chat)
+  const { is, at } = state
+  return (is !== 'needs' && is !== 'problem') || ((hiddenNeeds === true || needsForPull(state)) && at <= hiddenAt)
 }
 
 /** What a task is called that asks something at the end of its answer. */
@@ -4109,8 +4131,9 @@ export interface WhatIsLeft {
 }
 
 /**
- * What is left of a task, the same in every client: what it needs from the user, what Vecdo waits for, or what stopped it.
- * `null` where the name of its state says all: of one that works, is done, is paused or was stopped.
+ * What is left of a task, the same in every client: what it needs from the user, what Vecdo waits for, what stopped it, or
+ * what of its work is only in its folder once somebody stopped it. `null` where the name of its state says all: of one that
+ * works, is done or is paused.
  */
 export function whatIsLeft(chat: Stood, now = Date.now()): WhatIsLeft | null {
   const state = stateOf(chat)
@@ -4122,7 +4145,14 @@ export function whatIsLeft(chat: Stood, now = Date.now()): WhatIsLeft | null {
     const text = (own ? detail : null) ?? line
     return text === null ? null : { text, more: (asks?.count ?? 1) - 1 }
   }
-  if (is === 'watches') return line === null ? null : { text: line, more: 0 }
+  if (is === 'watches') {
+    // Which command it is, and who looks at its pull request first.
+    const own = waitsFor === 'command' || waitsFor === 'pull' ? detail : null
+    const text = own ? stateLine({ ...state, what: what ? `${what}: ${own}` : own }, now) : line
+    return text === null ? null : { text, more: 0 }
+  }
+  // Who stopped it says no line: its mark says that it was.
+  if (is === 'stopped') return detail === null ? null : { text: detail, more: 0 }
   if (is !== 'problem') return null
   const text = [line, what === detail ? null : detail].filter(Boolean).join(' · ')
   return text === '' ? null : { text, more: 0 }

@@ -66,6 +66,7 @@ import {
   hasFullPermission,
   type Idea,
   isGoverning,
+  isLookedFirst,
   isPaused,
   type Leading,
   type LeadingBy,
@@ -814,7 +815,11 @@ function readsOfChat(db: ReturnType<typeof drizzle>) {
       .select({ decisionId, title, category })
       .from(decisions)
       .where(isWaiting)
-      .orderBy(asc(decisions.createdAt))
+      // What is the user's already comes before what somebody looks at first (`isLookedFirst`), so that none of it is hidden.
+      .orderBy(
+        sql`${decisions.deciding} or coalesce(json_extract(${decisions.bot}, '$.did'), '') = 'looks'`,
+        asc(decisions.createdAt),
+      )
       .limit(1)
       .prepare(),
     asked: db
@@ -5114,12 +5119,26 @@ export class Store {
     return changed
   }
 
-  /** The chats whose questions all wait for Vecdo Bot, which looks at them first: none of them is the user's yet. */
+  /**
+   * Who looks at what the agents of these chats ask before the user is called to it: Vecdo Bot, and else the Decider. A
+   * chat in which anything is theirs already is not there, like one with a permission beside a question that the Decider
+   * thinks about. `since`: what was asked before then is theirs too, whatever the Decider still does with it.
+   */
+  lookedAtFirst(since = 0): Map<string, 'bot' | 'decider'> {
+    const who = new Map<string, 'bot' | 'decider' | null>()
+    for (const decision of this.listDecisions({ status: 'waiting' })) {
+      const { chatId, bot, createdAt } = decision
+      const isBots = bot?.did === 'looks'
+      const before = who.get(chatId)
+      if (before === null || !isLookedFirst(decision) || (!isBots && createdAt < since)) who.set(chatId, null)
+      else who.set(chatId, isBots || before === 'bot' ? 'bot' : 'decider')
+    }
+    return new Map([...who].flatMap(([id, first]) => (first ? [[id, first] as const] : [])))
+  }
+
+  /** Those of them that Vecdo Bot looks at: none of what they ask is the user's yet. */
   askingBot(): Set<string> {
-    const asking = new Map<string, boolean>()
-    for (const { chatId, bot } of this.listDecisions({ status: 'waiting' }))
-      asking.set(chatId, asking.get(chatId) !== false && bot?.did === 'looks')
-    return new Set([...asking].flatMap(([id, all]) => (all ? [id] : [])))
+    return new Set([...this.lookedAtFirst()].flatMap(([id, who]) => (who === 'bot' ? [id] : [])))
   }
 
   /** The decisions whose id begins so, as Vecdo Bot names them. At most two, which is enough to tell that it is not one. */

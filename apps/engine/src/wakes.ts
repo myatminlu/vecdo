@@ -16,6 +16,7 @@ import { ENDED_NOTE, ENDED_THERE, STOPPED_THERE } from './enough-words.ts'
 import { WAKE_TELLS, type WakeNews, wakeText } from './instructions.ts'
 import { familyNote, mainOf, managesOf } from './managing.ts'
 import { withoutSecrets } from './masking.ts'
+import type { StatesOf } from './stands-words.ts'
 import type { Store, Wake } from './store.ts'
 import { closedKeyIn, loginFirst } from './vecdo-bot-rules.ts'
 
@@ -103,6 +104,7 @@ export class Wakes {
   readonly #store: Store
   readonly #start: (params: TurnParams, woke: Woke) => void
   readonly #goesOn: (chatId: string) => GoesOn
+  readonly #stateOf: StatesOf
   readonly #held: (chatId: string) => boolean
   readonly #delays: WakeDelays
   readonly #now: () => number
@@ -124,8 +126,11 @@ export class Wakes {
     delays?: Partial<WakeDelays> | undefined
     now?: (() => number) | undefined
     bot?: BotWakes | undefined
+    /** How a task stands now (task-states.ts). */
+    stateOf: StatesOf
   }) {
     this.#store = parts.store
+    this.#stateOf = parts.stateOf
     this.#bot = parts.bot ?? null
     this.#start = parts.start
     this.#goesOn = parts.goesOn
@@ -541,7 +546,11 @@ export class Wakes {
         note:
           [
             isEnded && ENDED_NOTE,
-            familyNote(this.#store, { chat, workspace: task }, { ofBot, kind: wake.kind, turnId }),
+            familyNote(
+              this.#store,
+              { chat, workspace: task },
+              { ofBot, kind: wake.kind, turnId, stateOf: this.#stateOf },
+            ),
           ]
             .filter(Boolean)
             .join(' ') || null,

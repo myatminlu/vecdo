@@ -25,6 +25,7 @@ import { TO_HEAR, unheard } from './closed-now.ts'
 import type { EndedPulls } from './ended-pulls.ts'
 import type { Late } from './late-asks.ts'
 import { firstOfMoves, type Moves, PullMoves, pullWords } from './pull-moves.ts'
+import { LOOKS_FIRST } from './stands-words.ts'
 import type { KnownPull, Store, Wake } from './store.ts'
 import { count, inLine, lowerFirst, upperFirst, withoutUnseen } from './vecdo-bot-lines.ts'
 import { type BotPulls, endOf, isOver, nameOf, pullWake } from './vecdo-bot-pulls.ts'
@@ -95,6 +96,8 @@ export class TaskStates {
   readonly #told = new Map<string, string>()
   /** The chats of the tasks that a main chat split off, by its id. */
   #below: ReadonlyMap<string, string[]> = new Map()
+  /** The address of the open pull request by which each task stands, by the id of the task. */
+  readonly #first = new Map<string, string>()
   /** What says how an ended turn ended, by its chat, until something more was written there. */
   readonly #ends = new Map<string, { seq: number; events: TurnEvent[] }>()
   readonly #listeners: ((chat: Chat) => void)[] = []
@@ -154,10 +157,12 @@ export class TaskStates {
 
   /** A chat as clients get it: with how its task stands, and with the pull requests of that. */
   withState(chat: Chat): Chat {
-    const told = this.#withPulls(this.#isAsked(chat))
     const task = this.#taskOf(chat)
-    if (!task) return told
-    const state = new Look(this.#facts([chat])).of(chat)
+    if (!task) return this.#withPulls(this.#isAsked(chat))
+    const look = new Look(this.#facts([chat]))
+    const state = look.of(chat)
+    this.#setFirst(chat, look)
+    const told = this.#withPulls(this.#isAsked(chat))
     // What its main chat shows changes with it.
     if (this.#keep(told, state) && task.leadChatId) this.lookSoon()
     return { ...told, state }
@@ -178,9 +183,21 @@ export class TaskStates {
     return chat.goOn && this.#store.unaskedChats().has(chat.id) ? { ...chat, goOn: undefined } : chat
   }
 
-  /** With the pull requests of its task that are known, also when the task was put away. */
+  #setFirst({ workspaceId }: Chat, look: Look): void {
+    const pull = look.openPull(workspaceId)
+    if (pull) this.#first.set(workspaceId, pull.url)
+    else this.#first.delete(workspaceId)
+  }
+
+  /**
+   * With the pull requests of its task that are known, also when the task was put away. The one by which it stands is
+   * first, so that no client shows another one beside what has to be done.
+   */
   #withPulls(chat: Chat, silent = this.#parts.pulls.known().silent): Chat {
-    const known = this.#parts.pulls.of(chat.workspaceId)
+    const first = this.#first.get(chat.workspaceId)
+    const known = this.#parts.pulls
+      .of(chat.workspaceId)
+      .toSorted((a, b) => Number(b.url === first) - Number(a.url === first))
     const ended = this.#parts.ended?.of(chat.workspaceId, known) ?? []
     if (known.length + ended.length === 0) return chat
     const pulls = known.flatMap((pull): TaskPull | [] => {
@@ -242,8 +259,7 @@ export class TaskStates {
     // What there is to do with it is said where that can be done. Here it is why the task is not done.
     const pull = open.is === 'needs' && open.waitsFor === 'pull' ? look.openPull(workspaceId) : undefined
     if (pull) return lowerFirst(pullWords(pull))
-    const words = open.what ?? (open.is === 'stopped' ? 'It was stopped' : STATE_NAMES[open.is])
-    return words.startsWith('Vecdo') ? words : lowerFirst(words)
+    return lowerFirst(open.what ?? (open.is === 'stopped' ? 'It was stopped' : STATE_NAMES[open.is]))
   }
 
   /** Looks at the clock: what waited for a time may be over, and GitHub may have said something. */
@@ -298,8 +314,10 @@ export class TaskStates {
     for (const id of this.#told.keys()) if (!kept.has(id)) this.#told.delete(id)
     const look = new Look(this.#facts(chats))
     const { silent } = this.#parts.pulls.known()
+    for (const id of this.#first.keys()) if (!open.has(id)) this.#first.delete(id)
     for (const chat of chats) {
       const state = look.of(chat)
+      this.#setFirst(chat, look)
       const told = this.#withPulls(chat, silent)
       if (this.#keep(told, state)) for (const listener of this.#listeners) listener({ ...told, state })
     }
@@ -386,7 +404,8 @@ class Look {
   readonly #mains = new Map<string, ReturnType<typeof readBy>>()
   readonly #bot = once(() => this.#store.getBot())
   readonly #isHeld = once(() => this.#store.held())
-  readonly #asking = once(() => this.#store.askingBot())
+  /** A Decider that never ends, like after a crash, hides no question for longer than this. */
+  readonly #first = once(() => this.#store.lookedAtFirst(this.#facts.now - LOOKS_MS))
   readonly #led = once(() => this.#store.ledChats(this.#facts.now))
   readonly #stops = once(() => this.#store.stoppedByAgent(this.#facts.chats))
   readonly #github = once(() => this.#facts.pulls.known())
@@ -419,7 +438,7 @@ class Look {
     return firstOfMoves(open.map((pull) => ({ pull, moves: this.#moves().of(pull) })))
   }
 
-  /** The one by which a task stands that waits for somebody who does something with it. */
+  /** The open one by which a task stands. `undefined`: none is open. */
   openPull(workspaceId: string): KnownPull | undefined {
     return this.#openOf(this.#pullsOf(workspaceId))?.pull
   }
@@ -442,12 +461,12 @@ class Look {
         waitsFor: 'answer',
         detail: waitingFor?.title,
       })
-      if (this.#asking().has(id) && !asked)
-        return this.#is('works', updatedAt, 'Vecdo Bot looks at what it asks', { waitsFor: 'bot', detail: own.detail })
-      // They hear of it only once it leaves that to them.
-      if (waitingFor && !asked && this.#decides(id, waitingFor.decisionId, updatedAt))
-        return this.#said(id, { ...own, is: 'works', what: 'The Decider looks at what it asks', waitsFor: 'decider' })
-      return this.#said(id, own)
+      // They hear of it only once it is left to them, and of what its tasks ask at once.
+      const first = this.#first().get(id)
+      if (!first) return this.#said(id, own)
+      if (asked) return asked
+      const who = first === 'bot' ? 'Vecdo Bot' : 'The Decider'
+      return this.#said(id, { ...own, is: 'works', what: `${who} looks at what it asks`, waitsFor: first })
     }
     if (asked) return asked
     if (!turn) return this.#is('new', createdAt)
@@ -508,13 +527,6 @@ class Look {
       return this.#said(chat.id, this.#is('watches', rests.since, what, how))
     }
     return this.#is('works', turn.createdAt, still === null ? null : 'Nothing moved in it for a while')
-  }
-
-  /** Whether the Decider thinks now about a question with which an agent waits, and answers it where it can. */
-  #decides(chatId: string, decisionId: string, at: number): boolean {
-    const [run] = this.#store.listDeciderRuns({ chatId, limit: 1 })
-    const isOn = run?.decisionId === decisionId && run.status === 'thinking' && run.mode === 'on'
-    return isOn && this.#facts.now - at <= LOOKS_MS
   }
 
   /**
@@ -865,12 +877,6 @@ class Look {
 const SHORT: Record<string, string> = {
   [WAITS_AT_LIMIT]: 'At its limit',
   [GOES_ON_CHOSEN]: 'With the account that was chosen for it',
-}
-
-const LOOKS_FIRST = {
-  bot: 'Vecdo Bot looks at it first',
-  decider: 'The Decider looks at it first',
-  main: 'Its main chat looks at it first',
 }
 
 /** The commands for which an agent waits, as it named them: what they are says more than that they run. */

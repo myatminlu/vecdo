@@ -1,4 +1,5 @@
-import type { Account, Chat, Manages, Turn, Workspace } from '@vecdo/protocol'
+import type { Account, Chat, Manages, TaskIs, Turn, Workspace } from '@vecdo/protocol'
+import { type StatesOf, stoodOf } from './stands-words.ts'
 import type { StoppedByAgent, Store } from './store.ts'
 import { count, inLine, shortId } from './vecdo-bot-lines.ts'
 import { closedKeyIn, loginFirst } from './vecdo-bot-rules.ts'
@@ -88,16 +89,22 @@ export const isOpen = ({ status, lined }: Pick<Chat, 'status' | 'lined'>): boole
 /** What an agent reads of a task that Vecdo starts at its turn (`start-line.ts`), so that nobody goes on with it twice. */
 export const GOES_ON_ITSELF = 'goes on by itself at its turn'
 
-const ENDED: Partial<Record<Chat['status'], string>> = {
-  finished: 'finished',
-  failed: 'failed',
-  interrupted: 'cut off',
+/** How a task of a main chat stands, in as few words as its number beside it takes, in the order in which they are told. */
+const STANDS: Record<TaskIs, string> = {
+  done: 'finished',
+  problem: 'stopped by a problem',
+  needs: 'waiting for the owner',
+  works: 'working',
+  watches: 'waiting for something that comes by itself',
   stopped: 'stopped by the owner',
   paused: 'paused',
-  running: 'working',
-  waiting: 'waiting for an answer',
   new: 'never worked',
 }
+/** What nobody but Vecdo Bot goes on with, and what waits for none of these. */
+const ASKS_BOT = 'waiting for your answer'
+const HOLDS = 'on hold'
+/** That a turn failed or was cut off says more than that a problem stopped its task. */
+const CUT_SHORT: Partial<Record<Chat['status'], string>> = { failed: 'failed', interrupted: 'cut off' }
 
 /** Who stopped a task, where it was not the user, as Vecdo Bot reads it. */
 export const STOPPED_BY: Record<StoppedByAgent, string> = {
@@ -109,17 +116,31 @@ export const STOPPED_BY: Record<StoppedByAgent, string> = {
 export const ENDED_BY_OWNER = 'ended by the owner'
 export const RESTS_FOR_OWNER = 'stopped by the owner until they go on with it'
 
-/** How the tasks of a main chat stand, in words, like "2 finished, 1 failed". `stops`: which an agent stopped. */
-function standing(members: readonly Member[], stops: ReadonlyMap<string, StoppedByAgent>): string {
-  const wordOf = ({ id, status, lined, enough }: Chat) => {
+/** Each of these words in its place, so that the same tasks are always told the same. */
+const IN_ORDER = [
+  ...[STANDS.done, ...Object.values(CUT_SHORT), STANDS.problem, ASKS_BOT, STANDS.needs, STANDS.works, GOES_ON_ITSELF],
+  ...[STANDS.watches, HOLDS, ENDED_BY_OWNER, STANDS.stopped, ...Object.values(STOPPED_BY), STANDS.paused, STANDS.new],
+]
+
+/**
+ * How the tasks of a main chat stand, in words, like "2 finished, 1 failed", by their states, as the bot reads each of them
+ * on its board. `stops`: which an agent stopped.
+ */
+function standing(members: readonly Member[], stops: ReadonlyMap<string, StoppedByAgent>, stateOf: StatesOf): string {
+  const wordOf = (chat: Chat): string => {
+    const { id, status, lined, enough } = chat
     if (lined) return GOES_ON_ITSELF
-    if (enough) return enough.now ? ENDED.paused : ENDED_BY_OWNER
+    if (enough) return enough.now ? STANDS.paused : ENDED_BY_OWNER
+    const { is, rests, waitsFor } = stoodOf(chat, stateOf)
     const by = stops.get(id)
-    return by ? STOPPED_BY[by] : ENDED[status]
+    // One that was stopped and all of whose work went in is done.
+    if (by && is !== 'done') return STOPPED_BY[by]
+    if (waitsFor === 'bot') return ASKS_BOT
+    if (is === 'watches' && rests) return HOLDS
+    return (is === 'problem' ? CUT_SHORT[status] : undefined) ?? STANDS[is]
   }
   const words = members.map(({ chat }) => wordOf(chat))
-  return [...Object.values(ENDED), ENDED_BY_OWNER, GOES_ON_ITSELF, ...Object.values(STOPPED_BY)]
-    .map((word) => ({ word, n: words.filter((one) => one === word).length }))
+  return IN_ORDER.map((word) => ({ word, n: words.filter((one) => one === word).length }))
     .flatMap(({ word, n }) => (n > 0 ? [`${n} ${word}`] : []))
     .join(', ')
 }
@@ -131,7 +152,7 @@ function standing(members: readonly Member[], stops: ReadonlyMap<string, Stopped
 export function familyNote(
   store: Store,
   { chat, workspace }: Main,
-  { ofBot, kind, turnId }: { ofBot: boolean; kind: string; turnId: string },
+  { ofBot, kind, turnId, stateOf }: { ofBot: boolean; kind: string; turnId: string; stateOf: StatesOf },
 ): string | null {
   const main = mainOf(store, workspace)
   if (main) {
@@ -152,7 +173,7 @@ export function familyNote(
   const members = membersOf(store, chat.id)
   if (members.length === 0) return null
   const stops = store.stoppedByAgent(members.map((member) => member.chat))
-  return `With its ${count(members.length, 'task')}: ${standing(members, stops)}.`
+  return `With its ${count(members.length, 'task')}: ${standing(members, stops, stateOf)}.`
 }
 
 /**

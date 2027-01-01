@@ -701,7 +701,7 @@ export async function startEngine(
     },
     goesOn: (chatId) => (goingOn.waitsForUser(chatId) ? 'no' : goingOn.goesOn(chatId)),
     held: (chatId) => store.held(chatId) || options.wakes?.held?.(chatId) === true,
-    ...{ delays: options.wakes, now: options.wakes?.now, bot: vecdoBot },
+    ...{ delays: options.wakes, now: options.wakes?.now, bot: vecdoBot, stateOf: (chat) => states.of(chat) },
   })
   vecdoBot.useWakes(wakes)
   // What a project has on this computer for its work, which its tasks use again (local-setup.ts).
@@ -798,6 +798,7 @@ export async function startEngine(
     ...{ store, workspaces, runner, decisions, context, attachments, dataDir, taskSecrets },
     ...{ followUps, preferences, wakes },
     ...{ trash: options.trash, network: options.network, bot: vecdoBot, guard, services, enough },
+    stateOf: (chat) => states.of(chat),
   })
   // What the bot prepares for one press of the user, for what only they change.
   const cards = new Cards({
@@ -824,7 +825,7 @@ export async function startEngine(
       ...{ bot: vecdoBot, gate: authority, store, workspaces, runner, tasks: taskTools },
       ...{ computer, attachments, skills, cards, switches },
       place: inTheirPlace,
-      ...{ order, services, enough },
+      ...{ order, services, enough, stateOf: (chat) => states.of(chat) },
       steps: leftSteps,
       app: new BotApp({ store, place: inTheirPlace, pauses, runner, bot: vecdoBot }),
       now: options.vecdoBot?.now,

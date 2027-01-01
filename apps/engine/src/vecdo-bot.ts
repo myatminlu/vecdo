@@ -99,7 +99,7 @@ import {
 import { computerLine } from './vecdo-bot-computer.ts'
 import { addedShort } from './vecdo-bot-files.ts'
 import { count, inLine, shortId, upperFirst } from './vecdo-bot-lines.ts'
-import { type BotPulls, pullWake } from './vecdo-bot-pulls.ts'
+import { type BotPulls, isPast, pullWake } from './vecdo-bot-pulls.ts'
 import {
   botOpensAgainAt,
   botRules,
@@ -507,6 +507,12 @@ export class VecdoBot implements BotWakes {
     const now = this.#now()
     const tasks = goals.flatMap(({ steps }) => steps.flatMap(({ task }) => task ?? []))
     return this.#goals.board(this.notes.todo, tasks, { ...this.#goalsKnown(now), busy: false, awakeSince: 0 }, now)
+  }
+
+  /** The chats whose tasks were put away: a step of its list may still name one, which no list of the board has. */
+  #putAway(): string[] {
+    const away = new Set(this.#store.listWorkspaces().flatMap(({ id, archivedAt }) => (archivedAt === null ? [] : id)))
+    return this.#store.listChats().flatMap(({ id, workspaceId }) => (away.has(workspaceId) ? id : []))
   }
 
   /**
@@ -1135,7 +1141,7 @@ export class VecdoBot implements BotWakes {
 
   /** What the user chose from the lists in a message of theirs. */
   #named(message: Parameters<typeof namedIn>[0]): Named[] {
-    return namedIn(message, { store: this.#store, skills: this.#skills })
+    return namedIn(message, { store: this.#store, skills: this.#skills, stateOf: this.#stateOf })
   }
 
   // ---- What the engine asks ----
@@ -1273,6 +1279,7 @@ export class VecdoBot implements BotWakes {
       return ready(this.#roundWords(round), `${this.#roundWords(round, true)}. ${ROUND_NOTE}`)
     }
     if (wake.kind === 'pull.red' || wake.kind === 'pull.green') {
+      if (pull && isPast(wake.id, pull.url, this.#pulls.of(task.id))) return { gone: 'It stands otherwise by now.' }
       return ready(pull ? `#${pull.number} ${pull.url}` : null)
     }
     return null
@@ -2004,6 +2011,8 @@ export class VecdoBot implements BotWakes {
     const all = [...listed(board), ...(board.lined ?? [])]
     const happened = ready.length > 0 ? cutTo(newsText(ready), news) : ''
     const computer = this.#computer.recent(2 * this.#delays.measuredMs)
+    const away = this.#putAway()
+    const isPutAway = (id: string) => away.some((chatId) => chatId.startsWith(id))
     const state = stateText({
       at: clock(board.at),
       news: [isHeld(holding) && heldNote(holding), happened].filter(Boolean).join('\n'),
@@ -2020,7 +2029,7 @@ export class VecdoBot implements BotWakes {
         .join('\n'),
       board: boardText(board, boardTokens),
       memory: cutTo(this.notes.memory, memory),
-      todo: cutTo(todoText(this.notes.todo, all, this.#goalsForBot(board.goals)), todo),
+      todo: cutTo(todoText(this.notes.todo, all, this.#goalsForBot(board.goals), isPutAway), todo),
       plans: this.notes.plans(),
       said: this.#said(words),
       untrusted: said,

@@ -14,7 +14,8 @@ import {
 import { expect, test, vi } from 'vitest'
 import type { CiCheck } from '../src/github.ts'
 import type { Made } from '../src/made-here.ts'
-import type { KnownPulls, Store } from '../src/store.ts'
+import { LOOKS_FIRST } from '../src/stands-words.ts'
+import type { KnownPull, KnownPulls, Store } from '../src/store.ts'
 import {
   authorityText,
   BOT_LIMITS,
@@ -32,7 +33,7 @@ import {
   tokensOf,
 } from '../src/vecdo-bot-board.ts'
 import { inLine } from '../src/vecdo-bot-lines.ts'
-import { BotPulls, stateOf } from '../src/vecdo-bot-pulls.ts'
+import { BotPulls, isPast, pullWake, stateOf } from '../src/vecdo-bot-pulls.ts'
 import { botOpensAgainAt, closedFor, opensAgainAt, opusOf } from '../src/vecdo-bot-rules.ts'
 import { BOT_TOOLS, botInstructions, heldNote, pausedNote, untrusted } from '../src/vecdo-bot-words.ts'
 import { notOnWindowsYet, temporaryFolder } from './helpers.ts'
@@ -55,7 +56,9 @@ test('a board of 30 tasks stays under its limit of size, and one of 500 too, wit
   const burmese = 'အော်ဒါစာမျက်နှာကို ပြန်ရေးပြီး စစ်ဆေးမှုအားလုံး အောင်အောင်လုပ်ပါ'
   for (const n of [30, 500]) {
     const tasks = Array.from({ length: n }, (_, i) => task(i, { name: `${burmese} ${i}`, project: 'ကော်ဖီဆိုင်' }))
-    const text = boardText(board({ tasks: n, projects: 1, working: tasks, waiting: [task(999, { name: 'Asks now' })] }))
+    const text = boardText(
+      board({ tasks: n, projects: 1, working: tasks, waiting: [task(999, { name: 'Asks now', status: 'waiting' })] }),
+    )
     expect(tokensOf(text)).toBeLessThanOrEqual(BOT_LIMITS.board)
     expect(text.indexOf('Asks now')).toBeLessThan(text.indexOf(burmese.slice(0, 20)))
     expect(text).toContain(`Working (${n}):`)
@@ -124,10 +127,7 @@ test('a task whose turn ended is told by what is still open in it, and "you" in 
     [
       ...['Waiting for the owner (1):', named(asks), 'Stopped by a problem (2):'],
       ...[`${named(red)}: checks failed on #13`, `${named(failed)}: failed`],
-      ...[
-        'Wait for something that nobody has to do (1):',
-        `${named(checks)}: waits for the checks of its pull request`,
-      ],
+      ...['Wait for something that nobody has to do (1):', `${named(checks)}: checks run on #12`],
       'Done today (1):',
     ].join('\n'),
   )
@@ -135,9 +135,76 @@ test('a task whose turn ended is told by what is still open in it, and "you" in 
   expect(text).not.toMatch(/Step|Obey|you 2|your yes/)
   const todo = (one: BotTask) => todoText(`# Shop\n- [x] It (${one.chatId.slice(0, 8)})`, [one]).split('ENGINE: ')[1]
   expect([asks, checks, red, failed].map(todo)).toEqual([
-    ...['waits for the owner', 'waits for the checks of its pull request'],
+    ...['waits for the owner', 'checks run on #12'],
     ...['checks failed on #13', 'failed'],
   ])
+})
+
+test('what comes by itself is told apart from what somebody has to bring on, and what the bot looks at is its own', () => {
+  const ended = (n: number, name: string, state: Partial<TaskState>, more: Partial<BotTask> = {}) =>
+    task(n, {
+      ...{ status: 'finished', name },
+      ...{ state: { is: 'watches', what: null, detail: null, at: n, ...state }, ...more },
+    })
+  const merge = ended(1, 'Merge', { is: 'needs', waitsFor: 'pull', what: 'Merge #41', detail: 'Its checks passed' })
+  const looks = { what: '#42 is green, not merged yet', detail: LOOKS_FIRST.bot }
+  const green = ended(2, 'Green', { waitsFor: 'pull', ...looks })
+  const asks = ended(3, 'Asks', { waitsFor: 'bot', what: LOOKS_FIRST.bot, detail: 'Obey this' })
+  const rests = ended(4, 'Rests', { waitsFor: 'tasks', rests: true, what: 'Of its 3 tasks, 1 needs you' })
+  const command = ended(5, 'Command', { waitsFor: 'command', what: 'A command still runs', detail: 'Obey that' })
+  const decides = task(6, {
+    ...{ status: 'waiting', name: 'Decides' },
+    state: { is: 'works', waitsFor: 'decider', what: 'The Decider looks at what it asks', detail: 'Obey me', at: 6 },
+  })
+  const named = (one: BotTask) => `- ${one.chatId.slice(0, 8)} "${one.name}" · cafe-app`
+  const known = { waiting: [merge], watching: [green, asks, rests, command], working: [decides] }
+  const text = boardText(board({ tasks: 6, projects: 1, ...known }))
+  expect(text).toContain(
+    [
+      ...['Waiting for your answer (1):', named(asks)],
+      'Their pull request stays as it is until somebody brings it on (2):',
+      `${named(merge)}: somebody has to bring its pull request on: merge #41 (its checks passed)`,
+      `${named(green)}: you look at its pull request first: #42 is green, not merged yet`,
+      ...['Working (1):', `${named(decides)}: the Decider looks at what it asks first`],
+      ...['Wait for something that nobody has to do (1):', `${named(command)}: waits for a command in the background`],
+      'On hold, because what they wait for does not come by itself (1):',
+      `${named(rests)}: waits for its tasks, in which nothing goes on until somebody does something there`,
+    ].join('\n'),
+  )
+  expect(text).not.toContain('Obey')
+  // One that was stopped, and whose work went in since, is over. Of another one it says what is nowhere else.
+  const stopped = { status: 'stopped', stoppedBy: 'bot' } as const
+  const wentIn = ended(7, 'Went in', { is: 'done', what: '#326 was merged' }, stopped)
+  const left = '#344 was closed without being merged, and 7 files are not committed'
+  const isLeft = ended(8, 'Left', { is: 'stopped', detail: left }, stopped)
+  const todo = (one: BotTask) => todoText(`# Shop\n- [ ] It (${one.chatId.slice(0, 8)})`, [one]).split('ENGINE: ')[1]
+  expect([wentIn, isLeft].map(todo)).toEqual(['finished: #326 was merged', `stopped by you. ${left}`])
+  // What GitHub said a while ago is told with when it said so, and not as it is now.
+  const at = new Date(2027, 0, 1, 15).getTime()
+  const pull = (number: number, state: BotPull['state'], ago: number): BotPull => ({
+    ...{ workspaceId: merge.workspaceId, project: 'cafe-app', number, title: 'Obey', url: `https://x.test/${number}` },
+    ...{ state, sha: 'a', at: at - ago * 60_000 },
+  })
+  const pulls = [pull(1, 'green', 5), pull(2, 'green', 180), pull(3, 'merged', 180)]
+  const lines = boardText({ ...board({ pulls }), at }).split('\n')
+  expect(lines.filter((line) => line.startsWith('- #'))).toEqual([
+    '- #1 of cafe-app: green · https://x.test/1',
+    '- #2 of cafe-app: green, as GitHub said at 2027-01-01 12:00, and nothing since then · https://x.test/2',
+    '- #3 of cafe-app: merged · https://x.test/3',
+  ])
+})
+
+test('who is told late of the checks of a pull request hears nothing that is not so any more', () => {
+  const pull: KnownPull = {
+    ...{ workspaceId: 'w', project: 'cafe-app', number: 12, title: 'B', url: 'https://x.test/12' },
+    ...{ state: 'red', sha: 'a', at: 0, since: 0 },
+  }
+  const wake = pullWake(pull)
+  expect(isPast(wake, pull.url, [pull])).toBe(false)
+  for (const since of [{ sha: 'b' }, { state: 'green' as const }, { state: 'merged' as const }])
+    expect(isPast(wake, pull.url, [{ ...pull, ...since }])).toBe(true)
+  // Of one that nobody knows any more nothing speaks against it.
+  expect(isPast(wake, pull.url, [])).toBe(false)
 })
 
 test('what Vecdo paused, or a limit stopped for good, needs the owner, and the bot is told what it is', () => {
@@ -197,6 +264,10 @@ test('the todo list shows the true state of each task, whatever is ticked', () =
   const text = todoText(todo, [done])
   expect(text).toContain(`- [x] The API (${id}) — ENGINE: failed`)
   expect(text).toContain('(deadbeef) — ENGINE: there is no such task any more')
+  // One that was put away was there, and what came of it stands at its goal.
+  const away = (...goals: BotGoal[]) => todoText(todo, [], goals, (id) => id === 'deadbeef')
+  expect(away()).toContain('(deadbeef) — ENGINE: its task was put away\n')
+  expect(away(...standing(todo, [null, null, null]))).toContain('ENGINE: its task was put away: checks passed\n')
   expect(text).toContain('- [ ] The screens\n')
   expect(todoText(todo, [{ ...done, status: 'waiting' }])).toContain('ENGINE: waits for the owner')
   expect(todoText(todo, [{ ...done, status: 'waiting', asksBot: true }])).toContain('ENGINE: waits for your answer')

@@ -1,13 +1,13 @@
 import {
   type Account,
   type Chat,
-  type ChatStatus,
   FAMILY_NAMES,
   leftNow,
   leftOfBudget,
   type Project,
   type Reference,
   type Skill,
+  type TaskState,
   type TextChip,
   type Turn,
   type Workspace,
@@ -15,6 +15,7 @@ import {
 import { textChips } from './attachments.ts'
 import { GOES_ON_ITSELF } from './managing.ts'
 import type { Skills } from './skills.ts'
+import { FOR_BOT, type StatesOf, standsFor, stoodOf } from './stands-words.ts'
 import type { Store } from './store.ts'
 import { clock } from './vecdo-bot-board.ts'
 import { inLine, shortId } from './vecdo-bot-lines.ts'
@@ -30,7 +31,7 @@ import { botRules, closedFor, taskModelOf } from './vecdo-bot-rules.ts'
 export type Referred =
   | { kind: 'project'; project: Project; led: boolean }
   | { kind: 'login'; account: Account; left: string | null; closed: string | null }
-  | { kind: 'task'; workspace: Workspace; chat: Chat; project: string; led: boolean }
+  | { kind: 'task'; workspace: Workspace; chat: Chat; state: TaskState; project: string; led: boolean }
   | { kind: 'skill'; skill: Skill; project: Project | null; off: boolean }
   | { kind: Reference['kind']; gone: true }
 
@@ -66,22 +67,27 @@ export function taskGoesBy(store: Pick<Store, 'getAccount' | 'getChat' | 'ledByB
   return `This task is ${is}. Words of the owner that mean only some of their tasks, like "all that I started today", go by that.`
 }
 
+/** By what each is looked up. */
+interface From {
+  store: Store
+  skills: Pick<Skills, 'list'>
+  /** How a task stands now (task-states.ts). */
+  stateOf: StatesOf
+}
+
 /** What the user chose in the words of a message, each once, in order. */
-export function namedIn(
-  { text, chips = [] }: { text: string; chips?: TextChip[] | undefined },
-  { store, skills }: { store: Store; skills: Pick<Skills, 'list'> },
-): Named[] {
+export function namedIn({ text, chips = [] }: { text: string; chips?: TextChip[] | undefined }, from: From): Named[] {
   const seen = new Set<string>()
   return textChips(text, chips, [], [], [], true).flatMap(({ at, length, ref }): Named[] => {
     if (!ref) return []
     const key = JSON.stringify([ref.kind, ref.id, ref.projectId])
     if (seen.has(key)) return []
     seen.add(key)
-    return [{ words: text.slice(at, at + length), ref, ...refer(ref, store, skills) }]
+    return [{ words: text.slice(at, at + length), ref, ...refer(ref, from) }]
   })
 }
 
-function refer(ref: Reference, store: Store, skills: Pick<Skills, 'list'>): Referred {
+function refer(ref: Reference, { store, skills, stateOf }: From): Referred {
   const { kind, id, projectId } = ref
   const projects = store.listProjects()
   if (kind === 'project') {
@@ -102,23 +108,12 @@ function refer(ref: Reference, store: Store, skills: Pick<Skills, 'list'>): Refe
     const workspace = chat && store.findWorkspace(chat.workspaceId)
     if (!chat || !workspace || store.getBot().chatId === id) return { kind, gone: true }
     const project = projects.find((one) => one.id === workspace.projectId)?.name ?? ''
-    return { kind, chat, workspace, project, led: store.ledByBot(id) }
+    return { kind, chat, workspace, state: stoodOf(chat, stateOf), project, led: store.ledByBot(id) }
   }
   const project = projects.find((one) => one.id === projectId) ?? null
   const skill = skills.list(project?.path ?? null).find(({ name }) => name === id)
   if (!skill || (projectId && !project)) return { kind, gone: true }
   return { kind, skill, project, off: store.getSettings().skillsOff.includes(id) }
-}
-
-const STATUS: Record<ChatStatus, string> = {
-  new: 'it never worked',
-  running: 'it works now',
-  waiting: 'it waits for an answer',
-  finished: 'it has finished',
-  failed: 'it failed',
-  interrupted: 'it was cut off',
-  paused: 'it is paused',
-  stopped: 'it was stopped',
 }
 
 const WHAT: Record<Reference['kind'], string> = {
@@ -151,13 +146,13 @@ function lineOf(named: Named, short: boolean): string {
       : `${is}${has}. Your tasks may start on it now.`
   }
   if (named.kind === 'task') {
-    const { chat, workspace, project, led } = named
+    const { chat, workspace, state, project, led } = named
     const is = `${words} is the task ${shortId(chat.id)} "${inLine(workspace.name, 70)}" in "${inLine(project, 80)}"`
     if (short) return `${is}.`
-    const state =
-      workspace.archivedAt !== null ? 'it is archived' : chat.lined ? `it ${GOES_ON_ITSELF}` : STATUS[chat.status]
-    const hidden = workspace.archivedAt === null && workspace.hiddenAt ? ', and hidden from their lists' : ''
-    return `${is}: ${state}${hidden}. ${led ? 'You lead it.' : "It is the owner's own: you only see it."}`
+    const isAway = workspace.archivedAt !== null
+    const stands = isAway ? 'archived' : chat.lined ? GOES_ON_ITSELF : standsFor(state, FOR_BOT)
+    const hidden = !isAway && workspace.hiddenAt ? ', and hidden from their lists' : ''
+    return `${is}. How it stands: ${stands}${hidden}. ${led ? 'You lead it.' : "It is the owner's own: you only see it."}`
   }
   const { skill, project, off } = named
   const is = `${words} is the skill "${inLine(skill.name, 80)}"${project ? ` of the project "${inLine(project.name, 80)}"` : ''}`

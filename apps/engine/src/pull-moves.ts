@@ -1,4 +1,4 @@
-import type { Chat, WaitsFor } from '@vecdo/protocol'
+import { type Chat, PULL_STANDS, pullIs, toMerge, type WaitsFor } from '@vecdo/protocol'
 import type { KnownPull, KnownPulls, Store } from './store.ts'
 import { endOf, isOver, nameOf } from './vecdo-bot-pulls.ts'
 
@@ -84,15 +84,15 @@ export class PullMoves {
       return { ...{ is, what, detail: null, since, waitsFor: 'pull', isMerge: false }, ...more }
     }
     const isLong = (ms: number, from = since) => this.#now - from >= ms
-    if (state === 'red') return as('problem', `Checks failed on ${name}`)
-    if (conflicts) return as('problem', `${name} has conflicts`)
+    if (state === 'red') return as('problem', PULL_STANDS.red(name))
+    if (conflicts) return as('problem', PULL_STANDS.conflicts(name))
     // By the last word of GitHub and not by the clock: nobody has asked it while this computer slept.
     if (state === 'running' && pull.at - since >= CHECKS_MS)
       return as('problem', `The checks of ${name} do not end`, { waitsFor: 'checks' })
-    if (state === 'running') return as('waits', `Checks run on ${name}`, { waitsFor: 'checks' })
+    if (state === 'running') return as('waits', PULL_STANDS.running(name), { waitsFor: 'checks' })
     const into = this.#into(pull)
     if (into && !isFirst(into)) return as('waits', `${nameOf(into)} goes into ${name} first`, this.#after(into, pull))
-    if (draft) return as('theirs', `${name} is a draft`, { detail: 'Nobody goes on with it' })
+    if (draft) return as('theirs', PULL_STANDS.draft(name), { detail: 'Nobody goes on with it' })
     const under = this.#under(pull)
     if (under && isOver(under)) {
       const from = Math.max(since, under.since)
@@ -115,7 +115,7 @@ export class PullMoves {
     if (review === 'missing') return as('theirs', `${name} needs a review, and nobody was asked for one`)
     const checked =
       state === 'green' ? 'Its checks passed' : notRun ? 'GitHub could not run its checks' : 'Nothing checks it'
-    return as('theirs', `Merge ${name}${under ? ` into ${nameOf(under)}` : ''}`, { detail: checked, isMerge: true })
+    return as('theirs', `${toMerge(name)}${under ? ` into ${nameOf(under)}` : ''}`, { detail: checked, isMerge: true })
   }
 
   /** That one waits for another one, and whether that goes on by itself. Two that wait for each other do not. */
@@ -188,12 +188,4 @@ export const firstOfMoves = <T extends { moves: Moves }>(all: readonly T[]): T |
   FIRST.flatMap((is) => all.find(({ moves }) => moves.is === is) ?? [])[0]
 
 /** How a pull request stands, in words that go on in a sentence, whoever has to do something for it. */
-export function pullWords(pull: KnownPull): string {
-  const { state, draft } = pull
-  const name = nameOf(pull)
-  if (state === 'merged') return `${name} was merged`
-  if (state === 'closed') return `${name} was closed without being merged`
-  if (state === 'running') return `Checks run on ${name}`
-  if (draft) return `${name} is a draft`
-  return state === 'green' ? `${name} is green, not merged yet` : `${name} is open, not merged yet`
-}
+export const pullWords = (pull: KnownPull): string => PULL_STANDS[pullIs(pull)](nameOf(pull))
