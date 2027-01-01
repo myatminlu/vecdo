@@ -16,6 +16,10 @@ name: Way 2, the board and the ideas
 - waitForAnimationToEnd:
     timeout: 1500
 - takeScreenshot: ${NAME}-11-filter
+- scrollUntilVisible:
+    element: shop-web
+    centerElement: true
+    timeout: 15000
 - tapOn: shop-web
 - waitForAnimationToEnd:
     timeout: 1000

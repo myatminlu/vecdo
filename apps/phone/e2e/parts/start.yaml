@@ -6,7 +6,14 @@ appId: dev.vecdo.phone
     visible:
       id: try
     timeout: 90000
-- tapOn: ${LANGUAGE}
+# The button itself says "English" too, so nothing is chosen where the app speaks it already.
+- runFlow:
+    when:
+      true: ${LANGUAGE != 'English'}
+    commands:
+      - tapOn:
+          id: language
+      - tapOn: ${LANGUAGE}
 - waitForAnimationToEnd:
     timeout: 1000
 - takeScreenshot: ${NAME}-0-welcome

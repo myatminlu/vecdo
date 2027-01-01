@@ -1,0 +1,40 @@
+appId: dev.vecdo.phone
+name: Way 5, while the Mac is away
+---
+- runFlow: ../parts/start.yaml
+- tapOn:
+    id: tab-library
+- waitForAnimationToEnd:
+    timeout: 1200
+- tapOn: Mac.*
+- waitForAnimationToEnd:
+    timeout: 1500
+- scrollUntilVisible:
+    element: "${SLEEP}"
+    centerElement: true
+    timeout: 10000
+# An iPhone turns it only where the switch is, at the end of the row.
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - tapOn: "${SLEEP}"
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - tapOn:
+          id: "${SLEEP}"
+          point: 92%, 50%
+- waitForAnimationToEnd:
+    timeout: 1500
+- runFlow: ../parts/back.yaml
+- extendedWaitUntil:
+    visible:
+      id: tab-home
+    timeout: 15000
+- tapOn:
+    id: tab-home
+- waitForAnimationToEnd:
+    timeout: 1500
+- takeScreenshot: ${NAME}-27-home-away

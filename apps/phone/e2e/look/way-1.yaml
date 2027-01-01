@@ -10,7 +10,23 @@ name: Way 1, from the first page to a question and a task
 - waitForAnimationToEnd:
     timeout: 1200
 - takeScreenshot: ${NAME}-01-welcome-en
-- tapOn: ${LANGUAGE}
+- tapOn:
+    id: language
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-01-languages
+# It speaks English already, and its button says so too: there a tap beside the menu closes it.
+- runFlow:
+    when:
+      true: ${LANGUAGE != 'English'}
+    commands:
+      - tapOn: ${LANGUAGE}
+- runFlow:
+    when:
+      true: ${LANGUAGE == 'English'}
+    commands:
+      - tapOn:
+          point: 50%, 45%
 - waitForAnimationToEnd:
     timeout: 1200
 - takeScreenshot: ${NAME}-02-welcome

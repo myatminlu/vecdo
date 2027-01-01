@@ -34,12 +34,13 @@ some() {
 }
 long='The box needs a label with the number of the order and the name of the person who packed it.'
 burmese='ဘူးပေါ်မှာ အော်ဒါနံပါတ်နဲ့ ထုပ်ပိုးတဲ့သူရဲ့ နာမည်ကို label ကပ်ပေးပါ။'
-en=(-e 'WORDS=Add gift cards to the shop' -e "LONG=$long $long $long $long" -e LANGUAGE=English -e 'STOP=Stop everything' -e 'IDEA=Gift cards for regular customers' -e NEW=New -e PROJECT=Project -e BACK=Back -e CANCEL=Cancel -e 'SEARCH=Search tasks' -e 'ASK=Ask Vecdo Bot about this' -e 'TASK=.*Test the search.*' -e CLOSE=Close)
-my=(-e 'WORDS=ဆိုင်ထဲမှာ လက်ဆောင်ကတ် ထည့်ပေးပါ' -e "LONG=$burmese $burmese $burmese $burmese" -e LANGUAGE=မြန်မာ -e 'STOP=အကုန် ရပ်မယ်' -e 'IDEA=ပုံမှန်ဝယ်သူတွေအတွက် လက်ဆောင်ကတ်' -e NEW=အသစ် -e PROJECT=Project -e BACK=ပြန်သွားမယ် -e CANCEL=မလုပ်တော့ဘူး -e 'SEARCH=Task ရှာမယ်' -e 'ASK=ဒီအကြောင်း Bot ကို မေးမယ်' -e 'TASK=.*ရှာတဲ့ကွက် စမ်းတာ.*' -e CLOSE=ပိတ်မယ်)
+en=(-e 'WORDS=Add gift cards to the shop' -e "LONG=$long $long $long $long" -e LANGUAGE=English -e 'STOP=Stop everything' -e 'IDEA=Gift cards for regular customers' -e NEW=New -e PROJECT=Project -e BACK=Back -e CANCEL=Cancel -e 'SEARCH=Search tasks' -e 'ASK=Ask Vecdo Bot about this' -e 'TASK=.*Test the search.*' -e CLOSE=Close -e 'SLEEP=Let it sleep')
+my=(-e 'WORDS=ဆိုင်ထဲမှာ လက်ဆောင်ကတ် ထည့်ပေးပါ' -e "LONG=$burmese $burmese $burmese $burmese" -e LANGUAGE=မြန်မာ -e 'STOP=အကုန် ရပ်မယ်' -e 'IDEA=ပုံမှန်ဝယ်သူတွေအတွက် လက်ဆောင်ကတ်' -e NEW=အသစ် -e PROJECT=Project -e BACK=ပြန်သွားမယ် -e CANCEL=မလုပ်တော့ဘူး -e 'SEARCH=Task ရှာမယ်' -e 'ASK=ဒီအကြောင်း Bot ကို မေးမယ်' -e 'TASK=.*Search စမ်းတာ.*' -e CLOSE=ပိတ်မယ် -e 'SLEEP=Mac ကို sleep လုပ်ကြည့်မယ်')
 if [ "$set" = way ]; then
   xcrun simctl ui "$phone" appearance dark
-  some my "way-1 way-2 way-3 way-4" "${my[@]}"
-  some en "way-1 way-3" "${en[@]}"
+  some my "way-1 way-2 way-3 way-4 way-5" "${my[@]}"
+  xcrun simctl ui "$phone" appearance light
+  some en "way-1 way-2 way-3" "${en[@]}"
 else
   xcrun simctl ui "$phone" appearance light
   some light "1-pages 5-forms" "${my[@]}" -e 'LEAVE=Demo က ထွက်မယ်'
