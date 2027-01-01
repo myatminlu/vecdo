@@ -410,7 +410,7 @@ function Things({
         // Not when it gave way: then the card below that asks its things takes the focus, when it had it.
         focus={hadFocus.current && !(again && !wentOut)}
         onShow={() => setShown(!shown)}
-        // All of it skipped sends nothing, so the task still waits. What went to its agent ends nothing.
+        // All of it skipped starts nothing, and something else may still be open there, like its pull request.
         foot={open && !decisionId && answeredCount(given, count) === 0 ? foot : null}
       />
     )

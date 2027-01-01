@@ -3,6 +3,7 @@ import { type Chat, type ChatEvent, MARK_DONE, type MarkedDone, type TurnEvent }
 import { act } from 'react'
 import { afterAll, afterEach, beforeAll, expect, onTestFinished, test, vi } from 'vitest'
 import { whatIsLeft } from '../src/renderer/task/enough.ts'
+import { keep } from '../src/renderer/task/left-answers.ts'
 import { transcript } from '../src/renderer/task/transcript.ts'
 import { MEANT_MS } from '../src/renderer/voice/presses.ts'
 import { account, engineOf, fillPage, openWindow, reads, settle, stopsClock, taskOf } from './chat-window.ts'
@@ -94,7 +95,12 @@ async function shown(chat: Partial<Chat>, events: ChatEvent[], answer: () => Pro
     answers: { 'chat.done': answer },
   })
   const window = await openWindow(engine)
-  onTestFinished(window.close)
+  onTestFinished(() => {
+    window.close()
+    // What they picked in a card is kept by its place in the chat, which is the same in the next test.
+    for (const block of transcript(events))
+      if (block.type === 'left') keep(block.id, { answers: [], drafts: [], message: null, sent: false })
+  })
   await window.open('Shop')
   const card = (label: string) => window.holder.querySelector<HTMLElement>(`section[aria-label="${label}"]`)
   const names = (within: ParentNode | null) =>
@@ -179,12 +185,22 @@ test('who has answered all of it finds Send there, and nothing under it', async 
   expect(names(asks())).not.toContain(MARK_DONE)
 })
 
-test('once all of it is skipped the quiet line has the button, because nothing was sent and the task waits on', async () => {
+test('once all of it is skipped, which starts nothing, the quiet line has the button while something else is open there', async () => {
   const asked = eventsOf(started(), status({ decide: [ASKS] }), FINISHED)
-  const { asks, names, press, sent, engine } = await shown({ state: asking('Which green?') }, asked)
+  const lastTurn = { ...taskOf('shop', 'Shop').chat.lastTurn, endedAt: 4_000 } as Chat['lastTurn']
+  const { asks, names, press, sent, engine } = await shown({ lastTurn, state: asking('Which green?') }, asked)
   await press('Skip', asks() ?? undefined)
   expect(asks()?.textContent).toContain('Skipped')
-  expect(names(asks())).toEqual(['Show', MARK_DONE])
+  const stands_ = async (state: Chat['state']) => {
+    act(() => engine.chat('shop', { state }))
+    await settle()
+    return names(asks())
+  }
+  // The engine hears that nobody answers it, and then says what of the task is still open.
+  expect(sent('bot.dropLeft')).toMatchObject([{ chatId: 'shop' }])
+  expect(await stands_(stands('done'))).toEqual(['Show'])
+  const watches = stands('watches', { waitsFor: 'pull', what: '#12 is not merged yet' })
+  expect(await stands_(watches)).toEqual(['Show', MARK_DONE])
   await press(MARK_DONE, asks() ?? undefined)
   expect(sent('chat.done')).toEqual([{ chatIds: ['shop'] }])
   expect(engine.turns()).toEqual([])
