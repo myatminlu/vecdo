@@ -67,7 +67,15 @@ import {
   taskModelOf,
 } from './vecdo-bot-rules.ts'
 import type { BotSwitches } from './vecdo-bot-switch.ts'
-import { ANSWER_TOOL, BOT_TOOLS, CARD_TOOL, COMPUTER_TOOL, pausedNote, untrusted } from './vecdo-bot-words.ts'
+import {
+  ANSWER_TOOL,
+  BOT_TOOLS,
+  CARD_TOOL,
+  COMPUTER_TOOL,
+  MOST_PLANS,
+  pausedNote,
+  untrusted,
+} from './vecdo-bot-words.ts'
 import { isOwners, mayAsk, ownWords, phoneOf } from './whose-words.ts'
 import type { Workspaces } from './workspaces.ts'
 
@@ -327,11 +335,21 @@ export class BotTools {
       case 'write_todo':
         this.#bot.notes.write('todo', text('text'))
         return `Kept. The owner sees it, with how each step really stands. ${this.#bot.wroteTodo(caller.turn.id)}`.trim()
-      case 'write_plan':
-        this.#bot.notes.write(`plans/${text('name')}`, text('text'))
-        return text('text') ? `Kept the plan "${text('name')}".` : `Deleted the plan "${text('name')}".`
-      case 'read_plan':
-        return this.#bot.notes.plan(text('name')) || `There is no plan "${text('name')}".`
+      case 'write_plan': {
+        const went = this.#bot.notes.write(`plans/${text('name')}`, text('text'))
+        if (!text('text')) return `Deleted the plan "${text('name')}".`
+        return `Kept the plan "${text('name')}".${went ? ` There were ${MOST_PLANS} already, so "${went}" went, which you had not changed for the longest time.` : ''}`
+      }
+      case 'read_plan': {
+        const found = text('name') && this.#bot.notes.plan(text('name'))
+        if (found) return found
+        const plans = this.#bot.notes.newestPlans()
+        const all =
+          plans.length > 0
+            ? `You have these, the one that you changed last first: ${plans.join(', ')}.`
+            : 'You have no plans.'
+        return text('name') ? `There is no plan "${text('name')}". ${all}` : all
+      }
     }
     throw new BotRefused(`You have no tool ${name}.`)
   }

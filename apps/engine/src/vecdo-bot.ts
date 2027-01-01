@@ -2017,7 +2017,7 @@ export class VecdoBot implements BotWakes {
       board: boardText(board, boardTokens),
       memory: cutTo(this.notes.memory, memory),
       todo: cutTo(todoText(this.notes.todo, all, this.#goalsForBot(board.goals)), todo),
-      plans: this.notes.plans(),
+      plans: this.notes.newestPlans(),
       said: this.#said(words),
       untrusted: said,
     })

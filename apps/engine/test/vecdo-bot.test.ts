@@ -625,6 +625,14 @@ test('its notes are its own, in files of Vecdo, and the user reads, changes and 
   expect(text).toContain('## Memory\nThe owner likes short answers.')
   expect(text).toContain(`- [x] The API (${task.id.slice(0, 8)}) — ENGINE: finished`)
   expect(text).toContain('## Plans, which read_plan gives you\n- evil')
+  // Without a name, or with one that is not there, it hears which plans there are.
+  expect(await tell('Which plans?', tool('read_plan', {}))).toContain(
+    'You have these, the one that you changed last first: evil.',
+  )
+  expect(await tell('That one', tool('read_plan', { name: 'good' }))).toContain(
+    'There is no plan "good". You have these, the one that you changed last first: evil.',
+  )
+  expect(await tell('This one', tool('read_plan', { name: 'evil' }))).toContain('The whole plan')
   // Too long is refused, not cut, and the old one stays.
   expect(await tell('More', tool('write_memory', { text: 'x'.repeat(12_001) }))).toContain('12000 letters at most')
   await client().request('bot.note', { name: 'memory', text: '' })

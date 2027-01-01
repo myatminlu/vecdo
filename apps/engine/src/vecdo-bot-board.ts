@@ -1,4 +1,4 @@
-import { readdirSync, rmSync, statSync } from 'node:fs'
+import { lstatSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   type BotAside,
@@ -34,6 +34,7 @@ import type { Store } from './store.ts'
 import { MARKS, type ReadStep, readStep } from './todo-marks.ts'
 import { count, inLine, lowerFirst, shortId } from './vecdo-bot-lines.ts'
 import { botRules, closedFor, lendable, taskModelOf } from './vecdo-bot-rules.ts'
+import { MOST_PLANS } from './vecdo-bot-words.ts'
 
 // What Vecdo Bot knows: the board, which the engine makes from its database each time, and the notes that the bot
 // wrote itself. Every part has a limit of its own, so that a chat that lives for months costs as much at every wake-up
@@ -55,7 +56,6 @@ const COMMAND = { letters: 8_000, tokens: 4_000 }
 export const MEMORY_LETTERS = 12_000
 const TODO_LETTERS = 12_000
 const PLAN_LETTERS = 24_000
-const MOST_PLANS = 30
 /** How many tasks of a list clients get at most. The numbers beside them count all. */
 const LISTED = 100
 /** How many letters clients get of a command that is set aside for the user. All of it is in its chat. */
@@ -746,6 +746,16 @@ export class BotNotes {
       .sort()
   }
 
+  /** The names of its plans, the one that was changed last first. */
+  newestPlans(): string[] {
+    const changedAt = (name: string) =>
+      lstatSync(join(this.#folder, 'plans', `${name}.md`), { throwIfNoEntry: false })?.mtimeMs ?? 0
+    return this.plans()
+      .map((name) => ({ name, at: changedAt(name) }))
+      .sort((a, b) => b.at - a.at)
+      .map(({ name }) => name)
+  }
+
   list(): BotNote[] {
     const note = (name: string): BotNote => {
       const file = join(this.#folder, `${name}.md`)
@@ -755,26 +765,34 @@ export class BotNotes {
     return [note('memory'), note('todo'), ...this.plans().map((name) => note(`plans/${name}`))]
   }
 
-  /** Writes a note, or deletes it with an empty text. It throws with what is wrong, in words for who wrote it. */
-  write(name: string, given: string): void {
+  /**
+   * Writes a note, or deletes it with an empty text. It throws with what is wrong, in words for who wrote it. Gives the
+   * name of the plan that went for a new one, where there were as many as are kept.
+   */
+  write(name: string, given: string): string | null {
     const text = withoutSecrets(given).trim()
+    if (name.startsWith('plans/')) return this.#writePlan(planName(name.slice('plans/'.length)), text)
     if (name === 'memory') this.#write('memory.md', text, MEMORY_LETTERS, 'The memory')
     else if (name === 'todo') this.#write('todo.md', text, TODO_LETTERS, 'The todo list')
-    else if (name.startsWith('plans/')) this.#writePlan(planName(name.slice('plans/'.length)), text)
     else throw new RequestError('invalid', `There is no note "${name}"`)
+    return null
   }
 
-  #writePlan(name: string, text: string): void {
+  #writePlan(name: string, text: string): string | null {
     const folder = join(this.#folder, 'plans')
+    // A link in its place is removed itself, never what it leads to.
+    const remove = (plan: string) => rmSync(join(folder, `${plan}.md`), { force: true })
     if (!text) {
-      // A link in its place is removed itself, never what it leads to.
-      if (isOwnFolder(folder, this.#root)) rmSync(join(folder, `${name}.md`), { force: true })
-      return
+      if (isOwnFolder(folder, this.#root)) remove(name)
+      return null
     }
-    const known = this.plans()
-    if (!known.includes(name) && known.length >= MOST_PLANS)
-      throw new RequestError('invalid', `There are ${MOST_PLANS} plans already. Delete one that is done first.`)
+    const known = this.newestPlans()
+    const oldest = known.includes(name) || known.length < MOST_PLANS ? undefined : known.at(-1)
+    // First the new one, so that none goes for one that is not kept.
     this.#write(join('plans', `${name}.md`), text, PLAN_LETTERS, 'A plan')
+    if (oldest === undefined) return null
+    remove(oldest)
+    return oldest
   }
 
   #read(name: string): string {
