@@ -138,7 +138,7 @@ export function LimitsMenu({
       {rows.map((row) => (
         <LimitRow key={row.name} row={row} />
       ))}
-      {problem && <p className={styles.quiet}>{problem}</p>}
+      {problem && <p className={styles.reason}>{problem}</p>}
       {rows.length === 0 && !problem && <p className={styles.quiet}>The agent could not say its limits yet.</p>}
       {byTask !== null && (
         <div className={styles.top}>

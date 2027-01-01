@@ -297,6 +297,8 @@ vecdo accounts add claude "Key" --key --budget 20   # an API key with 20 US doll
 vecdo accounts                               # what is left on each
 ```
 
+What is left is as new as the last word of its provider: an agent that works hears it with its answers, and Vecdo asks for the rest. A provider can refuse to say it for a while, when it is asked too often. Then Vecdo waits as long as it wants, and shows the last figure with a clock and its age, like "27% 42m ago", and why. By such an old figure it starts nothing that one of now would not let it start: the older it is, the less Vecdo Bot counts on.
+
 When an account reaches its limit, its tasks wait for the reset and then go on by themselves, see [While you are away](#while-you-are-away).
 
 **Going on with another account at a limit is off** until you turn it on, on the page Accounts, in Settings › General or with `vecdo auto-switch on`. Read what your provider says about that first: the terms of OpenAI forbid going around limits, and an account could be blocked. When it is on, another account of the same agent goes on with the whole conversation. Vecdo never picks another agent, another model or an API key for this by itself, but for tasks of Vecdo Bot a key that you ticked for it, once you turned that on.
