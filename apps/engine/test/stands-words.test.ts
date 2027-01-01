@@ -75,6 +75,8 @@ test('an agent, Vecdo Bot and the voice hear of every task what the screens show
   const main = did('Main', FINISHED)
   const part = task('Part', { leadChatId: main.chatId })
   turn(part.chatId, says([asks('Which page?', 'This', 'That')]), FINISHED)
+  const ended = { is: 'stands' as const, at: clock.now, followUps: [] }
+  store.setEnough(did('Ended', FINISHED).chatId, { ...ended, left: ['The docs'] })
   clock.now += 2 * MINUTE
 
   const { agent, bot, voice, named, family } = readers(world)
@@ -94,10 +96,12 @@ test('an agent, Vecdo Bot and the voice hear of every task what the screens show
     Merged: 'finished: #15 was merged',
     Main: 'waits for its tasks, in which nothing goes on until somebody does something there',
     Part: 'waits for the user',
+    Ended: 'ended by the user (the docs)',
   })
   // The bot is never told that it waits for itself, and the user has another name there.
   const theirs = { Asked: 'waits for the owner', Waiting: 'waits for the owner', Part: 'waits for the owner' }
-  expect(await bot()).toEqual({ ...told, ...theirs, Looked: 'waits for your answer' })
+  const over = { Ended: 'ended by the owner (the docs)' }
+  expect(await bot()).toEqual({ ...told, ...theirs, ...over, Looked: 'waits for your answer' })
   expect(named(main.chatId)).toContain(`How it stands: ${told.Main}. `)
   expect(family(main.chatId, main.turn.id)).toBe('With its 1 task: 1 waiting for the owner.')
 
@@ -105,6 +109,7 @@ test('an agent, Vecdo Bot and the voice hear of every task what the screens show
   expect(Object.keys(spoken).slice(0, 4).toSorted()).toEqual(['Asked', 'Green', 'Part', 'Waiting'])
   expect(spoken).toMatchObject({
     Fine: expect.stringMatching(/^is done, /),
+    Ended: expect.stringMatching(/^is done, /),
     Asked: expect.stringContaining('It wants an answer: Which runner?'),
     Broken: expect.stringMatching(/^was stopped by a problem \(Its last checks did not pass/),
     Waiting: expect.stringContaining('It wants an answer: Which colour?'),
