@@ -56,10 +56,10 @@ import { BotConversation } from './BotConversation.tsx'
 import { BotCharacter } from './BotMood.tsx'
 import styles from './BotPage.module.css'
 import { BotPanel, type ChatNews } from './BotPanel.tsx'
-import { ComputerPart } from './ComputerPart.tsx'
+import { ComputerRow } from './ComputerRow.tsx'
 import { ComputerView } from './ComputerView.tsx'
 import { botChoice, botPicker, choiceNotes } from './choice.ts'
-import { EverythingBanner, useHanded } from './Everything.tsx'
+import { useHanded } from './Everything.tsx'
 import { Everything } from './everything.ts'
 import { FirstMessages, firstMessages } from './FirstMessages.tsx'
 import { GoalCards } from './GoalCards.tsx'
@@ -214,10 +214,11 @@ export function BotPage(props: PageProps) {
     const tab = attachmentTab(shown)
     if (tab) latest.current(tab)
   }, [])
-  // How this computer is, measured only while the user sees it: with what is about the bot itself, or in its tab.
+  // How this computer is, measured only while the user sees it: over all tasks, or in its tab.
   const tabShown = pages.list.find(({ name }) => name === pages.shown) ?? null
-  const seesOwn = useSideView().open.includes('bot') && chatId !== null && board && !tabShown
-  const computerNow = useComputer(state.client, 'computer.now', seesOwn)
+  const seesTasks = chatId !== null && board && !tabShown
+  const seesOwn = useSideView().open.includes('bot') && seesTasks
+  const computerNow = useComputer(state.client, 'computer.now', seesTasks && onPages !== undefined)
   const computerLook = useComputer(state.client, 'computer.look', board && tabShown?.kind === 'computer')
   /** The tabs lie over the chat: over the whole window, or in a narrow one, where nothing of it is left to see. */
   const covered = board && tabs && (whole || !room)
@@ -338,6 +339,7 @@ export function BotPage(props: PageProps) {
                 whole={tabs && whole}
                 onWhole={onWhole}
                 news={news}
+                over={onPages && <ComputerRow seen={computerNow} onOpen={() => open(COMPUTER)} />}
                 list={
                   <>
                     {list}
@@ -354,7 +356,6 @@ export function BotPage(props: PageProps) {
                       own={settings?.vecdoBot ?? BOT_DEFAULTS}
                       picker={picker}
                       notes={notes}
-                      computer={onPages && <ComputerPart seen={computerNow} onOpen={() => open(COMPUTER)} />}
                       onOpenTask={onOpenTask}
                       onManage={props.onManage}
                       onOpenProject={onOpenProject}
@@ -683,7 +684,6 @@ function BotChat({
 
   return (
     <div className={styles.chat}>
-      <EverythingBanner bot={bot} data={data} led={led} />
       {words && (
         <div className={styles.banner} role="status" data-bot="stopped">
           <span className={styles.bannerStrong}>{words.strong}</span>

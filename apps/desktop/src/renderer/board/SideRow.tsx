@@ -16,7 +16,7 @@ export interface RowLook {
   full?: boolean
   /** The name of its group, where it is the only one of that and stands for it. */
   of?: string | null
-  /** It stands where nothing else says how it is, like among the older ones. */
+  /** With its mark, where nothing else says how it is, like among the older ones, or where it shows that an agent works. */
   marked?: boolean
 }
 
@@ -43,7 +43,11 @@ export function SideRow({
   const pulls = chat.pulls ?? []
   const [pull] = pulls
   const is = markOf(chat)
-  const mark = marked && <TaskMark is={is} colour={colourOf(chat)} />
+  const mark = marked && (
+    <span className={styles.mark}>
+      <TaskMark is={is} colour={colourOf(chat)} />
+    </span>
+  )
   // When it goes on by itself stands nowhere else on the row.
   const tells = is === 'later' ? standsWords(chat) : of && line
   // One that the user hid is here only because it needs them.

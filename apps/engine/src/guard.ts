@@ -608,7 +608,7 @@ const CHROMIUM_STORES = '(Login Data|(Account )?Web Data|Cookies)([ -][^/]*)?$'
 /** The passwords and cookies of browsers, also of Vecdo's own, by a pattern in the home folder. */
 const SECRET_READ_PATTERNS = [
   `^Library/Application Support/(Google/Chrome[^/]*|Chromium|BraveSoftware/[^/]+|Microsoft Edge[^/]*|Arc/User Data|Vivaldi|com\\.operasoftware\\.Opera[^/]*|Vecdo)/(.*/)?${CHROMIUM_STORES}`,
-  '^Library/Application Support/Firefox/Profiles/[^/]+/(logins(-backup)?\\.json|key4\\.db|cookies\\.sqlite)(-wal|-shm)?$',
+  '^Library/Application Support/Firefox/Profiles/[^/]+/(logins\\.json|logins-backup\\.json|key4\\.db|cookies\\.sqlite)(-wal|-shm)?$',
 ]
 
 /** The ssh-add of the system, on Windows the one of its OpenSSH, which talks to the ssh-agent of Windows. */

@@ -102,6 +102,13 @@ async function list(tasks: Task[], { aside = [], left = [], led = [] }: Beside =
   return { holder, part, head, group, shows, open, openStep, putAway, picked }
 }
 
+/** The page Board with these tasks, of which a test looks at what stands on it. */
+const page = (tasks: Task[], aside: BotAside[] = []) =>
+  createElement(app.BoardPage, {
+    ...{ data: dataOf(tasks), tasks, goals: [], aside, left: [], taskActions: () => [] },
+    ...{ onOpen: () => {}, onOpenStep: () => {}, onPutAway: () => {}, onNew: () => {} },
+  })
+
 const many = <T>(count: number, make: (n: number) => T) => Array.from({ length: count }, (_, n) => make(n))
 
 /** A step of the task "Login" that waits for the user's yes, while the task goes on. */
@@ -122,12 +129,7 @@ test('it has the same tasks in the same groups with the same numbers as the Boar
   ]
   setSideView({ open: ['needs', 'works', 'watches', 'done'], groups: { answer: true, aside: true, problem: true } })
   const { part, head } = await list(tasks, { aside: [STEP] })
-  const { holder } = await draw(
-    createElement(app.BoardPage, {
-      ...{ data: dataOf(tasks), tasks, goals: [], aside: [STEP], left: [], taskActions: () => [] },
-      ...{ onOpen: () => {}, onOpenStep: () => {}, onPutAway: () => {}, onNew: () => {} },
-    }),
-  )
+  const { holder } = await draw(page(tasks, [STEP]))
   for (const is of ['needs', 'works', 'watches', 'done'] as const) {
     const column = holder.querySelector(`[data-column="${is}"]`) as HTMLElement
     expect(head(is).textContent).toBe(column.querySelector('h2 button')?.textContent)
@@ -166,6 +168,67 @@ test('what somebody waits for stands open and first, and every other group is a 
   expect(head('done').textContent).toBe('Done2')
   await press(head('done'))
   expect(titles(part('done'))).toEqual(['Done 0', 'Done 1'])
+})
+
+/** The marks of the agents that work, which move, and those that stand still in their place. */
+const moving = (within: Element | null) => within?.querySelectorAll('svg [class*="v0"]').length
+const still = (within: Element | null) => within?.querySelectorAll('svg[class*="still"]').length
+
+test('"Working" moves as long as an agent works in one of its tasks, beside the chat and on the Board, and so do these', async () => {
+  const asked = { waitsFor: 'bot', what: 'Vecdo Bot looks at what it asks', detail: 'Which?', at: NOW } as const
+  const looks = task('Looks', stands('works', asked))
+  const soon = task('Soon', stands('works', { what: 'Goes on soon', at: NOW }), {
+    ...{ status: 'interrupted', lined: { since: NOW, before: 0, waitsFor: 'turn' } },
+  })
+  /** What waits: for its turn, for Vecdo Bot, for a limit, for the user, or because they paused it. */
+  const waiting = [
+    ...[looks, soon, waits('Asks', 'Which?'), task('Paused', stands('paused', { at: NOW }))],
+    task('Limit', stands('watches', { waitsFor: 'limit', what: 'At its limit', at: NOW })),
+  ]
+  const { head, part, shows } = await list(waiting)
+  const { holder, again } = await draw(page(waiting))
+  const names = () => [head('works'), holder.querySelector('[data-column="works"] h2 button')]
+  const rows = () =>
+    all('[data-card]', part('works')).map((row) => [
+      ...[titleOf(row), row.querySelector('[role="img"]')?.getAttribute('aria-label'), moving(row)],
+    ])
+  // An agent that waits does not work, so nothing says so: a mark that moves would be a lie.
+  expect(names().map((name) => [moving(name), still(name)])).toEqual([
+    ...[
+      [0, 1],
+      [0, 1],
+    ],
+  ])
+  expect([moving(part('works')), moving(holder)]).toEqual([0, 0])
+  expect(rows()).toEqual([
+    ['Looks', 'Vecdo Bot looks at what it asks', 0],
+    ['Soon', 'Goes on soon', 0],
+  ])
+
+  const now = [...waiting, works('Login'), works('Carts')]
+  await shows(now)
+  await again(page(now))
+  expect(names().map((name) => [moving(name), still(name)])).toEqual([
+    ...[
+      [1, 0],
+      [1, 0],
+    ],
+  ])
+  // Each row has the mark of its task in the sidebar and on the Board, so the list looks as alive as these.
+  expect(rows()).toEqual([
+    ['Login', 'Working', 1],
+    ['Carts', 'Working', 1],
+    ['Looks', 'Vecdo Bot looks at what it asks', 0],
+    ['Soon', 'Goes on soon', 0],
+  ])
+  // Folded, its name still says it.
+  await press(head('works'))
+  expect([rows(), moving(head('works'))]).toEqual([[], 1])
+  // With the last of them it stands still again.
+  await shows([...waiting, over('Login'), over('Carts')])
+  expect([moving(head('works')), still(head('works'))]).toEqual([0, 1])
+  await shows([])
+  expect(document.body.textContent).toContain('No tasks yet')
 })
 
 test('what goes on by itself where nobody answers is a line with its clock under what waits for them', async () => {
