@@ -2,7 +2,7 @@ appId: dev.vecdo.phone
 name: A second tap neither does the same once more nor undoes it
 ---
 - runFlow: parts/demo.yaml
-# What was picked is not taken back by it, and can still be.
+# What was picked is not taken back by it: it goes, and the next question comes. That it can be taken back is in 4-answer.
 - tapOn:
     id: first-ask
 - extendedWaitUntil:
@@ -15,20 +15,15 @@ name: A second tap neither does the same once more nor undoes it
     id: option
     index: 0
     delay: 300
-- assertVisible:
-    id: undo
 - takeScreenshot: 10-answer
-- tapOn:
-    id: undo
 - extendedWaitUntil:
-    visible:
-      id: later
-    timeout: 5000
+    visible: 1 of 2
+    timeout: 15000
 - runFlow: parts/back.yaml
 # "Go on" comes where "Stop" was.
 - runFlow:
     file: parts/task.yaml
-    env: { TASK: task-find }
+    env: { TASK: task-images, COLUMN: column-working }
 - doubleTapOn:
     text: Stop
     delay: 300
