@@ -1,8 +1,9 @@
 import { useIsFocused } from 'expo-router'
 import { useHeaderHeight } from 'expo-router/react-navigation'
-import { type ComponentRef, useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
+import { type ComponentRef, useEffect, useEffectEvent, useRef, useState } from 'react'
 import type { LayoutChangeEvent, NativeScrollEvent, NativeSyntheticEvent, ScrollView } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import { chatEnd, type Stands } from '@/look/chat-end'
 import { ticks } from '@/look/meant'
 import type { PageProps } from './page'
 
@@ -17,6 +18,12 @@ export function useBars(): { top: number; bottom: number } {
 
 /** What is free above the first thing in a page. */
 export const FIRST = 8
+
+/**
+ * For how long a page that moves may say nothing of it, in milliseconds. Android leaves out for good what comes sooner, and
+ * that may be where the page stops. So there it says all of it.
+ */
+export const quietFor = (most: number): number => (IOS ? most : 16)
 
 /**
  * Moves a page to its top, its end and a place in it, and says how far it is from them. What a scroll view of the iPhone
@@ -42,18 +49,22 @@ export function useEnds(onGrown?: () => void) {
     toTop: () => page.current?.scrollTo({ y: -top, animated: true }),
     /** So that what begins there is the first that is seen. */
     toPlace: (y: number) => page.current?.scrollTo({ y: y - FIRST - top, animated: true }),
-    toEnd(animated = true) {
+    /** Says where the end is, as far as the app knows how high the page is. */
+    toEnd(animated = true): number {
       const { all, seen } = heights.current
-      if (seen > 0) page.current?.scrollTo({ y: Math.max(-top, all - seen + bottom), animated })
+      const y = Math.max(-top, all - seen + bottom)
+      if (seen > 0) page.current?.scrollTo({ y, animated })
+      return y
     },
     fromTop: ({ contentOffset }: NativeScrollEvent) => contentOffset.y + top,
-    fromEnd: ({ contentOffset, contentSize, layoutMeasurement }: NativeScrollEvent) =>
-      contentSize.height + bottom - contentOffset.y - layoutMeasurement.height,
+    stands: ({ contentOffset, contentSize, layoutMeasurement }: NativeScrollEvent): Stands => ({
+      all: contentSize.height + bottom,
+      seen: layoutMeasurement.height,
+      at: contentOffset.y,
+    }),
   }
 }
 
-/** Nearer than this is the end. */
-const NEAR = 60
 /** So long after a page is shown an iPhone still puts it in its place. */
 const SETTLES = 600
 
@@ -64,13 +75,11 @@ const SETTLES = 600
 export function useStaysAtEnd() {
   const focused = useIsFocused()
   const { top, bottom } = useBars()
-  const stays = useRef(true)
+  const [end] = useState(() => chatEnd(!IOS))
   const moved = useRef({ byHand: false, settled: 0 })
   const [below, setBelow] = useState(false)
-  const { moves, toEnd, fromEnd } = useEnds(() => stay())
-  const stay = () => {
-    if (stays.current) toEnd(false)
-  }
+  const { moves, toEnd, stands } = useEnds(() => stay())
+  const stay = () => end.changed(() => toEnd(false))
   const settle = useEffectEvent(() => {
     moved.current = { byHand: false, settled: ticks() + SETTLES }
     stay()
@@ -83,6 +92,7 @@ export function useStaysAtEnd() {
     const last = setTimeout(() => moved.current.byHand || settle(), SETTLES)
     return () => clearTimeout(last)
   }, [focused, top, bottom])
+  useEffect(() => end.gone, [end])
   return {
     moves: {
       ...moves,
@@ -95,18 +105,14 @@ export function useStaysAtEnd() {
       },
       onScroll({ nativeEvent }: NativeSyntheticEvent<NativeScrollEvent>) {
         const { byHand, settled } = moved.current
-        if (IOS && !byHand && (!focused || ticks() < settled)) return
-        stays.current = fromEnd(nativeEvent) < NEAR
-        setBelow(!stays.current)
+        setBelow(!end.moved(stands(nativeEvent), IOS && !byHand && (!focused || ticks() < settled)))
       },
-      scrollEventThrottle: 64,
+      scrollEventThrottle: quietFor(64),
     } satisfies Omit<PageProps, 'children'>,
     /** Whether something newer stands below what the user reads. */
     below,
     toEnd,
     /** From now on it stands at its end again. */
-    stayAtEnd: useCallback(() => {
-      stays.current = true
-    }, []),
+    stayAtEnd: end.wanted,
   }
 }
