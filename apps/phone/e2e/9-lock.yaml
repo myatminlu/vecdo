@@ -14,15 +14,25 @@ name: Vecdo locks itself, also over a sheet, and opens for the user alone
       platform: Android
     commands:
       - tapOn: Open with .*
-# An iPhone turns it only where the switch is, at the end of the row. That has an id, and its words end long before.
+      - runFlow: parts/it-is-me.yaml
+# An iPhone turns it only where the switch is, at the end of the row. That has an id, and its words end long before. It
+# says that it could not ask when it takes longer than five seconds for that, as a slow simulator does at first.
 - runFlow:
     when:
       platform: iOS
     commands:
-      - tapOn:
-          id: Open with .*
-          point: 92%, 50%
-- runFlow: parts/it-is-me.yaml
+      - retry:
+          maxRetries: 3
+          commands:
+            - tapOn:
+                id: Open with .*
+                point: 92%, 50%
+            - runFlow: parts/it-is-me.yaml
+            - extendedWaitUntil:
+                visible:
+                  id: Open with .*
+                  checked: true
+                timeout: 5000
 - waitForAnimationToEnd:
     timeout: 2000
 - takeScreenshot: 9-lock-on
@@ -49,9 +59,11 @@ name: Vecdo locks itself, also over a sheet, and opens for the user alone
     visible:
       id: voice-words
     timeout: 10000
-- tapOn:
-    id: voice-words
-- inputText: Add gift cards
+- runFlow:
+    file: parts/write.yaml
+    env:
+      FIELD: voice-words
+      WORDS: Add gift cards
 - pressKey: Home
 - extendedWaitUntil:
     visible: Nothing says this
