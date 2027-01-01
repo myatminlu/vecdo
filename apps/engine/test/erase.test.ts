@@ -150,6 +150,9 @@ test('what a name had before is needed as well, and goes with the name', async (
   const was = commitIn(repository, { 'work.txt': rewritten }, [main], 'Work')
   git(repository, ['update-ref', 'refs/heads/feature', was])
   git(repository, ['update-ref', 'refs/heads/feature', main])
+  // The task that goes began there, so its copies lead to that commit too.
+  const began = commitIn(repository, { 'work.txt': rewritten }, [was], 'Before t0')
+  git(repository, ['update-ref', 'refs/vecdo/gone/t0', began])
   // And a copy that was made twice under one name.
   copy('gone', 't1', { 'notes.txt': over })
   git(repository, ['update-ref', 'refs/vecdo/gone/t1', commitIn(repository, { a: 'b' }, [main], 'Before t1')])
