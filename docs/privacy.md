@@ -134,11 +134,11 @@ The programs of the agents, and what they keep in folders like `~/.claude`, `~/.
 
 ## What was not checked
 
-- **No traffic was recorded.** All of this comes from the code and from the pages of others. A connection that the search did not find would not be on this page.
+- **No traffic was recorded**, but for the look for a new version of Vecdo. All else comes from the code and from the pages of others. A connection that the search did not find would not be on this page.
 - **Electron**, with which the app is made, is a browser inside. Whether it connects to something by itself was not checked.
 - **What stands in each request**, like the version of the app or the system, was looked at only when Vecdo looks for a new version and downloads it. After version 0.1.11 no number of your installation is in it, and a test checks that. What it does say is which program asks, and mostly your system and your language. On a Mac, macOS downloads a new version itself when Vecdo cannot. What it sends then was not looked at.
 - **What the programs of the agents send** is what their companies say. It was not checked.
-- **Windows:** nothing on this page was tried there.
+- **Windows:** nothing on this page was tried there, but for the look for a new version and its download.
 - **Deleted data:** the table says what Vecdo itself leaves behind. Whether a file that it did remove can still be found on the disk was not checked.
 - **The steps to delete all of it** come from the code and were not tried from start to end.
 
