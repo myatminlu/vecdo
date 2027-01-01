@@ -93,6 +93,10 @@ export function Menu({ entries, children }: MenuProps) {
                   <SelectableDropdownMenuItem.Text>
                     <Text style={fontOf(title)}>{title}</Text>
                   </SelectableDropdownMenuItem.Text>
+                  {/* The same mark that nobody sees, so that all words begin below each other. */}
+                  <SelectableDropdownMenuItem.LeadingIcon>
+                    <Drawn icon={BAR.done} colour="transparent" />
+                  </SelectableDropdownMenuItem.LeadingIcon>
                   <SelectableDropdownMenuItem.SelectedLeadingIcon>
                     <Drawn icon={BAR.done} />
                   </SelectableDropdownMenuItem.SelectedLeadingIcon>
