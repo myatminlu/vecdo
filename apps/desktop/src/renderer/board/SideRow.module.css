@@ -34,6 +34,13 @@
   min-height: 20px;
 }
 
+/* Under the mark of its part, so that the words of all rows begin below each other. */
+.mark {
+  flex: none;
+  display: grid;
+  margin-left: calc(8px - var(--inset, 8px));
+}
+
 /* One line. Burmese letters reach above and below it, which what is cut at its end must not cut. */
 .title {
   composes: ui main cut from "../type.module.css";

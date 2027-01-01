@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { BotAside, BotLeft, Decision } from '@vecdo/protocol'
+import type { BotAside, BotLeft, Decision, VecdoBot } from '@vecdo/protocol'
 import { act } from 'react'
 import { afterEach, beforeAll, beforeEach, expect, onTestFinished, test, vi } from 'vitest'
 import { DEFAULT_SIDE, setSideView } from '../src/renderer/board/side-view.ts'
@@ -214,6 +214,36 @@ test('a press on a task opens its chat, and the Board with all of them is one pr
   expect(beside()).toBeNull()
   expect(composer()).not.toBeNull()
   expect(holder.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toContain('Footer')
+})
+
+test('that everything is handed over stands beside the chat and no more over it, where what holds the bot still does', async () => {
+  const { holder, engine, beside } = await withBot([works('a', 'Login')])
+  const bot = botOf(botTask())
+  const is = (more: Partial<VecdoBot>) => act(async () => engine.tells({ kind: 'bot', bot: { ...bot, ...more } }))
+  /** What stands over the chat. */
+  const over = () =>
+    [...holder.querySelectorAll('main [data-bot]')].flatMap((one) =>
+      beside()?.contains(one) ? [] : one.getAttribute('data-bot'),
+    )
+  const words = (what: string) => [...holder.querySelectorAll('button')].filter((one) => one.textContent === what)
+  const everything = { at: NOW, until: null, kept: [] }
+  await is({ everything, order: NOW })
+  expect(over()).toEqual([])
+  expect(holder.textContent).not.toContain('does not ask you')
+  expect(words('Take everything back')).toEqual([])
+  // That it is so is never out of sight all the same, also while what is about the bot is folded, as it is at first.
+  const mark = () => beside()?.querySelector('[data-part="bot"] h3 [role="img"]')?.getAttribute('aria-label')
+  expect(mark()).toBe(
+    'Everything is handed over until you take it back. You told it to finish everything, so it merges, deploys and releases too',
+  )
+  await act(async () => setSideView({ open: ['bot'], groups: {} }))
+  expect(words('Take back').map((one) => beside()?.contains(one))).toEqual([true])
+  // The way to stop it is where it was, and so is what says that it is stopped or answers nothing any more.
+  expect(words('Stop the bot')).toHaveLength(1)
+  await is({ everything, stopped: { at: NOW, by: 'user', tasks: 0, kept: 0, events: 0 } })
+  expect([over(), words('Stop the bot').length]).toEqual([['stopped'], 0])
+  await is({ everything, halted: { at: NOW, why: 'a task wanted to reach files of Vecdo itself.' } })
+  expect(over()).toEqual(['halted'])
 })
 
 test('the list is drawn for what it shows, and not for each word that an agent writes', async () => {

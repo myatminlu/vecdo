@@ -2,14 +2,14 @@ import type { EngineClient } from '@vecdo/client'
 import type { ComputerLook, ComputerNow } from '@vecdo/protocol'
 import { useEffect, useState } from 'react'
 
-/** How often the numbers are measured again while they are shown. */
-const NOW_EVERY_MS = 5_000
+/** How often the numbers are measured again while they are shown, which is as long as the tasks beside the chat are. */
+const NOW_EVERY_MS = 15_000
 /** A look at all programs takes seconds on a computer that is busy, so it never takes more than a tenth of the time. */
 const LOOK_EVERY_MS = 10_000
 const LOOK_SHARE = 10
 /** After one that failed, like by an engine that does not look. */
 const AGAIN_MS = 30_000
-/** What was seen this recently is shown at once when the board comes back. */
+/** What was seen this recently is shown at once when it comes back. */
 const RECENT_MS = 60_000
 
 interface Looks {
