@@ -998,7 +998,7 @@ export const BOT_TOOLS: Tool[] = [
   {
     name: 'suggest_answer',
     description:
-      'Says what you would answer to a question of a task, for the owner, who sees it on the card and answers. It answers nothing. Not for a permission.',
+      'Says what you would answer to a question of a task, for the owner, who sees it on the card and answers. It answers nothing, but while the owner is not asked: then it is your answer, as with answer_task. Not for a permission.',
     inputSchema: object(
       {
         task: TASK,

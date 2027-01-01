@@ -328,7 +328,7 @@ export class BotTools {
           back: text('back').slice(0, WHY_LETTERS),
         })
       case 'suggest_answer':
-        return this.#suggest(this.#own(text('task')), text('answer'), text('why'))
+        return this.#suggest(caller.turn, this.#own(text('task')), text('answer'), text('why'))
       case 'write_memory':
         this.#bot.notes.write('memory', text('text'))
         return 'Kept. You read it at every turn.'
@@ -1144,9 +1144,7 @@ export class BotTools {
     const open = this.#store.withoutAsking(chat.id) ? openAsks(this.#store, chat) : null
     if (!open) return null
     const { asks } = open
-    const order = this.#order.forTask(chat.id)
-    const ordered = order !== null && !('why' in order)
-    const which = `\n${untrusted(this.#store.quoted(chat.id, asksText(open, ordered)))}\n`
+    const which = `${this.#textOf(chat, open)}\n`
     if (answers === null)
       throw new BotRefused(
         `"${workspace.name}" asks the owner this at the end of its answer:${which}Say in answers the numbers of what your message answers, [] for none of it. The rest stays the owner's, on their list. What is about money, passwords, sign-ins, production or a release is theirs${this.#store.fullPermissionIn(chat.id) ? ', unless they answer exactly that in their message of this turn' : ' always'}.`,
@@ -1157,11 +1155,22 @@ export class BotTools {
       throw new BotRefused(
         `Only the owner can do number ${hands.join(' and ')} themselves, so leave it out of answers.`,
       )
-    const theirs = answers.filter((n) => asks[n - 1] && isTheirs(asks[n - 1] as Ask, ordered))
+    const theirs = answers.filter((n) => asks[n - 1] && isTheirs(asks[n - 1] as Ask, this.#isOrdered(chat)))
     if (theirs.length > 0 && !this.#store.fullPermissionIn(chat.id)) throw onlyTheirs(theirs)
     if (answers.length > 0 && !this.#gate.isAnswering(chat.id))
       throw new BotRefused('You answer nothing for the owner now, so answers has to be [].')
     return { ...open, answered: new Set(answers), theirs }
+  }
+
+  /** Whether the order of the owner to finish everything stands for a task, by which more of what it asks is the bot's. */
+  #isOrdered({ id }: Chat): boolean {
+    const order = this.#order.forTask(id)
+    return order !== null && !('why' in order)
+  }
+
+  /** What a task asks at the end of its answer, as words of it, each with its number and whose it is. */
+  #textOf(chat: Chat, open: OpenAsks): string {
+    return `\n${untrusted(this.#store.quoted(chat.id, asksText(open, this.#isOrdered(chat))))}`
   }
 
   /**
@@ -1475,26 +1484,35 @@ export class BotTools {
     })
   }
 
-  #suggest({ workspace, chat }: Task, answer: string, why: string): string {
+  /**
+   * What the bot would answer to a question of a task, which the owner reads on its card. While they are not asked nobody
+   * does, so then it is the answer of the bot, and the gate judges it as any. What a task asks at the end of its answer has
+   * no such card: the bot hears where that stands, and what of it is its own to answer.
+   */
+  async #suggest(turn: Turn, { workspace, chat }: Task, answer: string, why: string): Promise<string> {
     if (!answer || !why) throw new BotRefused('Say the answer, and why.')
-    if (this.#store.withoutAsking(chat.id)) {
-      throw new BotRefused(
-        `The owner is not asked now, so nobody would read it. Answer "${workspace.name}" yourself, with ${ANSWER_TOOL}.`,
-      )
-    }
+    const [said, because] = [answer.slice(0, ANSWER_LETTERS), why.slice(0, WHY_LETTERS)]
     const waiting = this.#store.listDecisions({ status: 'waiting', chatId: chat.id })
     const question = waiting.find(({ category }) => category === 'question')
     if (!question) {
-      throw new BotRefused(
-        waiting.length > 0
-          ? `"${workspace.name}" asks for a permission, for which you suggest nothing.`
-          : `"${workspace.name}" asks nothing now.`,
-      )
+      const open = waiting.length > 0 ? null : openAsks(this.#store, chat)
+      if (!open)
+        throw new BotRefused(
+          waiting.length > 0
+            ? `"${workspace.name}" asks for a permission, for which you suggest nothing.`
+            : `"${workspace.name}" asks nothing now.`,
+        )
+      this.#gate.spreads(chat.id, turn.chatId, open.turnId)
+      const where = this.#store.withoutAsking(chat.id)
+        ? 'The owner is not asked now, so nobody reads a suggestion. This stands on their list until they write there, and what of it is yours to decide you tell the task with message_task, with its numbers in answers.'
+        : 'The owner answers this in the app, where nothing shows a suggestion. Tell them in your answer what you would choose, where that helps.'
+      return `${where} "${inLine(workspace.name, 80)}" asks at the end of its answer:${this.#textOf(chat, open)}`
     }
-    const suggestion = {
-      ...{ answer: withoutSecrets(answer).slice(0, ANSWER_LETTERS), why: withoutSecrets(why).slice(0, WHY_LETTERS) },
-      at: this.#now(),
+    if (this.#store.withoutAsking(chat.id)) {
+      const given = { decision: question.id, answer: said, why: because, changes: '', back: '' }
+      return `The owner is not asked now, so what you suggest is your answer. ${await this.#gate.answer(turn, given)}`
     }
+    const suggestion = { answer: withoutSecrets(said), why: withoutSecrets(because), at: this.#now() }
     if (!this.#store.suggestAnswer(question.id, suggestion)) throw new BotRefused('It was answered meanwhile.')
     const words = `Suggested for "${inLine(workspace.name, 80)}": ${inLine(answer, 100)}`
     this.#bot.noteAction('suggest', words, chat.id, question.id)

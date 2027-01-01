@@ -87,7 +87,7 @@ test('what only the user decides waits for nobody: it is set aside, and its task
 
 test('a question is answered by the bot, else with what its agent recommends, else the agent decides it', async () => {
   const world = await unasked()
-  const { task, plan, has, decided, log, tell, busy } = world
+  const { task, plan, has, decided, log } = world
   plan.answers.push([{ answer: 'Blue', why: 'You like blue.' }])
   await task('First', 'ask Which colour? | Red | Blue')
   expect(await decided('Which colour?', isAnswered)).toMatchObject({
@@ -104,15 +104,27 @@ test('a question is answered by the bot, else with what its agent recommends, el
   expect((await log('chose')).map(({ text }) => text)).toContain(
     'Vecdo answered "Second" for you: Which size? → Large (Recommended)',
   )
-  // It cannot leave one to the user, who would not read it.
-  const free = await busy()
-  await task('Fourth', 'ask Which font? | Serif | Sans')
-  await decided('Which font?', looks)
-  await free()
-  const refused = await tell('Go', tool('suggest_answer', { task: 'Fourth', answer: 'Sans', why: 'x' }))
-  expect(refused).toMatch(/^Failed: (The owner is not asked now|"Fourth" asks nothing now)/)
-  expect(await decided('Which font?', isAnswered)).toMatchObject({ byBot: true })
   expect(await listOf(world)).toEqual([])
+})
+
+test('what it only suggests is its answer then, because the user would not read it, and no permission', async () => {
+  const world = await unasked()
+  const { task, plan, decided, tell, has, start } = world
+  const suggests = (answer: string) => tool('suggest_answer', { task: 'Shop', answer, why: 'You use it everywhere.' })
+  plan.bot.push(suggests('Sans'))
+  const shop = await task('Shop', 'ask Which font? | Serif | Sans')
+  expect(await decided('Which font?', isAnswered)).toMatchObject({
+    ...{ answer: 'Sans', byBot: true },
+    bot: { did: 'answered', why: 'You use it everywhere.', left: null },
+  })
+  await has('Shop', 'finished')
+  expect(await tell('Go', suggests('Serif'))).toContain('"Shop" asks nothing now')
+  // For a permission it stays nothing, however it words that.
+  await start(shop.id, `run ${KEYCHAIN}`)
+  expect(await decided('keychain', isAside)).toMatchObject({ answer: PERMISSION.no })
+  await has('Shop', 'finished')
+  expect(await tell('Go', suggests(PERMISSION.once))).toContain('"Shop" asks nothing now')
+  expect(await listOf(world)).toHaveLength(1)
 })
 
 test('a task is told once in a turn how to do it so that nobody has to be asked, and then it is set aside', async () => {

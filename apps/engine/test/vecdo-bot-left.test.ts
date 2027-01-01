@@ -83,6 +83,28 @@ const restsNow = ({ chatNamed }: World, name: string) =>
     return chat
   }, PATIENTLY)
 
+test('the bot hears where a question at the end of an answer stands when it would only suggest something', async () => {
+  const world = await unasked()
+  const { task, plan, tell, has, client } = world
+  plan.tasks.set('Ship', ends(RUNNER, PAY))
+  const suggests = tool('suggest_answer', { task: 'Shop', answer: 'Jest', why: 'They use it.' })
+  plan.bot.push(suggests)
+  const shop = await task('Shop', 'Ship it')
+  await has('Shop', 'finished')
+  const said = await tell('Go', suggests)
+  expect(said).toContain('This stands on their list until they write there')
+  expect(said).toContain('1. Which runner? — Vitest · Jest')
+  expect(said).toContain('2. May it cost $10? — Yes · No (only the owner answers this)')
+  // Nothing of it is answered, and the task was told nothing.
+  expect(await leftOf(world)).toEqual([['Shop', 'Which runner?', 'May it cost $10?']])
+  expect(await toldTo(world, shop.id)).toBe('Ship it')
+  // Once they are asked again, they answer it in the app.
+  await client().request('bot.handEverything', { to: false })
+  await client().request('bot.hand', { workspaceId: shop.workspaceId, to: true })
+  expect(await tell('And now?', suggests)).toContain('The owner answers this in the app')
+  expect(await toldTo(world, shop.id)).toBe('Ship it')
+})
+
 test('a task that only waits for its CI asks Vecdo Bot first, and what that leaves is on the list of the user', async () => {
   const world = await unasked()
   const { task, plan, woken, botInputs, log, decisions, get } = world
