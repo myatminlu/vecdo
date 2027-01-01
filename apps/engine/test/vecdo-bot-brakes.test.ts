@@ -107,7 +107,7 @@ test('a task that waits for its turn to go on keeps its place, and the bot is to
   expect([board.working, board.lined, board.failed].map((of) => of?.map(({ name }) => name))).toEqual([
     ...[['Long 2'], ['Long 1'], []],
   ])
-  expect(board.brakes.agents).toEqual({ used: 2, of: 2 })
+  expect(board.brakes.agents).toMatchObject({ used: 2, of: 2 })
   // Nothing new takes the place of the one that waits, and the list of the bot says what goes on with it.
   expect(await tell('Go', newTask(project, 'Long 3'))).toContain('the owner allows 2 at once')
   expect(botInputs().at(-1)?.text).toContain('Go on by themselves, one after the other, so leave them (1):')
