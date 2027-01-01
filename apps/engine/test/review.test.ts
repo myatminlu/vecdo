@@ -55,6 +55,13 @@ test('the verdict and the problems are read from the answer of a reviewer', () =
     ok: false,
     findings: '- code.txt:1 says version 1\n- README.md says nothing',
   })
+  // What it marks as serious is told apart, and nobody reads the mark. One that calls the work fine marks nothing.
+  expect(readReview('VERDICT: CHANGES\n- [serious] a.ts:3 loses the orders\n- b.ts:9 is slow')).toEqual({
+    ok: false,
+    findings: '- a.ts:3 loses the orders\n- b.ts:9 is slow',
+    serious: ['a.ts:3 loses the orders'],
+  })
+  expect(readReview('VERDICT: OK\n- [serious] nothing')).toEqual({ ok: true, findings: '' })
   // An answer that says neither that it is fine nor what is wrong is no review: nothing counts as reviewed by it.
   expect(readReview('Nothing to say.')).toBeNull()
   expect(readReview('')).toBeNull()

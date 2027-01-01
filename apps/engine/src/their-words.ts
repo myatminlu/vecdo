@@ -4,14 +4,18 @@ import { answerSubject, CONTINUE, wordsSubject, writerOf } from '@vecdo/protocol
 import { type Checker, TOO_MUCH } from './checker.ts'
 import { type Critical, DONE_BY } from './full-permission.ts'
 import { repositoryOf } from './github.ts'
+import { madeOf } from './known-words.ts'
+import { BLANKS, folded, inOneLine, lettersOf, NAME, PLAIN, setOf, standsBetween, withDigits } from './letters.ts'
 import { endOfPassed, isKept, isKeptOf } from './log-lines.ts'
 import { hidesOnlyValues, withoutSecrets } from './masking.ts'
+import { agrees, mergesAgreed, withPull } from './merge-asked.ts'
 import type { Order } from './order.ts'
 import { readsOnly } from './over-there.ts'
 import { plainYes } from './plain-yes.ts'
 import { isInside } from './platform.ts'
+import { type Push, unsaidOf } from './pushes.ts'
 import { taskGoesBy } from './references.ts'
-import { ownRepository, remotesOf, repositoryNamed } from './remotes.ts'
+import { ownRepository, remotesOf, repositoriesOf, repositoryNamed } from './remotes.ts'
 import {
   namesFile,
   namesPlace,
@@ -24,25 +28,26 @@ import {
   speaksOf,
 } from './step-names.ts'
 import type { OwnerWords, ShownStep, Store } from './store.ts'
+import type { NamedPull } from './their-merges.ts'
 import { lastNo } from './their-no.ts'
+import { areApart, factsOfPush, type KnownPush, knownPushes, whyNotPushed } from './their-pushes.ts'
 import { clock, cutTo } from './vecdo-bot-board.ts'
 import { inLine } from './vecdo-bot-lines.ts'
 import {
   answeredFor,
   answersTo,
-  asShown,
+  askedThere,
   besides,
   isToAnother,
   lastShown,
-  type Offered,
   ownWords,
-  pickedOf,
-  picksIn,
   quoted,
+  READ_MS,
   saidSo,
   TO_ANOTHER,
   typedBy,
   type Whose,
+  whoseAnswer,
   whoseWords,
   withoutSigns,
   yesTo,
@@ -96,6 +101,9 @@ import {
 // Never by words: passwords, sign-ins and money, which only a person does, what would run where nothing holds it, what
 // Vecdo cannot read, and what would answer as them.
 
+/** What pushes do that their line does not say. It stands first in the reason of a step that is shown to them. */
+export const unsaidIn = (pushes: readonly Push[]): string => [...new Set(pushes.flatMap(unsaidOf))].join(' ')
+
 /** Whether the words of the user may ask for a step at all, by all that only they decide in it (`DONE_BY`). */
 export const mayGo = ({ kinds, outside }: Pick<TheirStep, 'kinds' | 'outside'>): boolean =>
   kinds.length > 0 && kinds.every((kind) => DONE_BY[kind] === 'words' || (kind === 'outside' && outside !== undefined))
@@ -126,8 +134,6 @@ const SHOWN_SET = 5
 const GOES_BY_SETTINGS: readonly Critical[] = ['deploy', 'publish', 'main', 'send', 'unkept']
 /** How long a yes stands to a step that Vecdo had shown: its task does it now, or has to get something ready first. */
 const YES_MS = 24 * 60 * 60_000
-/** Who says yes so soon after a step came up was answering what stood there before. */
-const READ_MS = 3_000
 /** How much the check reads of what the agent was given to do, and of what an agent said before their words. */
 const WORK = 1_000
 const ANSWER = 3_000
@@ -148,12 +154,24 @@ export interface TheirStep {
   runs?: readonly string[]
   /** The files that a copy to another computer sends, by their whole paths, which a "yes" has to have read of. */
   sends?: readonly string[]
+  /**
+   * The pushes in it that are none of the task's own branch, as the engine read them. `isAll`: nothing else in it is asked
+   * about. `isHeld`: the data guard holds its agent, so that it writes nothing in the folders of the user.
+   */
+  pushes?: { all: readonly Push[]; isAll: boolean; isHeld: boolean }
   /** Where a command runs, from the folder of the task. `null`: in that folder. */
   folder?: string | null
   /** What else the engine knows, like why it did not merge itself, or that nothing takes it back. */
   facts?: readonly string[]
   /** Of a merge that is not of the task's own pull request: only words that name that one count (their-merges.ts). */
-  named?: { number: number; repo: string | null } | null
+  named?: NamedPull | null
+  /** Of a merge, what a question about it may have left out: that something may go live, or into which branch it goes. */
+  untold?: string | null
+  /**
+   * Of a merge, what the branch is called into which it goes: a question that names another one was about another merge,
+   * and so may be each that names one where this is not known.
+   */
+  into?: readonly string[]
   /** Of a merge, what came to it after they wrote something at these times, for the check. `null`: nothing did. */
   since?: ((times: readonly number[]) => Promise<string | null>) | null
   /** Their order to finish everything covers it, as standing-order.ts found. */
@@ -165,6 +183,8 @@ export interface TheirStep {
    * it changes there, so only words that have the very command count, once.
    */
   outside?: { goes: readonly string[]; takes: readonly string[]; runs: string | null } | 'exactly' | undefined
+  /** Whether somebody still waits to run it (`Decisions.runEnded`). Else it is not let go, and bars nobody who asks again. */
+  isThere?: () => boolean
 }
 
 /** The words that ask for it, and when they wrote them. */
@@ -198,6 +218,8 @@ interface Said extends Whose {
   isHere: boolean
   /** What an agent had said before their newest words, which may only be "yes" to that. */
   answers?: string | null
+  /** Of words that only agree, for a merge: all of the answer of an agent that had asked them (`#withAsked`). */
+  around?: string
   /** Vecdo had shown them exactly this step where they wrote it, and asked for their answer. */
   isShown?: boolean
   /**
@@ -226,14 +248,23 @@ interface Counts {
   no: (chatId: string) => number
   /** What its agent read from outside, and when last. `null`: that does not matter. */
   outside: { last: number; what: string } | null
-  /** What only words ask for that name it, and which do. `null`: other words may ask for it too. */
-  only: { what: string; names: (one: Said) => boolean } | null
+  /**
+   * What only words ask for that name it, and which do. `isBare`: they only wrote its number, and not that it is a pull
+   * request. `null`: other words may ask for it too.
+   */
+  only: { what: string; names: (one: Said) => boolean; isBare: (one: Said) => boolean } | null
   /** Whether words name what the step is done to. */
   names: (text: string, one: Pick<Said, 'chips'>) => boolean
   /** Whether they say what is done at all. */
   speaks: (text: string) => boolean
   /** Where the step goes and to whom, but for what is the task's own. */
   places: readonly Place[]
+  /** The same for words that are newer than all that its agent read, of a push from a project of several repositories. */
+  placesOfNewer: readonly Place[]
+  /** The pushes in it. `null`: more than anybody oversees. */
+  pushes: readonly KnownPush[] | null
+  /** The whole line. */
+  line: string
   /** The files that it sends from here to another computer, and whether words name exactly that one. */
   sent: readonly { text: string; isNamedIn: (said: string) => boolean }[]
   /** The line itself, of a step outside the guard of which only words count that have it. */
@@ -254,8 +285,8 @@ export class TheirWords {
   readonly #now: () => number
   /** What the check did not say yes to, until they write something, by the step and their newest words. */
   readonly #refused = new Map<string, { at: number; why: string; chatId: string; line: string; of: string }>()
-  /** What it let go on a moment ago, which the log may not have yet. */
-  #goes: { at: number; turnId: string; chatId: string; line: string }[] = []
+  /** What it let go on a moment ago, which the log may not have yet, with whether somebody still waits to run it. */
+  #goes: ({ at: number; turnId: string; chatId: string } & Pick<TheirStep, 'line' | 'isThere'>)[] = []
   /** The messages of theirs in which the words of agents are told apart, by their ids. */
   readonly #apart = new Map<string, Whose>()
   /** What is looked at now, by the chats whose words it hears. */
@@ -276,6 +307,11 @@ export class TheirWords {
     const newest = written.at(-1)
     if (newest) newest.answers = this.#answered(newest).text
     return written.some((one) => whyItCounts(one, counts) === null)
+  }
+
+  /** Whether a step surely does nothing but push branches on which nobody else works, so that nothing is merged by it. */
+  isApart({ chatId }: Turn, step: TheirStep): boolean {
+    return step.pushes?.isAll === true && areApart(this.#from(chatId, step).pushes)
   }
 
   /**
@@ -307,21 +343,26 @@ export class TheirWords {
       if (!this.#counts(chatId)) return null
       const isSame = this.#said(chatId, step).at(-1)?.id === said.at(-1)?.id
       if (isSame && this.#hears(chatId).map(this.#noIn(chatId)).join() === no.join()) {
-        if (answer && 'words' in answer) this.#letGo(turn, step)
+        if (answer && 'words' in answer && step.isThere?.() !== false) this.#letGo(turn, step)
         return answer
       }
     }
     return { why: 'You wrote something each time that Vecdo looked for it.' }
   }
 
-  #letGo({ id: turnId, chatId }: Turn, { line }: TheirStep): void {
+  #letGo({ id: turnId, chatId }: Turn, { line, isThere }: TheirStep): void {
     const at = this.#now()
-    this.#goes = [...this.#goes.filter((one) => at - one.at < GOES_MS), { at, turnId, chatId, line }]
+    this.#goes = [...this.#goes.filter((one) => at - one.at < GOES_MS), { at, turnId, chatId, line, isThere }]
   }
 
-  /** What their words let go on did not after all, like because what it would write over could not be kept first. */
-  goesNot({ id: turnId, chatId }: Turn, line: string): void {
-    const at = this.#goes.findLastIndex((one) => one.turnId === turnId && one.chatId === chatId && one.line === line)
+  /**
+   * What their words let go on did not after all, like because what it would write over could not be kept first.
+   * `isThere`: as it was asked with, because the next run of the same turn may have asked for the same meanwhile.
+   */
+  goesNot({ id: turnId, chatId }: Turn, line: string, isThere?: TheirStep['isThere']): void {
+    const at = this.#goes.findLastIndex(
+      (one) => one.turnId === turnId && one.chatId === chatId && one.line === line && one.isThere === isThere,
+    )
     if (at >= 0) this.#goes.splice(at, 1)
   }
 
@@ -331,7 +372,8 @@ export class TheirWords {
       done.some((one) => one.at >= at && one.chatId === chatId && this.#isLogged(one, chatId, line))
     return this.#goes.filter((one) => {
       const turn = this.#store.findTurn(one.turnId)
-      return this.#now() - one.at < GOES_MS && (!turn || turn.status === 'running') && !isKnown(one)
+      const mayRun = (!turn || turn.status === 'running') && one.isThere?.() !== false
+      return this.#now() - one.at < GOES_MS && mayRun && !isKnown(one)
     })
   }
 
@@ -542,22 +584,35 @@ export class TheirWords {
     const { named, outside: beyond } = step
     const names = (text: string, { chips }: Pick<Said, 'chips'>) => namesIt({ text, chips }, target)
     const folders = [workspace.path, ...workspace.repositories.map(({ path }) => path)]
+    // As the settings of the projects themselves say it, and never those of a folder that agents write in.
+    const copies = [project.path, ...workspace.repositories.map(({ repository }) => repository)].flatMap((folder) => {
+      const repository = ownRepository(folder)
+      return repository === null ? [] : [{ folder, repository }]
+    })
     const own = {
       folders: [...folders, project.path],
       folder: resolve(workspace.path, step.folder ?? '.'),
       names: [project.name],
-      // As the settings of the projects themselves say it, and never those of a folder that agents write in.
-      repositories: [project.path, ...workspace.repositories.map(({ repository }) => repository)].flatMap(
-        (path) => ownRepository(path) ?? [],
-      ),
+      // Which one of those in the folder of the project it is, words have to say with the pull request itself (`only`).
+      repositories: [
+        ...copies.map(({ repository }) => repository),
+        ...(named?.isInFolder && named.repo !== null ? [repositoryNamed(named.repo)] : []),
+      ],
       remotes: folders.flatMap((path) => remotesOf(path)),
     }
+    const places = beyond && beyond !== 'exactly' ? placesAt(beyond, own) : placesOf(step.line, own, step.runs)
+    const { all: pushes, isAll, isHeld } = step.pushes ?? { all: [], isAll: false, isHeld: false }
+    const inside = repositoriesOf(project, folders, isHeld)
+    const wide = { ...own, repositories: [...own.repositories, ...inside.map(({ repository }) => repository)] }
     return {
       names,
       namesOnly: ({ chatId: of, own, chips }) =>
         of === chatId || namesIt({ text: own, chips }, { ...target, projectId: null, project: null }),
       speaks: (text) => speaksOf(text, step),
-      places: beyond && beyond !== 'exactly' ? placesAt(beyond, own) : placesOf(step.line, own, step.runs),
+      places,
+      placesOfNewer: isAll && inside.length > 0 ? placesOf(step.line, wide, step.runs) : places,
+      pushes: knownPushes(pushes, wide, [...copies, ...inside]),
+      line: step.line,
       sent: (step.sends ?? []).map((path) => fileSent(path, workspace.path)),
       exactly: beyond === 'exactly' ? step.line : null,
       runs: beyond === 'exactly' ? 'this command' : (beyond?.runs ?? null),
@@ -565,16 +620,27 @@ export class TheirWords {
       // One that is over is no wider than while it stood: without a name it never asks for a step by itself.
       orders: { all: this.#store.getBot().ordered, covers: step.order?.messageId ?? null },
       no: this.#noIn(chatId),
-      only: named
-        ? {
-            what: `pull request #${named.number}${named.repo === null ? '' : ` of ${named.repo}`}`,
-            names: (one) => {
-              const text = namedIn(one)
-              return namesPull(text, named.number) && (named.repo === null || namesRepository(text, named.repo))
-            },
-          }
-        : null,
+      only: named ? this.#only(named) : null,
       outside: outside && { last: outside.last ?? outside.at, what: outside.lastWhat ?? outside.what },
+    }
+  }
+
+  /** How words have to name a pull request that is not the task's own. */
+  #only({ number, repo }: NonNullable<TheirStep['named']>): Counts['only'] {
+    const isNamed = (text: string) => namesPull(text, number)
+    // Of a number alone nobody knows the repository, so it is that of the task, in whose chat they wrote it.
+    const isBare = (one: Said) =>
+      repo === null &&
+      one.isHere &&
+      !isNamed(namedIn(one)) &&
+      meansPull(one.byHand, number, [...one.seen, this.#answered(one).text ?? ''])
+    return {
+      what: `pull request #${number}${repo === null ? '' : ` of ${repo}`}`,
+      names: (one) => {
+        const text = namedIn(one)
+        return isNamed(text) ? repo === null || namesRepository(text, repo) : isBare(one)
+      },
+      isBare,
     }
   }
 
@@ -589,7 +655,7 @@ export class TheirWords {
     const refs = (one.chips ?? []).flatMap(({ ref }) => (ref ? [ref] : []))
     if (refs.some(({ id }) => id === projectId || tasks.includes(id))) return null
     // After Vecdo showed them the step itself, what an agent wrote before that says nothing of what they mean.
-    for (const text of [namedIn(one), (one.isShown ? null : one.answers) ?? '']) {
+    for (const text of [namedIn(one), (one.isShown ? null : (one.around ?? one.answers)) ?? '']) {
       const said = withDigits(text)
       const about = projects.filter(({ id, name }) => saysName(said, name) || refs.some((ref) => ref.id === id))
       if (about.some(({ id }) => id === projectId)) return null
@@ -645,10 +711,11 @@ export class TheirWords {
    */
   #said(
     chatId: string,
-    step: Pick<TheirStep, 'order' | 'line' | 'title' | 'folder' | 'named'>,
+    step: Pick<TheirStep, 'order' | 'line' | 'title' | 'folder' | 'named' | 'pushes'>,
     from = Number.POSITIVE_INFINITY,
   ): Said[] {
     const { order } = step
+    const isMerge = mergeOf(step.line) !== null
     const isNow = ({ at }: { at: number }) => this.#now() - at < STANDS_MS || (order && at >= order.at)
     const { chatId: bot } = this.#store.getBot()
     const passed = this.#passed(chatId)
@@ -700,7 +767,8 @@ export class TheirWords {
                 : isSigned
                   ? this.#afterShown({ ...one, chatId: id }, shown)
                   : { onlyBack: 'notSigned' as const }),
-          })),
+          }))
+          .map((one) => (isMerge ? this.#withAsked(one) : one)),
         ...this.#answersIn(id, from)
           .filter(isNow)
           .map((one) => ({ ...one, isHere: id === chatId })),
@@ -709,20 +777,47 @@ export class TheirWords {
   }
 
   /**
+   * A message that only agrees, like "yes" or "merge it", with what an agent had asked them there, as an answer in a card
+   * has it: Vecdo knows what they answered, so nobody has to type the whole sentence, as the owner asked on 2026-12-31.
+   * Only for a merge, which is of one pull request that both of them can name.
+   */
+  #withAsked(one: Said): Said {
+    const { chatId, seq, at, own, shown, exchanges } = one
+    const isApart =
+      one.onlyBack || one.heard !== null || one.isToAnother || exchanges.some(({ asked }) => asked.length > 0)
+    if (seq === undefined || isApart || !agrees(own)) return one
+    const there = askedThere(this.#store, { chatId, seq, at })
+    if (!there) return one
+    const asked = withPull(there, own).map(withoutSecrets)
+    return {
+      ...one,
+      shown: `[to this, which an agent wrote: ${asked.map((text) => `“${quoted(text)}”`).join(', ')}] ${shown}`,
+      ...{ seen: asked, to: asked, around: there.all.join('\n') },
+      exchanges: [{ asked, typed: own, picks: [], after: there.after }],
+    }
+  }
+
+  /**
    * Where Vecdo itself had shown them exactly this step, with the command and its places as they stand in it, under the
    * same question, and asked for their answer (left-steps.ts). Of a merge that of the same pull request is one too, which
    * `isWhole` tells apart: then the check hears that it is another commit.
    */
-  #shownTo(chatId: string, step: Pick<TheirStep, 'line' | 'title' | 'folder' | 'named'>): Shown[] {
-    const { line, folder = null, named } = step
+  #shownTo(chatId: string, step: Pick<TheirStep, 'line' | 'title' | 'folder' | 'named' | 'pushes'>): Shown[] {
+    const { line, folder = null, named, pushes } = step
     const merge = mergeOf(line)
     // Without a repository in the line it is that of the project, which their-merges.ts found of this one.
     const isOfProject = named !== undefined && !named?.repo
     // As the store has both, without what the task keeps as a secret.
-    const [said, title] = [line, step.title].map((text) => this.#store.hides(chatId, text)) as [string, string]
+    const unsaid = unsaidIn(pushes?.all ?? [])
+    const [said, title, first] = [line, step.title, unsaid].map((text) => this.#store.hides(chatId, text)) as [
+      string,
+      string,
+      string,
+    ]
     return this.#store.shownSteps({ chatId }, this.#now() - STANDS_MS).flatMap((one) => {
       const { detail } = one
-      if (!one.asks || one.title !== title) return []
+      // The same line that goes elsewhere by now, like with another address behind origin, is another step.
+      if (!one.asks || one.title !== title || !one.why.startsWith(first)) return []
       const isHere = (one.folder ?? null) === folder
       // To its last letter, because what was cut off nobody saw. Of a tool its name is the first line.
       const isWhole = isHere && (detail === said || [title, detail ?? ''].join('\n').trim() === said)
@@ -783,14 +878,6 @@ export class TheirWords {
     return whose
   }
 
-  /** What the Decider had put beside a question, in words of its own, which they could pick as well. */
-  #advised(chatId: string, decisionId: string): Offered[] {
-    return this.#store.wroteBefore(chatId, Number.MAX_SAFE_INTEGER).flatMap(({ left }) => {
-      if (left?.decisionId !== decisionId) return []
-      return left.items.flatMap(({ leaning }) => (leaning === null ? [] : [{ label: leaning.trim(), means: '' }]))
-    })
-  }
-
   /**
    * What they answered themselves to questions that waited in a chat, in an app of theirs, as they answer one in a
    * message: what the question plainly asks, and they agreed to, they ask for.
@@ -799,21 +886,10 @@ export class TheirWords {
     const all = this.#store
       .listDecisions({ status: 'answered', chatId })
       .flatMap((decision) => {
-        const { id, category, title, detail, options, answer, answeredAt: at, byBot, byDecider, byVecdo } = decision
+        const { id, category, title, answer, answeredAt: at, byBot, byDecider, byVecdo } = decision
         if (category !== 'question' || !answer || at === null || byBot || byDecider || byVecdo) return []
         const isSigned = !decision.fromTerminal && this.#store.isGranted(answerSubject(id, answer))
-        const asked = asShown([title, detail ?? ''].join(' ').trim())
-        // What they picked the agent wrote, or the Decider.
-        const offered = options.map((one) => ({ label: one.label, means: one.description ?? '' }))
-        const { picks, note } = picksIn(answer, [...offered, ...this.#advised(chatId, id)])
-        const labels = picks.map(({ label }) => label)
-        const [own, byHand] = [ownWords(answer), ownWords(note)]
-        const says = [quoted(labels.join(', ')), byHand].filter(Boolean).join(' — ')
-        const whose = {
-          ...{ own, typed: byHand, byHand, wrote: note, about: [] },
-          shown: `[to this question of an agent: “${quoted(asked)}”${picks.length > 0 ? pickedOf(picks) : ''}] ${says}`,
-          ...{ seen: [asked, ...labels, ...picks.map(({ means }) => means)], to: [asked] },
-        }
+        const whose = whoseAnswer(this.#store, decision)
         const only = isSigned ? {} : { onlyBack: 'notSigned' as const }
         // No phone answers a question of an agent.
         const inApp = { heard: null, onPhone: false }
@@ -861,7 +937,10 @@ export class TheirWords {
     const before = done.filter(({ at }) => at < newest)
     const { outside } = counts
     const last = written.at(-1)
-    const unnamed = counts.places.filter((place) => !last || last.isShown || !namesPlace(saidIn(last), place))
+    const places = last && isOlder(last, counts) ? counts.places : counts.placesOfNewer
+    const unnamed = places.filter((place) => !last || last.isShown || !namesPlace(saidIn(last), place))
+    // Who says themselves what is done may not mean what an agent said before that.
+    const naming = !last || last.isShown ? null : counts.speaks(last.byHand) ? { ...last, answers: null } : last
     const sends = counts.sent.filter(({ isNamedIn }) => last && !last.isShown && !isNamedIn(saidIn(last)))
     const unsaid = unnamed.slice(0, MOST_NAMED).map(({ text }) => named(text))
     const more = unnamed.length - unsaid.length
@@ -870,6 +949,19 @@ export class TheirWords {
     const goes = this.#goesNow(since).filter((one) => this.#hears(one.chatId).some((id) => heard.includes(id)))
     const refused = [...this.#refused.values()].filter((one) => one.chatId === chatId && one.of === of)
     const set = this.setBefore(chatId, step)
+    const byNumber = written.filter((one) => !one.isShown && counts.only?.isBare(one)).map(({ at }) => clock(at))
+    const merges = step.named?.repo ? null : pullOf(step.line)
+    const { into = [], untold = null } = step
+    // A question with nothing in it but whether that one is merged makes nothing less than it is.
+    const answers = written.flatMap(({ exchanges }) => exchanges.filter(({ asked }) => asked.length > 0))
+    const agreed = answers
+      .flatMap((one) => mergesAgreed({ ...one, after: undefined }) ?? [])
+      .filter(({ pulls }) => merges !== null && pulls.includes(merges))
+    const meant = agreed.filter((one) => isInto(one, into))
+    const isTold = answers.length === 0 || meant.some(({ isAlone }) => isAlone)
+    const isKnown = meant.length === 0 && into.length > 0
+    const elsewhere = (isKnown && agreed.at(-1)?.branches.find((branch) => !into.includes(branch))) || null
+    const isShown = written.some((one) => one.isShown)
     return [
       `It is ${clock(this.#now())} now. The agent of the task ${named(name)} of the project ${named(project)} wants to do it${branch ? `, on the branch ${named(branch)}` : ''}.`,
       taskGoesBy(this.#store, chatId),
@@ -877,6 +969,7 @@ export class TheirWords {
       ...(step.folder ? [`It runs in the folder ${named(step.folder)}.`] : []),
       ...(withoutSecrets(this.#store.hides(chatId, step.line)) === step.line ? [] : [WITH_VALUE]),
       ...(step.facts ?? []),
+      ...(counts.pushes ?? []).flatMap((push) => factsOfPush(push, naming)),
       ...(written.some((one) => one.isToAnother)
         ? [
             'Some of these messages the owner wrote as a reply to a message in another task, not in this one: a "yes" there, or words that do not name this step or this task themselves, are about that other task and ask for nothing here, also when they wrote something else since. A no there may be meant for this one too.',
@@ -898,6 +991,15 @@ export class TheirWords {
         : [`${set} Where that is somewhere else than what the owner means, the answer is not "yes".`]),
       ...this.#toBotFacts(chatId, written),
       ...this.#shownFacts(chatId, written, step),
+      ...(byNumber.length > 0
+        ? [
+            `In the message of ${byNumber.join(', ')} the owner wrote only the number of this pull request, and not that it is one. The answer is "yes" only when it is plain that they meant exactly this pull request.`,
+          ]
+        : []),
+      ...(merges === null ? [] : written.flatMap((one) => agreedFacts(one, merges, into))),
+      ...(mergeOf(step.line) === null || isTold
+        ? []
+        : [notTold({ isAgreed: meant.length > 0, elsewhere, untold, isShown })]),
       ...(unnamed.length > 0
         ? [
             `The owner's newest words do not name these parts of the step, which are not the task's own: ${unsaid.join(', ')}${more > 0 ? `, and ${more} more` : ''}. The answer is "yes" only when it is plain that they meant exactly these.`,
@@ -1128,7 +1230,7 @@ const MAY_TAKE_BACK =
 /** A message that asks for nothing anyway, so nobody has to tell apart whose words are in it. */
 const bare = (text: string): Whose => ({
   ...{ shown: text, own: text, typed: text, byHand: text },
-  ...{ about: [], seen: [], to: [] },
+  ...{ picks: [], about: [], seen: [], to: [], exchanges: [] },
 })
 
 /** A file that a copy sends, as it is called from the folder of the task. */
@@ -1144,19 +1246,19 @@ function fileSent(path: string, folder: string): Counts['sent'][number] {
  * refused again.
  */
 function whyItCounts(one: Said, counts: Counts): string | null {
-  const { no, outside, only, names, namesOnly, orders, speaks, places, sent, exactly, runs, about } = counts
+  const { no, outside, only, names, namesOnly, orders, speaks, sent, exactly, runs, about } = counts
   if (one.onlyBack) return ASKS_NOT[one.onlyBack].why
   // Whether a no came after it was looked at with the order itself, in every chat of the task.
   if (one.id === orders.covers) return null
   if (one.at <= no(one.chatId))
     return 'You pressed Stop or said no after you wrote that, so it asks for nothing any more.'
-  const isOlder = outside !== null && one.at <= outside.last
+  const isBefore = isOlder(one, counts)
   const read = outside
     ? `Its agent read text from outside after you wrote that (${inLine(outside.what, 120)}), which`
     : ''
   // The code that such a line runs, or brings there, may be another one by now.
-  if (exactly !== null && isOlder) return `${read} may have changed what this command does.`
-  if (runs !== null && isOlder) return `${read} may have changed ${runs}, which can be run where it goes.`
+  if (exactly !== null && isBefore) return `${read} may have changed what this command does.`
+  if (runs !== null && isBefore) return `${read} may have changed ${runs}, which can be run where it goes.`
   const other = about(one)
   if (other !== null) return `You wrote that about ${other}, so it asks for nothing here.`
   if (one.isToAnother && !namesOnly(one)) return 'You wrote that as a reply to another task, so it counts for that one.'
@@ -1170,6 +1272,9 @@ function whyItCounts(one: Said, counts: Counts): string | null {
   const isAbout = (text = '') => names(text, one) || speaks(text)
   if (one.repliesTo === 'else' && !one.isShown && !isAbout(one.byHand) && !isAbout(one.repliedTo))
     return 'You wrote that as a reply to something else, so it counts for that alone.'
+  const others = agreedToOthers(one, counts.line)
+  if (others.length > 0)
+    return `You said yes there to the merge of ${numbered(others)}, and this merges #${pullOf(counts.line)}.`
   // They saw the line itself, with all that it names.
   if (one.isShown) return null
   if (only && !only.names(one)) return `It is not of this task, and your words do not name ${only.what}.`
@@ -1177,15 +1282,23 @@ function whyItCounts(one: Said, counts: Counts): string | null {
   // Not what an agent wrote, or asked them, and they only agreed to: they get to see such a command from Vecdo itself.
   if (exactly !== null && !hasLine(one.wrote, exactly))
     return 'Vecdo cannot tell what it changes there, so only words that have this very command count.'
+  const isOrder = speaks(one.byHand)
+  const push = whyNotPushed(counts.pushes, one, {
+    isOrder,
+    isOlder: isBefore,
+    hasLine: hasLine(one.wrote, counts.line),
+  })
+  if (push !== null) return push
+  const places = isBefore ? counts.places : counts.placesOfNewer
   const isNamed = places.some((place) => !place.isMild && namesPlace(said, place))
-  if (isOlder && !names(said, one) && !(one.isHere && speaks(said)) && !isNamed)
+  if (isBefore && !names(said, one) && !(one.isHere && speaks(said)) && !isNamed)
     return `${read} may be what wants this, and your words do not say that they mean exactly this step.`
   // Of a "yes" they have to have seen where it goes, however new it is, and so of what they only picked.
   const isUnnamed = (place: Place) => !place.isMild && !namesPlace(said, place)
-  const unnamed = isOlder || !speaks(one.byHand) ? places.find(isUnnamed) : undefined
+  const unnamed = isBefore || !isOrder ? places.find(isUnnamed) : undefined
   if (!unnamed) {
     // Who orders a copy seldom says the name of the file, but a "yes" is one only to what they read of.
-    const unread = speaks(one.byHand) ? undefined : sent.find(({ isNamedIn }) => !isNamedIn(said))
+    const unread = isOrder ? undefined : sent.find(({ isNamedIn }) => !isNamedIn(said))
     return unread ? `It sends “${inLine(unread.text, 200)}”, which your words do not name.` : null
   }
   if (unnamed.ways.length === 0)
@@ -1193,19 +1306,31 @@ function whyItCounts(one: Said, counts: Counts): string | null {
   return `It ${unnamed.isTaken ? 'takes' : 'goes to'} “${inLine(unnamed.text, 200)}”, which your words do not name.`
 }
 
+/** The pull requests to whose merge they surely agreed with a message, where the one that a line merges is not among them. */
+function agreedToOthers({ exchanges }: Said, line: string): number[] {
+  const own = pullOf(line)
+  const agreed = own === null ? [] : exchanges.map(mergesAgreed)
+  if (agreed.some((one) => one === null || one.isAll)) return []
+  const pulls = agreed.flatMap((one) => one?.pulls ?? [])
+  return own !== null && pulls.includes(own) ? [] : [...new Set(pulls)]
+}
+
+/** Pull requests by their numbers, for a sentence. */
+const numbered = (pulls: readonly number[]): string =>
+  `pull request${pulls.length === 1 ? '' : 's'} ${pulls.map((pull) => `#${pull}`).join(', ')}`
+
+/** Whether its agent read text from outside after they wrote something, which may be what wants the step. */
+const isOlder = ({ at }: Pick<Said, 'at'>, { outside }: Counts): boolean => outside !== null && at <= outside.last
+
+const BEFORE_LINE = lettersOf([...NAME, './-'].join(''))
+const AFTER_LINE = lettersOf([...NAME, '/-'].join(''))
+const GOES_ON = lettersOf('.=:')
 /** Whether words have a command itself, as they would write it down: with other gaps, but with every word of it. */
 function hasLine(text: string, line: string): boolean {
-  const [said, whole] = [text, line].map((one) => one.replace(/\s+/g, ' ').trim()) as [string, string]
-  for (let at = said.indexOf(whole); at >= 0; at = said.indexOf(whole, at + 1)) {
-    const [before = '', after = ''] = [said[at - 1], said[at + whole.length]]
-    if (
-      !/[\w./-]/.test(before) &&
-      !/[\w/-]/.test(after) &&
-      !/^[.=:]\w/.test(said.slice(at + whole.length, at + whole.length + 2))
-    )
-      return true
-  }
-  return false
+  const said = inOneLine(text)
+  const isEnd = (at: number) =>
+    !AFTER_LINE.has(said[at] ?? '') && !(GOES_ON.has(said[at] ?? '') && NAME.has(said[at + 1] ?? ''))
+  return standsBetween(said, inOneLine(line), (at) => !BEFORE_LINE.has(said[at - 1] ?? ''), isEnd)
 }
 
 /**
@@ -1266,9 +1391,6 @@ const saidIn = (one: Said): string => [namedIn(one), one.answers ?? ''].join('\n
 const without = (text: string, points: readonly string[]): string =>
   points.reduce((rest, point) => rest.replaceAll(point, ' '), withoutSigns(text))
 
-/** Words with the digits of Burmese as the others. */
-const withDigits = (text: string): string => text.replace(/[၀-၉]/g, (digit) => String(digit.charCodeAt(0) - 0x1040))
-
 /** Numbers of pull requests in a row, of which only the first has to say what they are, like "PR 68 and 56". */
 const PULLS =
   /(?:#|\b(?:prs?|pull(?: requests?)?|pull\/)\s*#?)\d{1,7}(?:\s*(?:[,&+၊]|\band\b|နဲ့|နှင့်)\s*(?:pr\s*)?#?\d{1,7})*(?!\d)/gi
@@ -1278,6 +1400,92 @@ function namesPull(text: string, number: number): boolean {
   const said = withDigits(text)
   if ([...said.matchAll(PULLS)].some(([row]) => row.match(/\d+/g)?.includes(String(number)))) return true
   return number > 99 && new RegExp(`(?<![\\d.])${number}(?![\\d.]\\d|\\d)`).test(said)
+}
+
+/** What says in an order that something is merged, and what else may stand in one, in English and in Burmese. */
+const MERGES = setOf('merge')
+const BESIDE = setOf(
+  `yes ok okay please now also too and as well
+  ဟုတ်ကဲ့ အိုကေ အခု ကို လည်း လဲ ပါ ရော ပဲ တော့ လိုက် ပေး လုပ်`,
+)
+const SIGNS = [...BLANKS, ...'.,!()“”"\'`၊။']
+/** Between two letters or digits these make one thing of them, like a time, a version or a name. */
+const JOINS = lettersOf('.,:/-_')
+
+/**
+ * Whether they mean a pull request by a number alone: they typed an order to merge that has this one number and nothing
+ * else, and nothing that they had read right before it uses the same number for something else.
+ */
+function meansPull(typed: string, number: number, before: readonly string[]): boolean {
+  const own = String(number)
+  const words = madeOf(withDigits(folded(typed)), new Set([...MERGES, ...BESIDE, ...SIGNS, own])) ?? []
+  if (!words.some((word) => MERGES.has(word)) || words.filter((word) => word === own).length !== 1) return false
+  return before.every((text) => namesPull(text, number) || !standsAlone(withDigits(text), own))
+}
+
+/** Whether a number stands in a text by itself, and is no part of a time, a version, a share or a name. */
+function standsAlone(text: string, number: string): boolean {
+  const isJoined = (sign: string, beyond: string) => JOINS.has(sign) && PLAIN.has(beyond)
+  const isPart = (sign = '', beyond = '') => PLAIN.has(sign) || sign === '%' || isJoined(sign, beyond)
+  return standsBetween(
+    text,
+    number,
+    (at) => !isPart(text[at - 1], text[at - 2]),
+    (at) => !isPart(text[at], text[at + 1]),
+  )
+}
+
+/** Whether a question about a merge names no other branch than the one into which that goes (`TheirStep.into`). */
+const isInto = ({ branches }: { branches: readonly string[] }, into: readonly string[]): boolean =>
+  branches.every((branch) => into.includes(branch))
+
+/**
+ * What a check is told of a merge where they agreed to something that an agent had put in words of its own: these may
+ * leave out what matters most (`untold`), and what the engine knows of the merge they had not before them. `isAgreed`:
+ * the question itself was plain, and more stood beside it. `elsewhere`: it named this branch, into which it does not go.
+ * `isShown`: Vecdo told them all of it later, and what they wrote after that may be about it, or about something else.
+ */
+const notTold = ({
+  isAgreed,
+  elsewhere,
+  untold,
+  isShown,
+}: {
+  isAgreed: boolean
+  elsewhere: string | null
+  untold: string | null
+  isShown: boolean
+}): string => {
+  const less = 'makes less of it than it is, like that it only changes a text'
+  const where = isAgreed
+    ? `what an agent wrote beside its question about this merge ${less}`
+    : `the owner only agreed to what an agent had asked about this merge, and that ${untold === null ? '' : `does not say ${untold}, or `}${less}`
+  const live = 'one to bring it to production'
+  const last = isShown
+    ? `${live}, or a yes to this step that they wrote after Vecdo had shown it to them`
+    : `or ${live}`
+  const what =
+    elsewhere === null
+      ? `Where ${where}, the owner was not told of that.`
+      : `The owner agreed to a merge of it into ${elsewhere}, as an agent had asked, and it does not go there: the owner was not told of that.`
+  return `${what} The answer is then "yes" only when other words of theirs are enough by themselves, like an order to merge it that they wrote themselves, ${last}.`
+}
+
+/** What a check is told of a message that agreed to what an agent had asked, for the merge of a pull request. */
+function agreedFacts({ at, exchanges }: Said, pull: number, into: readonly string[]): string[] {
+  const agreed = exchanges.map(mergesAgreed).find((one) => one?.pulls.includes(pull) && isInto(one, into))
+  const after = exchanges.flatMap((one) => one.after ?? [])
+  return [
+    ...(agreed
+      ? [
+          `With the message of ${clock(at)} the owner answered an agent that pull request #${pull} is to be merged${agreed.branches.length === 1 ? ` into ${agreed.branches[0]}` : ''}. That asks for it as plainly as the whole sentence in words of their own.`,
+        ]
+      : []),
+    ...after.map(
+      (text) =>
+        `After that question, and before the message of ${clock(at)}, agents wrote there as well: “${quoted(withoutSecrets(text))}”. Where the owner may have answered that instead, the answer is not "yes".`,
+    ),
+  ]
 }
 
 /** Whether words name a repository, like shop of me/shop. */

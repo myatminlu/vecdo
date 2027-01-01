@@ -29,6 +29,8 @@ import type { Attachments } from './attachments.ts'
 import { type Authority, BEYOND, type Judged, WITHIN } from './authority.ts'
 import type { Context } from './context.ts'
 import { type Decisions, TurnEnded } from './decisions.ts'
+import type { EnoughTools } from './enough.ts'
+import { NOTHING_TO_STOP, notEndedThere, ONLY_THEY, stoppedThere } from './enough-words.ts'
 import type { FollowUps } from './follow-ups.ts'
 import { type Fate, OF_VECDO } from './full-permission.ts'
 import { cloneFate, handsOnFate, switchFate } from './full-permission-own.ts'
@@ -289,6 +291,9 @@ const DEFINED: (Omit<Tool, 'description'> & { name: keyof typeof TASK_TOOLS })[]
         task: words('The id, name or branch of the task'),
         message: words('What to tell it'),
         artifacts: ARTIFACT_NAMES,
+        has_to_go_on: words(
+          'Only after message_task said that the user stopped this task, and only when it really has to go on, like when something that people use is broken by it: why, in one sentence in their language. Nothing is sent, and Vecdo asks them once',
+        ),
       },
       required: ['task', 'message'],
     },
@@ -475,6 +480,16 @@ const DEFINED: (Omit<Tool, 'description'> & { name: keyof typeof TASK_TOOLS })[]
     },
     annotations: CHANGES,
   },
+  {
+    name: 'user_stops_work',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        task: words('The id, name or branch of another task that they mean. Without it, this task itself'),
+      },
+    },
+    annotations: CHANGES,
+  },
 ]
 export const TOOLS: Tool[] = DEFINED.map((tool) => ({ ...tool, description: TASK_TOOLS[tool.name] }))
 
@@ -545,6 +560,8 @@ export class TaskTools {
   readonly #services: Pick<ProjectServices, 'bringUp'> | null
   /** Whose brakes also hold for the agents of the tasks that it leads, so that a task never starts what it may not. */
   readonly #bot: Brakes
+  /** What reads whether the user ended the work in a task, and wants work there again. */
+  readonly #enough: EnoughTools
   #gate: Pick<Authority, 'spreads'> | null = null
   readonly #trashCan: Trash
   /** The data guard, in which a copy to the user's own folders runs with only what it writes open besides. */
@@ -569,6 +586,7 @@ export class TaskTools {
     network?: Network | undefined
     guard?: Guard | undefined
     services?: Pick<ProjectServices, 'bringUp'> | null
+    enough: EnoughTools
   }) {
     this.#network = parts.network ?? null
     this.tools = this.#network ? TOOLS : TOOLS.filter(({ name }) => name !== 'forward')
@@ -586,6 +604,7 @@ export class TaskTools {
     this.#wakes = parts.wakes
     this.#services = parts.services ?? null
     this.#bot = parts.bot
+    this.#enough = parts.enough
     this.#trashCan = parts.trash ?? hostTrash()
     this.#guard = parts.guard ?? hostGuard()
   }
@@ -647,8 +666,15 @@ export class TaskTools {
         return this.#listArtifacts(caller, text('project'))
       case 'read_artifact':
         return this.#readArtifact(caller, text('name'), text('project'))
-      case 'message_task':
-        return this.#message(caller, this.#other(caller, text('task')), told('message'), names(args.artifacts))
+      case 'message_task': {
+        const { chat } = this.#other(caller, text('task'))
+        const stays = await this.#enough.mayGoOn(caller.turn, chat.id, told('message'))
+        const why = told('has_to_go_on')
+        if (stays && why) return this.#enough.asksUser(chat.id, 'The agent of another task', why)
+        if (stays) throw new Refused(stays)
+        // Looking at the words of the user took a while, so the task is looked at anew.
+        return this.#message(caller, this.#other(caller, chat.id), told('message'), names(args.artifacts))
+      }
       case 'follow_up':
         return this.#followUp(caller, text('when'), text('title'), text('task'), args.changes === true)
       case 'remember_preference':
@@ -672,6 +698,8 @@ export class TaskTools {
         return this.#openDocker(caller, told('why'))
       case 'stop_task':
         return this.#stop(caller, this.#other(caller, text('task')))
+      case 'user_stops_work':
+        return this.#stopsWork(caller, text('task'))
       case 'add_project':
         return this.#addProject(caller, text('path'), text('url'), text('into'))
       case 'change_repository':
@@ -774,7 +802,7 @@ export class TaskTools {
           (woke
             ? `  ${wokeLine(woke)}`
             : letDo
-              ? `  The user let it do a step of their list${quiet ? '' : `: ${short(letDo.what)}`}`
+              ? `  The user let it ${letDo.docs ? 'bring documents up to date' : 'do a step of their list'}${quiet ? '' : `: ${short(letDo.what)}`}`
               : (!quiet || (start && isOwners(start))) && `  Asked: ${short(turn.text)}`),
         turn?.result && !quiet && `  Result: ${short(turn.result)}`,
         chat.waitingFor && `  Waits for the user${quiet ? '' : `: ${short(chat.waitingFor.title)}`}`,
@@ -1045,8 +1073,8 @@ export class TaskTools {
   async #message(caller: Caller, { workspace, chat }: Task, said: string, artifacts: string[] = []): Promise<string> {
     if (!said) throw new Refused('Say what to tell the task.')
     this.#mayDirect(caller, workspace)
-    // Nothing wakes a task that the user paused, but the user.
-    if (chat.status === 'paused')
+    // Nothing wakes a task that the user paused, but the user, also with their words of this turn.
+    if (chat.status === 'paused' && !this.#enough.isLet(caller.turn, chat.id))
       throw new Refused(
         `The task "${workspace.name}" is paused, by the user or with its account. It goes on when they resume it, so tell them.`,
       )
@@ -1152,8 +1180,11 @@ export class TaskTools {
   async #stop(caller: Caller, { workspace, chat }: Task): Promise<string> {
     this.#mayDirect(caller, workspace)
     const turn = chat.lastTurn
+    // Where they said in this turn that it is to stop, nobody is asked, and only they let it go on (enough.ts).
+    const found = turn && (await this.#enough.ofOther(caller.turn, chat.id, true))
+    if (found?.how) return stoppedThere(workspace.name, { ...found, how: found.how })
     if (!turn || (turn.status !== 'running' && !chat.lined))
-      return `"${workspace.name}" does not work now (${chat.status}).`
+      return `"${workspace.name}" does not work now (${chat.status}).${found ? NOTHING_TO_STOP : ''}`
     const reach = this.#bot.leads(chat.id) ? WITHIN : BEYOND
     const alsoFull = this.#isLed(caller) && reach === BEYOND
     const title = `Stop the task "${workspace.name}"`
@@ -1179,6 +1210,23 @@ export class TaskTools {
       )
     await this.#runner.stop(last.id, 'user', 'task')
     return `Stopped "${workspace.name}".`
+  }
+
+  /**
+   * The user stopped the work in this task, or in another one (enough.ts). The agent only says so: Vecdo reads their words
+   * itself, and only these stop anything.
+   */
+  async #stopsWork(caller: Caller, which: string): Promise<string> {
+    const { turn } = caller
+    const task = which ? this.#task(caller, which) : null
+    if (!task || task.chat.id === turn.chatId) return this.#enough.itself(turn)
+    const { workspace, chat } = task
+    if (this.#bot.is(chat.id)) throw new Refused(NOT_THE_BOT)
+    if (!chat.lastTurn) throw new Refused(`Nothing was done in "${workspace.name}" yet.`)
+    const found = await this.#enough.ofOther(turn, chat.id)
+    if (!found) throw new Refused(ONLY_THEY)
+    if (!found.how) throw new Refused(notEndedThere(workspace.name, found.why))
+    return stoppedThere(workspace.name, { ...found, how: found.how })
   }
 
   /** A folder of the user as a project, or a repository cloned next to the folder of this project, after asking. */
@@ -1285,6 +1333,7 @@ export class TaskTools {
   async #outsideGuard(caller: Caller, command: string, why: string, noGuard: boolean): Promise<string> {
     if (!command) throw new Refused('Say which command to run.')
     if (!why) throw new Refused('Say why it has to run outside the data guard.')
+    const isThere = this.#decisions.whileThere(caller.turn)
     const project = this.#store.getProject(caller.projectId)
     const workspaceId = this.#store.getChat(caller.turn.chatId).workspaceId
     const { path } = this.#store.getWorkspace(workspaceId)
@@ -1295,6 +1344,8 @@ export class TaskTools {
     if (instead?.shown) return instead.message
     if (instead) throw new Refused(instead.message)
     const folders = this.#workspaces.folders(workspaceId).map(({ path }) => path)
+    const leaks = await this.#runner.leaksInPush(caller.turn, command, folders, path, shell)
+    if (leaks) throw new Refused(leaks)
     let given = ''
     // What the chat says once it has run well, like data of a database here that went without a question.
     let told: string[] = []
@@ -1315,7 +1366,7 @@ export class TaskTools {
       if (waits) throw new Refused(waits)
       const tries = (asks: boolean) => this.#runner.tries(caller.turn, command, shell, asks)
       // One question for the whole line, which also names what else in it is asked, like a forced push.
-      const answer = await this.#decisions.outsideGuard(caller.turn, command, why, folders, noGuard, tries)
+      const answer = await this.#decisions.outsideGuard(caller.turn, command, why, folders, noGuard, tries, isThere)
       if ('refused' in answer) throw new Refused(answer.refused)
       told = answer.told
       used = answer.used
@@ -1333,7 +1384,8 @@ export class TaskTools {
       }
     } else {
       // Full access asks nothing else, but deleting data and rewriting the history of git are still asked, here too.
-      const permission = await this.#decisions.permit(caller.turn, command, folders, undefined, why)
+      const asks = [caller.turn, command, folders, undefined, why, null, 'sh', false, isThere] as const
+      const permission = await this.#decisions.permit(...asks)
       if (!permission.allowed) throw new Refused(permission.message)
       told = permission.told ?? []
       used = permission.used ?? []
@@ -1342,6 +1394,7 @@ export class TaskTools {
     const ended = () => this.#store.findTurn(caller.turn.id)?.status !== 'running'
     // It may write where the data guard let nothing write, like over the `.env` of the user's own checkout.
     await this.#decisions.keepEnv(caller.turn, [...folders, project.path, ...project.repositories])
+    this.#runner.beginsOutside(caller.turn)
     // What it changes in git is what the user let it do: no turn puts it back (turn-git.ts).
     const { output, code, stopped } = await asTheUserLet(folders, () =>
       runOutside(command, path, ended, within, noHooks === undefined ? process.env : withoutHooks(noHooks)),
@@ -1387,8 +1440,9 @@ export class TaskTools {
       .filter((reason) => reason !== null)
     if (refused.length > 0) throw new Refused(`Nothing went to the ${TRASH}. ${refused.join('. ')}.`)
     const whole = [...new Set(paths.flatMap((path) => trashPath(path, home) ?? []))]
+    const isThere = this.#decisions.whileThere(caller.turn)
     const items = await measure(whole)
-    const answer = await this.#decisions.moveToTrash(caller.turn, items, why, home)
+    const answer = await this.#decisions.moveToTrash(caller.turn, items, why, home, isThere)
     if ('refused' in answer) throw new Refused(answer.refused)
     const failed = await move(answer.chosen)
     this.#store.endAside(answer.used ?? [], failed.length === 0 ? 'well' : 'failed')

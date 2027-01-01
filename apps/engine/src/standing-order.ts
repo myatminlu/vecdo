@@ -10,6 +10,7 @@ import type { Dialect } from './shell.ts'
 import { staysOfKinds, staysTheirs } from './stays-yours.ts'
 import type { Store } from './store.ts'
 import { lastNo } from './their-no.ts'
+import { isNew, ToldOnce } from './told-once.ts'
 import { BotRefused, type VecdoBot } from './vecdo-bot.ts'
 import { clock } from './vecdo-bot-board.ts'
 import { inLine, shortId } from './vecdo-bot-lines.ts'
@@ -80,7 +81,7 @@ export class StandingOrder {
   readonly #bot: Pick<VecdoBot, 'mayAct' | 'noteAction' | 'says'>
   readonly #now: () => number
   /** What the agent of a turn was told to wait for, each once. */
-  readonly #told = new Map<string, Set<string>>()
+  readonly #told = new ToldOnce()
   /** When something last went out of a repository, whose checks GitHub may not show yet. */
   readonly #went = new Map<string, number>()
 
@@ -100,9 +101,9 @@ export class StandingOrder {
     this.#now = parts.now ?? Date.now
   }
 
-  /** The turn ended. */
+  /** The turn ended, or the run of its agent. */
   cancel(turnId: string): void {
-    this.#told.delete(turnId)
+    this.#told.forget(turnId)
   }
 
   /** The order that stands now, `null` for none. */
@@ -355,6 +356,8 @@ export class StandingOrder {
     dialect: Dialect,
   ): Promise<OrderLook | null> {
     if (kinds.length === 0 || !kinds.every((kind) => GOES_OUT.has(kind))) return null
+    const before = this.#told.of(turn.id)
+    const first = (told: string, why: string): OrderLook => (isNew(before, why) ? { told } : { why })
     const order = this.forTask(turn.chatId)
     if (!order || 'why' in order) return order
     // An order that names nothing opens nothing that they keep for themselves.
@@ -363,8 +366,7 @@ export class StandingOrder {
     const out = folder !== null && isAbsolute(folder) ? null : goesOut(line, dialect)
     const { workspaceId } = this.#store.getChat(turn.chatId)
     if (!out)
-      return this.#first(
-        turn.id,
+      return first(
         'The owner ordered that everything is finished, and that covers what goes out from the main branch alone, in a line of its own: a workflow of the repository without inputs, as "gh workflow run <its file> --repo <owner/name>", or a release, as "gh release create <version> --repo <owner/name> --target <the newest commit of the main branch> --notes …", which makes the tag too. When one of these does what is needed here, ask for that. When none does, leave this step out, go on with the rest and say so at the end.',
         'Your word to finish everything covers only a workflow or a release of the main branch, and this is another way.',
       )
@@ -379,8 +381,7 @@ export class StandingOrder {
         return { why: `It is not from ${base}, the main branch.` }
       const main = await this.mainNow(repo, base)
       if (main.is === 'waits')
-        return this.#first(
-          turn.id,
+        return first(
           `${main.why} Wait until that is over, like with gh run watch, and then ask for this again.`,
           main.why,
         )
@@ -394,8 +395,7 @@ export class StandingOrder {
         ...(commit === null ? [`--target ${main.commit}`] : []),
       ]
       if (lacks.length > 0)
-        return this.#first(
-          turn.id,
+        return first(
           `Say in the line itself what it puts out, so that it is exactly what Vecdo looked at: add ${lacks.join(' and ')}. ${main.commit.slice(0, 12)} is the newest commit of ${base}, and its checks passed.`,
           `It does not say ${commit === null ? 'which commit it releases' : 'for which repository it is'}.`,
         )
@@ -464,14 +464,6 @@ export class StandingOrder {
         ? { commit: tip }
         : { why: 'It names a commit that is not the newest one of {base}, the main branch.' }
     return { commit: tag === null ? tip : null }
-  }
-
-  #first(turnId: string, told: string, why: string): OrderLook {
-    const before = this.#told.get(turnId) ?? new Set()
-    if (before.has(why)) return { why }
-    if (this.#told.size > 200) this.#told.clear()
-    this.#told.set(turnId, before.add(why))
-    return { told }
   }
 }
 

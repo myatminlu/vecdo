@@ -1,5 +1,6 @@
 import { type Client, clientIn, composeStart, dockerGlobals, withoutWrappers, wordsShown } from './databases.ts'
 import { onlyReads, textsOfPython } from './only-edits.ts'
+import { askedOfSsh, isHost } from './over-ssh.ts'
 import { secretWords, USES_KEYS } from './secret-paths.ts'
 import {
   AS_TEXT,
@@ -81,9 +82,9 @@ export const doneWith = (words: readonly string[], input: Input = 'nothing'): Do
     calls: [{ words: [...words], stdin: '', marked: new Map(words.map((word) => [word, asText(word)])) }],
   })
 
-/** Whether a command, like one for another computer, visibly only reads, with nothing that comes into it. */
+/** Whether a command of this computer visibly only reads, here or through ssh on another one, and no password or key. */
 export function readsOnly(command: string): boolean {
-  const { reads, secrets } = doneThere(command)
+  const { reads, secrets } = doneBy(command, 'nothing', 0, true)
   return reads && !secrets
 }
 
@@ -528,6 +529,8 @@ interface Line {
   depth: number
   /** The words of a tool here, like docker -H, and no line for a shell there. */
   ofTool?: boolean
+  /** It runs on this computer, so the ssh in it is that of the user. */
+  isHere?: boolean
   found: Done
   /** What it writes with >, and the commands that make a folder for that or say who may read it. */
   writes: { file: string; call: Call; by: string }[]
@@ -545,7 +548,7 @@ const NOTHING: Done = {
   ...{ runsInput: false, secrets: false, couldAdd: false },
 }
 
-function doneBy(text: string, input: Comes, depth: number): Done {
+function doneBy(text: string, input: Comes, depth: number, isHere = false): Done {
   const shell = asShellsRead(text)
   let calls: Call[]
   try {
@@ -560,7 +563,7 @@ function doneBy(text: string, input: Comes, depth: number): Done {
   // A value like x[$(…)] would run what stands in its brackets, where a sum has its name.
   const counts = shell?.sums.every((name) => values.get(name)?.every((value) => /^\d*$/.test(value)))
   const clear = shell !== null && !hides && counts === true
-  return judged({ text, clear, forces: shell?.forces === true, calls, input, depth, values })
+  return judged({ text, clear, forces: shell?.forces === true, calls, input, depth, values, isHere })
 }
 
 function judged(given: Omit<Line, 'found' | 'writes' | 'makes'>): Done {
@@ -783,7 +786,7 @@ function runs(line: Line, words: readonly string[], call: Call, input: Comes): v
     if (words[inner.at] === undefined) found.unread ??= shown
     const own = words.slice(inner.at)
     const passed = inner.passes ? input : 'nothing'
-    const inside: Line = { ...line, found: { ...NOTHING } }
+    const inside: Line = { ...line, isHere: false, found: { ...NOTHING } }
     runs(inside, own, call, passed)
     // A script of an image is none of the server: that it runs there is asked, and not as if data went.
     const isOfServer = line.ofTool !== true && !/^(kubectl|oc)$/.test(programOf(path))
@@ -805,6 +808,7 @@ function ofProgram(line: Line, words: readonly string[], call: Call, input: Come
   if (input === 'script' && takesInput(program, args)) runsWhatComes(found, shown)
   if (clientIn({ words: [...words], stdin: '' })) ofClient(line, words, call, input, shown)
   else if (SHELLS.has(program)) ofShell(line, words, call, input, shown)
+  else if (program === 'ssh' && line.isHere === true) ofSsh(line, args, call, input, shown)
   else if (program === 'xargs') ofXargs(found, args, shown)
   else if (!showsAlways(program)) {
     const ways = given(line, args, call)
@@ -961,7 +965,7 @@ const OF_SHELL = /^(-[cefhlnsuvx]*o?|--(login|noprofile|norc|posix)?|pipefail|er
 
 /** A shell: the line of its -c, or what comes in. */
 function ofShell(line: Line, words: readonly string[], call: Call, input: Comes, shown: string): void {
-  const { found, depth } = line
+  const { found, depth, isHere } = line
   const [program = '', ...args] = words
   const takes = shellRuns(args)
   if (takes === 'nothing') return
@@ -981,8 +985,24 @@ function ofShell(line: Line, words: readonly string[], call: Call, input: Comes,
   if (text !== undefined) {
     const ways = given(line, [words[end + 1] ?? ''], call)
     if (ways === null || ways.some(([way = '']) => way.includes(UNKNOWN))) found.unclear ??= shown
-    for (const [way = ''] of ways ?? [[text]]) join(found, doneBy(way, input, depth + 1))
-  } else if (typeof input === 'object') join(found, doneBy(input.text, 'script', depth + 1))
+    for (const [way = ''] of ways ?? [[text]]) join(found, doneBy(way, input, depth + 1, isHere))
+  } else if (typeof input === 'object') join(found, doneBy(input.text, 'script', depth + 1, isHere))
+}
+
+/**
+ * ssh on this computer: what its line does there. Only where its words say all of it: straight to a host, with options
+ * that only say how to connect, and with a line.
+ */
+function ofSsh(line: Line, args: readonly string[], call: Call, input: Comes, shown: string): void {
+  const { found, depth } = line
+  const ways = given(line, args, call)
+  if (!ways || ways.flat().some((word) => word.includes(UNKNOWN))) found.unclear ??= shown
+  for (const way of ways ?? []) {
+    const { host, line: there, closed, shows, opens, known, direct, settings, runsHere } = askedOfSsh(way)
+    const isPlain = known && direct && !shows && !opens && settings === null && runsHere.length === 0
+    if (!isPlain || host === null || !isHost(host) || there === null) found.other ??= shown
+    else join(found, doneBy(there, closed ? 'nothing' : input, depth + 1))
+  }
 }
 
 /** Finds that a program runs what comes in, which Vecdo cannot read first. */

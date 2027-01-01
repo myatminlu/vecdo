@@ -31,6 +31,8 @@ export const LONG: Record<string, number> = {
   'apps/engine/test/kept.test.ts': 3,
   'apps/engine/test/vecdo-bot-scripts.test.ts': 3,
   'apps/engine/test/vecdo-bot-left.test.ts': 3,
+  'apps/engine/test/enough-bot.test.ts': 3,
+  'apps/engine/test/enough-rounds.test.ts': 3,
   'apps/engine/test/merging.test.ts': 3,
   'apps/engine/test/task-tools.test.ts': 3,
   'apps/engine/test/full-permission-tasks.test.ts': 3,

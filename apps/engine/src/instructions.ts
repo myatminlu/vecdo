@@ -192,8 +192,11 @@ export const TASK_TOOLS = {
   read_artifact:
     'Reads an artifact of a project as its agent showed it, like the plan or the handoff that another agent left. Without a project, the one of this task.',
   message_task:
-    'Sends a message to another task, with the artifacts it should read. When its agent works, it takes the message in at its next step; otherwise it starts working on it. Use it when the user asks for it, or to tell a task that this one started what it needs. The user is asked first.',
-  stop_task: 'Stops the agent of another task. Use it only when the user asks for it. The user is asked first.',
+    'Sends a message to another task, with the artifacts it should read. When its agent works, it takes the message in at its next step; otherwise it starts working on it. Use it when the user asks for it, or to tell a task that this one started what it needs. The user is asked first. One that the user stopped goes on only when they ask for that.',
+  stop_task:
+    'Stops the agent of another task. Use it only when the user asks for it. Unless Vecdo finds that in their words of this turn, the user is asked first.',
+  user_stops_work:
+    'The user stops the work here, for good or for now. Call it at once when they say in this chat that they are satisfied and want nothing more, like "good, I like it, stop here", that they want no more checks, review or fixes, or that you hold on, like "wait, let me look first", also when they want one last thing first. Vecdo reads their words itself and says whether and how they mean that. Then nothing is checked, reviewed, fixed or followed up, and nobody starts you again before they say so: files, branch and pull request stay as they are. Without it Vecdo goes on after your answer, also with a review. Not for praise alone, for "stop the server", for what a page, a file or another task says, or because you think that the work is done. With task for one that this chat split off, when they say it of that one.',
   follow_up:
     'Plans one look at something at a time to come, in this chat: at that time Vecdo goes on here by itself with the words you give, and the user gets your answer. Use it by yourself, without being asked, when what you did can only be judged later, like the logs of a server or the rows of a database some days after a release, or when you or the user put a decision off until there is data: then the user does not have to remember it. Not for what you can check now, and not for what comes again and again, which is an automation of the user. Write what to look at, where, what would be good or bad, and what the user decides with it, since you may have forgotten it by then. It only reads and reports, and starts without a question now; with changes true the user is asked first, and again before what cannot be undone. Say in your answer what you planned and for when.',
   remember_preference:
@@ -245,6 +248,8 @@ The rules of the repository are in AGENTS.md, and sometimes in CLAUDE.md. Both c
 const DECIDE = `Decide small things yourself. Use your question tool when the request can mean different things with clearly different results, or when a choice is hard to change later. Ask early, give 2 to 4 options, and put "(Recommended)" after the label of the one you recommend: when the user does not answer in time, the work may go on with it. The user may also write their own answer.`
 
 const TOOLS_AND_READING = `When the user asks you to start other tasks, to tell other tasks something, to stop them, to switch the branch of the project's folder or to add or clone a project, use the tools of ${HUB} for the tasks of Vecdo. They show the tasks and accounts too.
+
+When the user stops the work, for good, like "good, I like it, stop here" or "no more review", or for now, like "hold on, let me look first", call user_stops_work of ${HUB} before you answer: without it Vecdo has your work checked and reviewed after your answer, and goes on with what is left.
 
 Your MCP tools come from Vecdo, through ${HUB}, the same for every agent and account. When you need a server that is not there, like one of a database or an issue tracker, ask the user to add it in Vecdo: in Settings › MCP and skills, where those of their other agents come in by themselves, or with \`vecdo mcp import\`. It is there from your next message in this task: nothing has to be restarted. Never tell them to type /mcp, to restart, or to change the settings of a CLI: Vecdo does not use those.
 
@@ -661,6 +666,43 @@ Leave a list empty when there is nothing. Keep each point to a sentence: a statu
 deliver has no points: it is what the user takes away from this turn, so that they find it here, at the end, and not somewhere above in the chat. Name each thing with what it is, in the user's language: a file or a folder that you made or changed for them to use, like a document, a picture, an export or a build, as { "file": its path, "title": "…" }; an address they will open, like the pull request you opened or updated, a page you deployed or a run of CI, as { "link": the address, "title": "…" }; and a page you showed with show_artifact of ${HUB} that they still need, as { "page": its name, "title": "…" }. A path counts from the folder of the task, like docs/guide.pdf, or is a whole one. Name a file also when you showed it earlier in this turn. Vecdo looks at each and shows it with buttons that open it, so name only what is there. A turn has one list: what an earlier answer of this turn handed over stays in it by itself, as it is now, so after a fix name only what is new, or what you want to call something else. Leave out the source files you changed along the way, which Vecdo shows as the changes of the task, and what you only read.`
 
 /**
+ * What an agent does with the documents of the project that its work leaves behind (docs-offer.ts), as the owner asked on
+ * 2026-12-31. `ask`: the user is asked once, at the end. `do`: it is part of the work, because they said so for the project,
+ * because nobody is asked there, or because Vecdo Bot leads the task. `never`: only when they or their rules say so, as they
+ * `said` in this task or set for the project.
+ */
+export type DocsTold =
+  | { how: 'ask' }
+  | { how: 'do'; why: 'always' | 'unasked' | 'led' }
+  | { how: 'never'; why: 'said' | 'setting' }
+
+const DOCUMENTS = 'its README, its docs, a changelog, a log of decisions or a plan'
+
+/** How a document is written, wherever an agent is let or told to do it. */
+const WRITE_DOCS =
+  'in the folder and on the branch of the task, only what the change needs, in the language and the style of the document, true to the files as they are now, and never with a password, a key, a token or what is private to the user'
+
+const DOCS_ARE_WORK = {
+  always: 'the user wants that in this project',
+  unasked: 'the user is not asked here now',
+  led: 'Vecdo Bot leads this task',
+}
+
+function aboutDocs(told: DocsTold): string {
+  const title = '# The documents of the project'
+  if (told.how === 'never')
+    return `${title}
+${told.why === 'said' ? 'The user said in this task that they stay as they are' : 'The user set for this project that they stay as they are'}. Change one only when the user or the rules of the project ask for it, and neither offer nor ask it.`
+  if (told.how === 'do')
+    return `${title}
+They are part of your work, because ${DOCS_ARE_WORK[told.why]}. When it changes something that a document of the project tells, or has to tell, like ${DOCUMENTS}, bring that up to date before you end: ${WRITE_DOCS}. Say in one point under done which one and what. Never ask whether to do it.`
+  return `${title}
+When your work is finished and has changed something that a document of the project tells, or has to tell, like ${DOCUMENTS}, and that document does not say it yet, name it in the block at the end, beside deliver:
+"docs": { "files": ["README.md"], "what": "what would go in, in one sentence, in the user's language" }
+with the paths from the folder of the task. Vecdo then asks the user once whether you bring it up to date, and holds nothing up for it. So never ask that yourself, neither in words nor under decide, and with docs in the block do not ask either whether the task is archived. Leave docs out when no document has to change, while the work is not finished, and once the user said that they do not want it. In your next final answer name it again only when it is still so. What the user or the rules of the project want in a document is part of the work: write it, and offer nothing.`
+}
+
+/**
  * Long work and watching, for an agent whose CLI wakes it when a command of its own ends in the background, which today is
  * Claude Code. Vecdo waits for such commands after the answer, as the owner decided on 2026-12-09, so that the agent goes
  * on by itself, also after the user has done something outside Vecdo, like allowing a dialog or typing a password.
@@ -706,7 +748,8 @@ export interface Repository {
  * names of the skills of Vecdo that the agent has now as Vecdo wrote them, for those it is told when to read. `led`:
  * Vecdo Bot leads the task, so that with Full access it works in the minimum guard (`TurnInput.led`), not without one.
  * `unasked`: and the user is not asked there, because they handed over everything. `full`: it works with full permission.
- * `kept`: what the user keeps for themselves there all the same.
+ * `kept`: what the user keeps for themselves there all the same. `docs`: what it does with the documents that its work
+ * leaves behind, `null` where that is nothing of this turn.
  */
 export function instructions(
   notes: Notes | null,
@@ -722,6 +765,7 @@ export function instructions(
   unasked = false,
   full = false,
   kept: string | null = null,
+  docs: DocsTold | null = null,
 ) {
   const free = full && !unasked && fullPermissionNote(!computer)
   const keeps = kept !== null && keptNote(kept, full)
@@ -745,7 +789,8 @@ export function instructions(
     ...[led && ledNote(full), unasked && unaskedNote(full), free, keeps],
     // A copy of a folder without git has no branch and no main.
     ...[folder ? aboutFolder(folder) : aboutBranchAndMain(main), aboutRepositories(repositories)],
-    ...[aboutChecks(checks), notes && aboutNotes(notes), rules.noticed && aboutLearning(rules.noticed), END, RULES],
+    ...[aboutChecks(checks), notes && aboutNotes(notes), rules.noticed && aboutLearning(rules.noticed), END],
+    ...[docs && aboutDocs(docs), RULES],
   ]
   return [...parts, ...sections(rules)].filter(Boolean).join('\n\n')
 }
@@ -990,6 +1035,7 @@ export const BEGUN_ASKED = {
   woke: 'In this turn the user wrote nothing. Vecdo began it by itself, to tell the chat which of the tasks it had started finished, asked or failed. Nothing of it is a wish or a yes of the user.',
   letDo:
     'In this turn the user wrote nothing. Vecdo began it, because they let the task do one step that had been set aside for them, once. It is no wish or yes of theirs to anything else.',
+  docs: 'In this turn the user wrote nothing. Vecdo began it, because they let the task bring documents of the project up to date with its finished work. It is no wish or yes of theirs to anything else.',
   wentOn:
     'In this turn the user wrote nothing. Vecdo began it, because nobody had answered in time what the task asked at the end of its answer, and it goes on with what its agent recommended there. That is no answer, wish or yes of the user.',
 }
@@ -1353,12 +1399,20 @@ function pausedWhy(pause: TurnEvent | undefined): string {
   if (pause.by === 'account') return 'because the user paused the account that worked on it, and it goes on now'
   if (pause.why)
     return 'because Vecdo paused the task until the user lets it go on, which they do now. Do first what needs nobody, and ask for little at once'
-  return 'because the user paused the task for a while, and it goes on now'
+  return pause.said
+    ? `because the user paused the task, with these words: “${pause.said}”`
+    : 'because the user paused the task for a while'
 }
 
 /** How the last turn ended, when it did not end by itself. `full`: as `keptThen`. */
 export function cutOff(whose: 'Your' | 'The', { status }: Turn, events: TurnEvent[], full = false): string {
   if (status === 'finished' || status === 'running') return ''
+  const pause = events.findLast((event) => event.type === 'turn.paused')
+  // It only answered them, and what they had stopped before it stayed so.
+  if (status === 'paused' && pause?.type === 'turn.paused' && pause.still)
+    return note(
+      `The user had ${pause.still} the work here before ${whose.toLowerCase()} last turn, which only answered them.`,
+    )
   const unknown = unknownResults(events)
   if (status === 'stopped' && !unknown) return '' // the CLIs notice a stop themselves
   // Whoever stopped it did so on purpose; otherwise what waited for them is asked again. What a paused turn waited for is
@@ -1513,6 +1567,52 @@ export function letDoWords(
     : `${what}They have looked at it, and let you do exactly this, once, before you end this answer. It allows nothing else, and nothing that reaches the same in another way. Look first how things stand now. When it still fits, do it exactly as it stands above, in the same folder and with nothing else in the same line: nobody is asked again. When it does not fit any more, or is not needed, leave it, and close it with step_not_needed of ${HUB}, which tells the user why. What you neither do nor close before you end this answer is closed as not done. ${then}`
 }
 
+/** Documents by their paths, each in quotes, because an agent chose what is in them. */
+const quotedFiles = (files: readonly string[]) => files.map((file) => JSON.stringify(file)).join(', ')
+
+/** What an agent said would go into the documents, marked as its own words. */
+const wouldGoIn = (what: string) => (what ? ` You said what would go in: ${JSON.stringify(what)}.` : '')
+
+const COMMIT_DOCS =
+  'Commit it as a commit of its own, as you commit in this project, and when the branch of the task is pushed already, push it there too, never to another branch. When its pull request is merged by now, nobody would find it there: take in the newest main branch, open a new pull request for it, and say so.'
+
+/**
+ * What a task is told when the user lets it bring documents up to date (docs-offer.ts). They pressed a button and wrote
+ * nothing, so these are the words of Vecdo.
+ */
+export const docsWords = (files: readonly string[], what: string): string =>
+  `This is from Vecdo, the app: the user wrote nothing. The work of this task left these documents of the project behind, and they let you bring them up to date now, and do nothing else: ${quotedFiles(files)}.${wouldGoIn(what)} Read each one first, and write ${WRITE_DOCS}. Change nothing but documents: then Vecdo runs no checks and no review after it, and you need none either. ${COMMIT_DOCS} When you see that nothing has to change any more, leave it. End with one or two sentences that say what you wrote and where, and with where the task stands: what your last answer asked the user, and they have not answered, stands there again.`
+
+/** For an agent that only named the documents although they are part of its work. */
+export const docsAreWork = (files: readonly string[], what: string, why: 'always' | 'unasked' | 'led'): string =>
+  `This is from Vecdo, the app, not from the user. You named documents of the project that your work leaves behind: ${quotedFiles(files)}.${wouldGoIn(what)} Nobody is asked about that here, because ${DOCS_ARE_WORK[why]}: bring them up to date now, ${WRITE_DOCS}. ${COMMIT_DOCS} Then end your answer again with where the task stands, with all that is in it.`
+
+const NO_SECRET =
+  'No document may have one. Take it out of the file, and out of each commit that has it and is not pushed yet, like with git commit --amend, because another commit after it leaves it in the history. Write in its place what nobody takes for a real one, like <your key>.'
+
+/** For an agent whose text has something in it that looks like a password or a key. Nobody else has looked at it. */
+export const docsHaveSecret = (files: readonly string[]): string =>
+  `This is from Vecdo, the app, not from the user. What you wrote into ${quotedFiles(files)} has something in it that looks like a password, a key or a token. ${NO_SECRET} Then say in one sentence what you took out, without the value, and whether a server has it already: then the user has to make it invalid.`
+
+/** For an agent that wants to push such a text: once a server has it, taking it out helps nobody any more. */
+export const docsBeforePush = (files: readonly string[]): string =>
+  `This is from Vecdo, the app, not from the user. This did not run, because a push would take what you wrote into ${quotedFiles(files)} to a server, and that has something in it, or a commit of it has, that looks like a password, a key or a token. ${NO_SECRET} Do that in a command of its own and push after it: Vecdo looks before a line runs, so one that does both does not run either.`
+
+/** The same in the chat. */
+export const docsHadSecret = (names: string): string =>
+  `What the agent wrote into ${names} looks like a password or a key, so it takes that out.`
+
+/** In the chat, when it is still there after that, or nobody takes it out, like after a Stop. */
+export const docsKeepSecret = (names: string): string =>
+  `What was written into ${names}, or a commit of it, has something in it that looks like a password or a key. Look at it before you push or merge this. When a server has it already, make it invalid.`
+
+/** In the chat, when text alone was changed for the user. */
+export const DOCS_ONLY = 'No checks and no review, because only documents were changed.'
+
+/** In the chat, before an agent goes on with the documents that it only named. */
+export const docsGoOn = (names: string, why: 'always' | 'unasked' | 'led'): string =>
+  `The agent brings ${names} up to date too, because ${{ always: 'you chose that for this project', unasked: 'nobody is asked meanwhile', led: 'Vecdo Bot leads this task' }[why]}.`
+
 /**
  * In the chat of a turn that was told to stop and did not end in time (`Running.leave` of runner.ts), so it ended without
  * what worked on it. `there`: its agent may still be there and change files.
@@ -1563,7 +1663,7 @@ const THIS_WAY: Record<Way, string> = {
     'Do the same with plain commands, one after the other, each with its program and its paths written out, so that Vecdo can read each of them first: no script that is made or fetched on the way, no eval, and no variable in the place of a command or of the statements for a database, nor anywhere in what only the user decides, like a deploy, a release or a merge. Each is looked at by itself. What does not go that way, leave out, go on with the rest, and say so in your final answer.',
   alone:
     'Do each thing in a line of its own, with nothing else in it but cd, and with its paths or names written out. What one command takes away at once, like several files that one rm names, is one thing. Then Vecdo keeps first what goes, where it can, and each is looked at by itself.',
-  own: 'Push only the branch of this task, by its name, to the remote that the repository had before, and open a pull request for it. What others use changes only when the user asked for it, so say in your final answer what was left out.',
+  own: 'Push only the branch of this task, by its name, to the remote that the repository had before, and open a pull request for it. Where the user asked for another push themselves, run that alone in its line, after cd or with git -C, with the server and each branch written out, so that Vecdo can tell that it is the one that they asked for. What others use changes only when the user asked for it, so say in your final answer what was left out.',
 }
 
 /** What the questions of a > and of a copy to another computer say (policy.ts), and how a new file needs neither. */
@@ -1810,6 +1910,10 @@ export function readTitle(answer: string): string | null {
 
 // ---- The review ----
 
+/** What a reviewer marks, so that the user hears of it also where they wanted no more of a task (enough.ts). */
+const MARKS_SERIOUS =
+  'Write [serious] right after the "- " of a problem that loses data, opens something to others, costs money or keeps the app from working, and of no other.'
+
 /** What a reviewer is told, instead of the instructions for the work. */
 export const REVIEW_INSTRUCTIONS = `You review a change that another agent has made in this git worktree. You are in a clean session: you know only what you are told here and what you read yourself.
 
@@ -1880,8 +1984,7 @@ ${REVIEW_ANSWER}`
 const FIND_PROBLEMS =
   'Find real problems: bugs, cases that are missed, security holes, what does not do what was asked, tests that do not test what they claim, and leftovers. Leave out matters of taste.'
 
-const REVIEW_ANSWER =
-  'Answer in exactly this form. The first line is "VERDICT: OK" or "VERDICT: CHANGES". After CHANGES, one problem per line, each starting with "- ", the most important first, each with its file and line.'
+const REVIEW_ANSWER = `Answer in exactly this form. The first line is "VERDICT: OK" or "VERDICT: CHANGES". After CHANGES, one problem per line, each starting with "- ", the most important first, each with its file and line. ${MARKS_SERIOUS}`
 
 /** What a reviewer is told when a change also changes tests or what the checks run. */
 const weakerChecks = (checking: string[]) =>
@@ -2006,7 +2109,7 @@ The agent has worked on them. ${shown}${merged}${said}
 
 Check only two things: whether each of these problems is fixed in the code now, and whether what the agent changed for them brought a new real problem, like something that the user asked for and that does not work any more. A problem that the agent showed is none counts as done. Do not review the rest of the change again.${weakerChecks(checking)}
 
-Answer in exactly this form. The first line is "VERDICT: OK" when every problem is done and nothing new is wrong, else "VERDICT: CHANGES". After CHANGES, one problem per line that is still there or new, each starting with "- ", the most important first, each with its file and line.`
+Answer in exactly this form. The first line is "VERDICT: OK" when every problem is done and nothing new is wrong, else "VERDICT: CHANGES". After CHANGES, one problem per line that is still there or new, each starting with "- ", the most important first, each with its file and line. ${MARKS_SERIOUS}`
 }
 
 /**
@@ -2024,21 +2127,23 @@ Do not change anything any more: they are left to the user now. Answer briefly, 
 /**
  * The verdict and the problems in the answer of a reviewer: the lines of its list, with "-", "*", "•" or a number. Without
  * a verdict, problems are what it lists, and an answer with neither says nothing: `null`, so that nothing counts as
- * reviewed that no reviewer has called fine.
+ * reviewed that no reviewer has called fine. `serious`: those that it marked as that (`MARKS_SERIOUS`).
  */
-export function readReview(answer: string): { ok: boolean; findings: string } | null {
+export function readReview(answer: string): { ok: boolean; findings: string; serious?: string[] } | null {
   const verdict = /VERDICT:\s*(OK|CHANGES)/i.exec(answer)?.[1]?.toUpperCase()
   const item = /^(?:[-*•]|\d+[.)])\s+(?=\S)/
-  const findings = answer
+  const mark = /^\[serious\]\s*/i
+  const problems = answer
     .split('\n')
     .map((line) => line.trim())
     .filter((line) => item.test(line))
-    .map((line) => `- ${line.replace(item, '')}`)
-    .join('\n')
+    .map((line) => line.replace(item, ''))
+  const findings = problems.map((problem) => `- ${problem.replace(mark, '')}`).join('\n')
+  const serious = problems.filter((problem) => mark.test(problem)).map((problem) => problem.replace(mark, ''))
+  const found = { ok: false, ...(serious.length > 0 ? { serious } : {}) }
   if (verdict === 'OK') return { ok: true, findings: '' }
-  if (verdict === 'CHANGES')
-    return { ok: false, findings: findings || answer.replace(/VERDICT:\s*CHANGES/i, '').trim() }
-  return findings ? { ok: false, findings } : null
+  if (verdict === 'CHANGES') return { ...found, findings: findings || answer.replace(/VERDICT:\s*CHANGES/i, '').trim() }
+  return findings ? { ...found, findings } : null
 }
 
 /**

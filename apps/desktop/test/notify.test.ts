@@ -141,6 +141,28 @@ test('a task that is done or stops says so, but not one that the user stopped', 
     body: limit.message,
   })
   expect(changesOf(running, seen({ chats: [chat({ status: 'stopped' })] }), prefs()).show).toEqual([])
+  // Nor one in which they ended the work themselves, or let it rest. But one that answered them there meanwhile does.
+  const ended = { ...finished, enough: { at: 5, left: [] }, state: stands('done') }
+  expect(changesOf(running, seen({ chats: [ended] }), prefs()).show).toEqual([])
+  // "Stop and leave it as it is", where its checks went on failing: they were there and said so.
+  const checks = { reason: 'checks' as const, message: 'These checks fail: lint' }
+  const broken = chat({ status: 'failed', lastTurn: turn({ status: 'failed', failure: checks }) })
+  expect(changesOf(running, seen({ chats: [broken] }), prefs()).show).toHaveLength(1)
+  const left = { ...broken, enough: { at: 5, left: [], now: true as const }, state: stands('paused') }
+  expect(changesOf(running, seen({ chats: [left] }), prefs()).show).toEqual([])
+  // What they ask there after that is answered as anywhere, and so is said when it could not be.
+  const asked = (more: Partial<Chat>) => changesOf(running, seen({ chats: [chat(more)] }), prefs()).show
+  const later = turn({ status: 'finished', result: 'Three files.', createdAt: 6 })
+  const since = { enough: { at: 5, left: [] }, state: stands('done') }
+  expect(asked({ status: 'finished', lastTurn: later, ...since })).toMatchObject([
+    { title: 'Login page has answered', body: 'Three files.' },
+  ])
+  const unanswered = { status: 'failed' as const, lastTurn: { ...later, status: 'failed' as const, failure: limit } }
+  expect(asked({ ...unanswered, ...since })).toMatchObject([{ body: limit.message }])
+  const rests = chat({ status: 'paused', lastTurn: turn({ status: 'paused', result: 'Three files.' }) })
+  expect(changesOf(running, seen({ chats: [rests] }), prefs()).show).toEqual([])
+  const answered = changesOf(running, seen({ chats: [{ ...rests, answered: true, state: stands('paused') }] }), prefs())
+  expect(answered.show).toMatchObject([{ title: 'Login page has answered', body: 'Three files.', sound: false }])
   // Another turn of the chat is not this one finishing.
   const next = chat({ status: 'finished', lastTurn: turn({ id: 'turn-2', status: 'finished' }) })
   expect(changesOf(running, seen({ chats: [next] }), prefs()).show).toEqual([])

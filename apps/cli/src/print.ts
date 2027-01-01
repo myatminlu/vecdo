@@ -485,8 +485,9 @@ export const movedWords = ({ did, from, to, why }: Omit<Extract<TurnEvent, { typ
     : `Moved to the project ${to.name} from ${from.name}. The app has Undo.`
 
 /** How a goal of Vecdo Bot goes on. What came out of it stands whole in the app, and here what was not done. */
-export function goalLine({ did, title, text, report }: Extract<TurnEvent, { type: 'goal' }>): string {
-  const word = { step: 'Step done', done: 'Goal done', stuck: 'Goal stuck', dropped: 'Goal given up' }[did]
+export function goalLine({ did, needs, title, text, report }: Extract<TurnEvent, { type: 'goal' }>): string {
+  const still = needs ? 'Goal needs you' : 'Goal needs a look'
+  const word = { step: 'Step done', done: 'Goal done', stuck: still, dropped: 'Goal given up' }[did]
   const left = report
     ? [...report.steps.filter(({ is }) => !isStepOver(is)).map((step) => ({ ...step, why: step.what })), ...report.left]
     : []
@@ -593,7 +594,7 @@ export function describeAsking(settings: Settings, projects: readonly Project[])
       : `They do not ask before deleting or rewriting git history that Vecdo kept and proved first: Undo puts it back for ${BACKUP_DAYS} days. ${dim('Turn it on: vecdo ask kept on')}`,
     askBefore.unread
       ? `They ask before scripts that Vecdo cannot read first. ${dim('Turn it off: vecdo ask unread off')}`
-      : `Scripts that Vecdo cannot read first run in the data guard without asking, and with Full access are asked once for each task. ${dim('Ask every time: vecdo ask unread on')}`,
+      : `Scripts that Vecdo cannot read first run in the data guard without asking. With Full access an AI reads them first, and what that leaves is asked once for each task. ${dim('Ask every time: vecdo ask unread on')}`,
     line(askBefore.push, 'pushing to other branches, merging or deploying', 'push'),
     line(askBefore.publish, 'publishing', 'publish'),
     line(askBefore.branch, 'pushing their own branch or opening its pull request', 'branch'),
@@ -1102,7 +1103,7 @@ function describeEnd(
 ): string {
   const spent = cost ? dim(` It cost ${dollars(cost)}.`) : ''
   if (event.type === 'turn.paused') {
-    return `${warn(`${pausedBy(event)}. ${pausedDetail(event)}`.trim())}${spent}${dim('\nGo on: vecdo resume')}`
+    return `${warn(`${pausedBy(event)}. ${pausedDetail(event)}`.trim())}${spent}${dim('\nGo on: vecdo resume <task>')}`
   }
   if (event.type === 'turn.finished') return styleText('green', 'Done.') + spent
   if (event.type === 'turn.failed') {

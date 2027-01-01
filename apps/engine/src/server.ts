@@ -13,6 +13,7 @@ import {
   type InstallNow,
   isProven,
   type Level,
+  type LookedFolder,
   MESSAGE_ATTACHMENT_BYTES,
   type Method,
   methods,
@@ -43,9 +44,12 @@ import type { Decider } from './decider.ts'
 import type { Decisions } from './decisions.ts'
 import type { Devices } from './devices.ts'
 import type { DiagnosticsAsk } from './diagnostics.ts'
+import type { DocsOffers } from './docs-offer.ts'
+import type { SaidEnough } from './enough.ts'
 import type { FileFinder } from './find-files.ts'
 import type { FollowUps } from './follow-ups.ts'
 import type { GitHub } from './github.ts'
+import type { GithubSignIn } from './github-sign-in.ts'
 import type { Ideas } from './ideas.ts'
 import type { Importer } from './importer.ts'
 import type { Because, InTheirPlace } from './in-their-place.ts'
@@ -117,6 +121,8 @@ interface Parts {
   switching: Switching
   many: Many
   inTheirPlace: InTheirPlace
+  enough: SaidEnough
+  docs: DocsOffers
   computer: Computer
   pauses: Pauses
   ideas: Ideas
@@ -130,6 +136,9 @@ interface Parts {
   service: Service
   voice: Voice
   github: GitHub
+  githubSignIn: GithubSignIn
+  /** What a folder is that the user chose for a project (folder-look.ts). */
+  look(path: string): Promise<LookedFolder | null>
   finder: FileFinder
   addAccount(params: Params<'account.add'>): Promise<Account>
   changeAccount(params: Params<'account.change'>): Promise<Account>
@@ -271,6 +280,8 @@ class Connection implements Viewer, Speaker {
       cards,
       letDo,
       switches,
+      enough,
+      docs,
       switching,
       many,
       computer,
@@ -284,6 +295,7 @@ class Connection implements Viewer, Speaker {
       service,
       voice,
       github,
+      githubSignIn,
       finder,
       taskSecrets,
       states,
@@ -424,6 +436,17 @@ class Connection implements Viewer, Speaker {
       'project.clone': (params) => workspaces.cloneProject(params, { userAsked: socket !== NO_SOCKET }),
       'project.list': () => workspaces.listProjects(),
       'github.repos': ({ refresh }) => github.repos(refresh),
+      'github.state': () => githubSignIn.state(),
+      'github.connect': () => githubSignIn.connect(),
+      'github.code': () => githubSignIn.code,
+      'github.openPage': async () => {
+        await githubSignIn.openPage()
+        return {}
+      },
+      'github.stop': () => {
+        githubSignIn.stop()
+        return {}
+      },
       'project.repositories': ({ projectId, paths }) => workspaces.setRepositories(projectId, paths),
       'project.rename': ({ id, name }) => store.renameProject(id, name),
       'project.branches': ({ projectId }) => workspaces.branches(projectId),
@@ -434,8 +457,9 @@ class Connection implements Viewer, Speaker {
       'branch.cleanup': async ({ projectId }) => ({ deleted: await workspaces.cleanBranches(projectId) }),
       'branch.preview': (params) => workspaces.switchPreview(params),
       'branch.switch': (params) => workspaces.switchBranch(params),
-      'project.connectGit': ({ id, anyway }) => workspaces.connectGit(id, anyway),
+      'project.connectGit': (params) => workspaces.connectGit(params),
       'project.hide': ({ id, hidden }) => store.hideProject(id, hidden),
+      'project.docs': ({ id, docs }) => store.setDocsOf(id, docs),
       'project.access': ({ id, access }) => store.setProjectAccess(id, access),
       'project.frontends': async () => (await webProjects(store)).map(({ projectId, by }) => ({ projectId, by })),
       'project.fullPermission': ({ project, on }) => {
@@ -477,6 +501,7 @@ class Connection implements Viewer, Speaker {
       'workspace.read': ({ id, path, repository, preview }) => workspaces.read(id, path, repository, preview),
       'workspace.locate': ({ id, paths }) => workspaces.locate(id, paths),
       'workspace.apply': ({ id, keep }) => workspaces.apply(id, keep),
+      'workspace.leftToApply': ({ id }) => workspaces.leftToApply(id),
       'workspace.unapply': ({ id, keep }) => workspaces.unapply(id, keep),
       'terminal.open': (params) => terminals.open(params, this),
       'terminal.write': ({ id, data }) => {
@@ -556,7 +581,10 @@ class Connection implements Viewer, Speaker {
       'turn.start': (params) => (vecdoBot.is(params.chatId) ? vecdoBot.say(params) : runner.start(params)),
       'attachment.read': ({ id }) => attachments.read(id),
       'folder.describe': ({ path }) => runner.describeFolder(path),
+      'folder.look': ({ path }) => engine.look(path),
       'turn.stop': ({ id }) => runner.stop(id, 'user'),
+      'chat.enough': ({ id, on, asked }) => states.withState(enough.press(id, on, asked)),
+      'chat.docs': (params) => states.withState(docs.answer(params)),
       'pause.get': () => pauses.state(),
       'pause.look': ({ chatIds }) => ({ tasks: pauses.look(chatIds) }),
       'pause.start': (params) => pauses.start(params),
@@ -608,7 +636,10 @@ class Connection implements Viewer, Speaker {
       'agent.list': (params) => engine.agents(params),
       'agent.install': (params) => engine.install(params),
       'agent.cancelUpdate': (params) => engine.cancelUpdate(params),
-      'git.find': () => engine.findGit(),
+      'git.find': async ({ author }) => {
+        const found = engine.findGit()
+        return author && found.path ? { ...found, author: await workspaces.author() } : found
+      },
       'import.scan': () => importer.scan(),
       'import.chats': ({ projectId }) => importer.chats(projectId),
       'import.open': async (params) => {

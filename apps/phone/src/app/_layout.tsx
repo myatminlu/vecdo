@@ -5,9 +5,10 @@ import { Sources, useMaybeSource } from '@/data/source'
 import { Closed, useLock } from '@/lock/lock'
 import { LookGiver } from '@/look/giver'
 import { Doll } from '@/parts/doll'
-import { NO_TITLE, useStackLook } from '@/parts/page'
+import { CHAT, NO_TITLE, useStackLook } from '@/parts/page'
 import { Press } from '@/parts/press'
 import { Say } from '@/parts/say'
+import { Shield } from '@/parts/shield'
 import { Speaks, useWords } from '@/words'
 import { WORDS } from '@/words/all'
 
@@ -46,7 +47,7 @@ function Pages() {
         <Stack.Screen name="task/[id]" options={{ title: '' }} />
         <Stack.Screen name="file/[id]" options={{ title: '' }} />
         <Stack.Screen name="asks" options={{ title: '' }} />
-        <Stack.Screen name="library/index" options={{ ...large, title: t.library.title }} />
+        <Stack.Screen name="ask-bot" options={CHAT} />
         <Stack.Screen name="library/projects" options={{ ...large, title: t.library.projects }} />
         <Stack.Screen name="library/project/[name]" options={{ ...large, title: '' }} />
         <Stack.Screen name="library/automations" options={{ ...large, title: t.library.automations }} />
@@ -54,7 +55,6 @@ function Pages() {
         <Stack.Screen name="mac" options={{ ...form, title: t.mac.title }} />
         <Stack.Screen name="settings" options={{ ...form, title: t.settings.title }} />
         <Stack.Screen name="filter" options={{ ...SHEET, title: t.board.filter, sheetAllowedDetents: [0.6, 1] }} />
-        <Stack.Screen name="voice" options={{ ...SHEET, title: t.bot.name, sheetAllowedDetents: [0.75, 1] }} />
         <Stack.Screen name="new" options={{ ...SHEET, title: t.add.title, sheetAllowedDetents: [0.75, 1] }} />
         <Stack.Screen name="idea/[id]" options={{ ...SHEET, title: NO_TITLE, sheetAllowedDetents: [0.75, 1] }} />
       </Stack.Protected>
@@ -74,6 +74,7 @@ function App() {
         importantForAccessibility={closed ? 'no-hide-descendants' : 'auto'}
       >
         <Pages />
+        <Shield />
       </View>
       {closed && <Closed onOpen={is === 'locked' ? open : undefined} />}
     </View>

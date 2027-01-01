@@ -16,7 +16,6 @@ export const BAR = {
   goOn: 'play.fill',
   idea: 'lightbulb',
   leave: 'rectangle.portrait.and.arrow.right',
-  library: 'square.grid.2x2',
   link: 'link',
   list: 'list.bullet',
   lock: 'lock.fill',

@@ -3,8 +3,12 @@ import { type Account, type Chat, type Family, goesOnAt, type Model, type TaskSt
 import { expect, test } from 'vitest'
 import {
   cutOffTasks,
+  endTask,
+  goOnAsAsked,
   inSight,
+  leftStopped,
   needsOf,
+  pauseTasks,
   resumeTasks,
   standsNow,
   startingFamilies,
@@ -131,9 +135,26 @@ test('going on with everything that was cut off leaves out what goes on by itsel
   const waits = { since: 0, before: 0, waitsFor: 'turn' }
   const mine = task('interrupted')
   expect(cutOffTasks([task('finished'), mine, task('interrupted', waits), task('failed', waits)])).toEqual({
-    ...{ cutOff: [mine], soon: 1 },
+    ...{ cutOff: [mine], soon: 1, stopped: [] },
   })
-  expect(cutOffTasks([])).toEqual({ cutOff: [], soon: 0 })
+  expect(cutOffTasks([])).toEqual({ cutOff: [], soon: 0, stopped: [] })
+  // Also one that they ended but for one more thing, which nobody has to let go on by its name.
+  const more = task('interrupted', waits)
+  const last = { ...more, chat: { ...more.chat, enough: { at: 1, left: [] } } }
+  expect(cutOffTasks([mine, last])).toEqual({ cutOff: [mine], soon: 1, stopped: [] })
+})
+
+test('nor does it go on with one that the user stopped or ended, but says how that goes on', () => {
+  const cut = (name: string, enough?: Chat['enough']) => {
+    const task = stands(name, 'interrupted')
+    return { ...task, chat: { ...task.chat, lastTurn: { status: 'interrupted' }, enough } } as unknown as Task
+  }
+  const [mine, ended, rests] = [cut('mine'), cut('a', { at: 1, left: [] }), cut('b', { at: 1, left: [], now: true })]
+  expect(cutOffTasks([mine, ended, rests])).toEqual({ cutOff: [mine], soon: 0, stopped: [ended, rests] })
+  expect(leftStopped([])).toBeNull()
+  expect(leftStopped([ended])).toBe('Left as it is, because you stopped it: a. Go on with it: vecdo continue a')
+  expect(leftStopped([ended, rests])).toContain('a, b. Go on with it: vecdo continue <task>')
+  expect(leftStopped([ended], true)).toContain('open it with /tasks, then /continue')
 })
 
 /** A task as the engine says that it stands. */
@@ -184,6 +205,103 @@ test('besides the decisions, what an answer asks and what only the user can do n
     ['asks', 'Which runner?', 'Asked at the end of its answer, and 2 more'],
     ['one', 'Merge #12?', 'Asked at the end of its answer'],
   ])
+  // Work that they stopped and that would have to go on: that is asked too, with why.
+  const why = 'The checks of #12 failed after you stopped it.'
+  const stopped = stands('stopped', 'stopped', {
+    ...{ is: 'needs', waitsFor: 'answer', what: 'You stopped it. Does it go on?', detail: why },
+  })
+  stopped.chat.goOn = { why, at: 1 }
+  expect(needsOf([stopped]).map(({ text, about }) => [text, about])).toEqual([['You stopped it. Does it go on?', why]])
+})
+
+/** An engine that answers what the test says, and what it was asked. */
+function engine(answers: Record<string, unknown>) {
+  const asked: [string, unknown][] = []
+  const request = async (method: string, params: unknown) => {
+    asked.push([method, params])
+    return answers[method] ?? []
+  }
+  return { client: { request } as unknown as Parameters<typeof resumeTasks>[0], asked }
+}
+
+test('what the user paused by its name goes on by its name, and "vecdo resume" says which ones that are', async () => {
+  const paused = { all: null, pausing: [], kept: 0 }
+  const answer = { resumed: [], offline: false, keys: [], pause: paused }
+  const own = (title: string) => ({ chatId: title, title, reason: 'own', why: 'You paused or stopped it by itself.' })
+  const says = async (failed: object[], chosen: Task[] | null = null, screen = false) => {
+    const { client } = engine({ 'pause.get': paused, 'pause.resume': { ...answer, failed } })
+    return (await resumeTasks(client, chosen, { anyway: false, keys: false, screen })).join('\n')
+  }
+  expect(await says([own('login')])).toBe(
+    'Still paused, because you paused it by itself: login. Go on with it: vecdo resume login',
+  )
+  expect(await says([own('login'), own('docs')])).toContain('login, docs. Go on with them: vecdo resume login docs')
+  expect(await says([own('login')], null, true)).toContain('Go on with it: open it with /tasks, then /unpause')
+  // Another reason is said as before, also beside them, and by its name whatever kept it.
+  const login = { chatId: 'work', title: 'work', reason: 'login', why: 'Main is paused' }
+  expect(await says([login, own('docs')])).toMatch(/^work could not go on: Main is paused\nStill paused, .*: docs\./)
+  expect(await says([own('login')], [stands('login', 'paused')])).toContain('login could not go on: You paused')
+
+  const task = stands('login', 'running')
+  const looked = { tasks: [{ chatId: 'login', workspaceId: 'login', title: 'login', jobs: [] }] }
+  const pauses = async (chosen: Task[] | null, screen = false) => {
+    const { client } = engine({ 'pause.look': looked, 'pause.get': paused, 'workspace.list': [task.workspace] })
+    return (await pauseTasks(client, chosen, { anyway: false, screen })).at(-1)
+  }
+  expect(await pauses([task])).toBe('Go on: vecdo resume login')
+  expect(await pauses([task], true)).toBe('Go on: /unpause')
+  expect(await pauses(null)).toBe('Go on with everything: vecdo resume')
+})
+
+test('"vecdo enough" ends the work of one task, says what stays as it is, and takes it back', async () => {
+  const task = stands('login', 'finished')
+  const { client, asked } = engine({ 'chat.enough': { enough: { at: 1, left: ['The review was cut off'] } } })
+  expect(await endTask(client, task, { on: true })).toBe(
+    'Ended the work of login. Left as it is: The review was cut off. It goes on only when you write there what you want. Take it back: vecdo enough login undo',
+  )
+  const says = async (on: boolean, now: Partial<Chat>) => {
+    const { client, asked } = engine({ 'chat.enough': {}, 'chat.list': [{ ...task.chat, ...now }] })
+    const said = await endTask(client, task, { on, screen: true })
+    return { said, asked: asked.flatMap(([method, params]) => (method === 'chat.enough' ? [params] : [])) }
+  }
+  const enough = { at: 1, left: [] }
+  expect(await says(false, { enough })).toEqual({
+    said: 'The work of login is open again. What was cut off does not start by itself.',
+    asked: [{ id: 'login', on: false }],
+  })
+  expect(await says(false, { status: 'stopped' })).toMatchObject({ asked: [{ id: 'login', on: false }] })
+  // Where nothing was ended, nothing is taken back.
+  expect(await says(false, {})).toEqual({ said: 'The work of login is open already.', asked: [] })
+  // While its agent ends the step after which it would rest, the engine is asked, because no chat says that yet.
+  expect(await says(false, { status: 'running' })).toEqual({
+    said: 'The work of login is open.',
+    asked: [{ id: 'login', on: false }],
+  })
+  // To the question whether it goes on it is the other answer, which the terminal recommends there.
+  expect(await says(true, { enough, goOn: { why: 'The checks of #12 failed.', at: 7 } })).toEqual({
+    said: 'login stays as it is. It goes on only when you write there what you want.',
+    asked: [{ id: 'login', on: true, asked: 7 }],
+  })
+  expect(asked.at(-1)).toEqual(['chat.enough', { id: 'login', on: true }])
+})
+
+test('"vecdo continue" goes on with what was stopped as the question about it says', async () => {
+  const goesOn = async (goOn: Task['chat']['goOn'], status: Chat['status'] = 'stopped') => {
+    const { client, asked } = engine({})
+    const task = stands('login', status)
+    if (goOn) task.chat.goOn = goOn
+    return { says: await goOnAsAsked(client, task), asked }
+  }
+  const planned = await goesOn({ why: 'Its time has come.', at: 1, followUp: 'later' }, 'paused')
+  expect(planned).toEqual({
+    ...{ says: 'What was planned for login starts now.', asked: [['followup.start', { id: 'later' }]] },
+  })
+  const opens = await goesOn({ why: 'It was not clear.', at: 1, opens: true }, 'finished')
+  expect(opens.asked).toEqual([['chat.enough', { id: 'login', on: false }]])
+  // Like any other: a paused one is resumed, and a stopped one gets the message for it.
+  for (const status of ['paused', 'stopped'] as const)
+    expect(await goesOn({ why: 'The checks failed.', at: 1 }, status)).toEqual({ says: null, asked: [] })
+  expect(await goesOn(undefined)).toEqual({ says: null, asked: [] })
 })
 
 test('what the user hid is out of the lists until it needs them for something new, and goes on with all the others', () => {

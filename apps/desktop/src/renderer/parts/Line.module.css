@@ -1,0 +1,23 @@
+/* What still goes on while the user does something else, or went wrong, in one line. */
+.line {
+  composes: ui soft from "../type.module.css";
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 10px;
+  padding: 6px 12px;
+  border: 1px solid var(--line-card);
+  border-radius: 10px;
+  background: var(--bg-raised);
+}
+
+/* Send was pressed while it holds the message up. */
+.jumps {
+  composes: nudge from "../composer/ConnectAccount.module.css";
+}
+
+.words {
+  flex: 1 1 200px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}

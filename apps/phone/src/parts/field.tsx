@@ -7,7 +7,8 @@ import { Say, SIZES } from './say'
 
 const IOS = process.env.EXPO_OS === 'ios'
 
-export interface FieldProps extends Omit<TextInputProps, 'placeholder' | 'value' | 'onChangeText' | 'style'> {
+export interface FieldProps
+  extends Omit<TextInputProps, 'placeholder' | 'value' | 'onChangeText' | 'style' | 'multiline'> {
   text: string
   onText: (text: string) => void
   /** What it is for, as long as nothing stands in it. */
@@ -52,8 +53,7 @@ export function Field({ text, onText, hint, input, size, room, from, style, ...r
   const [high, setHigh] = useState(0)
   const [anew, write] = useMeasuredAnew(text, onText)
   const empty = text === ''
-  // A field for one line alone is another one on the iPhone, and puts it into its middle by itself, as Android does with each.
-  const isBurmese = isTall(text || hint) && rest.multiline === true
+  const isBurmese = isTall(text || hint)
   const { edge, ...stands } = IOS ? inField(letters, isBurmese, from, room) : { edge: 0, field: room, hint: room }
   // As high as the hint, which may need more than one line.
   const least = Math.max(stands.field.minHeight, empty ? high : 0)
@@ -62,6 +62,8 @@ export function Field({ text, onText, hint, input, size, room, from, style, ...r
       <TextInput
         ref={input}
         value={text}
+        // Also where one line is enough: a field for that alone is another one on the iPhone, which puts it elsewhere.
+        multiline
         onChangeText={write}
         accessibilityLabel={hint}
         allowFontScaling={false}

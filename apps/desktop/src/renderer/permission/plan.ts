@@ -186,7 +186,7 @@ const butYours = (settings: Pick<Settings, 'fullAccess'> | null): string =>
  * nor of what a tool or a button of a site does, like paying.
  */
 export const ASKED_WITH_ACCESS =
-  'a command that deletes data, changes a database elsewhere or rewrites git history that Vecdo could not keep first, one that works on the main branch itself or in your own checkout, one that shows a password, a key or a token, a script straight from the web, like curl … | sh, once for each task a script that Vecdo cannot read first, and an API key that has no monthly budget or that you did not choose for the task'
+  'a command that deletes data, changes a database elsewhere or rewrites git history that Vecdo could not keep first, one that works on the main branch itself or in your own checkout, one that shows a password, a key or a token, a script straight from the web, like curl … | sh, once for each task a script that neither Vecdo nor an AI can read to its end, and an API key that has no monthly budget or that you did not choose for the task'
 
 /** What agents do in a project with Full access that asks first, in one sentence, with what stays theirs. */
 export const asksOnly = (settings: Pick<Settings, 'fullAccess'>): string =>

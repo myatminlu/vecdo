@@ -59,7 +59,49 @@
   position: absolute;
 }
 
+/* Send was pressed while it waits: the line jumps, like the usage at 0%. Each press begins it anew. */
+.nudge[data-nudged="1"] {
+  animation: nudge 0.45s ease-out;
+}
+
+.nudge[data-nudged="0"] {
+  animation: nudge-again 0.45s ease-out;
+}
+
+@keyframes nudge {
+  0%,
+  55%,
+  100% {
+    transform: translateY(0);
+  }
+  30% {
+    transform: translateY(-5px);
+  }
+  75% {
+    transform: translateY(-2px);
+  }
+}
+
+@keyframes nudge-again {
+  0%,
+  55%,
+  100% {
+    transform: translateY(0);
+  }
+  30% {
+    transform: translateY(-5px);
+  }
+  75% {
+    transform: translateY(-2px);
+  }
+}
+
+:root[data-motion="less"] .nudge {
+  animation: none;
+}
+
 .line {
+  composes: nudge;
   display: flex;
   align-items: flex-start;
   gap: 10px;
@@ -146,45 +188,4 @@
   .row .buttons {
     justify-content: flex-end;
   }
-}
-
-/* Send was pressed while it waits: the line jumps, like the usage at 0%. Each press begins it anew. */
-.line[data-nudged="1"] {
-  animation: nudge 0.45s ease-out;
-}
-
-.line[data-nudged="0"] {
-  animation: nudge-again 0.45s ease-out;
-}
-
-@keyframes nudge {
-  0%,
-  55%,
-  100% {
-    transform: translateY(0);
-  }
-  30% {
-    transform: translateY(-5px);
-  }
-  75% {
-    transform: translateY(-2px);
-  }
-}
-
-@keyframes nudge-again {
-  0%,
-  55%,
-  100% {
-    transform: translateY(0);
-  }
-  30% {
-    transform: translateY(-5px);
-  }
-  75% {
-    transform: translateY(-2px);
-  }
-}
-
-:root[data-motion="less"] .line {
-  animation: none;
 }

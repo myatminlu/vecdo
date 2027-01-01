@@ -30,9 +30,9 @@ import {
 import {
   endsWithItsProgram,
   endTree,
-  findOnPath,
   foundProgram,
   type freeOn,
+  gitOnPath,
   isWindows,
   realPath,
   systemProgram,
@@ -43,7 +43,7 @@ import { spawn } from './processes.ts'
 import { registryText } from './registry.ts'
 import type { Adapters } from './runner.ts'
 
-// The native CLIs come from their makers, and so does git on a Windows without one (own-git.ts).
+// The native CLIs come from their makers, and so does git on a Windows or a Mac without one (own-git.ts).
 
 /** What an installer printed last, enough to see why it failed. */
 const OUTPUT_LENGTH = 4_000
@@ -118,28 +118,37 @@ function newlyInstalledGit(): string | null {
   return places.find((place) => existsSync(place)) ?? null
 }
 
+/** From now on everything finds the program at `path` by its name: the engine, and through PATH agents and terminals. */
+export function putOnPath(path: string): void {
+  process.env.PATH = `${dirname(path)}${delimiter}${process.env.PATH ?? ''}`
+  findPrograms()
+}
+
 /**
  * Looks for git. On Windows also where its installer puts it when PATH of the engine does not have it yet, like right
  * after it was installed, and in the end the one that Vecdo got itself into `dataDir`: its folder joins PATH then, so
  * that the engine, the agents and the terminals find it at once.
  */
 function lookForGit(dataDir?: string): string | null {
-  const onPath = findOnPath(isWindows ? 'git.exe' : 'git')
+  const onPath = gitOnPath()
   const place = onPath ?? (isWindows ? (gitPlaces().find((path) => existsSync(path)) ?? newlyInstalledGit()) : null)
   const path = place ?? (dataDir ? ownGit(dataDir) : null)
-  if (path && !onPath) process.env.PATH = `${dirname(path)}${delimiter}${process.env.PATH ?? ''}`
-  // The git that the engine runs itself.
-  if (path && (!onPath || (isWindows && !foundProgram('git')))) findPrograms()
+  if (path && !onPath) putOnPath(path)
+  // The git that the engine runs itself, once the user installed one.
+  else if (path && !foundProgram('git')) findPrograms()
   return path
 }
 
 /**
  * Where git is, or how far the one is that comes. Until that has ended none is there: an installer that still writes has
- * its git.exe there before the rest of it, and who needs git waits for all of it.
+ * its git.exe there before the rest of it, and who needs git waits for all of it. `release`: the one that Vecdo can get
+ * where there is none.
  */
-export function findGit(dataDir?: string): Result<'git.find'> {
+export function findGit(dataDir?: string, release: GitRelease | null = null): Result<'git.find'> {
   const getting = gitProgress()
-  return { path: getting === null ? lookForGit(dataDir) : null, getting }
+  const path = getting === null ? lookForGit(dataDir) : null
+  if (path || !release?.from) return { path, getting }
+  return { path, getting, offer: { from: release.from, bytes: release.bytes } }
 }
 
 /**
@@ -218,6 +227,12 @@ export function canUpdateCli(adapters: Adapters, family: CliFamily, path: string
   }
 }
 
+/** Runs what unpacks a program of Vecdo's own, and tries it, as `getCopy` asks for it. `signal` ends it. */
+export const unpacks =
+  (signal?: AbortSignal) =>
+  (command: string[], cwd = homedir()): Promise<Result<'agent.install'>> =>
+    run(command, cwd, installerEnv(), signal)
+
 /**
  * Gets git where there is none: that of `gitRelease` into Vecdo's own folder, which needs no administrator, and where
  * that does not work, like in a network that only Windows itself gets through, the same one with its installer, which
@@ -229,7 +244,7 @@ async function installGit(
 ): Promise<Result<'agent.install'>> {
   if (update ? !isOldGit(dataDir, git) : findGit(dataDir).path) return { ok: true, output: 'Git is already installed.' }
   if (!git) throw new RequestError('invalid', 'Vecdo cannot install git on this computer. Its own page says how.')
-  const start = (command: string[], cwd = homedir()) => run(command, cwd, installerEnv(), signal)
+  const start = unpacks(signal)
   const getting = { get, signal, retryMs, free }
   // An update counts from the next start of the engine: agents use the older one now, and nobody waits for it.
   if (update) {

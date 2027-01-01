@@ -555,32 +555,45 @@ test('a question says what becomes of it without an answer, and never that nothi
   expect(asks.textContent).toContain('Pick one, then Send. Nothing goes before that.')
 })
 
-test('the first launch has it chosen with the risk under it, and starts only with what the user sees', async () => {
-  const start = async (choose: boolean, settings: Partial<Settings>) => {
-    const { client, asked } = engine({ 'agent.list': [], 'import.scan': [], 'settings.get': settings })
-    const holder = await draw(createElement(app.FirstLaunch, { client, onDone: () => {} }))
+test('the first launch has neither of the two chosen, tells the risk of full permission, and keeps what the user says', async () => {
+  const claude = { family: 'claude', path: '/bin/claude', version: '2.1.0' }
+  const shop = { name: 'shop', path: '/Users/me/shop', worktrees: 0, families: ['claude'], chats: 2, projectId: null }
+  const start = async (choose: string | null, settings: Partial<Settings>) => {
+    const { client, asked } = engine({
+      'agent.list': [{ ...claude, defaultLogin: { signedIn: true, email: null, plan: 'Max' } }],
+      'import.scan': [{ ...shop, lastUsedAt: 1 }],
+      'git.find': { path: '/usr/bin/git', getting: null },
+      ...{ 'account.list': [], 'project.add': { id: 'shop' }, 'settings.get': settings },
+    })
+    const holder = await draw(createElement(app.FirstLaunch, { client, onDone: () => {}, onLook: () => {} }))
+    await read()
     const words = holder.textContent ?? ''
-    // The first of the two, because they stand from the least to the most.
-    if (choose) await act(async () => holder.querySelector<HTMLInputElement>('input[type="radio"]')?.click())
+    const waits = holder.querySelector<HTMLButtonElement>('button[data-main]')?.disabled
+    const row = [...holder.querySelectorAll('label')].find((one) => choose && one.textContent?.startsWith(choose))
+    await act(async () => row?.querySelector('input')?.click())
     const after = holder.textContent ?? ''
-    await press('Start using Vecdo', holder)
-    return { words, after, sent: asked.find(([method]) => method === 'settings.set')?.[1] }
+    await press('Start', holder)
+    return { words, waits, after, sent: asked.find(([method]) => method === 'settings.set')?.[1] }
   }
   const askBefore = { push: true, publish: true, branch: false }
-  const full = await start(false, settingsOf({ cliSetupDone: false, askBefore }))
-  expect(full.words).toContain(RISK.lead)
+  const full = await start(FULL_PERMISSION, settingsOf({ cliSetupDone: false, askBefore }))
+  // Nobody has it who did not say so, and Start waits for one of the two.
+  expect(full.waits).toBe(true)
   expect(full.words).toContain('Recommended')
+  expect(full.words).not.toContain(RISK.lead)
+  expect(full.after).toContain(RISK.lead)
+  expect(full.after).not.toContain('Deletes files or data')
   // Who begins knows at once when they are needed, before they take "by themselves" for more than it is.
-  for (const { text } of stillYours(settingsOf())) expect(full.words).toContain(text)
-  expect(full.words).not.toContain('Deletes files or data')
+  for (const { text } of stillYours(settingsOf())) expect(full.after).toContain(text)
   expect(full.sent).toEqual({ askBefore, fullPermission: true, answerAfter: 15, cliSetupDone: true })
 
-  const ask = await start(true, settingsOf({ cliSetupDone: false, askBefore }))
+  const ask = await start(ASK_ME_FIRST, settingsOf({ cliSetupDone: false, askBefore }))
   expect(ask.after).toContain('Deletes files or data')
   for (const words of [RISK.lead, 'you do that yourself']) expect(ask.after).not.toContain(words)
   expect(ask.sent).toEqual({ askBefore, fullPermission: false, cliSetupDone: true })
 
-  const older = await start(false, { askBefore })
+  const older = await start(null, { askBefore })
+  expect(older.waits).toBe(false)
   expect(older.words).toContain('Ask me before an agent')
   expect(older.words).not.toContain(FULL_PERMISSION)
   expect(older.sent).toEqual({ askBefore, cliSetupDone: true })

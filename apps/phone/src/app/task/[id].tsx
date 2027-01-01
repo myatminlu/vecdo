@@ -1,11 +1,11 @@
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router'
 import { useEffect, useRef, useState } from 'react'
 import { View } from 'react-native'
-import { askAbout } from '@/data/drafts'
 import { useSource, useWorld } from '@/data/source'
 import type { Ask, Part, Task } from '@/data/world'
 import { BAR } from '@/look/bar-icons'
 import { inBar, projectColour, useLook } from '@/look/look'
+import { firstTaps, useMeant } from '@/look/meant'
 import { About } from '@/parts/about'
 import { Answers } from '@/parts/answers'
 import { Mine, Theirs } from '@/parts/bubbles'
@@ -182,6 +182,10 @@ export default function TaskPage() {
   const wrote = useRef(false)
   const writes = useRef(false)
   const question = useRef(0)
+  // Who stops something in a hurry may tap twice, and "Go on" comes where "Stop" was. Who taps twice on a task that is
+  // paused did not mean it either.
+  const isMeant = useMeant()
+  const [isFirst] = useState(firstTaps)
   const { moves, toEnd, toPlace, fromTop } = useEnds(() => {
     if (wrote.current) toEnd()
     // The keyboard has come, and would cover what they answer.
@@ -194,15 +198,13 @@ export default function TaskPage() {
   }, [source, task])
 
   if (!task) return <Gone />
-  const askBot = () => {
-    askAbout(t.task.about(task.name))
-    router.dismissTo('/bot')
-  }
   const goOn = () => {
+    if (!isMeant() || !isFirst()) return
     feel('done')
     source.goOn(task.id)
   }
   const stop = () => {
+    if (!isFirst()) return
     feel('stop')
     source.stopTask(task.id)
   }
@@ -215,7 +217,11 @@ export default function TaskPage() {
           accessibilityLabel={t.add.names.idea}
           onPress={() => router.navigate({ pathname: '/new', params: { kind: 'idea', project: task.project } })}
         />
-        <Stack.Toolbar.Button icon={BAR.bot} accessibilityLabel={t.task.toBot} onPress={askBot} />
+        <Stack.Toolbar.Button
+          icon={BAR.bot}
+          accessibilityLabel={t.task.toBot}
+          onPress={() => router.navigate({ pathname: '/ask-bot', params: { about: task.id } })}
+        />
         <Stack.Toolbar.Button
           icon={BAR.stop}
           hidden={task.state !== 'working'}

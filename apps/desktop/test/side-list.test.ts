@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { BotAside, BotLeft } from '@vecdo/protocol'
+import { atTime, type BotAside, type BotLeft } from '@vecdo/protocol'
 import { act, createElement, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeAll, expect, test, vi } from 'vitest'
@@ -176,7 +176,10 @@ test('what goes on by itself where nobody answers is a line with its clock under
   expect(group('goes').textContent).toContain('Goes on by itselfFooter')
   expect(marks(group('goes'))).toEqual(['Needs you, or goes on by itself'])
   const row = group('goes').querySelector('[data-card]') as HTMLElement
-  expect(row.title).toMatch(/^Footer\nNeeds you, or goes on (?:at|on) .+: Which link first\?\nဆိုင် · Since /)
+  const [name, says, since] = row.title.split('\n')
+  // In the last hour of a day that is tomorrow.
+  expect([name, says]).toEqual(['Footer', `Needs you, or goes on ${atTime(at)}: Which link first?`])
+  expect(since).toMatch(/^ဆိုင် · Since /)
   // Of several it is the name of the group, how many they are and the first of them.
   await shows([
     waits('Colours', 'Which green?'),

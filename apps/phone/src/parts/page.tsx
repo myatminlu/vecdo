@@ -1,8 +1,11 @@
+import { useNavigation } from 'expo-router'
+import { CommonActions } from 'expo-router/react-navigation'
 import { type ComponentRef, type ReactNode, type Ref, useState } from 'react'
 import { ScrollView, type ScrollViewProps } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { SIDE, useLook } from '@/look/look'
 import { FIRST, useBars } from './ends'
+import { shield } from './shield'
 
 const ANDROID = process.env.EXPO_OS === 'android'
 
@@ -30,6 +33,21 @@ export function useStackLook(large = true) {
           statusBarStyle: look.dark ? ('light' as const) : ('dark' as const),
         }),
   } as const
+}
+
+/** A bar with words of its own, and not only with buttons of glass, hides what goes on behind it. */
+export const HEAD = ANDROID ? {} : ({ scrollEdgeEffects: { top: 'hard' } } as const)
+/** The chat of the bot has the bot itself in its bar, beside the button that leads back, and no other name. */
+export const CHAT = { title: '', ...(!ANDROID && { ...HEAD, headerLargeTitleEnabled: false, headerBackVisible: true }) }
+
+/** For the buttons of a page that close it. However fast they are pressed, the one below it stays, as it is. */
+export function useClose(): () => void {
+  const navigation = useNavigation()
+  return () => {
+    shield()
+    // The stack is named, so that it takes away this page alone. Else it takes the one that is on top by then.
+    navigation.dispatch({ ...CommonActions.goBack(), target: navigation.getState()?.key })
+  }
 }
 
 export interface PageProps extends ScrollViewProps {

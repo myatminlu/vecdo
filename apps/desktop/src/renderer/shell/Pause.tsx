@@ -15,6 +15,7 @@ import {
   type PauseView,
   pausedWords,
   pauseView,
+  resumeButton,
   workingWords,
 } from './pause-plan.ts'
 import type { Task } from './plan.ts'
@@ -44,10 +45,11 @@ export function PauseRow() {
 /**
  * "Pause all" and "Resume all" of the row: every task, also those that the list above it does not show, because it is
  * filtered or the user hid them. Then the button says how many they are, so that nobody takes them for only the ones in
- * the list, and so it does when they are more than the words beside it say (`said`).
+ * the list, and so it does when they are more than the words beside it say (`said`), or when it is `counted`.
  */
 function AllButton({
   words,
+  counted = false,
   tasks,
   said = tasks.length,
   look,
@@ -56,6 +58,7 @@ function AllButton({
   onClick,
 }: {
   words: string
+  counted?: boolean
   tasks: readonly Task[]
   said?: number
   look: string | undefined
@@ -78,7 +81,7 @@ function AllButton({
       disabled={disabled}
       onClick={onClick}
     >
-      {more > 0 || waits > 0 ? `${words} ${tasks.length}` : words}
+      {more > 0 || waits > 0 || counted ? `${words} ${tasks.length}` : words}
     </button>
   )
 }
@@ -177,7 +180,10 @@ export function usePause({
       return setAsking({ kind: 'offline', id, chatIds, done, ...(said.keys === undefined ? {} : { keys: said.keys }) })
     if (answer.keys.length > 0) return setAsking({ kind: 'keys', id, chatIds, tasks: answer.keys, done })
     if (done) return done(answer)
-    const failed = answer.failed.map(({ title, why }) => `${title} could not go on: ${why}`)
+    // What they paused by itself stays so by "Resume all", which the banner says: that is no problem.
+    const failed = answer.failed
+      .filter(({ reason }) => chatIds !== null || reason !== 'own')
+      .map(({ title, why }) => `${title} could not go on: ${why}`)
     if (failed.length > 0) onProblem(failed.join(' '))
   }
   const resumeNow = (chatIds: string[] | null, said: { keys?: boolean } = {}, done?: Resuming) => {
@@ -189,17 +195,22 @@ export function usePause({
   }
 
   const working = workingWords(view)
+  const resumes = resumeButton(view)
+  /** Which ones go on, where the button names them and does not say so itself. */
+  const resumed = resumes.chatIds ? resumes.tasks.map(({ chat }) => chat.title).join('\n') : ''
   const row = (
     <>
       {isPaused(view) && (
         <div className={styles.row} data-pause="paused">
           <span className={`${styles.words} ${styles.paused}`}>{pausedWords(view)}</span>
           <AllButton
-            words="Resume all"
-            tasks={view.paused}
+            words={resumes.words}
+            counted={resumes.counted}
+            tasks={resumes.tasks}
             look={styles.primary}
+            title={resumed}
             disabled={busy}
-            onClick={() => resumeNow(null)}
+            onClick={() => resumeNow(resumes.chatIds)}
           />
         </div>
       )}
@@ -239,8 +250,13 @@ export function usePause({
     <div className={styles.banner} role="status" data-pause="banner">
       <span className={styles.bannerStrong}>{words.strong}</span>
       <span className={styles.bannerRest}>{words.rest}</span>
-      <Button look="primary" disabled={busy} onClick={() => resumeNow(null)}>
-        Resume all
+      <Button
+        look="primary"
+        disabled={busy}
+        {...(resumed ? { title: resumed } : {})}
+        onClick={() => resumeNow(resumes.chatIds)}
+      >
+        {resumes.counted ? `${resumes.words} ${resumes.tasks.length}` : resumes.words}
       </Button>
     </div>
   ) : null
@@ -298,7 +314,7 @@ export function usePause({
     )
   } else if (asking?.kind === 'keys') {
     const { id, chatIds, tasks: withKeys, done } = asking
-    const only = (chatIds ?? view.paused).length <= withKeys.length
+    const only = (chatIds ?? resumes.tasks).length <= withKeys.length
     dialog = (
       <Confirm
         key="keys"

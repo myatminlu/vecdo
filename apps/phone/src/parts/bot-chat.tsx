@@ -52,13 +52,13 @@ export function Dots({ size = 7, label }: { size?: number; label?: string }) {
   )
 }
 
-/** The task that the bot started for what the user said. */
-export function Started({ taskId, before }: { taskId: string; before?: () => void }) {
+/** The task that the bot started for what the user said, or about which they asked it. */
+function Meant({ taskId }: { taskId: string }) {
   const task = useTask(taskId)
   if (!task) return null
   return (
     <Card style={{ paddingVertical: 5 }}>
-      <TaskRow task={task} before={before} />
+      <TaskRow task={task} />
     </Card>
   )
 }
@@ -87,7 +87,7 @@ export const InChat = memo(function InChat({ item }: { item: Item }) {
   return (
     <View style={{ gap: 12 }}>
       <Theirs text={item.text} />
-      {item.taskId !== null && <Started taskId={item.taskId} />}
+      {item.taskId !== null && <Meant taskId={item.taskId} />}
     </View>
   )
 })

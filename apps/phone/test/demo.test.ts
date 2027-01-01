@@ -3,7 +3,6 @@ import { Demo, nameOf } from '@/data/demo'
 import { DEMO } from '@/data/demo-words'
 import { Drawer } from '@/data/drawer'
 import {
-  answerTo,
   columnOf,
   countsOf,
   filtered,
@@ -15,12 +14,16 @@ import {
   onlyColumn,
   urisIn,
 } from '@/data/views'
-import type { Attached, Idea, New, Task } from '@/data/world'
+import type { Attached, Idea, Item, New, Task } from '@/data/world'
 import { WORDS } from '@/words/all'
 import { dayOf, daysAgo } from '@/words/time'
 import { memory } from './memory'
 
 const MINUTE = 60_000
+
+/** What the bot answered to a message, as far as that has come. */
+const answerTo = (message: string, items: readonly Item[]) =>
+  items.filter((item) => item.kind === 'answer').find(({ of }) => of === message)
 
 /** The demo with a clock and ids of its own, which begins at this time of the day. */
 function begin(time = '14:30', drawer?: Drawer) {
@@ -186,6 +189,32 @@ describe('the bot of the demo', () => {
     expect(demo.now().tasks[0]).toMatchObject({ id: started?.taskId, name: 'Add gift cards', state: 'working' })
     expect(demo.now().tasks[0]?.at).toBeGreaterThan(now() - 10_000)
     expect(demo.now().tasks[0]?.said[0]?.files).toEqual([photo])
+  })
+  test('passes on what is about a task, and never answers what one asks the user', () => {
+    for (const language of ['en', 'my'] as const) {
+      const { demo, goOn, task } = begin()
+      demo.speak(language)
+      const words = DEMO[language]
+      const before = demo.now().tasks.length
+      const say = (to: 'find' | 'pay', text: string) =>
+        demo.say(`${WORDS[language].task.about(words.tasks[to].name)}: ${text}`, [])
+      const wish = say('find', 'Faster')
+      const question = say('find', language === 'en' ? 'How is it going?' : 'ဘယ်လိုလဲ')
+      const waits = say('pay', 'Why it failed')
+      goOn(40)
+      const answers = [wish, question, waits].map((id) => answerTo(id, demo.now().bot.items))
+      expect(answers.map((answer) => [answer?.text, answer?.taskId])).toEqual([
+        [words.bot.passedOn(words.tasks.find.name), 'find'],
+        [words.bot.stands(words.tasks.find.name), 'find'],
+        [words.bot.stands(words.tasks.pay.name), 'pay'],
+      ])
+      expect(task('find').said).toContainEqual(expect.objectContaining({ by: 'you', text: 'Faster' }))
+      expect(task('pay').state).toBe('you')
+      expect(demo.now().tasks).toHaveLength(before)
+      goOn(300)
+      const ready = { text: words.bot.ready(words.tasks.find.name), taskId: 'find' }
+      expect(demo.now().bot.items.at(-1)).toMatchObject(ready)
+    }
   })
   test('makes no task of a question, and says what it can answer', () => {
     for (const language of ['en', 'my'] as const) {

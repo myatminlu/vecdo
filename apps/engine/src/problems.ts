@@ -16,7 +16,7 @@ const SAID_LENGTH = 300
 const INSTALL_GIT = isWindows
   ? 'Install Git for Windows from https://git-scm.com/downloads/win, then try again. If it is installed already, restart this computer, so that Vecdo finds it.'
   : process.platform === 'darwin'
-    ? 'Run "xcode-select --install" in the Terminal, then try again.'
+    ? 'Press "Install git" in a new conversation, and Vecdo gets it for you.'
     : 'Install it with the package manager of this system, then try again.'
 
 /** What every task needs, also in a folder without git, whose files Vecdo keeps with it. */

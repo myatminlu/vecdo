@@ -3,7 +3,8 @@ name: An idea is written down at once, is changed in its place, and outlives the
 ---
 - runFlow: parts/demo.yaml
 # The keyboard is there without another press.
-- tapOn: Ideas
+- tapOn:
+    id: tab-ideas
 - waitForAnimationToEnd:
     timeout: 1500
 - takeScreenshot: 2-ideas-keyboard
@@ -37,7 +38,8 @@ name: An idea is written down at once, is changed in its place, and outlives the
     visible:
       id: sentence
     timeout: 90000
-- tapOn: Ideas
+- tapOn:
+    id: tab-ideas
 - extendedWaitUntil:
     visible: .*and the bag.*
     timeout: 10000
@@ -51,10 +53,8 @@ name: An idea is written down at once, is changed in its place, and outlives the
 - takeScreenshot: 2-idea-again
 # What was an idea for a moment waits in the sheet for something new as well, whatever it became after that.
 - runFlow: parts/back.yaml
-# A phone with three buttons has a Home of its own, which is not beside the Board.
 - tapOn:
-    text: Home
-    leftOf: Board
+    id: tab-home
 - tapOn: New
 - extendedWaitUntil:
     visible:

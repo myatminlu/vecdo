@@ -1,5 +1,5 @@
 import { dayOf, daysAgo } from '@/words/time'
-import { type Agent, type Idea, type Item, STATES, type State, type Task, type World } from './world'
+import { type Agent, type Idea, STATES, type State, type Task, type World } from './world'
 
 // What the pages make of the tasks and the ideas. Nothing here knows a screen or a language.
 
@@ -116,10 +116,6 @@ export function ideaOfDay(ideas: readonly Idea[], now: number): Idea | null {
   const one = old[days % old.length]
   return one?.usedAt === null ? one : null
 }
-
-/** What the bot answered to a message, as far as that has come. */
-export const answerTo = (message: string, items: readonly Item[]) =>
-  items.filter((item) => item.kind === 'answer').find(({ of }) => of === message)
 
 /** Where the files are that stand anywhere in it. */
 export function urisIn(shown: unknown): string[] {

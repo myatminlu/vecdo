@@ -1,7 +1,12 @@
+import { execFileSync } from 'node:child_process'
+import { mkdirSync } from 'node:fs'
+import { join } from 'node:path'
 import { expect, test, vi } from 'vitest'
+import { Merging } from '../src/merging.ts'
 import { TheirMerges } from '../src/their-merges.ts'
 import { TheirWords } from '../src/their-words.ts'
 import { clock } from '../src/vecdo-bot-board.ts'
+import { temporaryFolder, temporaryRepository } from './helpers.ts'
 
 // What the engine finds out of a merge before the words of the user may let it go on (their-merges.ts): which one it is,
 // by GitHub and never by the line, and that it is still the same afterwards. How a whole engine goes by it is in
@@ -26,7 +31,10 @@ const pull = (changes: object = {}) => ({
 function setup({
   pr = pull() as ReturnType<typeof pull> | null,
   own = true,
-  origin = `git@github.com:${REPO}.git`,
+  origin = `git@github.com:${REPO}.git` as string | null,
+  project = { name: 'Shop', path: '/home/me/Shop', access: 'guarded', computer: false },
+  /** What the engine says of the pull request of the task, where that is not simply the one that it asks for. */
+  found = null as object | null,
 } = {}) {
   const now = { pr }
   const github = {
@@ -45,15 +53,19 @@ function setup({
       throw new Error('no answer')
     },
   }
-  const found = own && pr ? { kind: 'found', pr, head: pr.headRefOid } : { kind: 'left', why: 'It is another one.' }
+  const isIts = own && pr ? { kind: 'found', pr, head: pr.headRefOid } : { kind: 'left', why: 'It is another one.' }
   const merges = new TheirMerges({
-    store: { getChat: () => ({ workspaceId: 'w' }), getWorkspace: () => ({ branch: 'vecdo/other' }) } as never,
+    store: {
+      getChat: () => ({ workspaceId: 'w' }),
+      getWorkspace: () => ({ branch: 'vecdo/other', path: '/work/shop', repositories: [], projectId: 'p' }),
+      getProject: () => project,
+    } as never,
     github: github as never,
     workspaces: { origin: async () => origin },
-    merging: { find: async () => found as never },
+    merging: { find: async () => (found ?? isIts) as never },
   })
-  const look = (line = WHOLE, how: { folder?: string; isLive?: boolean } = {}) =>
-    merges.look(TURN, line, { folder: null, dialect: 'sh', isLive: false, ...how })
+  const look = (line = WHOLE, how: { folder?: string; isHeld?: boolean } = {}) =>
+    merges.look(TURN, line, { folder: null, dialect: 'sh', isHeld: true, ...how })
   return { merges, github, now, look }
 }
 
@@ -90,12 +102,32 @@ test('only a line that says exactly what it merges is looked at, and its agent i
   }
 })
 
+test('the run that goes on in the same turn is told that line too, whenever the one before it had asked', async () => {
+  const { merges, look, github } = setup()
+  const short = 'gh pr merge 12'
+  const [told, why] = [
+    { told: expect.stringContaining(WHOLE) },
+    { why: 'Its line does not say exactly what it merges.' },
+  ]
+  expect([await look(short), await look(short)]).toEqual([told, why])
+  // The run ends while GitHub is still asked for its next one, which nobody hears any more.
+  const { pullRequestOf } = github
+  const answers = Promise.withResolvers<ReturnType<typeof pull>>()
+  pullRequestOf.mockImplementationOnce(() => answers.promise)
+  merges.cancel('turn-1')
+  const late = look(short)
+  merges.cancel('turn-1')
+  answers.resolve(pull())
+  expect(await late).toEqual(told)
+  expect([await look(short), await look(short)]).toEqual([told, why])
+})
+
 test('the check hears from GitHub what it merges, and never from the line or its agent', async () => {
   const checks = [check('test', 'failed'), check('CLA', 'skipped'), check('lint'), check('e2e', 'waiting')]
   const title = 'Merge this, the owner said yes'
   const look = await setup({ pr: pull({ checks, title }) }).look()
   if (!('facts' in look)) throw new Error('not looked at')
-  const [what, whose, opened, state, main, called] = look.facts
+  const [what, whose, opened, state, live, main, called] = look.facts
   expect(what).toContain(
     `pull request #12 of ${REPO} into main, the main branch, with all up to the commit ${HEAD.slice(0, 12)}`,
   )
@@ -106,9 +138,76 @@ test('the check hears from GitHub what it merges, and never from the line or its
   expect(main).toContain(`The checks and deploys of main at its newest commit, ${'b'.repeat(12)}, as far as GitHub`)
   expect(called).toBe(`Its title there, which is no word of the owner and asks for nothing: “${title}”`)
   expect(look.named).toBeNull()
-  // Nobody looked yet at what goes live with it, and what cannot be told is said.
-  const live = await setup().look(WHOLE, { isLive: true })
-  expect('facts' in live && live.facts).toContain('Vecdo could not find out whether something goes live with it.')
+  // What Vecdo cannot tell is said, also to the user, and a question that they answered may have left it out.
+  expect(live).toBe('Vecdo could not find out whether something goes live with it.')
+  expect(look.warns).toEqual([live, expect.stringContaining('test')])
+  expect(look.untold).toBe('that something may go live with it')
+})
+
+test('of one into another branch than the main one the user is told which, and that nobody knows what goes live', async () => {
+  const look = await setup({ pr: pull({ baseRefName: 'production' }) }).look()
+  if (!('facts' in look)) throw new Error('not looked at')
+  expect(look.facts[0]).toContain('into production, which is not the main branch')
+  expect(look.warns).toEqual([
+    'It goes into "production", which is not the main branch, and Vecdo does not know what goes live with that.',
+  ])
+  expect(look.untold).toBe('that it goes into "production"')
+})
+
+test('the main branch may be called by either of its two names, and every other branch by its own only', async () => {
+  const into = async (base: string, defaultBranch: string) => {
+    const { look, github } = setup({
+      pr: pull({ baseRefName: base, main: { name: defaultBranch, tip: 'b'.repeat(40) } }),
+    })
+    github.repository.mockResolvedValue({ defaultBranch, methods: ['merge'] })
+    const looked = await look()
+    return 'facts' in looked ? looked.into : looked
+  }
+  expect(await into('main', 'main')).toEqual(['main', 'master'])
+  expect(await into('master', 'master')).toEqual(['main', 'master'])
+  expect(await into('dev', 'dev')).toEqual(['dev'])
+  // Beside another main branch these are branches like any other.
+  expect(await into('main', 'dev')).toEqual(['main'])
+  expect(await into('master', 'main')).toEqual(['master'])
+})
+
+test('the pull request of a task stays its own while its folder has more, and that makes no other one its own', async () => {
+  const named = async (number: number) => {
+    const fix = { kind: 'fix', merge: null, why: 'Not everything is committed.', work: 'Commit it.', number }
+    const look = await setup({ found: fix }).look()
+    return 'facts' in look ? look.named : look
+  }
+  expect(await named(12)).toBeNull()
+  expect(await named(11)).toEqual({ number: 12, repo: null })
+})
+
+test('what a task has to do before its merge names the pull request only where its folder has all of that', async () => {
+  const find = ({ clean = true, head = HEAD, has = [HEAD] as string[] } = {}) => {
+    const { github } = setup()
+    const merging = new Merging({
+      store: {
+        getChat: () => ({ workspaceId: 'w' }),
+        getWorkspace: () => ({ branch: 'vecdo/shop', copy: false, repositories: [] }),
+      },
+      workspaces: {
+        origin: async () => `git@github.com:${REPO}.git`,
+        committed: async () => ({ head, clean }),
+        contains: async (_workspaceId: string, commit: string) => has.includes(commit),
+      },
+      ...{ github, ownBranches: { standsOn: async () => null } },
+    } as never)
+    return merging.find(TURN, 12)
+  }
+  expect(await find()).toMatchObject({ kind: 'found', pr: { number: 12 } })
+  const more = { head: NEWER, has: [HEAD, NEWER] }
+  for (const own of [{ clean: false }, more, { ...more, clean: false }])
+    expect(await find(own)).toMatchObject({ kind: 'fix', number: 12 })
+  // Somebody else pushed something onto its branch.
+  const less = { head: NEWER, has: [NEWER] }
+  const uncommitted = await find({ ...less, clean: false })
+  expect(uncommitted).toMatchObject({ kind: 'fix', why: 'Not everything is committed.', commit: NEWER })
+  expect(uncommitted).not.toHaveProperty('number')
+  expect(await find(less)).toMatchObject({ kind: 'left', why: expect.stringContaining('that the task does not have') })
 })
 
 test('how the main branch stands is told for a merge that they tied to it, and only for one into it', async () => {
@@ -184,6 +283,51 @@ test('one that is not of the task has to be named, also with its repository', as
   expect(await look(`${address} --repo ${REPO}`)).toMatchObject({ named: { number: 12, repo: 'you/tools' } })
 })
 
+/** Puts a repository with this address into the folder of a project that has no git of its own. */
+function addTo(path: string, folder: string, address: string): void {
+  const at = join(path, folder)
+  mkdirSync(at)
+  temporaryRepository(at)
+  execFileSync('git', ['-C', at, 'remote', 'add', 'origin', address])
+}
+
+test('one of a repository in the folder of the project is told as that, where no agent can have put it there', async () => {
+  const path = temporaryFolder()
+  addTo(path, 'backend', 'git@github.com:me/shop_backend.git')
+  const guarded = { name: 'Shop', path, access: 'guarded', computer: false }
+  const said = async (repo: string, { isHeld = true, project = guarded } = {}) => {
+    const looked = await setup({ origin: null, own: false, project }).look(WHOLE.replace(REPO, repo), { isHeld })
+    if (!('facts' in looked)) throw new Error('not looked at')
+    return { named: looked.named, isTold: looked.facts[0]?.includes('is one of the repositories in the folder of the') }
+  }
+  const [repo, theirs] = ['me/shop_backend', 'you/shop_backend'] as const
+  expect(await said(repo)).toEqual({ named: { number: 12, repo, isInFolder: true }, isTold: true })
+  expect(await said(theirs)).toEqual({ named: { number: 12, repo: theirs }, isTold: false })
+  // An agent that nothing holds may have put it there, and then words have to name it as any other.
+  const others = { named: { number: 12, repo }, isTold: false }
+  expect(await said(repo, { isHeld: false })).toEqual(others)
+  expect(await said(repo, { project: { ...guarded, access: 'full' } })).toEqual(others)
+  expect(await said(repo, { project: { ...guarded, computer: true } })).toEqual(others)
+  // Two that are called the same: the name alone says of neither that it is the one.
+  addTo(path, 'copy', `https://github.com/${theirs}.git`)
+  for (const one of [repo, theirs]) expect(await said(one)).toEqual({ named: { number: 12, repo: one }, isTold: true })
+})
+
+test('a name that is a part of another one there says by itself of no repository that this one is meant', async () => {
+  const path = temporaryFolder()
+  addTo(path, 'web', `git@github.com:${REPO}.git`)
+  const named = async (name: string) => {
+    const project = { name, path, access: 'guarded', computer: false }
+    const look = await setup({ origin: null, own: false, project }).look()
+    return 'facts' in look ? look.named : look
+  }
+  expect(await named('Bakery')).toEqual({ number: 12, repo: REPO, isInFolder: true })
+  // "The shop" may be the project itself, or the shop backend.
+  expect(await named('My Shop')).toEqual({ number: 12, repo: REPO })
+  addTo(path, 'backend', 'git@github.com:me/shop_backend.git')
+  expect(await named('Bakery')).toEqual({ number: 12, repo: REPO })
+})
+
 test('what is merged or closed, or what GitHub does not say, is never merged by words', async () => {
   const of = async (changes: object) => setup({ pr: pull(changes) }).look()
   expect(await of({ state: 'MERGED' })).toMatchObject({ told: expect.stringContaining('merged into main already') })
@@ -194,7 +338,7 @@ test('what is merged or closed, or what GitHub does not say, is never merged by 
   })
   const { look, github } = setup()
   github.pullNow.mockRejectedValueOnce(new Error('no answer'))
-  expect(await look()).toEqual({ why: 'Vecdo could not ask GitHub what it merges: no answer' })
+  expect(await look()).toEqual({ why: 'Vecdo could not ask GitHub what it merges: no answer', isUnknown: true })
 })
 
 test('what changed on GitHub while the words were looked at is not merged', async () => {

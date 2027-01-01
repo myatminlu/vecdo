@@ -48,6 +48,8 @@ export function mainOf(
 export function notWoken(store: Store, { chat, workspace }: Main, account?: Account): string | null {
   if (store.getSettings().wakeLeads !== true) return 'the user turned off that Vecdo tells a chat about its tasks'
   if (workspace.archivedAt !== null) return 'it is archived'
+  // Its tasks go on where they were not meant with it (enough.ts). A turn that begins there is one that they want.
+  if (!account && store.isAtRest(chat.id)) return 'the user ended the work there'
   const turn = chat.lastTurn && store.goesOnAs(chat.lastTurn)
   const last = account ?? (turn ? store.getAccount(turn.accountId) : null)
   if (!last) return 'it never worked, so no account is known for it'
@@ -103,15 +105,20 @@ export const STOPPED_BY: Record<StoppedByAgent, string> = {
   task: 'stopped by the agent of another task',
 }
 
+/** One in which the user ended the work themselves, or stopped it for now (enough.ts), as the bot reads it. */
+export const ENDED_BY_OWNER = 'ended by the owner'
+export const RESTS_FOR_OWNER = 'stopped by the owner until they go on with it'
+
 /** How the tasks of a main chat stand, in words, like "2 finished, 1 failed". `stops`: which an agent stopped. */
 function standing(members: readonly Member[], stops: ReadonlyMap<string, StoppedByAgent>): string {
-  const wordOf = ({ id, status, lined }: Chat) => {
+  const wordOf = ({ id, status, lined, enough }: Chat) => {
     if (lined) return GOES_ON_ITSELF
+    if (enough) return enough.now ? ENDED.paused : ENDED_BY_OWNER
     const by = stops.get(id)
     return by ? STOPPED_BY[by] : ENDED[status]
   }
   const words = members.map(({ chat }) => wordOf(chat))
-  return [...Object.values(ENDED), GOES_ON_ITSELF, ...Object.values(STOPPED_BY)]
+  return [...Object.values(ENDED), ENDED_BY_OWNER, GOES_ON_ITSELF, ...Object.values(STOPPED_BY)]
     .map((word) => ({ word, n: words.filter((one) => one === word).length }))
     .flatMap(({ word, n }) => (n > 0 ? [`${n} ${word}`] : []))
     .join(', ')

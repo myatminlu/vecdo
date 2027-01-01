@@ -87,14 +87,15 @@ public class ThisPhoneModule: Module {
     }
   }
 
+  /// In its field first, which moves a long text in itself, and then all of that in the page. The cursor says for a moment
+  /// that it is at the top, each time that a space ends a line, so the page does not go by it.
   private func showCursor() {
-    guard let field = windows.lazy.compactMap(self.written).first, let at = field.selectedTextRange else { return }
+    guard let field = windows.lazy.compactMap(self.written).first else { return }
+    if let text = field as? UITextView, text.isScrollEnabled { text.scrollRangeToVisible(text.selectedRange) }
     var around = field.superview
     while let view = around, !(view is UIScrollView) { around = view.superview }
     guard let page = around as? UIScrollView else { return }
-    let cursor = page.convert(field.caretRect(for: at.end), from: field)
-    if cursor.isNull || cursor.isInfinite { return }
-    page.scrollRectToVisible(cursor.insetBy(dx: 0, dy: -12), animated: true)
+    page.scrollRectToVisible(page.convert(field.bounds, from: field).insetBy(dx: 0, dy: -12), animated: true)
   }
 
   /// Where the user writes now.

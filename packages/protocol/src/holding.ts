@@ -10,6 +10,9 @@ export const RESUME_ALL = 'Resume all'
 export const STOP_BOT = 'Stop the bot'
 export const RESUME_BOT = 'Resume the bot'
 
+/** Why "Resume all" leaves a task that the user paused or stopped by itself. */
+export const PAUSED_BY_ITSELF = 'You paused or stopped it by itself, so it goes on when you let that one go on.'
+
 /** Since when the user holds everything, and since when Vecdo Bot with its tasks. `null`: that does not hold. */
 export interface Holding {
   all: number | null
@@ -35,8 +38,8 @@ export const buttonsOf = ({ all, bot }: Holding): string[] => [
  * paused or gone, and no other one goes on. `limit`: its login is at its limit. `card`: it waits for an answer of the
  * user. `hangs`: its last agent did not end when it was told to, and may still change files. `bot`: the user stopped
  * Vecdo Bot, which leads it. `all`: everything is paused. `again`: the user paused it meanwhile, and the newer press
- * counts. `key`: it works with an API key, which costs money. `turn`: others go on first, so that the computer is not too
- * busy. `other`: as its words say.
+ * counts. `own`: they paused or stopped it by itself, which "Resume all" leaves so. `key`: it works with an API key,
+ * which costs money. `turn`: others go on first, so that the computer is not too busy. `other`: as its words say.
  */
-export const NotYet = z.enum(['login', 'limit', 'card', 'hangs', 'bot', 'all', 'again', 'key', 'turn', 'other'])
+export const NotYet = z.enum(['login', 'limit', 'card', 'hangs', 'bot', 'all', 'again', 'own', 'key', 'turn', 'other'])
 export type NotYet = z.infer<typeof NotYet>

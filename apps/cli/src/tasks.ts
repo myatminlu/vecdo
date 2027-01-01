@@ -10,6 +10,7 @@ import {
   type Family,
   GOES_ON_SOON,
   goesOnAt,
+  goesOnBy,
   isOutOfSight,
   newTaskModel,
   newTaskStart,
@@ -88,14 +89,16 @@ export interface Need {
 
 /**
  * What needs the user besides the decisions for which an agent waits, which are asked by themselves: what the last answer
- * of a task asks, what only they can do, and what does not go on without them. It is what the Decision Box of the app
- * has too, with what holds an agent up first. What is set aside for them has a list of its own: `vecdo aside`.
+ * of a task asks, what only they can do, what does not go on without them, and whether work goes on that they stopped. It
+ * is what the Decision Box of the app has too, with what holds an agent up first. What is set aside for them has a list
+ * of its own: `vecdo aside`.
  */
 export function needsOf(tasks: Task[]): Need[] {
   const needs = tasks.flatMap((task): (Need & { last: boolean })[] => {
     const { is, waitsFor, what, detail, asks } = stateOf(task.chat)
-    if (is !== 'needs' || waitsFor === 'step' || (waitsFor === 'answer' && !asks)) return []
-    if (!asks) return [{ task, text: what ?? STATE_NAMES.needs, about: detail ?? '', last: false }]
+    const { goOn } = task.chat
+    if (is !== 'needs' || waitsFor === 'step' || (waitsFor === 'answer' && !asks && !goOn)) return []
+    if (!asks) return [{ task, text: what ?? STATE_NAMES.needs, about: detail ?? '', last: goOn !== undefined }]
     const more = asks.count > 1 ? `, and ${asks.count - 1} more` : ''
     const about = `${waitsFor === 'you' ? 'For you to do' : 'Asked at the end of its answer'}${more}`
     return [{ task, text: detail ?? what ?? '', about, last: task.chat.status !== 'running' }]
@@ -127,12 +130,24 @@ export async function accountWithMostLeft(client: EngineClient, accounts: Accoun
 
 /**
  * The tasks that were cut off and go on only when the user says so. `soon`: how many go on by themselves, one after the
- * other.
+ * other. `stopped`: those that the user stopped or ended besides, which go on only by their names.
  */
-export function cutOffTasks(tasks: Task[]): { cutOff: Task[]; soon: number } {
+export function cutOffTasks(tasks: Task[]): { cutOff: Task[]; soon: number; stopped: Task[] } {
   const all = tasks.filter(({ chat }) => chat.lastTurn?.status === 'interrupted')
-  const cutOff = all.filter(({ chat }) => !chat.lined)
-  return { cutOff, soon: all.length - cutOff.length }
+  // Also one that they ended but for one more thing: that goes on by itself, like any other.
+  const rest = all.filter(({ chat }) => !chat.lined)
+  const stopped = rest.filter(({ chat }) => chat.enough)
+  return { cutOff: rest.filter(({ chat }) => !chat.enough), soon: all.length - rest.length, stopped }
+}
+
+/** How those go on that a general "go on" left, because the user stopped them. `null`: there are none. */
+export function leftStopped(stopped: readonly Task[], screen = false): string | null {
+  if (stopped.length === 0) return null
+  const names = stopped.map(({ workspace }) => taskName(workspace))
+  const how = screen
+    ? 'open it with /tasks, then /continue'
+    : `vecdo continue ${names.length === 1 ? names[0] : '<task>'}`
+  return `Left as it is, because you stopped it: ${names.join(', ')}. Go on with it: ${how}`
 }
 
 /**
@@ -170,8 +185,11 @@ export async function pauseTasks(
     const { kept } = await client.request('pause.get', {})
     const questions = kept === 0 ? '' : kept === 1 ? ' One question is kept.' : ` ${kept} questions are kept.`
     const held = chosen ? '' : ' Follow-ups and automations are held too.'
-    lines.push(`Paused: ${pausing.map(({ workspaceId }) => name(workspaceId)).join(', ')}.${questions}${held}`)
-    lines.push(`Go on with everything: ${screen ? '/unpause' : 'vecdo resume'}`)
+    const names = pausing.map(({ workspaceId }) => name(workspaceId))
+    lines.push(`Paused: ${names.join(', ')}.${questions}${held}`)
+    // What they paused by itself goes on only by its name.
+    const [what, how] = chosen ? ['', ` ${names.join(' ')}`] : [' with everything', '']
+    lines.push(`Go on${what}: ${screen ? '/unpause' : `vecdo resume${how}`}`)
   }
   if (leftOut.length > 0) {
     lines.push('Not paused, because a command of the agent runs in the background, which a pause would end:')
@@ -183,9 +201,9 @@ export async function pauseTasks(
 }
 
 /**
- * Goes on with paused tasks, with all when none is chosen, each on the account, model and effort it had. Without the
- * internet nothing goes on unless `anyway`. A task on an API key without a monthly budget goes on only with `keys`, because
- * nobody has said yet what it may spend.
+ * Goes on with paused tasks, with all when none is chosen, each on the account, model and effort it had. Of all, those
+ * that the user paused by themselves stay so, and it says which. Without the internet nothing goes on unless `anyway`. A
+ * task on an API key without a monthly budget goes on only with `keys`, because nobody has said yet what it may spend.
  */
 export async function resumeTasks(
   client: EngineClient,
@@ -221,7 +239,15 @@ export async function resumeTasks(
   if (going.length > 0) lines.push(`Going on: ${going.map((chatId) => name(chatId, chatId)).join(', ')}.`)
   for (const { chatId, title, why, until } of waits)
     lines.push(`${name(chatId, title)} goes on later: ${why}.${until ? ` ${goesOnAt(until)}` : ''}`)
-  for (const { chatId, title, why } of answer.failed) lines.push(`${name(chatId, title)} could not go on: ${why}`)
+  const own = chosen ? [] : answer.failed.filter(({ reason }) => reason === 'own')
+  for (const failed of answer.failed)
+    if (!own.includes(failed)) lines.push(`${name(failed.chatId, failed.title)} could not go on: ${failed.why}`)
+  if (own.length > 0) {
+    const names = own.map(({ chatId, title }) => name(chatId, title))
+    const [each, them] = own.length === 1 ? ['it by itself', 'it'] : ['them by themselves', 'them']
+    const how = screen ? 'open it with /tasks, then /unpause' : `vecdo resume ${names.join(' ')}`
+    lines.push(`Still paused, because you paused ${each}: ${names.join(', ')}. Go on with ${them}: ${how}`)
+  }
   if (withKeys.length > 0) {
     const tasks = withKeys.map(({ chatId, title, account }) => `${name(chatId, title)} (${account})`)
     lines.push(
@@ -235,6 +261,54 @@ export async function resumeTasks(
     )
   else if (wasHeld && lines.length === 0) lines.push('Nothing was paused. Follow-ups and automations start again.')
   return lines.length > 0 ? lines : ['Nothing is paused.']
+}
+
+/**
+ * The user ends the work of a task for good, or takes that back with `on: false`, like with the button of the app: its
+ * checks, its review and its fixes end, and nothing goes on there by itself. Gives what to say.
+ */
+export async function endTask(
+  client: EngineClient,
+  { chat, workspace }: Task,
+  { on, screen = false }: { on: boolean; screen?: boolean },
+): Promise<string> {
+  const name = taskName(workspace)
+  // As it is now: an open one may have changed since it was opened.
+  const now =
+    (await client.request('chat.list', { workspaceId: workspace.id })).find(({ id }) => id === chat.id) ?? chat
+  // While its agent still ends a step, only the engine knows whether they stopped it.
+  const isEnding = now.status === 'running'
+  if (!on && !isEnding && !now.enough && !now.goOn && !['stopped', 'paused'].includes(now.status))
+    return `The work of ${name} is open already.`
+  // To the question whether it goes on that is the other answer, as "Leave it as it is" in the app.
+  const asked = on ? now.goOn?.at : undefined
+  const { enough } = await client.request('chat.enough', { id: chat.id, on, ...(asked === undefined ? {} : { asked }) })
+  if (!on && isEnding) return `The work of ${name} is open.`
+  if (!on) return `The work of ${name} is open again. What was cut off does not start by itself.`
+  if (asked !== undefined) return `${name} stays as it is. It goes on only when you write there what you want.`
+  const left = enough?.left.length ? ` Left as it is: ${enough.left.join('; ')}.` : ''
+  const back = screen ? '/enough undo' : `vecdo enough ${name} undo`
+  return `Ended the work of ${name}.${left} It goes on only when you write there what you want. Take it back: ${back}`
+}
+
+/** Under a list with work that they stopped and that would have to go on: how each answer is given. */
+export const STOPPED_ASKS =
+  'Go on with what you stopped: vecdo continue <task>. Done with it as it is: vecdo enough <task>'
+
+/**
+ * "Go on" to the question about work that they stopped (`Chat.goOn`), where that is more than to write `CONTINUE` there,
+ * like in the app. Gives what to say, and `null` where there is no such question.
+ */
+export async function goOnAsAsked(client: EngineClient, { chat, workspace }: Task): Promise<string | null> {
+  const { goOn } = chat
+  const by = goOn && goesOnBy(goOn, chat.status === 'paused')
+  if (by === 'followUp' && goOn?.followUp) {
+    await client.request('followup.start', { id: goOn.followUp })
+    return `What was planned for ${taskName(workspace)} starts now.`
+  }
+  if (by !== 'opens') return null
+  await client.request('chat.enough', { id: chat.id, on: false })
+  return `${taskName(workspace)} rests no longer. Nothing had to start for that.`
 }
 
 export const ONLY_KEYS = 'There are only API keys, and they cost money. Say which one to use.'

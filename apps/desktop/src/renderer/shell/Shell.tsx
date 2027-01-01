@@ -257,14 +257,19 @@ const SETTINGS_TITLES: Record<Exclude<SettingsPage, `project:${string}`>, string
   devices: 'Devices',
 }
 
-/** The app after the first launch: the sidebar, and the title bar and the panel of what is open. */
+/**
+ * The app after the first launch: the sidebar, and the title bar and the panel of what is open. `onSetUp`: the user looks
+ * around before that is over, and this goes back to it.
+ */
 export function Shell({
   client: newest,
   onShown,
+  onSetUp,
 }: {
   client: EngineClient
   /** What the window shows is of this connection now. */
   onShown?: (client: EngineClient) => void
+  onSetUp?: () => void
 }) {
   const state = useSteadyState(newest)
   const { client } = state
@@ -1395,6 +1400,7 @@ export function Shell({
   const onAddAccount = useStable(() => go({ kind: 'accounts', adding: true }))
   const onOpenAccounts = useStable(() => go({ kind: 'accounts', adding: false }))
   const onCommand = useStable(command)
+  const goSetUp = useStable(() => onSetUp?.())
   // Every message box connects an account itself while there is none. The same object while the accounts are the same.
   const { accounts } = lists.start
   const connecting = useMemo(
@@ -1454,8 +1460,8 @@ export function Shell({
               />
               <main className={styles.panel}>
                 <DeviceNotes state={state} data={data} device={bridge?.device ?? null} />
-                {/* Only where the user can say it: another window, like a browser, only reads. */}
-                {state.level === 'app' && data.loaded && data.settings && (
+                {/* Only where the user can say it: another window, like a browser, only reads. The setup asks it itself. */}
+                {state.level === 'app' && data.loaded && data.settings && !onSetUp && (
                   <FullPermissionNotice client={client} settings={data.settings} projects={data.projects} />
                 )}
                 {pausing.banner}
@@ -1606,6 +1612,7 @@ export function Shell({
                     onAddAccount={onAddAccount}
                     onOpenAccounts={onOpenAccounts}
                     onCommand={onCommand}
+                    onSetUp={onSetUp && goSetUp}
                   />
                 )}
                 {route.kind === 'accounts' && data.loaded && (

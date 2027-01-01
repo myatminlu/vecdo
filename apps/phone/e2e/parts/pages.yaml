@@ -1,18 +1,18 @@
-# A picture of each main page. NAME begins the names of the pictures, and the others are the names of the tabs.
+# A picture of each main page. NAME begins the names of the pictures.
 appId: dev.vecdo.phone
 ---
 - tapOn:
-    text: ${HOME}
-    leftOf: ${BOARD}
+    id: tab-home
 - waitForAnimationToEnd:
     timeout: 1500
 - takeScreenshot: ${NAME}-home
-- tapOn: ${LIBRARY}
+- tapOn:
+    id: tab-library
 - waitForAnimationToEnd:
     timeout: 1500
 - takeScreenshot: ${NAME}-library
-- runFlow: back.yaml
-- tapOn: ${BOARD}
+- tapOn:
+    id: tab-board
 - waitForAnimationToEnd:
     timeout: 1500
 - takeScreenshot: ${NAME}-board
@@ -27,12 +27,16 @@ appId: dev.vecdo.phone
 - takeScreenshot: ${NAME}-filter
 - tapOn:
     id: show
-- tapOn: ${IDEAS}
+- tapOn:
+    id: tab-ideas
 - waitForAnimationToEnd:
     timeout: 1500
 - takeScreenshot: ${NAME}-ideas
 - hideKeyboard
-- tapOn: ${BOT}
+- tapOn:
+    id: tab-home
+- tapOn:
+    id: open-bot
 - waitForAnimationToEnd:
     timeout: 1500
 - takeScreenshot: ${NAME}-bot

@@ -3,7 +3,7 @@
 const s = (n: number, one: string, more = `${one}s`) => `${n} ${n === 1 ? one : more}`
 
 export const en = {
-  tabs: { home: 'Home', board: 'Board', bot: 'Bot', ideas: 'Ideas' },
+  tabs: { home: 'Home', board: 'Board', ideas: 'Ideas', library: 'Library' },
 
   /** The names of the states, for the columns, the filter and whoever hears the screen. */
   states: {
@@ -162,7 +162,7 @@ export const en = {
     sent: 'Sent',
     minutes: (n: number) => `${n} min`,
     ended: (time: string) => `Done · ${time}`,
-    about: (name: string) => `About the task “${name}”: `,
+    about: (name: string) => `About the task “${name}”`,
     gone: 'This task is not here any more',
     way: 'How far it is',
     changed: 'What changed',
@@ -198,17 +198,8 @@ export const en = {
     works: 'At work',
     idle: 'Nothing to do now',
     stopped: 'Stopped',
-  },
-
-  /** Behind the big button in the middle of the tabs. */
-  voice: {
-    notYet: 'Voice is not ready yet. Write it here for now.',
-    hint: 'What should the Bot do?',
-    send: 'Send to the Bot',
-    keep: 'Keep it as an idea',
-    kept: 'Kept in your ideas',
-    more: 'Say more',
-    chat: 'Open the chat',
+    speak: 'Speak',
+    noVoice: 'Voice is not ready yet. Write it here for now.',
   },
 
   add: {

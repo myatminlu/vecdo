@@ -398,7 +398,7 @@ test('an agent that is not here is installed first, and says why when that does 
   expect(rows()[1]).not.toContain('Vecdo installs')
   await press('Claude')
   expect(document.querySelector('[role="alert"]')?.textContent).toBe(
-    'Claude is not connected. Claude Code did not install. Download failed Check your internet connection.',
+    'Claude is not connected. Claude Code did not install. Download failed. Check your internet connection.',
   )
   expect(button('Installation help')).toBeDefined()
   expect(one.kept()).toEqual([])

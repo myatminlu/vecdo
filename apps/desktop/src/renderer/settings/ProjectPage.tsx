@@ -15,6 +15,7 @@ import { fullAccessIs, knowsFullPermission } from '../permission/plan.ts'
 import { ConnectGit } from '../project/ConnectGit.tsx'
 import { BranchMenu } from '../shell/BranchMenu.tsx'
 import { type EngineState, useEngineData } from '../state/engine-state.ts'
+import { DocsRow } from './DocsRow.tsx'
 import { LocalSetupList } from './LocalSetupList.tsx'
 import { MemoryEditor } from './MemoryEditor.tsx'
 import { NoteEditor } from './NoteEditor.tsx'
@@ -317,6 +318,17 @@ export function ProjectPage({
               />
             }
           />
+          {!computer && project.docs && (
+            <DocsRow
+              key={`docs:${project.id}`}
+              now={project.docs}
+              onPick={(docs) =>
+                void client
+                  .request('project.docs', { id: project.id, docs })
+                  .catch((error: unknown) => setProblem(messageOf(error)))
+              }
+            />
+          )}
           {withBot.length > 0 && (
             <SettingsRow
               name="Vecdo Bot"

@@ -50,6 +50,9 @@ export interface DemoWords {
     started: (name: string) => string
     /** Once the task that it started waits for the user. */
     ready: (name: string) => string
+    /** To what the user wrote about a task, over the card of that. */
+    passedOn: (name: string) => string
+    stands: (name: string) => string
     /** To a question that it has no answer to. */
     knows: (questions: readonly string[]) => string
     stopped: string
@@ -168,6 +171,8 @@ const en: DemoWords = {
       name ? `Yes, one: “${name}”. 2 tests still fail, and it asks you what next.` : 'No, all is well.',
     started: (name) => `I started a task for that: “${name}”. I will tell you when it is ready.`,
     ready: (name) => `“${name}” is ready. Its pull request waits for you.`,
+    passedOn: (name) => `I told “${name}”. I will tell you when it is ready.`,
+    stands: (name) => `This is how “${name}” stands.`,
     knows: (questions) =>
       `I am only a pretended Bot, so I know just a few answers: ${questions.map((one) => `“${one}”`).join(', ')}. Tell me what to do, and I start a task for it.`,
     stopped: 'Everything is stopped. Vecdo Bot goes on once you write to it, and each task from its own page.',
@@ -273,6 +278,8 @@ const my: DemoWords = {
     wrong: (name) => (name ? `တစ်ခု ရှိတယ်၊ “${name}”။ Test 2 ခု မအောင်သေးလို့ ဘာဆက်လုပ်ရမလဲ မေးထားတယ်။` : 'မရှိဘူး၊ အကုန် အဆင်ပြေတယ်။'),
     started: (name) => `Task တစ်ခု စလိုက်ပြီ: “${name}”။ ပြီးရင် ပြောပါမယ်။`,
     ready: (name) => `“${name}” ပြီးပါပြီ။ PR က သင့်ကို စောင့်နေတယ်။`,
+    passedOn: (name) => `“${name}” ကို ပြောပေးလိုက်ပြီ။ ပြီးရင် ပြောပါမယ်။`,
+    stands: (name) => `“${name}” ရဲ့ အခြေအနေက ဒီလိုပါ။`,
     knows: (questions) =>
       `ဒီ Bot က စမ်းသုံးဖို့ အတုမို့ မေးခွန်း နည်းနည်းပဲ ဖြေတတ်တယ်: ${questions.map((one) => `“${one}”`).join('၊ ')}။ လုပ်စေချင်တာ ရေးလိုက်ရင် task စပေးမယ်။`,
     stopped: 'အကုန် ရပ်လိုက်ပြီ။ စာရေးလိုက်ရင် Vecdo Bot ဆက်လုပ်မယ်။ Task တွေကိုတော့ သူတို့စာမျက်နှာကနေ ဆက်ခိုင်းပါ။',

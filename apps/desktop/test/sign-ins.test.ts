@@ -8,7 +8,7 @@ import { AccountsPage } from '../src/renderer/accounts/AccountsPage.tsx'
 import { AddAccount } from '../src/renderer/accounts/AddAccount.tsx'
 import { KeepAccounts } from '../src/renderer/accounts/KeepAccounts.tsx'
 import { runSignIn, useSignIns } from '../src/renderer/accounts/sign-ins.ts'
-import { needsSetup, startNote } from '../src/renderer/first-launch/plan.ts'
+import { needsSetup } from '../src/renderer/first-launch/plan.ts'
 import { AgentsPage } from '../src/renderer/settings/AgentsPage.tsx'
 import { cutsOff } from '../src/renderer/shell/update-plan.ts'
 import type { EngineData, EngineState } from '../src/renderer/state/engine-state.ts'
@@ -502,20 +502,22 @@ test('Accounts: what a CLI or a page said is only text, and short', async () => 
 
 test('the setup is shown until the user started, also after the app was closed in the middle of a sign-in', () => {
   const never = accountOf('one', 'claude')
-  expect(needsSetup([], { cliSetupDone: false })).toBe(true)
-  expect(needsSetup([never], { cliSetupDone: false })).toBe(true)
-  expect(needsSetup([never], { cliSetupDone: true })).toBe(false)
-  expect(needsSetup([{ ...never, info: signedIn as Account['info'] }], { cliSetupDone: false })).toBe(false)
+  const mine = { ...never, info: signedIn as Account['info'] }
+  const before = { cliSetupDone: false }
+  expect(needsSetup([], before, false)).toBe(true)
+  expect(needsSetup([never], before, false)).toBe(true)
+  expect(needsSetup([never], { cliSetupDone: true }, false)).toBe(false)
+  // Who had Vecdo before it had a setup never sees it.
+  expect(needsSetup([mine], before, false)).toBe(false)
   // One that is signed out now was in use, and so is a key.
-  expect(needsSetup([{ ...never, email: 'saya@example.com' }], { cliSetupDone: false })).toBe(false)
-  expect(needsSetup([{ ...never, kind: 'key' }], { cliSetupDone: false })).toBe(false)
+  expect(needsSetup([{ ...never, email: 'saya@example.com' }], before, false)).toBe(false)
+  expect(needsSetup([{ ...never, kind: 'key' }], before, false)).toBe(false)
+  // But who closed the app after they connected one goes on with the other questions, until Start.
+  expect(needsSetup([mine], before, true)).toBe(true)
+  expect(needsSetup([mine], { cliSetupDone: true }, true)).toBe(false)
 })
 
-test('the setup and an update say what goes on and what would be cut off', () => {
-  const at = { agents: null, signingIn: false, installing: false }
-  expect(startNote({ ...at, signingIn: true })).toContain('The sign-in goes on')
-  expect(startNote({ ...at, installing: true })).toContain('goes on meanwhile')
-  expect(startNote(at)).toContain('sign in later under Accounts')
+test('an update says what would be cut off', () => {
   expect(cutsOff({ signIns: 0, installing: [] })).toBeNull()
   expect(cutsOff({ signIns: 2, installing: [] })?.text).toContain('2 sign-ins still wait')
   const codex = { what: 'codex', update: false } as const

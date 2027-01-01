@@ -195,8 +195,9 @@ interface Turn {
   beats: number
   /** What it says, in the parts in which it comes. */
   words: string[]
-  /** What it starts for the user. */
-  makes: { text: string; files: readonly Attached[] } | null
+  /** What the user wants: a new task, or something of the one that they asked about. */
+  wants: { text: string; files: readonly Attached[] } | null
+  about: string | null
 }
 
 interface Around {
@@ -510,7 +511,7 @@ export class Demo implements Source {
   #tellsReady(task: Held, now: number) {
     const started = this.#items.find((item) => item.kind === 'answer' && item.taskId === task.id)
     if (!started || this.#stopped) return
-    const text = DEMO[this.#language].bot.ready(task.name)
+    const text = DEMO[this.#language].bot.ready(this.#taskOf(task, now).name)
     this.#items = [...this.#items, { kind: 'answer', id: this.#id(), of: started.of, at: now, text, taskId: task.id }]
     this.#botUnread = true
   }
@@ -520,26 +521,29 @@ export class Demo implements Source {
     const [turn] = this.#turns
     if (!turn) return false
     turn.beats += 1
-    const { id: of, makes } = turn
+    const { id: of, wants, about } = turn
+    const starts = wants !== null && about === null
     const step = `${of}-step`
     const answer = `${of}-answer`
     if (turn.beats === 1) {
       this.#change(of, { read: true })
       this.#items = [
         ...this.#items,
-        { kind: 'step', id: step, of, at: now, does: makes ? 'starts' : 'looks', runs: true },
+        { kind: 'step', id: step, of, at: now, does: starts ? 'starts' : 'looks', runs: true },
       ]
       return true
     }
     if (turn.beats === 2) {
       this.#change(step, { runs: false })
-      if (makes) this.#make(taskFrom(of), makes.text, 'shop-web', makes.files, now)
+      if (wants && about) this.tell(about, wants.text, wants.files)
+      else if (wants) this.#make(taskFrom(of), wants.text, 'shop-web', wants.files, now)
       return true
     }
     const next = turn.words.shift()
     const before = this.#items.find(({ id }) => id === answer)
     if (next === undefined) {
-      if (makes) this.#change(answer, { taskId: taskFrom(of) })
+      const taskId = starts ? taskFrom(of) : about
+      if (taskId) this.#change(answer, { taskId })
       this.#turns = this.#turns.slice(1)
     } else if (before?.kind === 'answer') this.#change(answer, { text: before.text + next })
     else {
@@ -593,15 +597,21 @@ export class Demo implements Source {
 
   #turnFor(id: string, text: string, files: readonly Attached[], now: number): Turn {
     const words = DEMO[this.#language]
-    const { quick } = WORDS[this.#language].bot
-    const asked = quick.findIndex((one) => plain(one) === plain(text))
-    const wants = asked < 0 && !isQuestion(text)
-    const tasks = this.#tasks.map((task) => this.#taskOf(task, now))
+    const { bot, task } = WORDS[this.#language]
+    const { quick } = bot
+    const tasks = this.#tasks.map((one) => this.#taskOf(one, now))
+    // What they write about a task begins with that.
+    const about = tasks.find(({ name }) => text.startsWith(task.about(name)))
+    const own = about ? text.slice(task.about(about.name).length).replace(/^:\s*/, '') : text
+    const asked = quick.findIndex((one) => plain(one) === plain(own))
+    // What a task asks only the user answers.
+    const wants = asked < 0 && !isQuestion(own) && about?.state !== 'you'
     const named = (states: State[]) => tasks.filter(({ state }) => states.includes(state)).map(({ name }) => name)
     const today = tasks.filter(({ state, at }) => state === 'done' && at >= dayOf(now)).map(({ name }) => name)
-    const wanted = text.trim() || (files[0]?.name ?? '')
-    const told =
-      asked === 0
+    const wanted = own.trim() || (files[0]?.name ?? '')
+    const told = about
+      ? (wants ? words.bot.passedOn : words.bot.stands)(about.name)
+      : asked === 0
         ? words.bot.what(named(['working']), countsOf(tasks, now).turn)
         : asked === 1
           ? words.bot.today(today)
@@ -610,7 +620,10 @@ export class Demo implements Source {
             : wants
               ? words.bot.started(nameOf(wanted))
               : words.bot.knows(quick)
-    return { id, beats: 0, makes: wants ? { text: wanted, files } : null, words: inParts(told) }
+    return {
+      ...{ id, beats: 0, words: inParts(told), about: about?.id ?? null },
+      wants: wants ? { text: wanted, files } : null,
+    }
   }
 
   sayAgain(id: string) {

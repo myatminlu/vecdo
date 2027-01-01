@@ -4,9 +4,10 @@ import { keep } from '@/data/kept'
 import { useMaybeSource } from '@/data/source'
 import { useLook } from '@/look/look'
 import { Card, Line } from '@/parts/card'
-import { Page } from '@/parts/page'
+import { Page, useClose } from '@/parts/page'
 import { Press } from '@/parts/press'
 import { Say } from '@/parts/say'
+import { shield } from '@/parts/shield'
 import { Sign, type SignName } from '@/parts/sign'
 import { feel } from '@/phone/feel'
 import { useWords } from '@/words'
@@ -18,6 +19,7 @@ export default function Connect() {
   const look = useLook()
   const t = useWords()
   const router = useRouter()
+  const close = useClose()
   const source = useMaybeSource()
   const { connect } = t
   return (
@@ -64,12 +66,13 @@ export default function Connect() {
           testID="try"
           onPress={() => {
             feel('done')
+            shield()
             router.dismissTo('/')
             keep({ shows: 'demo' })
           }}
         />
       ) : (
-        <Press wide kind="other" label={t.back} onPress={() => router.back()} />
+        <Press wide kind="other" label={t.back} onPress={close} />
       )}
     </Page>
   )

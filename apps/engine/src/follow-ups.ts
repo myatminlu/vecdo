@@ -12,6 +12,8 @@ import {
   RequestError,
   type Turn,
 } from '@vecdo/protocol'
+import type { SaidEnough } from './enough.ts'
+import { isDue, WAITS_FOR_THEM } from './enough-words.ts'
 import { dueFollowUp } from './instructions.ts'
 import type { Runner } from './runner.ts'
 import type { Store } from './store.ts'
@@ -38,6 +40,8 @@ export class FollowUps {
   readonly #tickMs: number
   readonly #now: () => number
   #timer: NodeJS.Timeout | null = null
+  /** Asks the user, once, whether work that they stopped goes on. */
+  #enough: Pick<SaidEnough, 'wants' | 'holds' | 'read'> | null = null
   /** Those that start now, so that a look of the clock does not start them twice. */
   readonly #starting = new Set<string>()
   #closed = false
@@ -54,6 +58,10 @@ export class FollowUps {
     this.#runner = parts.runner
     this.#tickMs = parts.tickMs ?? TICK_MS
     this.#now = parts.now ?? Date.now
+  }
+
+  useEnough(enough: Pick<SaidEnough, 'wants' | 'holds' | 'read'>): void {
+    this.#enough = enough
   }
 
   begin(): void {
@@ -85,6 +93,7 @@ export class FollowUps {
     const invalid = (message: string) => new RequestError('invalid', message)
     if (!title || title.length > 120) throw invalid('Give it a short title.')
     if (!prompt || prompt.length > 8_000) throw invalid('Say what to do then, in at most 8,000 letters.')
+    if (this.#store.enoughOf(chatId)) throw invalid('The user ended the work here, so nothing is planned any more.')
     const at = timeOf(when)
     if (at === null) throw invalid('Give the time like 2026-12-23 or 2026-12-23T09:00.')
     this.#inTime(at)
@@ -146,7 +155,8 @@ export class FollowUps {
 
   /**
    * Goes on in the chat of a follow-up, in which somebody may work or wait: then it stays waiting, and says why. So it
-   * does while its task is paused, or everything after "Pause all", unless the user starts it `byHand`.
+   * does while its task is paused, or everything after "Pause all", unless the user starts it `byHand`. Where they stopped
+   * the work by itself, they are asked once whether it goes on.
    */
   async #start(followUp: FollowUp, byHand = false): Promise<FollowUp> {
     const { id, chatId, turnId, prompt } = followUp
@@ -156,13 +166,22 @@ export class FollowUps {
       followUp.reason === reason && followUp.status === 'waiting'
         ? followUp
         : this.#store.changeFollowUp(id, { status: 'waiting', reason })
+    const asksThem = () => {
+      this.#enough?.wants(chatId, isDue(followUp.title), { followUp: id })
+      return waits(WAITS_FOR_THEM)
+    }
     try {
       // The engine ended right after the turn had started.
       if (this.#store.findTurn(turnId)) return this.#store.changeFollowUp(id, { status: 'started', reason: null })
       const chat = this.#store.getChat(chatId)
+      const holdsAll = this.#store.held() || this.#store.heldWithBot(chatId)
+      if (!byHand && !holdsAll && this.#store.isStopped(chatId)) return asksThem()
       if (!byHand && this.#store.held(chatId))
         return waits(chat.status === 'paused' ? 'Its task is paused.' : 'Everything is paused.')
       if (chat.status === 'running' || chat.status === 'waiting') return waits('It starts when its chat is done.')
+      // What they wrote there last is still read, which says whether it may start.
+      if (!byHand && chat.lastTurn && this.#enough?.read(chat.lastTurn.id))
+        return waits('It starts when its chat is done.')
       // Its chat is about to go on with what a shutdown or a limit cut off, and that comes first.
       if (!byHand && chat.lined) return waits('It starts when its chat is done.')
       if (!byHand && isFull(this.#store, chatId)) return waits('As many agents of Vecdo Bot work as you allow.')
@@ -177,6 +196,8 @@ export class FollowUps {
       // What the budget of a key stopped does not go on by itself, so nothing comes before this.
       const goesOn = atLimit && by?.account.kind === 'login' && this.#store.getSettings().goOnAtReset
       if (!by || goesOn) return waits('It waits for an account with something left.')
+      // They wrote there since they stopped it, and nobody knows whether that asks for work, like where that turn failed.
+      if (!byHand && this.#enough?.holds(chatId, followUp, false)) return asksThem()
       // Often done with and put away by then: it comes back, with its branch and all it had.
       if (this.#store.getWorkspace(chat.workspaceId).archivedAt !== null)
         await this.#workspaces.restore(chat.workspaceId)

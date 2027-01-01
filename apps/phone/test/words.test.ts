@@ -55,6 +55,7 @@ test('what the app says in Burmese is Burmese, but for the names that everybody 
       ".demo": "Demo",
       ".library.automations": "Automations",
       ".library.projects": "Projects",
+      ".library.title": "Library",
       ".lock.code": "passcode",
       ".lock.face": "Face ID",
       ".lock.touch": "Touch ID",
@@ -65,8 +66,8 @@ test('what the app says in Burmese is Burmese, but for the names that everybody 
       ".stages.main": "main",
       ".stages.pull": "PR",
       ".tabs.board": "Board",
-      ".tabs.bot": "Bot",
       ".tabs.ideas": "Idea",
+      ".tabs.library": "Library",
     }
   `)
 })

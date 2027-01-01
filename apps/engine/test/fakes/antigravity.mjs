@@ -6,7 +6,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { createServer } from 'node:http'
 import { dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
-import { callHub, hubTools, skillsIn } from './agent-tools.mjs'
+import { askedFor, callHub, hubTools, skillsIn } from './agent-tools.mjs'
 
 const all = process.argv.slice(2)
 /** The value of a flag, as `--name=value` or `--name value`. */
@@ -139,7 +139,8 @@ async function acp() {
   let endPrompt
 
   /** Like the real one, the result of a prompt comes when the agent has ended. */
-  async function work(sessionId, request) {
+  async function work(sessionId, said) {
+    const request = askedFor(said)
     const text = (words) => update(sessionId, 'agent_message_chunk', { content: { type: 'text', text: words } })
     const tool = (toolCallId, status, more) => update(sessionId, 'tool_call_update', { toolCallId, status, ...more })
     // Like its protocol answers an error of its own: only with these two words, and what happened beside them.
@@ -224,7 +225,7 @@ async function acp() {
           .join() || 'none',
       )
     else {
-      appendFileSync(file(sessionId), `${request}\n`)
+      appendFileSync(file(sessionId), `${said}\n`)
       text(readFileSync(file(sessionId), 'utf8').trim().split('\n').join('|'))
     }
     return 'end_turn'

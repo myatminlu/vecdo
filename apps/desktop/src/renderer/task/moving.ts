@@ -24,7 +24,9 @@ export interface LimitMove {
   key: Account | null
 }
 
-const atLimit = ({ chat }: Task) => chat.lastTurn?.status === 'failed' && chat.lastTurn.failure?.reason === 'limit'
+/** Not one that the user stopped since then: nobody asks them to go on with it. */
+const atLimit = ({ chat }: Task) =>
+  !chat.enough && chat.lastTurn?.status === 'failed' && chat.lastTurn.failure?.reason === 'limit'
 
 /**
  * What to offer in a chat when it or its tasks stopped at a limit. Another agent is only ever offered, never chosen, and

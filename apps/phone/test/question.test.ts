@@ -21,6 +21,7 @@ vi.mock('@/data/kept', () => ({ kept: () => ({ lock: phone.lock }) }))
 vi.mock('@/lock/ask', () => ({ since: phone.since }))
 
 interface Telling {
+  ask(question: { title: string; why: string; cancel: string; yes: string; act: () => void }): void
   tell(title: string, why: string): void
   tellUnread(): void
   wereClosed(): void
@@ -88,4 +89,18 @@ test('on Android it stays where it is, and comes again only after another one to
   phone.told[2]?.press()
   tellUnread()
   expect(titles()).toHaveLength(3)
+})
+
+test('a question stands there once for a double tap, and again for the next press', async () => {
+  const { ask } = await on('ios')
+  vi.useFakeTimers()
+  const press = () => ask({ title: 'Stop everything', why: '', cancel: 'Cancel', yes: 'Stop', act() {} })
+  press()
+  vi.advanceTimersByTime(200)
+  press()
+  expect(titles()).toEqual(['Stop everything'])
+  vi.advanceTimersByTime(600)
+  press()
+  expect(titles()).toHaveLength(2)
+  vi.useRealTimers()
 })

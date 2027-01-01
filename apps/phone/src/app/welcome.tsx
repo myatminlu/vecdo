@@ -7,6 +7,7 @@ import { Doll } from '@/parts/doll'
 import { Press } from '@/parts/press'
 import { Say } from '@/parts/say'
 import { Segments } from '@/parts/segments'
+import { shield } from '@/parts/shield'
 import { feel } from '@/phone/feel'
 import { useLanguage, useWords } from '@/words'
 import { LANGUAGES, type Language } from '@/words/languages'
@@ -58,6 +59,7 @@ export default function Welcome() {
           testID="try"
           onPress={() => {
             feel('done')
+            shield()
             keep({ shows: 'demo' })
           }}
         />

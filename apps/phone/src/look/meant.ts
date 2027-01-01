@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef } from 'react'
 
 /** So long after something came, a press was meant for what stood there before it. */
-const NEW = 500
+export const NEW = 500
 
 /** Says of a press whether the user can have seen what it is on, since that is there. */
 export function useMeant(): () => boolean {
@@ -10,4 +10,18 @@ export function useMeant(): () => boolean {
     since.current = Date.now()
   }, [])
   return useCallback(() => Date.now() - since.current >= NEW, [])
+}
+
+/**
+ * Says of each press whether it is a new one, and not the second tap of the one before. That comes before the page knows
+ * what the first has done, and would do it once more, or it lands on what took its place.
+ */
+export function firstTaps(): () => boolean {
+  let last = Number.NEGATIVE_INFINITY
+  return () => {
+    const now = Date.now()
+    const isFirst = now - last >= NEW
+    last = now
+    return isFirst
+  }
 }

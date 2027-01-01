@@ -228,7 +228,7 @@ export class LateAsks {
     const row = this.#asked[id]
     if (!turn || row?.turnId !== turn.id || turn.endedAt === null || turn.status !== 'finished') return null
     const minutes = this.#minutesIn(chat)
-    if (minutes === null || this.#store.held(id)) return null
+    if (minutes === null || this.#store.held(id) || this.#store.stopOf(id)) return null
     const open = openAsks(this.#store, chat, log)
     if (!open) return null
     const { goes, stays } = this.#judge(chat, turn, open, row.waits)

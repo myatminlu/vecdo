@@ -250,6 +250,23 @@
   color: var(--status-waiting);
 }
 
+/* In the smallest window, beside a panel, all stand closer, the ring says alone what is left and the tile whose account
+   it is, so that there is room for the model. A screen reader still hears both. Money has a line of its own there. */
+@container (width < 340px) {
+  .controls:not(.paid) .ring + .percent {
+    display: none;
+  }
+
+  .controls:not(.paid) .row {
+    gap: 2px;
+  }
+
+  .controls:not(.paid) .accountName[title] {
+    flex: 0 0 0;
+    margin-left: -8px;
+  }
+}
+
 /* At 0% Send does not send: the usage jumps up 6 px, falls back, jumps 3 px and settles, like a spring. */
 .bounce {
   animation: bounce 0.45s ease-out;

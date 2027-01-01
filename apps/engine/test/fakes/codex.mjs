@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { appendFileSync, existsSync, globSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
-import { callHub, hubTools } from './agent-tools.mjs'
+import { askedFor, callHub, hubTools } from './agent-tools.mjs'
 import { deviceSignIn, noteProgram } from './device-sign-in.mjs'
 import { signIn, signOut } from './sign-in.mjs'
 
@@ -145,7 +145,8 @@ const methods = {
     return { thread: { id: threadId } }
   },
   'turn/start': ({ threadId, input, effort }) => {
-    const request = input[0].text
+    const said = input[0].text
+    const request = askedFor(said)
     // An error of its own, with what happened beside the words of JSON-RPC, which say nothing.
     if (request.startsWith('refuse')) throw { code: -32603, message: 'Internal error', data: request.slice(7) }
     turn++
@@ -325,7 +326,7 @@ const methods = {
       else if (request === 'limit' || limited)
         complete('failed', { message: 'You have hit your usage limit', codexErrorInfo: 'usageLimitExceeded' })
       else if (request !== 'wait') {
-        appendFileSync(rollout(threadId), `${request}\n`)
+        appendFileSync(rollout(threadId), `${said}\n`)
         say({ method: 'item/started', params: { item: { type: 'agentMessage', id: 'm1', text: '' } } })
         const all = readFileSync(rollout(threadId), 'utf8').trim().split('\n').join('|')
         say({ method: 'item/agentMessage/delta', params: { itemId: 'm1', delta: all } })

@@ -21,6 +21,7 @@ import type { AnyCardKind } from '../src/cards/kind.ts'
 import type { ComputerEyes } from '../src/computer-look.ts'
 import type { FindServer } from '../src/database-servers.ts'
 import { startEngine } from '../src/engine.ts'
+import { ENOUGH_INSTRUCTIONS } from '../src/enough-words.ts'
 import { comesNow } from '../src/instructions.ts'
 import { NotKept } from '../src/kept-files.ts'
 import type { LocalEyes } from '../src/local-look.ts'
@@ -166,6 +167,31 @@ export const uses = (...lines: string[]): Script =>
     yield { type: 'turn.finished' }
   }
 
+/** How the run of a CLI ends that is cut off: Vecdo goes on with another one in the same turn (`GOES_ON`). */
+const LOST: AgentEvent = { type: 'turn.failed', reason: 'crashed', message: 'It lost its connection' }
+/** An agent that does all these, and is cut off right after it heard what became of the last one. */
+export const cutAfter = (...lines: string[]): Script =>
+  async function* (input, stopped) {
+    for await (const event of uses(...lines)(input, stopped)) yield event.type === 'turn.finished' ? LOST : event
+  }
+
+/** An agent that asks for this line and is cut off, once this is over, and what came of its question in the end. */
+export function cutOff(line: () => string, until: () => unknown) {
+  const asked = { heard: Promise.resolve('Nothing was asked yet.') }
+  const script: Script = async function* (input) {
+    yield { type: 'tool.started', id: 'cut', kind: 'command', title: line() }
+    asked.heard = input.permit(line(), undefined, null, 'sh', 'cut').then(
+      (answer) => (answer.allowed ? 'It may run.' : answer.message),
+      (error: Error) => error.message,
+    )
+    await until()
+    yield LOST
+  }
+  return { asked, script }
+}
+/** The first words that the next run of the same turn is told. */
+export const GOES_ON = 'You were cut off because'
+
 /**
  * An agent that wants a command to run outside the guard and did not try it in it. Where Vecdo tells it to do that first,
  * nothing is asked, and it asks for the same again, which is asked as it is (tried.ts).
@@ -189,9 +215,12 @@ const TOGETHER = 'One after the other:'
  */
 export const together = (...lines: string[]) => [...(lines.length > 1 ? [TOGETHER] : []), ...lines].join('\n')
 
+type Started = Pick<TurnInput, 'instructions'>
 /** Whether an agent was started as the independent check, of a step, of what the owner asked for or of what a merge widens. */
-const isCheck = ({ instructions }: TurnInput) =>
-  [CHECKER_INSTRUCTIONS, ASKED_INSTRUCTIONS, ORDER_INSTRUCTIONS, WIDENS_INSTRUCTIONS].includes(instructions ?? '')
+const CHECKS = [CHECKER_INSTRUCTIONS, ASKED_INSTRUCTIONS, ORDER_INSTRUCTIONS, WIDENS_INSTRUCTIONS]
+const isCheck = ({ instructions }: Started) => CHECKS.includes(instructions ?? '')
+/** Whether it was to find out if the owner stops the work with their words, which may follow each message of theirs. */
+const isRead = ({ instructions }: Started) => instructions === ENOUGH_INSTRUCTIONS
 
 /** What the independent check says. */
 export const says = (what: 'yes' | 'no' | 'unsure', why = 'Because.') => JSON.stringify({ says: what, why })
@@ -271,6 +300,10 @@ export async function setup({
     answers: [] as Reply[][],
     /** What the independent check says the next times: its words, or a script. */
     checks: [] as (string | Script)[],
+    /** The same of whether words of the user stop the work, see `isRead`. Without one they stop nothing. */
+    reads: [] as (string | Script)[],
+    /** What each of the two says who read a line before anybody is asked about it. Without it nobody reads any. */
+    readers: null as ((input: TurnInput) => string | Script) | null,
   }
   const answering = (text: string) => {
     const next = IS_ASKED.test(text) ? plan.answers.shift() : undefined
@@ -283,6 +316,7 @@ export async function setup({
     ...echo,
     ...cli,
     keyPattern: /^sk-test-/,
+    readers: () => (plan.readers ? ['sonnet', 'opus'] : null),
     async check(account) {
       const used = plan.used.get(account.label) === undefined ? 20 : plan.used.get(account.label)
       const week = (model: string | null, usedPercent: number) => ({
@@ -304,11 +338,15 @@ export async function setup({
         : WRITES_NOW.test(input.text)
           ? (plan.signed.shift() ?? plan.owner.shift())
           : undefined
-      const asked = isCheck(input)
-        ? saying(plan.checks.shift() ?? 'Nobody told me.')
-        : input.onlyHub
-          ? (own ?? answering(input.text) ?? plan.bot.shift() ?? 'Nothing to do.')
-          : scriptOf(input)
+      const asked = input.once
+        ? saying(plan.readers?.(input) ?? 'Nobody told me.')
+        : isCheck(input)
+          ? saying(plan.checks.shift() ?? 'Nobody told me.')
+          : isRead(input)
+            ? saying(plan.reads.shift() ?? says('no', 'They stop nothing.'))
+            : input.onlyHub
+              ? (own ?? answering(input.text) ?? plan.bot.shift() ?? 'Nothing to do.')
+              : scriptOf(input)
       if (asked === null) return echo.run(input)
       if (typeof asked === 'string') {
         const run = said(asked)
@@ -471,9 +509,12 @@ export async function setup({
     }
   }
   /** What the bot was given in each of its turns. */
-  const botInputs = () => inputs.filter((input) => input.onlyHub && !isCheck(input))
+  const botInputs = () => inputs.filter((input) => input.onlyHub && !input.once && !isCheck(input) && !isRead(input))
   /** What the independent check was given, each time. */
   const checks = () => inputs.filter(isCheck)
+  /** What each of those was given who read a line. */
+  const lines = () => inputs.filter(({ once }) => once)
+  const reads = () => inputs.filter(isRead)
 
   const chats = () => client.request('chat.list', {})
   const chatNamed = async (title: string) => (await chats()).find((one) => one.title === title)
@@ -562,7 +603,7 @@ export async function setup({
   return {
     ...{ clock, plan, inputs, botInputs, data, login, key, idOf, nameOf, project, chat, turnOn, get, follow },
     ...{ wakesOf, woken, tell, busy, chats, chatNamed, has, task, start, startOwn, eventsOf, decisions, asked, answer },
-    ...{ restart, log, working, checks, decided, led },
+    ...{ restart, log, working, checks, lines, reads, decided, led },
     client: (): EngineClient => client,
     engine: () => engine,
   }
@@ -596,8 +637,19 @@ export async function windowOf(client: EngineClient) {
   return cards
 }
 
+/** What one says who read a line (`plan.readers`): what of the list it does, and that in a sentence. Nothing at first. */
+export const finds = (does: string[] = [], what = '', sure = true) => JSON.stringify({ does, sure, what })
+
 /** What the independent check says of what the user asked for in these words of theirs, which it copies. */
 export const agreed = (words: string) => JSON.stringify({ says: 'yes', words, why: 'They asked for exactly this.' })
+
+/** What the independent check says where the user ended the work in a task for good with these words of theirs. */
+export const endsWith = (words: string, more: { more?: boolean; all?: boolean } = {}) =>
+  JSON.stringify({ says: 'yes', for: 'good', words, more: false, all: false, ...more, why: 'They are satisfied.' })
+
+/** The same where they stopped it only for now. */
+export const restsWith = (words: string, more: { more?: boolean; all?: boolean } = {}) =>
+  JSON.stringify({ says: 'yes', for: 'now', words, more: false, all: false, ...more, why: 'They want it to wait.' })
 
 /** Until no turn of the bot runs, and this is so. */
 export const rests = ({ chat }: Pick<World, 'chat'>, is = () => {}) =>

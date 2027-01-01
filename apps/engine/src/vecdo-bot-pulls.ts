@@ -49,20 +49,23 @@ export const nameOf = ({ number, beside }: Pick<KnownPull, 'number' | 'beside'>)
 const holdsUp = ({ state, conflicts }: BotPull): number =>
   state === 'red' ? 0 : conflicts ? 1 : state === 'running' ? 2 : 3
 
+/** When one ended: as GitHub says it, because Vecdo may see in the same look that two of them did. */
+export const endOf = ({ endedAt, since }: Pick<KnownPull, 'endedAt' | 'since'>): number => endedAt ?? since
+
 /**
  * Those of a task as they count for it: the open ones, first what holds it up most and then the oldest, so that one that is
  * green never hides one that failed, and then the others, the last one that ended first.
  */
-function inOrder(pulls: readonly KnownPull[]): KnownPull[] {
+export function inOrder(pulls: readonly KnownPull[]): KnownPull[] {
   const open = pulls.filter((pull) => !isOver(pull)).toSorted((a, b) => holdsUp(a) - holdsUp(b) || a.number - b.number)
-  const over = pulls.filter(isOver).toSorted((a, b) => b.since - a.since || b.number - a.number)
+  const over = pulls.filter(isOver).toSorted((a, b) => endOf(b) - endOf(a) || b.number - a.number)
   return [...open, ...over]
 }
 
 /** The one that is shown for a task. */
 const shownOf = (pulls: readonly KnownPull[] = []): KnownPull | undefined => inOrder(pulls)[0]
 
-/** The same commit, of which GitHub says the same. */
+/** The same commit, of which GitHub says the same. Where it goes may be otherwise (`#one`). */
 const isAsBefore = (pull: Pick<BotPull, 'sha' | 'state'>, before: KnownPull | undefined) =>
   before?.sha === pull.sha && before.state === pull.state
 
@@ -171,6 +174,7 @@ export class BotPulls {
       return (!isOver(pull) || pull.since >= from) && (tasks?.has(pull.workspaceId) ?? true)
     })
     const line = pullLine(shown)
+    const ended = this.#store.placesOf(new Set(this.#store.chatsWithEnough()))
     return shown
       .toSorted((a, b) => b.number - a.number)
       .map((pull) => {
@@ -186,13 +190,22 @@ export class BotPulls {
           ...is
         } = pull
         const place = line.get(pull.url)
-        return place ? { ...is, line: place } : is
+        const enough = ended.has(pull.workspaceId) && !isOver(pull) ? { enough: true as const } : {}
+        return { ...is, ...enough, ...(place ? { line: place } : {}) }
       })
   }
 
-  /** The one that is shown for each task, also of those that were put away since, each with since when it is so. */
+  /**
+   * The one that is shown for each task, and in `others` all else that is known of it, also of those that were put away
+   * since, each with since when it is so.
+   */
   known(): KnownPulls {
-    return { list: [...this.#known.values()].flatMap((pulls) => shownOf(pulls) ?? []), silent: this.#silent }
+    const all = [...this.#known.values()].map(inOrder)
+    return {
+      list: all.flatMap(([shown]) => shown ?? []),
+      others: all.flatMap(([, ...others]) => others),
+      silent: this.#silent,
+    }
   }
 
   /** All that is known of one task, the one that is shown for it first. */
@@ -330,9 +343,7 @@ export class BotPulls {
 
   /** Writes down what is known. */
   #keep(): void {
-    const shown = this.known()
-    const rest = [...this.#known.values()].flat().filter((pull) => !shown.list.includes(pull))
-    this.#store.setPulls({ ...shown, others: rest })
+    this.#store.setPulls(this.known())
   }
 
   /**
@@ -444,9 +455,12 @@ export class BotPulls {
     { before, known, now }: { before: KnownPull | undefined; known: readonly KnownPull[]; now: number },
   ): Promise<KnownPull> {
     const is = await this.#isNow(place, workspace, found, before, now)
-    const isSame = isAsBefore(is, before) && (before?.conflicts ?? false) === (is.conflicts ?? false)
-    // One of a task of which none was known yet may be so for long: not later than its task last did something.
-    const since = isSame && before ? before.since : known.length > 0 ? now : Math.min(now, chat.updatedAt)
+    const goesElsewhere = before?.base !== undefined && before.base !== is.base
+    const isSame = isAsBefore(is, before) && !goesElsewhere && (before?.conflicts ?? false) === (is.conflicts ?? false)
+    // One of a task of which none was known yet may be so for long: not later than its task last did something or, where it
+    // ended after that, than GitHub says that it did.
+    const first = Math.min(now, Math.max(chat.updatedAt, is.endedAt ?? 0))
+    const since = isSame && before ? before.since : known.length > 0 ? now : first
     const covers = is.passed ? await this.#covers(chat.id, is, before) : undefined
     return { ...is, since, ...(covers ? { covers } : {}) }
   }

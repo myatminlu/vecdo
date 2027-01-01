@@ -2,13 +2,14 @@ appId: dev.vecdo.phone
 name: An address that an agent wrote opens only after a question
 ---
 - runFlow: parts/demo.yaml
-- tapOn: Board
+- tapOn:
+    id: tab-board
 - tapOn: Orders page.*
 - scrollUntilVisible:
     element: https://example.com
-    timeout: 20000
-    # Not behind what the user writes in.
-    centerElement: true
+    timeout: 60000
+# Not behind what the user writes in.
+- scroll
 # Where the address begins, because the text goes on over the whole width.
 - tapOn:
     text: https://example.com

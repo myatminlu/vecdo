@@ -61,17 +61,8 @@ export const useUnsent = (place: string): Unsent =>
 export const IDEAS = 'ideas'
 export const NEW_IDEA = 'new-idea'
 const NOTES: readonly string[] = [IDEAS, NEW_IDEA]
-/** Where they write to the bot: in its chat and behind the big button. */
+/** Where they write to the bot: in its chat and in the strip that leads there. */
 export const BOT = 'bot'
-
-let about = ''
-/** Begins what the user writes to the bot with what it is about. What they wrote there before stays, behind it. */
-export function askAbout(words: string): void {
-  const { text } = unsentAt(BOT)
-  // An earlier beginning that they wrote nothing to is for something else.
-  setUnsent(BOT, { text: text === about ? words : text.startsWith(words) ? text : words + text })
-  about = words
-}
 
 export const drawer = new Drawer(safe, (lost) => {
   const { ideas } = WORDS[kept().language]

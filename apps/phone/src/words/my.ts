@@ -3,7 +3,7 @@ import type { Words } from './en'
 // The same in Burmese, as people say it: words of the work, like "task" or "test", stay English.
 
 export const my: Words = {
-  tabs: { home: 'ပင်မ', board: 'Board', bot: 'Bot', ideas: 'Idea' },
+  tabs: { home: 'ပင်မ', board: 'Board', ideas: 'Idea', library: 'Library' },
 
   states: {
     you: 'သင့်အလှည့်',
@@ -152,7 +152,7 @@ export const my: Words = {
     sent: 'ပို့ပြီး',
     minutes: (n) => `${n} မိနစ်`,
     ended: (time) => `${time} မှာ ပြီးတယ်`,
-    about: (name) => `“${name}” task အကြောင်း: `,
+    about: (name) => `“${name}” task အကြောင်း`,
     gone: 'ဒီ task မရှိတော့ဘူး',
     way: 'ဘယ်အဆင့် ရောက်ပြီလဲ',
     changed: 'ပြောင်းထားတာ',
@@ -186,16 +186,8 @@ export const my: Words = {
     works: 'လုပ်နေတယ်',
     idle: 'အခု လုပ်စရာ မရှိဘူး',
     stopped: 'ရပ်ထားတယ်',
-  },
-
-  voice: {
-    notYet: 'Voice မရသေးဘူး။ လောလောဆယ် ဒီမှာ စာနဲ့ ရေးပါ။',
-    hint: 'ဘာလုပ်စေချင်လဲ',
-    send: 'Bot ဆီ ပို့မယ်',
-    keep: 'Idea ထဲ မှတ်ထားမယ်',
-    kept: 'Idea ထဲ မှတ်ပြီးပြီ',
-    more: 'ဆက်ပြောမယ်',
-    chat: 'Chat ကို ဖွင့်မယ်',
+    speak: 'အသံနဲ့ ပြောမယ်',
+    noVoice: 'Voice မရသေးဘူး။ လောလောဆယ် ဒီမှာ စာနဲ့ ရေးပါ။',
   },
 
   add: {
@@ -219,7 +211,7 @@ export const my: Words = {
   },
 
   library: {
-    title: 'အကုန်',
+    title: 'Library',
     projects: 'Projects',
     automations: 'Automations',
     files: 'ပုံနဲ့ ဖိုင်',
