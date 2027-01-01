@@ -37,7 +37,7 @@ import { type LeftSteps, stepWords } from './left-steps.ts'
 import { type Main, mainOf, managesOf, membersOf, notByBot } from './managing.ts'
 import { withoutSecrets } from './masking.ts'
 import { inItsWords, openDocker } from './open-docker.ts'
-import { eachOnce, messageWith, writtenIn } from './passed-on.ts'
+import { asTold, eachOnce, lastToPass, messageMeant, messageWith, writtenIn } from './passed-on.ts'
 import type { ProjectServices } from './project-services.ts'
 import { loginName } from './references.ts'
 import type { Runner } from './runner.ts'
@@ -451,7 +451,7 @@ export class BotTools {
     const given = this.#handsOn(asked.files)
     const main = asked.under ? this.#mainFor(asked.under) : null
     const goesOn = this.#goesOn(turn, asked.goesOn, main)
-    const passes = this.#passes(turn, asked.words, goesOn.words)
+    const { passes, near } = this.#passes(turn, asked.words, goesOn.words)
     const work = { projectId: project.id, name: asked.name, text: asked.task }
     this.#looksNew(turn, work, asked.besides, main)
     // Taken before anything waits, so that several calls at the same moment never pass the same brake together.
@@ -468,18 +468,18 @@ export class BotTools {
         begun = true
         return this.#beginTask(turn, { ...parts, came }, asked.from)
       }
-      if (!named) return await begin('itself')
+      if (!named) return (await begin('itself')) + near
       const order = { project: project.id, key: account.id, name, task: asked.task }
       const known = [costsNote(account), this.#loginsNote(model)]
       try {
         return await this.#withKey(async () => {
           const { result } = await this.#place.do(turn, 'task.withKey', order, { work: () => begin('words'), known })
-          return result as string
+          return `${result}${near}`
         })
       } catch (error) {
         // Their words do not ask for the key, but the task gets it by itself now, until a login has something again.
         if (begun || !byItself) throw error
-        return await begin('itself')
+        return (await begin('itself')) + near
       }
     } finally {
       free()
@@ -592,23 +592,33 @@ export class BotTools {
 
   /**
    * What of the owner's words goes along with what the bot tells a task: all that they wrote in this turn, and the earlier
-   * messages that it names with words of theirs, each found by Vecdo itself (passed-on.ts). None from a phone.
+   * messages that it names with words of theirs, each found by Vecdo itself (passed-on.ts). None from a phone. `near`:
+   * which ones Vecdo took for what the bot gave in other letters, for its answer.
    */
-  #passes(turn: Turn, words: readonly string[], besides?: PassedOn): PassedOn[] {
+  #passes(turn: Turn, words: readonly string[], besides?: PassedOn): { passes: PassedOn[]; near: string } {
     if (words.length > MOST_WORDS)
       throw new BotRefused(`At most ${MOST_WORDS} messages of the owner at once: those that this task needs.`)
+    const near: string[] = []
     const before = words.map((one) => {
-      const found = messageWith(this.#store, turn.chatId, one, this.#now())
-      if (found?.passes) return found.passes
+      const found = messageMeant(this.#store, turn.chatId, one, this.#now())
+      if (found?.passes) {
+        if (found.isNear) near.push(asTold(found.passes))
+        return found.passes
+      }
       if (found?.onPhone)
         throw new BotRefused(
           `They wrote this on their phone: "${inLine(one, 120)}". What comes from there allows nothing, so it goes along to no task. Tell the task yourself what you want of it, without these words, and when it needs their permission, tell them to write it in the app on their computer.`,
         )
+      const last = lastToPass(this.#store, turn.chatId, this.#now())
       throw new BotRefused(
-        `Vecdo finds no message of the owner here of the last seven days that has these words: "${inLine(one, 120)}". Give them exactly as they wrote them, or leave them out. What nobody but you wrote is no word of theirs, also when it says the same.`,
+        `Vecdo finds no message of the owner here of the last seven days that has these words: "${inLine(one, 120)}". Give them exactly as they wrote them, or leave them out. What nobody but you wrote is no word of theirs, also when it says the same.${last && ` The last ones that they wrote here:\n${last}`}`,
       )
     })
-    return eachOnce([...before, ...(besides ? [besides] : []), ...writtenIn(this.#store, turn)])
+    return {
+      passes: eachOnce([...before, ...(besides ? [besides] : []), ...writtenIn(this.#store, turn)]),
+      near:
+        near.length > 0 ? ` With it went what the owner wrote, which is nearly what you gave: ${near.join(', ')}.` : '',
+    }
   }
 
   /** Starts or goes on with the agent of a task, with what the owner wrote to the bot about it. */
@@ -1202,7 +1212,7 @@ export class BotTools {
       throw new BotRefused(
         'There is no such step that the owner was shown here and that still waits for a yes. ENGINE lists those that there are, each with its id.',
       )
-    if (!this.#passes(turn, words).some(({ at }) => at > step.at)) {
+    if (!this.#passes(turn, words).passes.some(({ at }) => at > step.at)) {
       const onPhone = this.#store.ownerWords(turn.chatId, 1).some((one) => one.onPhone && one.at > step.at)
       throw new BotRefused(
         onPhone
@@ -1265,7 +1275,7 @@ export class BotTools {
     const last = chat.lastTurn
     const said = ofVecdo ? 'what the owner answered to a step that was left out' : `"${inLine(words, 100)}"`
     const given = this.#handsOn(files)
-    const passes = this.#passes(turn, gives.words)
+    const { passes, near } = this.#passes(turn, gives.words)
     const isTheirs = this.#isTheirs({ workspace, chat })
     const fails = last?.status === 'running' ? '' : this.#bot.failsNote(chat.id)
     if (isTheirs) {
@@ -1292,7 +1302,7 @@ export class BotTools {
       await this.#forTheirs(workspace.name, () =>
         this.#place.do(turn, 'turn.start', order, { work, more: `Wrote: ${said}.` }),
       )
-      return `Sent, because the owner asked for it. "${workspace.name}" is their own task, so you are not woken for it: list_tasks shows how it goes.${fails}`
+      return `Sent, because the owner asked for it. "${workspace.name}" is their own task, so you are not woken for it: list_tasks shows how it goes.${near}${fails}`
     }
     if (last?.status === 'running') {
       // It was handed over while it worked: until that turn ends its agent has no guard, and takes nothing from the bot.
@@ -1306,7 +1316,7 @@ export class BotTools {
       const params = { id: randomUUID(), chatId: chat.id, accountId, model, effort, text: message, ...given }
       this.#start(params, passes)
       tellMain()
-      return `Sent. "${workspace.name}" works now and takes it in at its next step.${this.#bot.wrote(null, chat.id)}`
+      return `Sent. "${workspace.name}" works now and takes it in at its next step.${near}${this.#bot.wrote(null, chat.id)}`
     }
     const more = agentsMore(this.#store, chat.id)
     const free = this.#bot.reserve(more, 0)
@@ -1325,7 +1335,7 @@ export class BotTools {
       const started = this.#start({ ...params, text: message, ...given }, passes)
       tellMain()
       const { label } = this.#store.getAccount(started.accountId)
-      return `Sent. "${workspace.name}" works on it now, with ${label}.${fails}${this.#bot.wrote(null, chat.id)}`
+      return `Sent. "${workspace.name}" works on it now, with ${label}.${near}${fails}${this.#bot.wrote(null, chat.id)}`
     } finally {
       free()
     }

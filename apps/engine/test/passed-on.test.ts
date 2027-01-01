@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { wordsSubject } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
-import { eachOnce, messageWith, passedText } from '../src/passed-on.ts'
+import { eachOnce, lastToPass, messageMeant, messageWith, passedText } from '../src/passed-on.ts'
 import type { Store } from '../src/store.ts'
 import { DEPLOY, free, logOf } from './full-permission-setup.ts'
 import { temporaryFolder } from './helpers.ts'
@@ -76,6 +76,67 @@ test('only a message that they wrote themselves is found, by words that stand in
     expect(find(none)).toBeNull()
 })
 
+test('a message is found also by words that the bot wrote in the right spelling, and by a few that only it has', () => {
+  // As they typed it, with a slip in the first word and the marks of a syllable in the order of their keyboard.
+  const theirs = 'Screenshot at 4.20.43 PM.png ဒီထည့်က merge လို့ရတာတွေကို merge ပေးပါ'
+  const { store } = chatWith([
+    'အားလုံးကို အခုပဲ ပြန်စစ်ပေးပါ',
+    theirs,
+    'Merge PR #100 into dev when its checks are green, and tell me.',
+    'Please do not merge the calendar before I have seen it.',
+    { text: 'ညနေမှာ backup ကို ပြန်စစ်ပြီး ပို့ပေးလိုက်ပါ', onPhone: true },
+    { text: 'The stock of the shop has to be counted anew tomorrow.', unsigned: true },
+  ])
+  const meant = (words: string) => messageMeant(store, 'bot', words, NOW)
+  expect(meant('ဒီထဲက merge လို့ရတာတွေကို merge ပေးပါ')).toMatchObject({ isNear: true, passes: { seq: 10, text: theirs } })
+  expect(meant('ဒီထည့်က merge လို့ရတာတွေကို merge ပေးပါ'.normalize('NFC'))).toMatchObject({
+    isNear: false,
+    passes: { seq: 10 },
+  })
+  expect(meant('merge ပေးပါ')).toMatchObject({ isNear: false, passes: { seq: 10 } })
+  // What goes along is what they wrote, also where it says something else than the bot took it for.
+  expect(meant('Please do merge the calendar before I have seen it')).toMatchObject({
+    isNear: true,
+    passes: { text: 'Please do not merge the calendar before I have seen it.' },
+  })
+  // A phone allows nothing, and what no app of theirs signed is none of theirs, by words that are nearly the same either.
+  expect(meant('ညနေမှာ backup ကို ပြန်စစ်ပြီး ပို့ပေးလိုက်ပါနော်')).toMatchObject({ onPhone: true, passes: null })
+  expect(meant('The stock of the shop has to be counted again tomorrow')).toMatchObject({
+    onPhone: false,
+    passes: null,
+  })
+  for (const none of [
+    // Another number, other words with a few of the same, a few letters that several have, and fewer than say anything.
+    'Merge PR #101 into dev when its checks are green, and tell me.',
+    'Merge PR #100 into main now and publish the release, and tell everybody.',
+    'ပေးပါ',
+    'merge',
+    'dev',
+    '#',
+  ])
+    expect(meant(none), none).toBeNull()
+  // Letters from all over a long text are no message that is meant.
+  const long = chatWith([`${'merge the calendar '.repeat(3)}${'x '.repeat(400)}${'before I have seen it '.repeat(3)}`])
+  expect(messageMeant(long.store, 'bot', 'the calendar merge, have I seen it before', NOW)).toBeNull()
+})
+
+test('where no message is found the bot hears the last ones that may go along, and none else', () => {
+  const { store } = chatWith([
+    { text: 'Too old to count here.', at: NOW - 8 * DAY },
+    ...['One', 'Two', 'Three', 'Four', 'Five', 'Six'].map((name) => `${name} of them, as they wrote it.`),
+    { text: 'From a phone.', onPhone: true },
+    { text: 'Said aloud.', byVoice: true },
+    { text: 'Signed by nobody.', unsigned: true },
+    `Long ${'word '.repeat(100)}`,
+  ])
+  const lines = lastToPass(store, 'bot', NOW).split('\n')
+  expect(lines).toHaveLength(6)
+  expect(lines[0]).toMatch(/^- .*: "Two of them, as they wrote it\."$/)
+  expect(lines[5]).toMatch(/"Long word word/)
+  expect(lines[5]?.length).toBeLessThan(200)
+  expect(lines.join(' ')).not.toMatch(/Too old|phone|aloud|nobody/)
+})
+
 test('what they wrote on a phone goes along with nothing, also where a place that was stored before points to it', () => {
   const order = 'Merge #34 and #38, and deploy both.'
   // As if an app had signed it: that it stands there from a phone is enough.
@@ -144,9 +205,13 @@ test('what they allowed in an earlier turn goes along when the bot names it, als
   const goes = (words: string[]) => tool('message_task', { task: 'Shop', message: `run ${DEPLOY}`, owner_words: words })
   const said = await write(world, 'How far are you?', goes(['The owner said: deploy it to production']))
   expect(said).toContain('no message of the owner here of the last seven days that has these words')
+  // It hears which ones there are.
+  expect(said).toContain(`: "${text}"`)
   expect(await passedTo(world, shop.id)).toEqual([])
   plan.checks = [agreed(text)]
-  await write(world, 'And now?', goes(['ကို production တင်လိုက်']))
+  // With a word of theirs in another spelling it is that message all the same, and the bot hears which one went along.
+  const sent = await write(world, 'And now?', goes([text.replace('တင်လိုက်တော့', 'တင်လိုက်ပါတော့')]))
+  expect(sent).toContain('which is nearly what you gave')
   await afterTurns(world, shop.id, 1)
   expect((await passedTo(world, shop.id)).at(-1)).toEqual([text, 'And now?'])
   // What its agent was given, and not what the bot reads once that is done, which names both too.
