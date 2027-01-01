@@ -46,6 +46,7 @@ From `AGENTS.md`, and what the owner decided:
 | Effort of a model and a message (part 1) | `Model.efforts`, `Model.defaultEffort`, `turn.start` with `effort`, `Turn.effort` |
 | Changes of a task (part 9) | `Workspace.base`, `workspace.changes`, `workspace.diff` |
 | Checks under the changes (part 9) | `check.waiting`, `check.started`, `check.finished`, `checks.get`, `checks.set` |
+| Why a command of an agent has not begun yet: it waits for the tests and builds of others, for the computer, or for a place among the agents that the user allows at once | `Chat.held` (`what`, `since`, `waitsFor`). No screen has it yet: the owner sees it first |
 | A review in a clean session | `Settings.review`, `Settings.reviewer`, `review.started`, `review.finished` |
 | API keys with a budget (part 6) | `Account.kind`, `Account.budget`, `Account.spent`, the `cost` event |
 | Skills and tools | `skill.list`, `mcp.list`, `mcp.add`, `mcp.login`, `mcp.remove` |
