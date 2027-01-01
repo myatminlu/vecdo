@@ -32,7 +32,7 @@ if (process.argv[2] === 'login') {
     process.exit(0)
   }
   const byCode = process.argv.includes('--device-auth')
-  noteProgram(home, byCode ? 'device' : 'browser')
+  await noteProgram(home, byCode ? 'device' : 'browser')
   if (byCode) deviceSignIn(home)
   else signIn(home)
   await new Promise(() => {})

@@ -53,6 +53,12 @@ export function fillSetup(platform: 'darwin' | 'win32'): void {
   window.matchMedia = (query: string) =>
     ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList
   Element.prototype.scrollIntoView ??= () => {}
+  // Chromium stops the "submit" of a form at the form around it, which jsdom does not. React listens further up, so it
+  // never hears of it: on 2027-01-01 "Continue" beside the code of a sign-in did nothing in the setup by that.
+  const stops = (event: Event) => event.stopPropagation()
+  const sent = ({ target }: Event) =>
+    (target as Element).parentElement?.closest('form')?.addEventListener('submit', stops, { once: true })
+  window.addEventListener('submit', sent, true)
   ;(window as unknown as { vecdo: unknown }).vecdo = {
     ...{ platform, home: HOME[platform], lidAwake: async () => null },
     pickFolder: async () => app.folder,
