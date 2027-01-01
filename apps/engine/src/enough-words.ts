@@ -129,10 +129,12 @@ export function endedLine({ on, left, now, pressed }: EnoughNote): string {
     return on
       ? 'You paused the work here. Nothing goes on by itself until you let it, or write here what you want.'
       : 'You let the work here go on again.'
-  if (!on)
-    return pressed
+  if (!on) {
+    const back = pressed
       ? 'You took back that this is done. What was open is open again, and nothing started by that.'
       : 'You opened the work here again. What was cut off does not start by itself: write here what you want.'
+    return left.length > 0 ? `${back} Its agent has not heard what became of ${named(left)} meanwhile.` : back
+  }
   // Where nothing was found it says nothing of it: what the last answer names as left may still stand right above it.
   const as = left.length > 0 ? ` Left as it is: ${left.join('; ')}.` : ''
   return `${pressed ? MARKED_LINE : 'You ended the work here.'}${as} It goes on only when you write here what you want.`
@@ -150,6 +152,7 @@ export const ENDS_THERE = {
   review: 'Its review',
   fixes: 'Its agent, which fixes what was found',
   lined: 'What it was about to go on with',
+  merges: 'The merge of its pull request, for which Vecdo proves right now that everything is green',
 } as const
 export const endsJob = (title: string): string => `“${inLine(withoutSecrets(title), 80)}”, for which its agent waits`
 

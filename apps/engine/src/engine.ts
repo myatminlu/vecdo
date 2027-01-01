@@ -781,7 +781,7 @@ export async function startEngine(
     ...{ bot: vecdoBot, waits: vecdoBot.waits },
   })
   // What they mark as done themselves, one task or many at once (marked-done.ts).
-  const marked = new MarkedByUser({ store, enough, runner, stateOf: (chat) => states.of(chat) })
+  const marked = new MarkedByUser({ store, enough, runner, decider, stateOf: (chat) => states.of(chat) })
   runner.useEnough(enough)
   pauses.useEnough(enough)
   followUps.useEnough(enough)

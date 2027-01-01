@@ -569,8 +569,17 @@ test('the bot marks many tasks as done with one request and only by words of the
   const read = checks().length
   const told = await write(world, 'အကုန် ပြီးပြီ', marks('Shop', 'Tests'))
   expect(told).toContain('Nothing is marked as done yet, because the owner has to know this first:')
-  expect(told).toContain(endsJob('CI'))
+  const job = "'CI', for which its agent waits"
+  expect(told).toContain(job)
   expect(checks()).toHaveLength(read)
+  expect(await byUser()).toEqual([])
+
+  // Where it says itself at once that this may end, the check reads what ends, and that they were not told of it.
+  const turnId = (await chats()).find(({ title }) => title === 'Tests')?.lastTurn?.id ?? ''
+  plan.checks = [says('no', 'They do not know that its job ends.')]
+  const again = tool('do_in_vecdo', { request: 'chat.done', params: { chatIds: ['Tests'], ends: [turnId] } })
+  expect(await write(world, 'Tests က ပြီးပြီ', again)).toContain('They do not know that its job ends.')
+  expect(checks().at(-1)?.text).toContain(`this ends: ${job} (turn ${turnId})`)
   expect(await byUser()).toEqual([])
 
   const words = 'Shop နဲ့ Mail က ရပြီ၊ ဆက်မလုပ်တော့ဘူး'

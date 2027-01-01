@@ -34,8 +34,9 @@ export type Enough = z.infer<typeof Enough>
 export const MARKED_LINE = 'You marked this as done.'
 
 /**
- * The same in the history of the chat. `on`: false where the user took it back, and it goes on as before. `pressed`: they
- * marked it as done, or took back that.
+ * The same in the history of the chat. `on`: false where the user took it back, and it goes on as before. `left` has then
+ * the names of its tasks of which its agent was told nothing meanwhile. `pressed`: they marked it as done, or took back
+ * that.
  */
 export const EnoughNote = Enough.pick({ left: true, now: true }).extend({
   on: z.boolean(),

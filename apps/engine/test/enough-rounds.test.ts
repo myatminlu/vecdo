@@ -34,6 +34,8 @@ interface Does {
   rests?: string
   /** It breaks off in the place of an answer. */
   fails?: 'crashed' | 'limit'
+  /** It is gone only once this is there, also after it was stopped. */
+  lingers?: Promise<void>
 }
 const NEVER = new Promise<void>(() => {})
 
@@ -76,7 +78,7 @@ async function world(
             : plan[role]
       const it = typeof found === 'function' ? found(input) : typeof found === 'string' ? { say: found } : found
       const { files = {}, uses = [], say = role === 'works' ? 'Done.' : 'VERDICT: OK' } = it ?? {}
-      const { until, hears, rests, fails } = it ?? {}
+      const { until, hears, rests, fails, lingers } = it ?? {}
       return {
         stop,
         say({ id, text }) {
@@ -96,6 +98,7 @@ async function world(
             for await (const event of does(line)(input, stopped)) if (event.type !== 'turn.finished') yield event
           if (rests) yield { type: 'jobs', jobs: [{ id: 'job-1', title: rests, since: Date.now() }], waiting: true }
           if (until) await Promise.race([until, stopped])
+          if (lingers) await lingers
           for (const id of taken) yield { type: 'message.read', id }
           if (fails) return yield { type: 'turn.failed', reason: fails, message: 'Pretended' }
           yield { type: 'text.delta', text: say }
@@ -341,6 +344,35 @@ test.each([
       '1 file is not committed',
     ],
   ])
+})
+
+test.each([
+  ['', false],
+  [', also once they took that back', true],
+])('what they write while an agent still ends in work that they marked as done is begun anew%s', async (_, isBack) => {
+  const { opened, open } = gate()
+  const { told, roles, runs, events, writes, press, now } = await world(
+    {
+      works: ({ text }) => ({ files: { [text.includes('footer') ? 'footer.txt' : 'a.txt']: 'x' } }),
+      reviews: ({ text }) => ({ say: text.includes('footer.txt') ? 'VERDICT: OK' : FOUND }),
+      fixes: { until: NEVER, hears: true, lingers: opened },
+    },
+    { checks: ['true'], reads: [says('no', 'They want a footer.')], wants: [agreed('add a footer')] },
+  )
+  await writes('Write it')
+  await runs('fixes')
+  await press(true)
+  if (isBack) await press(false)
+  await writes('Now add a footer')
+  open()
+  await ended(events)
+  // The one that ends is told nothing any more: it would be cut off in the middle of it, and nobody would do it.
+  expect(told[2]?.heard).toEqual([])
+  const does = roles().filter((role) => role !== 'reads' && role !== 'wants')
+  expect(does).toEqual(['works', 'reviews', 'fixes', 'works', 'reviews'])
+  expect(told.findLast(({ role }) => role === 'works')?.text).toContain('Now add a footer')
+  expect(await now()).toMatchObject({ status: 'finished' })
+  expect(await now()).not.toHaveProperty('enough')
 })
 
 test('something serious that its review found is told to them once when they end it, and nobody repairs it before they say so', async () => {

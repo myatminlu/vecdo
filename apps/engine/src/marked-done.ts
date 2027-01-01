@@ -1,4 +1,5 @@
 import type { Chat, DoneAsk, MarkedDone, Params, TakenBackDone, TaskState } from '@vecdo/protocol'
+import type { Decider } from './decider.ts'
 import type { SaidEnough } from './enough.ts'
 import { ENDS_THERE, endsJob, IS_GONE } from './enough-words.ts'
 import { membersOf } from './managing.ts'
@@ -13,10 +14,10 @@ import type { Store } from './store.ts'
 //
 // What is here besides is what they have to know before that, each once:
 //
-// - What no Undo brings back: an agent in the middle of its work, its checks, its review, or a command in the background
-//   for which it waits. The answer says what ends, nothing is done yet, and the same request once more names the turns that
-//   may end. Another turn that began meanwhile they have not seen, so they are told of that one too. A task in which nothing
-//   runs is marked at once.
+// - What no Undo brings back: an agent in the middle of its work, its checks, its review, a command in the background for
+//   which it waits, or the merge of its pull request by the Decider. The answer says what ends, nothing is done yet, and the
+//   same request once more names the turns that may end. Another turn that began meanwhile they have not seen, so they are
+//   told of that one too. A task in which nothing runs is marked at once.
 // - The tasks below a main chat. They neither end nor go on without a word: the answer names each in which something is
 //   open, and they say of all of them whether they are done too.
 //
@@ -29,10 +30,14 @@ const IS_OPEN: ReadonlySet<TaskState['is']> = new Set(['works', 'watches', 'need
 /** Why one of many is not marked, when something broke. The others are marked all the same. */
 const BROKEN = 'Vecdo could not do this. Try it again in a moment'
 
+/** So many are written down together (`Store.together`): enough for a thousand to be quick, and few if the engine dies then. */
+const TOGETHER = 25
+
 export interface MarkParts {
   store: Store
   enough: Pick<SaidEnough, 'mark' | 'isMarked' | 'cannotEnd' | 'takesBack'>
   runner: Pick<Runner, 'does'>
+  decider: Pick<Decider, 'isMerging'>
   /** How the task of a chat stands now. */
   stateOf: (chat: Chat) => TaskState | undefined
   now?: (() => number) | undefined
@@ -62,7 +67,7 @@ export class MarkedByUser {
     const mains = new Set(chosen.filter(isMain))
     const at = (this.#parts.now ?? Date.now)()
     const done: MarkedDone['done'] = []
-    for (const { id } of [...chosen.filter((chat) => !mains.has(chat)), ...mains])
+    this.#each([...chosen.filter((chat) => !mains.has(chat)), ...mains], ({ id }) => {
       try {
         this.#parts.enough.mark(id, at)
         // What an Undo takes back is the end that stands there now.
@@ -71,6 +76,7 @@ export class MarkedByUser {
         console.error(`The chat ${id} could not be marked as done`, error)
         left.push({ id, why: BROKEN })
       }
+    })
     return { done, left, asks: [] }
   }
 
@@ -78,13 +84,18 @@ export class MarkedByUser {
   takeBack({ chats }: Params<'chat.notDone'>): TakenBackDone {
     const done: string[] = []
     const left: TakenBackDone['left'] = []
-    for (const { id, at } of chats) {
+    this.#each(chats, ({ id, at }) => {
       const chat = this.#store.findChat(id)
       const why = chat ? (this.#archived(chat) ?? this.#parts.enough.takesBack(chat, at)) : IS_GONE
       if (why) left.push({ id, why })
       else done.push(id)
-    }
+    })
     return { done, left }
+  }
+
+  #each<T>(all: readonly T[], work: (one: T) => void): void {
+    for (let from = 0; from < all.length; from += TOGETHER)
+      this.#store.together(() => all.slice(from, from + TOGETHER).forEach(work))
   }
 
   /** Those that can be marked now, each once, and why the others cannot. What is marked already is in neither. */
@@ -131,7 +142,9 @@ export class MarkedByUser {
     if (lined) return [ENDS_THERE.lined]
     const does =
       lastTurn && (status === 'running' || status === 'waiting') ? this.#parts.runner.does(lastTurn.id) : null
-    if (!lastTurn || !does) return []
+    if (!lastTurn) return []
+    // Its turn is over, and the Decider merges by what that turn has done.
+    if (!does) return this.#parts.decider.isMerging(id) ? [ENDS_THERE.merges] : []
     if (does === 'rests') {
       const jobs = this.#jobsOf(lastTurn.id)
       return jobs.length > 0 ? jobs.map(endsJob) : [ENDS_THERE.rests]

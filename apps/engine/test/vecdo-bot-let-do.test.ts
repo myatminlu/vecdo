@@ -458,6 +458,27 @@ test('only what a task heard of is closed when its answer ends: the rest is stil
   ])
 })
 
+test('what an end of the work closed waits for them again once they take that back, but not what was only left out', () => {
+  const became: unknown[][] = []
+  const store = {
+    findDecision: (id: string) => ({ id, chatId: 'shop', title: id, detail: id, aside: { state: 'closed' } }),
+    changeAside: (id: string, aside: { state: string }) => {
+      became.push([id, aside.state])
+      return { aside }
+    },
+    ledByBot: () => false,
+  }
+  const letDo = new LetDo({ store, bot: {} } as unknown as ConstructorParameters<typeof LetDo>[0])
+  // They had full permission on when it was left out, and turned it off since: nothing comes onto their list by that.
+  const states = ['open', 'left', 'allowed'] as const
+  letDo.openAgain(states.map((state) => ({ id: state, aside: { state, at: 1, times: 1 } })))
+  expect(became).toEqual([
+    ['open', 'open'],
+    ['left', 'left'],
+    ['allowed', 'open'],
+  ])
+})
+
 test.skipIf(process.platform === 'win32')('what is not as they read it any more is not done', async () => {
   // Deleting in a temporary folder is never asked.
   const place = fileURLToPath(new URL('../node_modules', import.meta.url))

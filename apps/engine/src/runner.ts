@@ -335,8 +335,10 @@ type Running = {
   isLast?: boolean
   /** Its agent has answered and only waits for its commands. */
   resting?: boolean
-  /** The user marked its task as done while it ran (enough.ts): nothing follows it, whatever they do after that. */
+  /** The user marked its task as done while it ran (enough.ts), and nobody wrote into it since: nothing follows it. */
   pressed?: boolean
+  /** What that cut off does not begin anew, also where they take it back before the turn is over. */
+  staysCut?: boolean
   /** What went on after its agent had answered when they ended the work, and nobody finished. */
   cut?: Extract<TurnEvent, { type: 'turn.finished' }>['cut']
 }
@@ -1560,6 +1562,8 @@ export class Runner {
     // An agent that opens no files sees the pictures only when they come with the message.
     const attachments = bot ? files.map(({ name, mediaType, path, size }) => ({ name, mediaType, path, size })) : []
     running.messages.push({ id, text: said, attachments, given: false, read: false })
+    // Where they had just marked its task as done, this is work as any other, and so is the turn from here on.
+    running.pressed = false
     this.#give(running)
     // Nobody else reads it before the checks, the review and the fixes are over, or before the turn has ended.
     const isTheirs = by === 'user' || by === 'voice'
@@ -1615,7 +1619,7 @@ export class Runner {
     const running = this.#running.get(turnId)
     const turn = this.#store.findTurn(turnId)
     if (!running || !turn) return []
-    if (pressed) running.pressed = true
+    if (pressed) Object.assign(running, { pressed: true, staysCut: true })
     if (running.stoppedBy) return []
     const unread = more || rests ? [] : running.messages.filter(({ read }) => !read)
     for (const { id } of unread) this.took(turnId, id)
@@ -1796,10 +1800,13 @@ export class Runner {
     return session && this.#isBot(turn.chatId) && session.turnId !== turn.id ? null : session
   }
 
-  /** Gives the agent at work what the user has written meanwhile. What it cannot take now waits for the end of its run. */
+  /**
+   * Gives the agent at work what the user has written meanwhile. What it cannot take now waits for the end of its run, and
+   * so does what comes once it is told to stop: it would end in the middle of that, and nobody would do it.
+   */
   #give(running: Running): void {
-    const { worker } = running
-    if (!worker?.say) return
+    const { worker, stoppedBy } = running
+    if (!worker?.say || stoppedBy) return
     for (const message of running.messages) {
       if (!message.given && !message.read)
         message.given = worker.say({ id: message.id, text: message.text, attachments: message.attachments })
@@ -2508,7 +2515,7 @@ export class Runner {
       if (running.stoppedBy !== 'enough') return
       if (running.clock) clearTimeout(running.clock)
       end = { type: 'turn.finished', ...(running.cut ? { cut: running.cut } : {}) }
-      Object.assign(running, { stoppedBy: null, clock: null, isLast: false, cut: undefined })
+      Object.assign(running, { stoppedBy: null, clock: null, isLast: false, cut: undefined, staysCut: false })
     }
     /** What becomes of the documents that the work leaves behind, once the turn has ended (docs-offer.ts). */
     let offer: Found = null
@@ -2544,10 +2551,10 @@ export class Runner {
         isChecked = !isEnough()
       }
       running.rounds = false
-      const wasCut = running.stoppedBy === 'enough'
-      settles()
       // They took it back before it had ended, so what was cut off begins anew, but not for an Undo of theirs alone.
-      if (wasCut && !running.pressed && (this.#store.enoughKept(turn.chatId)?.is ?? 'over') === 'over') continue
+      const wasCut = running.stoppedBy === 'enough' && !running.staysCut
+      settles()
+      if (wasCut && (this.#store.enoughKept(turn.chatId)?.is ?? 'over') === 'over') continue
       // What the user wrote while the checks or the review ran, or what the agent could not take in while it worked.
       if (!goesOn() || !isUnread()) {
         // Nothing of an ended turn may still use a tool.

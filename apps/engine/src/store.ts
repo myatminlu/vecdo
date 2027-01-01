@@ -368,14 +368,14 @@ export interface EnoughKept {
   words?: string | undefined
   /** They pressed that it is done, so nothing of theirs is read for it, and nobody is started by it. */
   pressed?: true | undefined
-  /** How they had stopped it for now before that press, which it is again when they take it back. */
+  /** How they had stopped or ended it before that press, which it is again when they take it back. */
   before?: EnoughKept | undefined
   /** There was something in the chat that they had not read when they pressed it, as there is when they take it back. */
   unread?: true | undefined
   left: string[]
   /** How many files of it were in no commit, where there were any. */
   files?: number | undefined
-  /** The follow-ups that it cancelled, which come back when the user takes it back. */
+  /** The follow-ups that it cancelled, which come back when the user takes it back, but none that an end before it did. */
   followUps: string[]
   /** What else comes back then: the steps that waited for their yes, what a pause had kept, and what the bot waited for. */
   steps?: { id: string; aside: Aside }[] | undefined
@@ -831,6 +831,8 @@ export class Store {
   readonly #listeners = new Set<(event: ChatEvent) => void>()
   /** What is kept for some chats, by the key of its row (`#ofChats`), read once: every list of chats asks for it. */
   readonly #kept = new Map<string, Record<string, unknown>>()
+  /** While the same is done to many chats (`together`): the rows of `#kept` still to be written, and whether a pause changed. */
+  #together: { keys: Set<string>; pause: boolean } | null = null
   readonly #decisionListeners = new Set<(decision: Decision) => void>()
   readonly #changeListeners = new Set<(change: Change) => void>()
   /** The running turns whose agent has ended an answer and waits for its commands, or did, with what it asked last. */
@@ -1766,7 +1768,28 @@ export class Store {
     this.#keepOfChat(ENOUGH, chatId, kept)
     this.#chatChanged(chatId)
     // Which paused chats "Resume all" leaves is part of what is paused.
-    this.pauseChanged()
+    this.#pauseChanges()
+  }
+
+  /**
+   * The same done to many chats, like marking them as done. What is kept of one stands in a row with that of all others, so
+   * it is written once at the end, and what is paused is told once: with a thousand of them each one wrote and looked
+   * through all the others, and the engine heard nobody for half a minute. What is read meanwhile is new already.
+   */
+  together(work: () => void): void {
+    if (this.#together) {
+      work()
+      return
+    }
+    const some = { keys: new Set<string>(), pause: false }
+    this.#together = some
+    try {
+      work()
+    } finally {
+      this.#together = null
+      for (const key of some.keys) this.#keepAll(key, this.#ofChats(key))
+      if (some.pause) this.pauseChanged()
+    }
   }
 
   /** What is kept of the documents that the work of a chat left behind. */
@@ -1818,7 +1841,13 @@ export class Store {
   }
 
   #keepAll<T>(key: string, value: Record<string, T>): void {
-    this.#db.insert(settings).values({ key, value }).onConflictDoUpdate({ target: settings.key, set: { value } }).run()
+    if (this.#together) this.#together.keys.add(key)
+    else
+      this.#db
+        .insert(settings)
+        .values({ key, value })
+        .onConflictDoUpdate({ target: settings.key, set: { value } })
+        .run()
     this.#kept.set(key, value)
   }
 
@@ -1911,6 +1940,11 @@ export class Store {
     const pause = this.pauseState()
     this.#changed({ kind: 'pause', pause })
     return pause
+  }
+
+  #pauseChanges(): void {
+    if (this.#together) this.#together.pause = true
+    else this.pauseChanged()
   }
 
   /** What a request to pause or to resume answered when it was done, by the id of its client. */
@@ -4264,7 +4298,7 @@ export class Store {
     for (const id of dropped) this.#publishDecision(id)
     if (charged) this.#accountChanged(charged)
     if (CHANGES_CHAT.has(event.type) || afterEnd || rests) this.#chatChanged(turn.chatId)
-    if (event.type === 'turn.paused' || dropped.length > 0) this.pauseChanged()
+    if (event.type === 'turn.paused' || dropped.length > 0) this.#pauseChanges()
   }
 
   /**
@@ -4397,7 +4431,7 @@ export class Store {
       this.#db.update(decisions).set({ status, deciding: false }).where(eq(decisions.id, id)).run()
       this.#publishDecision(id)
     }
-    if (ids.length > 0) this.pauseChanged()
+    if (ids.length > 0) this.#pauseChanges()
     return this.#db
       .select({ id: decisions.id })
       .from(decisions)
@@ -4421,7 +4455,7 @@ export class Store {
     if (changes === 0) return false
     this.#publishDecision(id)
     this.append(turn, { type: 'decision.asked', decisionId: id, title: this.getDecision(id).title })
-    this.pauseChanged()
+    this.#pauseChanges()
     return true
   }
 
@@ -4451,7 +4485,7 @@ export class Store {
     }
     if (ids.length > 0) {
       this.#chatChanged(chatId)
-      this.pauseChanged()
+      this.#pauseChanges()
     }
     return ids
   }
@@ -6328,7 +6362,11 @@ export class Store {
   }
 
   getFollowUp(id: string): FollowUp {
-    return found('follow-up', id, this.#db.select().from(followUps).where(eq(followUps.id, id)).get())
+    return found('follow-up', id, this.findFollowUp(id))
+  }
+
+  findFollowUp(id: string): FollowUp | undefined {
+    return this.#db.select().from(followUps).where(eq(followUps.id, id)).get()
   }
 
   /** The follow-up whose turn this is, also when a limit or a restart came in between. */

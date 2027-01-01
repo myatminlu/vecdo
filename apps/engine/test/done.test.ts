@@ -8,9 +8,10 @@ import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
-import { DONE_AGAIN, ENDS_THERE, endsJob, IS_GONE, NOTHING_YET } from '../src/enough-words.ts'
+import { DONE_AGAIN, ENDS_THERE, ENOUGH_INSTRUCTIONS, endsJob, IS_GONE, NOTHING_YET } from '../src/enough-words.ts'
+import { ASKED_INSTRUCTIONS } from '../src/vecdo-bot-words.ts'
 import { addAccount, connect, isEnd, memorySecrets, temporaryFolder, temporaryRepository, textOf } from './helpers.ts'
-import { does, PATIENTLY, type Script, settled, works } from './vecdo-bot-setup.ts'
+import { agreed, does, gate, PATIENTLY, type Script, says, settled, works } from './vecdo-bot-setup.ts'
 
 // "Done", which the user says themselves (marked-done.ts), in a whole engine: for one task or for many with one request, no
 // agent begins, no AI is asked for anything, and nothing that waits is allowed. The agents are pretended, and each run of
@@ -26,12 +27,16 @@ const answers = ({ changes = false } = {}): Script =>
     yield { type: 'text.delta', text: `Built.\n\n\`\`\`${STATUS_FENCE}\n${JSON.stringify(status)}\n\`\`\`\n` }
     yield { type: 'turn.finished' }
   }
-/** The same answer, or another one, while a command of its own runs in the background, for which it waits. */
-const waitsForJob = (title: string, answer: Script): Script =>
+/**
+ * The same answer, or another one, while a command of its own runs in the background, for which it waits. `lingers`: it is
+ * gone only then, also after it was stopped.
+ */
+const waitsForJob = (title: string, answer: Script, lingers?: Promise<void>): Script =>
   async function* (input, stopped) {
     for await (const event of answer(input, stopped)) if (event.type !== 'turn.finished') yield event
     yield { type: 'jobs', jobs: [{ id: 'job-1', title, since: Date.now() }], waiting: true }
     await stopped
+    await lingers
   }
 const PUSH = 'git push origin main'
 /** What an agent does, by the words that the user gives its task. */
@@ -44,18 +49,24 @@ const PLAN: Record<string, Script> = {
   'Render it': waitsForJob('Render the film', does('It renders')),
   'Push it': does(`run ${PUSH}`),
 }
-type Work = keyof typeof PLAN
 
-async function world({ checks = [] as string[] } = {}) {
+/** `plan`: what an agent does by other words than those of `PLAN`, in one test alone. */
+async function world({ checks = [] as string[], plan = {} as Record<string, Script> } = {}) {
   /** What each run of an agent was told: also one that would read the words of the user, review, or find a title. */
   const runs: string[] = []
+  /** What the independent check says of words that the user wrote to work that they had ended, which a test may ask for. */
+  const reads = new Map([
+    [ENOUGH_INSTRUCTIONS, says('no')],
+    [ASKED_INSTRUCTIONS, agreed('Build it')],
+  ])
   const adapter: AgentAdapter = {
     ...echoAdapter({ delayMs: 1 }),
     run(input) {
       const { promise: stopped, resolve: stop } = Promise.withResolvers<void>()
       runs.push(input.text)
-      const script = Object.entries(PLAN).find(([words]) => input.text.includes(words))?.[1] ?? does('Hm')
-      return { stop, events: script(input, stopped) }
+      const read = reads.get(input.instructions)
+      const script = Object.entries({ ...plan, ...PLAN }).find(([words]) => input.text.includes(words))?.[1]
+      return { stop, events: (read ? does(read) : (script ?? does('Hm')))(input, stopped) }
     },
   }
   const data = join(temporaryFolder(), 'data')
@@ -80,9 +91,9 @@ async function world({ checks = [] as string[] } = {}) {
     projectId: project.id,
     checks: checks.map((command, n) => ({ name: `check ${n + 1}`, command })),
   })
-  const writes = (chatId: string, text: Work) =>
+  const writes = (chatId: string, text: string) =>
     client.write({ id: randomUUID(), chatId, accountId, model: 'w1', text })
-  const task = async (name: string, text: Work | null, leadChatId: string | null = null) => {
+  const task = async (name: string, text: string | null, leadChatId: string | null = null) => {
     const { id: workspaceId, path } = await client.request('workspace.create', {
       ...{ id: randomUUID(), projectId: project.id, name, leadChatId },
     })
@@ -174,6 +185,26 @@ test('ten tasks that ask something are done with one request: no agent begins, n
   expect(runs).toHaveLength(agents)
   for (const id of chatIds)
     expect(kinds(await eventsOf(id))).toEqual(['turn.started', 'turn.finished', 'DONE', 'NOT DONE'])
+})
+
+test('of many at once the list of all that they ended is not written and told anew for each, and a restart knows every one', async () => {
+  const { client, task, stands, statesOf, restart, done, notDone } = await world()
+  const all = await Promise.all(Array.from({ length: 27 }, (_, n) => task(`Shop ${n + 1}`, 'Ask me')))
+  const chatIds = all.map(({ id }) => id)
+  await Promise.all(chatIds.map((id) => stands(id, 'needs')))
+  let told = 0
+  await client().watchEngine((change) => {
+    if (change.kind === 'pause') told += 1
+  })
+  const marked = await done({ chatIds })
+  expect(marked.done.map(({ id }) => id)).toEqual(chatIds)
+  // In parts of 25: a thousand had held the engine for half a minute, in which it heard nobody.
+  expect(told).toBe(2)
+  await restart()
+  expect(await statesOf(chatIds)).toMatchObject(chatIds.map(() => MARKED))
+  expect(await notDone(...marked.done)).toEqual({ done: chatIds, left: [] })
+  await restart()
+  expect(await statesOf(chatIds)).toMatchObject(chatIds.map(() => ({ is: 'needs', asks: { count: 2 } })))
 })
 
 test('what runs they are told first, of every task and once, and only the turn of which they were told ends', async () => {
@@ -318,6 +349,37 @@ test('a main chat is done with its tasks or without them, as they say, and nobod
   expect(await statesOf(all)).toMatchObject([MARKED, MARKED, MARKED])
 })
 
+test('a main chat that they take back starts nothing, and says which of its tasks ended meanwhile without a word to it', async () => {
+  const { opened, open } = gate()
+  const builds: Script = async function* () {
+    await opened
+    yield { type: 'text.delta', text: 'The shop is there.' }
+    yield { type: 'turn.finished' }
+  }
+  const { task, stands, chatOf, eventsOf, began, runs, done, notDone } = await world({
+    plan: { 'Build a shop': builds },
+  })
+  const main = await task('Main', 'Say hello')
+  await stands(main.id, 'done')
+  const below = await task('Below', 'Build a shop', main.id)
+  await stands(below.id, 'works')
+  const agents = await began(2)
+  const alone = await done({ chatIds: [main.id], goOnChatIds: [below.id] })
+  expect(alone.done).toMatchObject([{ id: main.id }])
+  open()
+  await vi.waitFor(async () => expect((await chatOf(below.id)).status).toBe('finished'), PATIENTLY)
+  // By then its main chat would have been woken by that.
+  await settled()
+  expect(runs).toHaveLength(agents)
+
+  await notDone(...alone.done)
+  await settled()
+  const last = (await eventsOf(main.id)).at(-1)?.event
+  expect(last).toMatchObject({ type: 'notice', enough: { on: false, left: ['Below'] } })
+  expect(last?.type === 'notice' && last.text).toContain('has not heard what became of "Below" meanwhile')
+  expect(runs).toHaveLength(agents)
+})
+
 test('it holds after a restart, also where that comes before its agent has ended, and an Undo after it starts nothing', async () => {
   const { task, stands, statesOf, chatOf, runs, began, restart, done, notDone } = await world()
   const [asks, works] = await Promise.all([task('Asks', 'Ask me'), task('Works', 'Work on and on')])
@@ -364,6 +426,38 @@ test('what they write in one that they marked as done begins at once, and then i
   const anew = runs.filter((text) => text.startsWith('(Vecdo, the app: ')).toSorted()
   expect(anew).toEqual([expect.stringMatching(/\n\nAsk me$/), expect.stringMatching(/\n\nWork on and on$/)])
   for (const text of anew) expect(text).toContain('do only what they ask for now, and nothing that was open before')
+})
+
+test('what they write while its agent still ends is work as any other, and its main chat hears how that ends', async () => {
+  const { opened, open } = gate()
+  const { client, task, stands, chatOf, eventsOf, began, writes, done } = await world({
+    plan: { 'Watch slowly': waitsForJob('Watch the CI', answers(), opened) },
+  })
+  await client().request('settings.set', { wakeLeads: true })
+  const main = await task('Main', 'Say hello')
+  await stands(main.id, 'done')
+  const below = await task('Below', 'Watch slowly', main.id)
+  const [first] = await vi.waitFor(async () => {
+    const { asks } = await done({ chatIds: [below.id] })
+    expect(asks).toMatchObject([{ ends: [endsJob('Watch the CI')] }])
+    return asks
+  }, PATIENTLY)
+  await began(2)
+  expect((await done({ chatIds: [below.id], ends: [first?.turnId ?? ''] })).done).toHaveLength(1)
+  // It comes into the same turn, which has not ended yet.
+  await writes(below.id, 'Build it')
+  open()
+  await vi.waitFor(async () => expect((await chatOf(below.id)).status).toBe('finished'), PATIENTLY)
+  expect((await chatOf(below.id)).lastTurn?.id).toBe(first?.turnId)
+  expect(kinds(await eventsOf(below.id))).toEqual(['turn.started', 'turn.finished'])
+  // Before this it had only said hello.
+  await vi.waitFor(async () => {
+    const told = (await eventsOf(main.id)).flatMap(({ event }) => (event.type === 'turn.started' ? [event.woke] : []))
+    expect(told).toEqual([
+      undefined,
+      expect.objectContaining({ tasks: [expect.objectContaining({ chatId: below.id })] }),
+    ])
+  }, PATIENTLY)
 })
 
 test('pressed twice, or in two windows at once, it is one end with one line, and an old Undo takes back no newer one', async () => {

@@ -387,8 +387,15 @@ test('what ends for good with a task that is marked as done it has to tell first
   // Nobody was asked whether they want it, because they have not heard of this yet.
   expect(did).toEqual([])
   await expect(does('chat.done', { chatIds: all, ends: [turnId] })).rejects.toThrow('goes on without it')
+  // It can name these itself at once, before the user has heard of them, so whoever reads their words is told all of it.
   await does('chat.done', { chatIds: all, ends: [turnId], goOnChatIds: [below.id] })
   expect(did).toMatchObject([{ does: 'chat.done', params: { ends: [turnId], goOnChatIds: [below.id] } }])
+  const [known = ''] = did[0]?.known ?? []
+  expect(known).toContain(`${named(TASK.chat.id, 'Fix the login')}: this ends: Its checks (turn ${turnId})`)
+  expect(known).toContain(`is a task below ${named(NEW.chat.id, 'New')}, and goes on without it`)
+  expect(known).toContain('That they call a task done says nothing of it')
+  await does('chat.done', { chatIds: [id(80)] })
+  expect(did[1]?.known).toEqual([])
   // A turn is none that they were told of by the name of its task, because that is whatever runs there by then.
   await expect(does('chat.done', { chatIds: all, ends: ['Fix the login'] })).rejects.toThrow('do not fit "chat.done"')
 

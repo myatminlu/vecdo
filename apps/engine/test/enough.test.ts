@@ -2,7 +2,16 @@ import { randomUUID } from 'node:crypto'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { CONTINUE, type FollowUp, MARKED_DONE, PERMISSION, type Turn, type TurnEvent, withNote } from '@vecdo/protocol'
+import {
+  CONTINUE,
+  ENDED_HERE,
+  type FollowUp,
+  MARKED_DONE,
+  PERMISSION,
+  type Turn,
+  type TurnEvent,
+  withNote,
+} from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { dropLeft, leftToThem } from '../src/asks.ts'
 import type { AskedCheck, EndsCheck } from '../src/checker.ts'
@@ -1570,6 +1579,79 @@ test('one that they marked as done comes back with no question of its own, whate
   // Taken back, it asks that once more, because that is how it stood.
   enough().press(chatId, false)
   expect(stands(chatId)).toMatchObject({ is: 'needs', what: 'You stopped it. Does it go on?' })
+  expect(mayBegin(chatId)).toEqual([])
+})
+
+test('an Undo of that gives back what it took away itself, and what they had ended with words before it stays ended', async () => {
+  const made = world()
+  const { worked, enough, store, clock, followUp, mayBegin, lines, settled, stands } = made
+  const { chatId } = await worked()
+  const planned = (title: string) => store.addFollowUp(followUp(chatId, title)).id
+  const statesOf = (...ids: string[]) => ids.map((id) => store.getFollowUp(id).status)
+  const first = planned('Look at the logs')
+  await inItsChat(made, chatId, good)
+  const [ended = ''] = lines(chatId)
+  expect(ended).toMatch(/^You ended the work here\. Left as it is: .*its follow-up “Look at the logs” is cancelled/)
+  const second = planned('Look at the shop')
+  clock.now += MINUTE
+  enough().press(chatId, true)
+  await settled()
+  expect(statesOf(first, second)).toEqual(['cancelled', 'cancelled'])
+  expect(stands(chatId)).toMatchObject({ is: 'done', what: MARKED_DONE, byUser: true })
+
+  // What they had written holds again, and its line is the newest of the chat once more.
+  enough().press(chatId, false)
+  expect(statesOf(first, second)).toEqual(['cancelled', 'waiting'])
+  expect(stands(chatId)).toMatchObject({ is: 'done', what: ENDED_HERE })
+  expect(lines(chatId)).toEqual([ended, expect.stringMatching(/^You marked this as done\./), ended])
+  expect(mayBegin(chatId)).toEqual([])
+  // Only when they take that back too, all is as it was before both.
+  enough().press(chatId, false)
+  expect(statesOf(first, second)).toEqual(['waiting', 'waiting'])
+  expect(mayBegin(chatId)).toEqual(ALL)
+})
+
+test('a follow-up comes back however many were cancelled in other tasks since', async () => {
+  const { worked, enough, store, followUp } = world()
+  const [{ chatId }, other] = [await worked(), await worked('Mail')]
+  const { id } = store.addFollowUp(followUp(chatId))
+  enough().press(chatId, true)
+  for (let n = 1; n <= 201; n++) {
+    const one = followUp(other.chatId)
+    store.addFollowUp({ ...one, dueAt: one.dueAt + n * MINUTE, status: 'cancelled' })
+  }
+  enough().press(chatId, false)
+  expect(store.getFollowUp(id).status).toBe('waiting')
+})
+
+test('words of theirs that end it, whenever they are read, leave it marked as done, and nobody asks them then either', async () => {
+  const made = world()
+  const { worked, wrote, says, enough, store, clock, settled, stands, lines, github, pull, botId, mayBegin, ends } =
+    made
+  const { chatId, workspaceId } = await worked()
+  enough().paused([chatId])
+  // They wrote it to Vecdo Bot, and marked the task before that had read it. Later they write the same once more.
+  const earlier = wrote(botId, 'Shop က ကောင်းပြီ၊ ဒီအတိုင်းထား')
+  clock.now += MINUTE
+  const at = clock.now
+  enough().mark(chatId, at)
+  await settled()
+  says.ends.push(good)
+  await enough().ofOther(earlier, chatId)
+  await ends(earlier)
+  expect(store.enoughOf(chatId)?.at).toBe(at)
+  await toTheBot(made, chatId, good)
+  expect(stands(chatId)).toMatchObject({ is: 'done', what: MARKED_DONE, byUser: true })
+  expect(lines(chatId).filter((line) => line.startsWith('You marked this as done.'))).toHaveLength(1)
+
+  clock.now += MINUTE
+  const red = pull(workspaceId, 12, 'red')
+  github.list = [red]
+  enough().pullEnded(red, chatId)
+  expect(store.getChat(chatId)).not.toHaveProperty('goOn')
+  // It rested before they marked it, and so it does again.
+  enough().press(chatId, false)
+  expect(store.enoughKept(chatId)).toMatchObject({ is: 'stands', how: 'pause' })
   expect(mayBegin(chatId)).toEqual([])
 })
 

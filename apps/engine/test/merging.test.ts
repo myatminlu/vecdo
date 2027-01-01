@@ -7,7 +7,7 @@ import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
-import { notMerged } from '../src/enough-words.ts'
+import { ENDS_THERE, notMerged } from '../src/enough-words.ts'
 import { GitHub, repositoryOf } from '../src/github.ts'
 import { DECIDER_INSTRUCTIONS, DECIDER_NEXT_INSTRUCTIONS, REVIEW_INSTRUCTIONS } from '../src/instructions.ts'
 import { Workspaces } from '../src/workspaces.ts'
@@ -1003,7 +1003,11 @@ test.each([
   await vi.waitFor(() => expect(stepOf(cards(events).at(-1), 'github')?.text).toBe('0 of 1 checks done'), {
     timeout: 20_000,
   })
-  const id = (await client.request('chat.list', {})).find((one) => one.workspaceId === workspace.id)?.id ?? ''
+  const chat = (await client.request('chat.list', {})).find((one) => one.workspaceId === workspace.id)
+  const id = chat?.id ?? ''
+  // Its turn is over, so only this says that something ends with it.
+  const asks = [{ id, ends: [ENDS_THERE.merges], turnId: chat?.lastTurn?.id }]
+  if (enough) expect(await client.request('chat.done', { chatIds: [id] })).toEqual({ done: [], left: [], asks })
   if (enough) await client.request('chat.enough', { id, ...enough })
   else await client.request('pause.start', { id: randomUUID(), chatIds: [id] })
   await vi.waitFor(async () => expect((await runs()).at(-1)?.merge?.state).toBe('left'), { timeout: 20_000 })
