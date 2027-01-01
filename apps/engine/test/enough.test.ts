@@ -18,7 +18,8 @@ import type { AskedCheck, EndsCheck } from '../src/checker.ts'
 import { SaidEnough } from '../src/enough.ts'
 import { ENDS_NOW, RESTS_NOW } from '../src/enough-words.ts'
 import { CHECKS_AGAIN, CHECKS_STOP, checksStillFail } from '../src/instructions.ts'
-import type { NewDecision, TurnBy } from '../src/store.ts'
+import { MarkedByUser } from '../src/marked-done.ts'
+import { type NewDecision, Store, type TurnBy } from '../src/store.ts'
 import { DAY, FINISHED, failed, MINUTE, setup } from './states-setup.ts'
 
 // Nobody goes on with what the user stopped but the user (enough.ts): each way to stop the work in a chat with each way to
@@ -1623,6 +1624,37 @@ test('a follow-up comes back however many were cancelled in other tasks since', 
   enough().press(chatId, false)
   expect(store.getFollowUp(id).status).toBe('waiting')
 })
+
+test.each([
+  ['marked as done', false],
+  ['taken back', true],
+])(
+  'many at once are written and told together, not each for itself, and the next engine knows all that are %s',
+  async (_, isBack) => {
+    const { worked, enough, store, file, clock } = world()
+    const chatIds: string[] = []
+    for (let n = 1; n <= 27; n++) chatIds.push((await worked(`Shop ${n}`)).chatId)
+    const marked = new MarkedByUser({
+      ...{ store, enough: enough(), runner: { does: () => null }, decider: { isMerging: () => false } },
+      ...{ stateOf: () => undefined, now: () => clock.now },
+    })
+    let told = 0
+    store.onChange(({ kind }) => {
+      if (kind === 'pause') told += 1
+    })
+    const { done, left } = marked.mark({ chatIds })
+    expect([done.map(({ id }) => id), left]).toEqual([chatIds, []])
+    // In parts of 25: a thousand had held the engine for half a minute, in which it heard nobody.
+    expect(told).toBe(2)
+    if (isBack) expect(marked.takeBack({ chats: done })).toEqual({ done: chatIds, left: [] })
+    expect(told).toBe(isBack ? 4 : 2)
+    enough().close()
+    store.close()
+    const next = new Store(file)
+    onTestFinished(() => next.close())
+    expect(next.chatsWithEnough().toSorted()).toEqual(isBack ? [] : chatIds.toSorted())
+  },
+)
 
 test('words of theirs that end it, whenever they are read, leave it marked as done, and nobody asks them then either', async () => {
   const made = world()

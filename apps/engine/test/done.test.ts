@@ -187,26 +187,6 @@ test('ten tasks that ask something are done with one request: no agent begins, n
     expect(kinds(await eventsOf(id))).toEqual(['turn.started', 'turn.finished', 'DONE', 'NOT DONE'])
 })
 
-test('of many at once the list of all that they ended is not written and told anew for each, and a restart knows every one', async () => {
-  const { client, task, stands, statesOf, restart, done, notDone } = await world()
-  const all = await Promise.all(Array.from({ length: 27 }, (_, n) => task(`Shop ${n + 1}`, 'Ask me')))
-  const chatIds = all.map(({ id }) => id)
-  await Promise.all(chatIds.map((id) => stands(id, 'needs')))
-  let told = 0
-  await client().watchEngine((change) => {
-    if (change.kind === 'pause') told += 1
-  })
-  const marked = await done({ chatIds })
-  expect(marked.done.map(({ id }) => id)).toEqual(chatIds)
-  // In parts of 25: a thousand had held the engine for half a minute, in which it heard nobody.
-  expect(told).toBe(2)
-  await restart()
-  expect(await statesOf(chatIds)).toMatchObject(chatIds.map(() => MARKED))
-  expect(await notDone(...marked.done)).toEqual({ done: chatIds, left: [] })
-  await restart()
-  expect(await statesOf(chatIds)).toMatchObject(chatIds.map(() => ({ is: 'needs', asks: { count: 2 } })))
-})
-
 test('what runs they are told first, of every task and once, and only the turn of which they were told ends', async () => {
   const { client, task, stands, statesOf, chatOf, eventsOf, writes, runs, began, done, notDone } = await world({
     checks: ['sleep 100'],
