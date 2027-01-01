@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, expect, test } from 'vitest'
 import { cardAt } from '../src/renderer/board/keys.ts'
 import { focusComposer } from '../src/renderer/composer/MessageEditor.tsx'
-import { byKeys, isInFront, paneInFront, paneOf, toFront, watchPanes } from '../src/renderer/parts/pane.ts'
+import { byKeys, isInFront, keysToView, paneInFront, paneOf, toFront, watchPanes } from '../src/renderer/parts/pane.ts'
 import { hintsOnScreen } from '../src/renderer/shell/ShortcutHints.tsx'
 
 // Two chats can be on the screen, the page and the one that came in from the right, and a key of the window is only for
@@ -88,6 +88,26 @@ test('Whether the user works with the keyboard says what they did last', () => {
   expect(byKeys()).toBe(true)
   touch('#b')
   expect(byKeys()).toBe(false)
+})
+
+test('A view that gets the keys as a whole takes them only for now: a press on its words gives them to nobody', () => {
+  put(TWO)
+  const view = at('[data-pane="beside"]')
+  const has = () => [document.activeElement === view, view.getAttribute('tabindex')]
+  keysToView(view)
+  expect(has()).toEqual([true, '-1'])
+  // What looks for "nobody has the keys", like a message box that comes back, finds it so.
+  touch('#b')
+  expect([...has(), document.activeElement === document.body]).toEqual([false, null, true])
+  // With Tab they go on in it, and it is as it was before.
+  keysToView(view)
+  at('#b').focus()
+  expect([...has(), document.activeElement?.id]).toEqual([false, null, 'b'])
+  // However often it got them, and wherever they go.
+  keysToView(view)
+  keysToView(view)
+  at('#row').focus()
+  expect(has()).toEqual([false, null])
 })
 
 test('The arrows of the Board never lead to a card under a chat', () => {

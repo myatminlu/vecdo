@@ -174,8 +174,8 @@ export function useFrame(first: Route, least: (route: Route) => number): InFrame
   const viewOf = (pane: Pane) => box.current?.querySelector<HTMLElement>(`[data-pane="${pane}"]`) ?? null
   const soon = (then: () => void) => requestAnimationFrame(then)
 
-  /** The keys go back to what was pressed on this page, else to the task in it, else to where the user writes there. */
-  const keysBack = (view: number, workspaceId: string | null) =>
+  /** The keys go back to what was pressed on this page, else to the first of these tasks in it, else to its message box. */
+  const keysBack = (view: number, workspaceIds: readonly string[]) =>
     soon(() => {
       const has = document.activeElement
       const onPage = viewOf('page')
@@ -184,8 +184,9 @@ export function useFrame(first: Route, least: (route: Route) => number): InFrame
       const was = pressed.current.get(view)
       if (was && shows(was)) return was.focus({ preventScroll: true })
       // A card that went to another column is another one there.
-      const row = workspaceId && onPage?.querySelector<HTMLElement>(`[data-select="${CSS.escape(workspaceId)}"]`)
-      if (row && shows(row)) return row.focus({ preventScroll: true })
+      const rows = workspaceIds.map((id) => onPage?.querySelector<HTMLElement>(`[data-select="${CSS.escape(id)}"]`))
+      const row = rows.find((one) => one && shows(one))
+      if (row) return row.focus({ preventScroll: true })
       if (onPage?.querySelector('[data-composer]')) return focusComposer(false, onPage)
       if (onPage) keysToView(onPage)
     })
@@ -244,11 +245,11 @@ export function useFrame(first: Route, least: (route: Route) => number): InFrame
       keysIn('beside')
     },
     close: () => {
-      const { page: at } = now.current
-      const last = besideOf(now.current)
+      const { page: at, trail } = now.current
       change((open) => closed(open, !lessMotion()))
       toFront('page')
-      keysBack(at.view, last)
+      // The one that was open last, else the one from which it was opened.
+      keysBack(at.view, trail.map(({ workspaceId }) => workspaceId).reverse())
     },
     toPage: () => {
       change(toPage)
@@ -264,7 +265,7 @@ export function useFrame(first: Route, least: (route: Route) => number): InFrame
       const { route } = now.current.page
       change(backToPage)
       toFront('page')
-      if (to) keysBack(to.view, route.kind === 'task' ? route.workspaceId : null)
+      if (to) keysBack(to.view, route.kind === 'task' ? [route.workspaceId] : [])
     },
     without: (ids, instead) => setFrame((last) => without(last, ids, instead)),
   }
