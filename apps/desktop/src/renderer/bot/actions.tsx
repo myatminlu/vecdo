@@ -9,7 +9,16 @@ import { projectIcon } from '../parts/parts.tsx'
 import type { Task } from '../shell/plan.ts'
 import { timeOfDay } from '../task/transcript.ts'
 import { HandEverything } from './Everything.tsx'
-import { allOfIt, asksAnyway, type EverythingNow, everythingNow, inTheWay, takenWords } from './everything.ts'
+import {
+  allOfIt,
+  asksAnyway,
+  backWords,
+  type EverythingNow,
+  everythingNow,
+  farWords,
+  inTheWay,
+  takenWords,
+} from './everything.ts'
 import { HandProject } from './HandProject.tsx'
 import { backNote, keptIn, ledUntil, morningWord, nextMorning, tasksIn, withLater } from './hand-overs.ts'
 import { familyOf, MANAGERS, untilWord } from './plan.ts'
@@ -110,6 +119,8 @@ export function useBotActions({
   const all = useMemo(() => allOfIt(projects, workspaces), [projects, workspaces])
   const askAll = () => setAsking({ kind: 'everything' })
   const handed = everythingNow(bot)
+  const leads = workspaces.filter(({ id, archivedAt }) => archivedAt === null && led.has(id)).length
+  const more = [...projects, ...workspaces].some(({ handedAt }) => handedAt)
   const everything: EverythingNow | null =
     bot === null || bot.everything === undefined
       ? null
@@ -118,6 +129,8 @@ export function useBotActions({
           ...{ on: bot.on && bot.chatId !== null, handed, merges: bot.merges === true, deciderMerges },
           ...{ way: inTheWay(bot, paused), asks: asksAnyway(bot, paused), stays },
           taken: handed && takenWords(handed, projects, workspaces),
+          far: farWords(bot, paused),
+          back: more ? null : backWords(leads, paused || (bot.stopped?.tasks ?? 0) > 0),
           hand: (until) => client.request('bot.handEverything', { to: true, until }),
           takeBack: () => client.request('bot.handEverything', { to: false }),
           ask: askAll,
