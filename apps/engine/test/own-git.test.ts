@@ -412,7 +412,11 @@ test.skipIf(isWindows)('a folder that came while a clone waited for git is not w
 })
 
 test.skipIf(isWindows)('where the user is asked first, git comes only once they said so', async () => {
-  const { get, asked } = await servers(whole())
+  const gate = Promise.withResolvers<void>()
+  const { get, asked } = await servers(async (_, response) => {
+    await gate.promise
+    response.writeHead(200).end(UNPACKS)
+  })
   const git = release(UNPACKS, { from: 'GitHub Desktop' })
   const { client, folder } = await setup({ git, get, retryMs })
   const { id: projectId } = await client.request('project.add', { id: randomUUID(), path: folder })
@@ -425,10 +429,14 @@ test.skipIf(isWindows)('where the user is asked first, git comes only once they 
   expect(asked).toEqual([])
   if (isMac) expect(NO_GIT).toContain('Press "Install git"')
 
-  // A task that starts while it comes waits for it.
+  // A task that starts while it comes waits for it. The file is held back until both have begun, because what stands in
+  // for it is there faster than anybody looks.
   const pressed = client.request('agent.install', { what: 'git' })
   await vi.waitFor(async () => expect((await client.request('git.find', {})).getting).not.toBeNull())
-  const [installed, task] = await Promise.all([pressed, start()])
+  const started = start()
+  expect((await client.request('git.find', {})).path).toBeNull()
+  gate.resolve()
+  const [installed, task] = await Promise.all([pressed, started])
   expect(installed.ok).toBe(true)
   expect(task).toMatchObject({ id, copy: true })
   expect(asked).toEqual([ADDRESS, STORED])

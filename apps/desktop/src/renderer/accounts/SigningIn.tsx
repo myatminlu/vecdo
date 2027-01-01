@@ -1,6 +1,6 @@
 import type { EngineClient } from '@vecdo/client'
 import type { Family } from '@vecdo/protocol'
-import { type FormEvent, useEffect, useState } from 'react'
+import { type KeyboardEvent, useEffect, useState } from 'react'
 import iconClose from '../assets/icon-close-12.svg'
 import { Button, Icon, StateMark } from '../parts/parts.tsx'
 import { useMeant } from '../parts/useMeant.ts'
@@ -206,11 +206,15 @@ function CodeOf({
       })
       .finally(() => by === 'browser' && setSent(false))
   }
-  const give = (event: FormEvent) => {
-    event.preventDefault()
-    if (sent || !code.trim()) return
+  const give = () => {
     ask(client.request('account.signInCode', { id, code }))
     setCode('')
+  }
+  // Enter presses the button, so that it counts as that does: not while it is off, and not in the moment it came.
+  const onEnter = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
+    event.preventDefault()
+    event.currentTarget.parentElement?.querySelector('button')?.click()
   }
   return (
     <div ref={meant} className={styles.code}>
@@ -224,7 +228,8 @@ function CodeOf({
           </Button>
         </>
       ) : (
-        <form className={styles.codeForm} onSubmit={give}>
+        // No form: in the setup it stands in one, and Chromium tells nobody outside that a form in a form was sent.
+        <div className={styles.codeForm}>
           <input
             className={styles.codeInput}
             value={code}
@@ -235,11 +240,12 @@ function CodeOf({
             spellCheck={false}
             disabled={sent}
             onChange={(event) => setCode(event.target.value)}
+            onKeyDown={onEnter}
           />
-          <Button type="submit" disabled={sent || !code.trim()}>
+          <Button disabled={sent || !code.trim()} onClick={give}>
             Continue
           </Button>
-        </form>
+        </div>
       )}
       {problem && (
         <p className={styles.codeProblem} role="alert">
