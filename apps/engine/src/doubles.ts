@@ -29,7 +29,7 @@ const LEFT_MS = 24 * 60 * 60_000
 /** The longest list of a pack that is read, of about 18 million objects. A pack with a longer one stays as it is. */
 const LIST_LIMIT = 512 * 1024 * 1024
 /** What git calls a file that it has not finished, in the folders of the objects. */
-const UNFINISHED = /^(tmp_|\.tmp-|bitmap-ref-tips_)/
+export const UNFINISHED = /^(tmp_|\.tmp-|bitmap-ref-tips_)/
 /** The list over several packs, which would lead git to packs that are gone. Git makes it again. */
 export const OVER_PACKS = /^multi-pack-index/
 

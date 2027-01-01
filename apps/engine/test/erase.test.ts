@@ -15,7 +15,7 @@ import { basename, join } from 'node:path'
 import { expect, test } from 'vitest'
 import { Backups } from '../src/backups.ts'
 import { doubledIn } from '../src/doubles.ts'
-import { type Erasing, erase, isUntidy } from '../src/erase.ts'
+import { type Erasing, erase, gitLines, isUntidy } from '../src/erase.ts'
 import { Gates, isNoted, unname } from '../src/unnamed.ts'
 import { temporaryFolder } from './helpers.ts'
 
@@ -261,6 +261,41 @@ test.each(['before', 'after'])(
     expect(isUntidy(repository)).toBe(false)
   },
 )
+
+test('whoever ends a git waits until all that it started has ended too', async () => {
+  const { root, repository } = shop()
+  const late = join(repository, 'late')
+  const end = new AbortController()
+  // A git that starts another program, which does not listen at first, as the git.exe of Windows starts the real one.
+  const slow = `alias.slow=!trap '' TERM; echo begun; sleep 1; echo late > "${late.replaceAll('\\', '/')}"`
+  const ended = gitLines(repository, ['-c', slow, 'slow'], [], end.signal, (line) => line === 'begun' && end.abort())
+  await expect(ended).rejects.toThrow()
+  // Windows ends all of it at once.
+  if (process.platform !== 'win32') expect(existsSync(late)).toBe(true)
+  // And it does not let go of a folder in which a program still works.
+  rmSync(root, { recursive: true })
+  expect(existsSync(root)).toBe(false)
+})
+
+test('one that is ended while git writes leaves no half of a pack', async () => {
+  const { repository, copy, textOf } = shop()
+  const others = secret()
+  copy('gone', 't1', { 'notes.txt': secret() })
+  copy('stays', 't1', { 'mine.txt': others })
+  packAll(repository)
+  await forget(repository, 'gone')
+  const files = readdirSync(inPacks(repository)).sort()
+  const end = new AbortController()
+  // Right after git has begun with the new pack, which it leaves unfinished then.
+  end.signal.addEventListener('abort', () => writeFileSync(join(inPacks(repository), 'tmp_pack_half'), 'half'))
+  const free = async () => {
+    setTimeout(() => end.abort(), 0)
+    return 1_000_000 * MB
+  }
+  await expect(erase(repository, how({ signal: end.signal, free }))).rejects.toThrow()
+  expect(readdirSync(inPacks(repository)).sort()).toEqual(files)
+  expect(textOf('stays', 't1', 'mine.txt')).toBe(others)
+})
 
 test('one that was killed between the new pack and the end of the old one goes on', async () => {
   const { repository, copy, textOf } = shop()

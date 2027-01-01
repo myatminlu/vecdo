@@ -3,10 +3,10 @@ import { existsSync, mkdirSync, readdirSync, rmSync, unlinkSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { Readable } from 'node:stream'
 import { type Backups, gitWith, KEEP_LIMITS, US } from './backups.ts'
-import { isLeft, OVER_PACKS, type Pack, packAt, stampOf } from './doubles.ts'
+import { isLeft, OVER_PACKS, type Pack, packAt, stampOf, UNFINISHED } from './doubles.ts'
 import { gitEnv, gitProgram, unguardedGit } from './guard.ts'
 import { removeTree, renameOver } from './own-files.ts'
-import { freeOn } from './platform.ts'
+import { endTree, freeOn, isWindows } from './platform.ts'
 import { spawn } from './processes.ts'
 import { isNoted, linesOf, note, notedIn, OBJECT } from './unnamed.ts'
 import { LEAVING } from './workspaces.ts'
@@ -284,8 +284,7 @@ async function withoutIn(
   if (!(await fits(pack, goes, how))) return false
   const stamp = stampOf(folder, file)
   const before = new Set(readdirSync(folder))
-  const made = stayingIn(pack, goes).next().done ? [] : await written(repository, pack, goes, how.signal)
-  const stamps = made.map((name) => stampOf(folder, name))
+  const made: string[] = []
   /** What was made for nothing, only while the old pack is there, which has all of it. */
   const takeBack = (isThere = stampOf(folder, file) === stamp) => {
     if (!isThere) return
@@ -294,6 +293,8 @@ async function withoutIn(
   const aside = join(dirname(repository), `${LEAVING}${randomUUID()}`)
   let moved: string[] | null = null
   try {
+    if (!stayingIn(pack, goes).next().done) await write(repository, pack, goes, made, how.signal)
+    const stamps = made.map((name) => stampOf(folder, name))
     await how.alone(async () => {
       const back = await lookAgain()
       const changed = stampOf(folder, file) !== stamp || made.some((name, n) => stampOf(folder, name) !== stamps[n])
@@ -307,12 +308,13 @@ async function withoutIn(
       }
       moved = movePack(folder, aside, basename(file, '.idx'))
     })
-    // The new one is proven already (`written`). Git itself is asked once more, while the old one can still come back,
+    // The new one is proven already (`write`). Git itself is asked once more, while the old one can still come back,
     // and others go on meanwhile, because this takes long for millions of them.
     if (moved) await allThere(repository, stayingIn(pack, goes), how.signal)
   } catch (error) {
     if (moved) bringBack(aside, folder, moved)
     takeBack(moved ? true : undefined)
+    await how.alone(async () => removeHalves(folder, before))
     throw error
   }
   if (!moved) takeBack()
@@ -323,18 +325,18 @@ async function withoutIn(
 
 /**
  * Writes what stays of a pack into a new one, which git then reads to the last byte. Its data is copied as it is, without
- * looking for what its files share. Returns the lists of what was written.
+ * looking for what its files share. `made`: gets the lists of what was written, also when it fails after that.
  */
-async function written(
+async function write(
   repository: string,
   pack: Pack,
   goes: ReadonlySet<string>,
+  made: string[],
   signal: AbortSignal,
-): Promise<string[]> {
+): Promise<void> {
   const folder = packsAt(repository)
   const settings = ['-c', 'pack.packSizeLimit=0', '-c', 'core.fsync=pack,pack-metadata']
   const args = [...settings, 'pack-objects', '-q', '--window=0', '--delta-base-offset', join(folder, 'pack')]
-  const made: string[] = []
   await gitLines(repository, args, stayingIn(pack, goes), signal, (line) => {
     if (OBJECT.test(line)) made.push(`pack-${line}.idx`)
   })
@@ -344,7 +346,6 @@ async function written(
     if (!packs.some((one) => hasObject(one, object)))
       throw new Error(`${object} is not in the new pack of ${repository}`)
   }
-  return made
 }
 
 /** Throws when git does not find one of these objects. */
@@ -387,6 +388,17 @@ function removePack(folder: string, pack: string): void {
   for (const name of filesOf(folder, pack).reverse()) unlinkSync(join(folder, name))
 }
 
+/**
+ * What a git of this left unfinished in the folder of the packs when it was ended, which can be as large as all of a
+ * pack. Only while nobody else writes there. `before`: what was there before it.
+ */
+function removeHalves(folder: string, before: ReadonlySet<string>): void {
+  const names = readdirSync(folder)
+  const isHalf = (name: string) =>
+    UNFINISHED.test(name) || (name.startsWith('pack-') && !names.includes(`${name.replace(/\..*$/, '')}.idx`))
+  for (const name of names) if (!before.has(name) && isHalf(name)) rmSync(join(folder, name), { force: true })
+}
+
 /** What a git that was killed left unfinished, like half of a copy. */
 async function leftIn(repository: string): Promise<string[]> {
   const left: string[] = []
@@ -398,9 +410,10 @@ async function leftIn(repository: string): Promise<string[]> {
 
 /**
  * Git with a list of any length, line by line, as what it reads and as what it answers, of which nothing is kept here.
- * `each` says `false` when it has seen enough.
+ * `each` says `false` when it has seen enough. However it ends, nothing of it runs any more then: the git of Windows
+ * starts another one, which works on when only the first is ended, and its folder could not be removed meanwhile.
  */
-function gitLines(
+export function gitLines(
   cwd: string,
   args: readonly string[],
   input: Iterable<string>,
@@ -409,33 +422,51 @@ function gitLines(
 ): Promise<void> {
   return new Promise((resolve, reject) => {
     signal.throwIfAborted()
-    const child = spawn(gitProgram(), [...unguardedGit(cwd), ...args], { env: gitEnv(), signal })
+    // In a group of its own, which `endTree` ends as a whole.
+    const child = spawn(gitProgram(), [...unguardedGit(cwd), ...args], { env: gitEnv(), detached: !isWindows })
+    let ending: Promise<void> | null = null
+    let problem: { error: unknown } | null = null
     let enough = false
     let rest = ''
     let said = ''
-    const take = (line: string) => {
-      if (enough || each(line) !== false) return
-      enough = true
-      child.kill()
+    const end = () => {
+      ending ??= endTree(child)
     }
+    const fail = (error: unknown) => {
+      problem ??= { error }
+      end()
+    }
+    const cut = () => fail(signal.reason)
+    const take = (line: string) => {
+      if (enough || problem) return
+      try {
+        enough = each(line) === false
+        if (enough) end()
+      } catch (error) {
+        fail(error)
+      }
+    }
+    signal.addEventListener('abort', cut, { once: true })
     child.stdout.setEncoding('latin1').on('data', (text: string) => {
-      if (enough) return
       const lines = `${rest}${text}`.split('\n')
       rest = lines.pop() ?? ''
-      try {
-        for (const line of lines) take(line)
-      } catch (error) {
-        reject(error)
-        child.kill()
-      }
+      for (const line of lines) take(line)
     })
     child.stderr.setEncoding('utf8').on('data', (text: string) => {
       said = `${said}${text}`.slice(-2_000)
     })
-    child.on('error', reject)
-    child.on('close', (code) => {
-      if (rest && !enough) take(rest)
-      if (enough || code === 0) resolve()
+    child.on('error', (error) => {
+      if (child.pid === undefined) signal.removeEventListener('abort', cut)
+      // It did not start, so nothing is there to end.
+      if (child.pid === undefined) reject(error)
+      else fail(error)
+    })
+    child.on('close', async (code) => {
+      signal.removeEventListener('abort', cut)
+      if (rest) take(rest)
+      await ending
+      if (problem) reject(problem.error)
+      else if (enough || code === 0) resolve()
       else reject(new Error(`git ${args[0]} failed in ${cwd}: ${said.trim() || code}`))
     })
     // Git may end before it has read everything.
