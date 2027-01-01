@@ -3,7 +3,6 @@ import { Demo, nameOf } from '@/data/demo'
 import { DEMO } from '@/data/demo-words'
 import { Drawer } from '@/data/drawer'
 import {
-  answerTo,
   columnOf,
   countsOf,
   filtered,
@@ -15,12 +14,16 @@ import {
   onlyColumn,
   urisIn,
 } from '@/data/views'
-import type { Attached, Idea, New, Task } from '@/data/world'
+import type { Attached, Idea, Item, New, Task } from '@/data/world'
 import { WORDS } from '@/words/all'
 import { dayOf, daysAgo } from '@/words/time'
 import { memory } from './memory'
 
 const MINUTE = 60_000
+
+/** What the bot answered to a message, as far as that has come. */
+const answerTo = (message: string, items: readonly Item[]) =>
+  items.filter((item) => item.kind === 'answer').find(({ of }) => of === message)
 
 /** The demo with a clock and ids of its own, which begins at this time of the day. */
 function begin(time = '14:30', drawer?: Drawer) {

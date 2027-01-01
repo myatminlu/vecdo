@@ -16,7 +16,7 @@ export default function Automations() {
   const { automations, projects, computer } = useWorld()
   return (
     <View style={{ flex: 1 }} collapsable={false}>
-      <Page under={76}>
+      <Page>
         {automations.map(({ id, name, when, may, project, on, runs }) => (
           <Card key={id} style={{ padding: 15, gap: 10 }}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>

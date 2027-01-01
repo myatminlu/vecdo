@@ -10,13 +10,14 @@ import { inBar, projectColour, SIDE, useLook } from '@/look/look'
 import { Card, Line } from '@/parts/card'
 import { DemoTag } from '@/parts/chips'
 import { Doll, type Mood } from '@/parts/doll'
-import { NewButton } from '@/parts/new-button'
-import { NO_TITLE, Page } from '@/parts/page'
+import { Floor } from '@/parts/floor'
+import { NO_TITLE } from '@/parts/page'
 import { Picture } from '@/parts/pictures'
 import { Say } from '@/parts/say'
 import { Sign } from '@/parts/sign'
 import { Tap } from '@/parts/tap'
 import { heard, TaskName, TaskRow } from '@/parts/task-row'
+import { ToBot } from '@/parts/to-bot'
 import { V } from '@/parts/v'
 import { Square, Wordmark } from '@/parts/wordmark'
 import { useWords } from '@/words'
@@ -193,30 +194,17 @@ export default function Home() {
   // An iPhone puts the buttons for which its bar has no room behind a "…", also the one that stops everything. So there
   // the page itself says that this is the demo.
   const wordmark = <Wordmark demo={!IOS} />
-  const library = (
-    <Stack.Toolbar.Button
-      icon={BAR.library}
-      accessibilityLabel={t.library.title}
-      onPress={() => router.navigate('/library')}
-    />
-  )
   return (
     <View style={{ flex: 1 }} collapsable={false}>
       {IOS ? (
         <>
           <Stack.Title>{NO_TITLE}</Stack.Title>
-          <Stack.Toolbar placement="left" tintColor={look.text}>
-            {library}
+          <Stack.Toolbar placement="left">
             <Stack.Toolbar.View hidesSharedBackground>{wordmark}</Stack.Toolbar.View>
           </Stack.Toolbar>
         </>
       ) : (
-        <>
-          <Stack.Title asChild>{wordmark}</Stack.Title>
-          <Stack.Toolbar placement="left" tintColor={look.text} backgroundColor={look.card}>
-            {library}
-          </Stack.Toolbar>
-        </>
+        <Stack.Title asChild>{wordmark}</Stack.Title>
       )}
       <Stack.Toolbar placement="right" tintColor={look.text} backgroundColor={look.card}>
         <Stack.Toolbar.Button
@@ -232,14 +220,13 @@ export default function Home() {
         />
         <Stack.Toolbar.Button
           icon={BAR.add}
-          hidden={!IOS}
-          disabled={away}
+          {...inBar(look, away)}
           separateBackground
           accessibilityLabel={t.home.add}
           onPress={() => router.navigate('/new')}
         />
       </Stack.Toolbar>
-      <Page under={IOS ? 0 : 76} contentContainerStyle={{ paddingTop: 0 }}>
+      <Floor dims contentContainerStyle={{ paddingTop: 0 }} floor={<ToBot chat="/bot" />}>
         <View style={{ alignItems: 'center', gap: 2, paddingBottom: 4 }}>
           <View
             style={{
@@ -290,8 +277,7 @@ export default function Home() {
           {asks.length === 0 && working.length === 0 && next && <Next automation={next} />}
           <DoneToday tasks={done} />
         </View>
-      </Page>
-      {!IOS && <NewButton label={t.home.add} off={away} onPress={() => router.navigate('/new')} />}
+      </Floor>
     </View>
   )
 }

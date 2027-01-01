@@ -28,7 +28,7 @@ export default function ProjectPage() {
   return (
     <View style={{ flex: 1 }} collapsable={false}>
       <Stack.Title>{name}</Stack.Title>
-      <Page under={76}>
+      <Page>
         <View style={{ flexDirection: 'row' }}>
           {counts.map(({ n, name: words, colour }) => (
             <View key={words} accessible accessibilityLabel={`${n} ${words}`} style={{ flex: 1, alignItems: 'center' }}>

@@ -61,7 +61,7 @@ export const useUnsent = (place: string): Unsent =>
 export const IDEAS = 'ideas'
 export const NEW_IDEA = 'new-idea'
 const NOTES: readonly string[] = [IDEAS, NEW_IDEA]
-/** Where they write to the bot: in its chat and behind the big button. */
+/** Where they write to the bot: in its chat and in the strip that leads there. */
 export const BOT = 'bot'
 
 let about = ''
@@ -71,6 +71,11 @@ export function askAbout(words: string): void {
   // An earlier beginning that they wrote nothing to is for something else.
   setUnsent(BOT, { text: text === about ? words : text.startsWith(words) ? text : words + text })
   about = words
+}
+/** Takes that beginning away again where they wrote nothing to it. It would stand in the strip of every page. */
+export function askNothing(): void {
+  const { text, files } = unsentAt(BOT)
+  if (text !== '' && text === about && files.length === 0) setUnsent(BOT, { text: '' })
 }
 
 export const drawer = new Drawer(safe, (lost) => {

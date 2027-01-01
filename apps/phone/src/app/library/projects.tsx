@@ -20,7 +20,7 @@ export default function Projects() {
   const { projects, tasks } = useWorld()
   return (
     <View style={{ flex: 1 }} collapsable={false}>
-      <Page under={76}>
+      <Page>
         {projects.length > 0 && (
           <Card style={{ paddingVertical: 4 }}>
             {projects.map(({ name }, place) => {

@@ -1,5 +1,5 @@
 import { randomUUID } from 'expo-crypto'
-import { Stack, useNavigation, useRouter } from 'expo-router'
+import { useNavigation, useRouter } from 'expo-router'
 import { type ComponentRef, type RefObject, useEffect, useRef, useState } from 'react'
 import { AccessibilityInfo, Keyboard, type TextInput, View } from 'react-native'
 import { IDEAS, useUnsent } from '@/data/drafts'
@@ -14,6 +14,7 @@ import { Composer } from '@/parts/composer'
 import { Doll } from '@/parts/doll'
 import { useEnds } from '@/parts/ends'
 import { Floor } from '@/parts/floor'
+import { PageName } from '@/parts/page-name'
 import { File } from '@/parts/pictures'
 import { Press } from '@/parts/press'
 import { Say } from '@/parts/say'
@@ -125,7 +126,7 @@ export default function Ideas() {
   )
   return (
     <>
-      <Stack.Title>{t.ideas.title}</Stack.Title>
+      <PageName real>{t.ideas.title}</PageName>
       <Floor
         {...moves}
         dims={!justKept}
@@ -136,6 +137,12 @@ export default function Ideas() {
             input={input}
             testID="note"
             hint={t.add.idea}
+            to={
+              <View pointerEvents="none">
+                <Sign name="idea" size={22} colour={look.soft} />
+              </View>
+            }
+            speaks
             sends={t.add.keep}
             onSend={(text, files) => {
               const words = text || (files[0]?.name ?? '')

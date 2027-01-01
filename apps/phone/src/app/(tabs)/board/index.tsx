@@ -1,11 +1,10 @@
 import { Stack, useRouter } from 'expo-router'
 import { type ComponentRef, useEffect, useRef, useState } from 'react'
 import { type NativeScrollEvent, type NativeSyntheticEvent, ScrollView, useWindowDimensions, View } from 'react-native'
-import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import type { SearchBarCommands } from 'react-native-screens'
 import { setBoard, setFilter, useBoard } from '@/data/board'
 import { keep, useKept } from '@/data/kept'
-import { useWorld } from '@/data/source'
+import { useIsHere, useWorld } from '@/data/source'
 import {
   COLUMNS,
   type Column,
@@ -22,21 +21,20 @@ import {
 } from '@/data/views'
 import type { Project, Task } from '@/data/world'
 import { BAR } from '@/look/bar-icons'
-import { projectColour, SIDE, TOUCH, useLook } from '@/look/look'
+import { inBar, projectColour, SIDE, TOUCH, useLook } from '@/look/look'
 import { Card, Line } from '@/parts/card'
-import { DemoTag } from '@/parts/chips'
 import { Doll } from '@/parts/doll'
 import { useEnds } from '@/parts/ends'
-import { Glass, HAS_GLASS } from '@/parts/glass'
+import { Floor } from '@/parts/floor'
 import { Mark } from '@/parts/mark'
-import { Page } from '@/parts/page'
+import { PageName } from '@/parts/page-name'
 import { Picture } from '@/parts/pictures'
 import { Press } from '@/parts/press'
 import { Say } from '@/parts/say'
 import { Sign } from '@/parts/sign'
-import { useAbove } from '@/parts/tab-stack'
 import { Tap } from '@/parts/tap'
 import { heard, markOf, TaskName, TaskRow } from '@/parts/task-row'
+import { ToBot } from '@/parts/to-bot'
 import { V } from '@/parts/v'
 import { Square } from '@/parts/wordmark'
 import { useWords } from '@/words'
@@ -198,18 +196,24 @@ function Groups({ groups, by, projects }: { groups: Group[]; by: GroupBy; projec
 
 const HIGH = TOUCH + 8
 
-/** How many tasks each column has, and the filter: over the page, where the thumb is. */
-function Dock({ tasks, at, onPick }: { tasks: readonly Task[]; at: Column | null; onPick: (column: Column) => void }) {
+/** How many tasks each column has, and the filter. */
+function Counts({
+  tasks,
+  at,
+  onPick,
+}: {
+  tasks: readonly Task[]
+  at: Column | null
+  onPick: (column: Column) => void
+}) {
   const look = useLook()
   const t = useWords()
   const router = useRouter()
-  const { filter } = useBoard()
-  const chosen = chosenIn(filter)
-  // It floats over the cards themselves, with nothing between them that is not glass.
-  const lifted = !HAS_GLASS && { boxShadow: look.dark ? '0 2px 10px #000000a0' : '0 1px 6px #00000026' }
+  const chosen = chosenIn(useBoard().filter)
+  const round = { height: HIGH, borderRadius: HIGH / 2 }
   return (
-    <View style={{ flexDirection: 'row', gap: 8, justifyContent: 'center' }} pointerEvents="box-none">
-      <Glass style={{ flexDirection: 'row', borderRadius: HIGH / 2, padding: 4, ...lifted }}>
+    <View style={{ flexDirection: 'row', gap: 8 }}>
+      <View style={{ flex: 1, flexDirection: 'row', padding: 4, backgroundColor: look.card, ...round }}>
         {COLUMNS.map((column) => {
           const n = tasks.filter(({ state }) => columnOf(state) === column).length
           return (
@@ -220,9 +224,8 @@ function Dock({ tasks, at, onPick }: { tasks: readonly Task[]; at: Column | null
               accessibilityLabel={`${t.states[column]}, ${n}`}
               accessibilityState={{ selected: at === column }}
               style={{
-                ...{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5, minWidth: 48 },
-                ...{ height: TOUCH, paddingHorizontal: 8, borderRadius: 22 },
-                backgroundColor: at === column ? (look.dark ? '#ffffff24' : '#00000014') : undefined,
+                ...{ flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5 },
+                ...{ borderRadius: TOUCH / 2, backgroundColor: at === column ? look.chosen : undefined },
               }}
             >
               <Mark is={column} size={16} />
@@ -232,19 +235,17 @@ function Dock({ tasks, at, onPick }: { tasks: readonly Task[]; at: Column | null
             </Tap>
           )
         })}
-      </Glass>
+      </View>
       <Tap
         testID="filter"
         onPress={() => router.navigate('/filter')}
         accessibilityLabel={chosen > 0 ? t.board.filtered(chosen) : t.board.filter}
-        style={{ borderRadius: HIGH / 2, ...lifted }}
+        style={{
+          ...{ width: HIGH, alignItems: 'center', justifyContent: 'center', ...round },
+          backgroundColor: chosen > 0 ? look.main : look.card,
+        }}
       >
-        <Glass
-          tint={chosen > 0 ? look.main : undefined}
-          style={{ width: HIGH, height: HIGH, borderRadius: HIGH / 2, alignItems: 'center', justifyContent: 'center' }}
-        >
-          <Sign name="filter" colour={chosen > 0 ? look.onMain : look.text} />
-        </Glass>
+        <Sign name="filter" colour={chosen > 0 ? look.onMain : look.text} />
       </Tap>
     </View>
   )
@@ -292,12 +293,13 @@ function Chosen({ hidden }: { hidden: number }) {
 export default function Board() {
   const look = useLook()
   const t = useWords()
+  const router = useRouter()
+  const here = useIsHere()
   const { tasks, projects } = useWorld()
   const { filter, goTo } = useBoard()
   const { board, groupBy } = useKept()
   const [at, setAt] = useState<Column>('you')
-  const { bottom } = useSafeAreaInsets()
-  const above = useAbove()
+  const [searches, setSearches] = useState(false)
   const shown = filtered(tasks, filter)
   const columns = board === 'columns'
   const groups = grouped(shown, columns ? 'state' : groupBy, Date.now())
@@ -327,7 +329,7 @@ export default function Board() {
     if (columns && !none) setAt('you')
   }, [columns, none])
 
-  // In the list a number of the home screen or of the row below shows only these.
+  // In the list a number of the home screen or of the row above it shows only these.
   useEffect(() => {
     if (!goTo) return
     toTop()
@@ -338,25 +340,7 @@ export default function Board() {
 
   return (
     <View style={{ flex: 1 }} collapsable={false}>
-      {IOS ? (
-        <>
-          <Stack.Title>{t.board.title}</Stack.Title>
-          <Stack.Toolbar placement="left">
-            <Stack.Toolbar.View hidesSharedBackground>
-              <DemoTag />
-            </Stack.Toolbar.View>
-          </Stack.Toolbar>
-        </>
-      ) : (
-        <Stack.Title asChild>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 9 }}>
-            <Say size="sentence" numberOfLines={1} most={1.2} accessibilityRole="header">
-              {t.board.title}
-            </Say>
-            <DemoTag />
-          </View>
-        </Stack.Title>
-      )}
+      <PageName>{t.board.title}</PageName>
       <Stack.SearchBar
         ref={search}
         placeholder={t.board.search}
@@ -369,6 +353,8 @@ export default function Board() {
         hintTextColor={look.soft}
         headerIconColor={look.text}
         tintColor={look.text}
+        onFocus={() => setSearches(true)}
+        onBlur={() => setSearches(false)}
         onChangeText={({ nativeEvent }) => lookFor(nativeEvent.text)}
         onCancelButtonPress={() => lookFor('')}
         onClose={() => lookFor('')}
@@ -399,8 +385,22 @@ export default function Board() {
             ))}
           </Stack.Toolbar.Menu>
         </Stack.Toolbar.Menu>
+        <Stack.Toolbar.Button
+          icon={BAR.add}
+          {...inBar(look, !here)}
+          separateBackground
+          accessibilityLabel={t.home.add}
+          onPress={() => router.navigate('/new')}
+        />
       </Stack.Toolbar>
-      <Page {...moves} under={60}>
+      {/* The keyboard of the search is not for the strip, which would go up with it. */}
+      <Floor {...moves} dims={!searches} floor={searches ? null : <ToBot chat="/board/bot" />}>
+        {/* Over the list these are a filter themselves, so each says what it would show, and gives back all once more. */}
+        <Counts
+          tasks={columns ? shown : filtered(tasks, { ...filter, states: [] })}
+          at={columns ? at : only}
+          onPick={(column) => (column === only ? setFilter({ states: [] }) : setBoard({ goTo: column }))}
+        />
         <Chosen hidden={tasks.length - shown.length} />
         {none ? (
           <View style={{ alignItems: 'center', gap: 14, paddingTop: 30 }}>
@@ -421,15 +421,7 @@ export default function Board() {
         ) : (
           <Groups groups={groups} by={groupBy} projects={projects} />
         )}
-      </Page>
-      <View style={{ position: 'absolute', left: 0, right: 0, bottom: bottom + above + 10 }} pointerEvents="box-none">
-        {/* Over the list these are a filter themselves, so each says what it would show, and gives back all once more. */}
-        <Dock
-          tasks={columns ? shown : filtered(tasks, { ...filter, states: [] })}
-          at={columns ? at : only}
-          onPick={(column) => (column === only ? setFilter({ states: [] }) : setBoard({ goTo: column }))}
-        />
-      </View>
+      </Floor>
     </View>
   )
 }

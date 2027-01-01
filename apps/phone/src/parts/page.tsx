@@ -32,6 +32,11 @@ export function useStackLook(large = true) {
   } as const
 }
 
+/** A bar with words of its own, and not only with buttons of glass, hides what goes on behind it. */
+export const HEAD = ANDROID ? {} : ({ scrollEdgeEffects: { top: 'hard' } } as const)
+/** The chat of the bot has the bot itself in its bar, beside the button that leads back, and no other name. */
+export const CHAT = { title: '', ...(!ANDROID && { ...HEAD, headerLargeTitleEnabled: false, headerBackVisible: true }) }
+
 export interface PageProps extends ScrollViewProps {
   children: ReactNode
   /** What floats over the end of the page, so that its last words are never behind it. */

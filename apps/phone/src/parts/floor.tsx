@@ -1,13 +1,13 @@
 import { useIsFocused } from 'expo-router'
 import { type ComponentRef, createContext, type ReactNode, use, useEffect, useRef, useState } from 'react'
-import { Animated, Keyboard, Pressable, View } from 'react-native'
+import { Keyboard, Pressable, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { useKeyboard } from '@/look/keyboard'
 import { useLook } from '@/look/look'
 import { showCursor } from '@/phone'
 import { useBars } from './ends'
+import { Fades } from './fades'
 import { Page, type PageProps } from './page'
-import { useAbove } from './tab-stack'
 
 const IOS = process.env.EXPO_OS === 'ios'
 
@@ -17,7 +17,7 @@ const FADE = 22
 const [OVER, UNDER] = [10, 8]
 
 interface FloorProps extends PageProps {
-  /** What stays at the end of the screen, over the page, and goes up with the keyboard. */
+  /** What stays at the end of the screen, over the page, and goes up with the keyboard. `null`: nothing now. */
   floor: ReactNode
   /**
    * Whether only what the user writes is bright, as long as the keyboard is there. The page waits then, and a touch on it
@@ -28,12 +28,8 @@ interface FloorProps extends PageProps {
 
 /** Less light for what is not meant now. */
 function Dims({ dim, children }: { dim: boolean; children: ReactNode }) {
-  const light = useRef(new Animated.Value(1)).current
-  useEffect(() => {
-    Animated.timing(light, { toValue: dim ? 0.2 : 1, duration: 200, useNativeDriver: true }).start()
-  }, [dim, light])
   return (
-    <Animated.View style={{ flex: 1, opacity: light }}>
+    <Fades to={dim ? 0.2 : 1} style={{ flex: 1 }}>
       {children}
       {dim && (
         <Pressable
@@ -43,7 +39,7 @@ function Dims({ dim, children }: { dim: boolean; children: ReactNode }) {
           style={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0 }}
         />
       )}
-    </Animated.View>
+    </Fades>
   )
 }
 
@@ -54,14 +50,13 @@ function Dims({ dim, children }: { dim: boolean; children: ReactNode }) {
 export function Floor({ floor, dims, children, ...rest }: FloorProps) {
   const look = useLook()
   const { bottom } = useSafeAreaInsets()
-  const above = useAbove()
   // The keyboard of a sheet above this page is not the one of this page.
   const isFocused = useIsFocused()
   const whole = useRef<ComponentRef<typeof View>>(null)
   const covered = useKeyboard(whole)
   const [height, setHeight] = useState(60)
   const isSheet = rest.clear === true
-  const free = Math.max(covered, bottom + above) + UNDER
+  const free = Math.max(covered, bottom) + UNDER
   const page =
     isSheet && IOS ? (
       <InSheet {...rest} covers={OVER + height + free} writes={covered > 0}>
@@ -69,34 +64,39 @@ export function Floor({ floor, dims, children, ...rest }: FloorProps) {
       </InSheet>
     ) : (
       // The bars already keep what they cover free, and only the keyboard covers more than that.
-      <Page {...rest} under={isSheet ? 0 : height + Math.max(0, covered - bottom)}>
+      <Page {...rest} under={isSheet ? 0 : (floor ? height : 0) + Math.max(0, covered - bottom)}>
         {children}
       </Page>
     )
   return (
     <View ref={whole} style={{ flex: 1 }} collapsable={false}>
       {dims === undefined ? page : <Dims dim={dims && isFocused && covered > bottom}>{page}</Dims>}
-      <View
-        pointerEvents="box-none"
-        style={{
-          ...(!isSheet && { position: 'absolute', left: 0, right: 0, bottom: 0 }),
-          paddingTop: isSheet ? OVER : FADE,
-          paddingBottom: free,
-        }}
-      >
-        {!isSheet && (
+      {floor && (
+        <View
+          pointerEvents="box-none"
+          style={{
+            ...(!isSheet && { position: 'absolute', left: 0, right: 0, bottom: 0 }),
+            paddingTop: isSheet ? OVER : FADE,
+            paddingBottom: free,
+          }}
+        >
+          {!isSheet && (
+            <View
+              pointerEvents="none"
+              style={{
+                ...{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0 },
+                backgroundImage: `linear-gradient(${look.ground}00, ${look.ground}e6 ${FADE}px, ${look.ground} ${FADE * 2}px)`,
+              }}
+            />
+          )}
           <View
-            pointerEvents="none"
-            style={{
-              ...{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0 },
-              backgroundImage: `linear-gradient(${look.ground}00, ${look.ground}e6 ${FADE}px, ${look.ground} ${FADE * 2}px)`,
-            }}
-          />
-        )}
-        <View pointerEvents="box-none" onLayout={({ nativeEvent }) => setHeight(Math.round(nativeEvent.layout.height))}>
-          {floor}
+            pointerEvents="box-none"
+            onLayout={({ nativeEvent }) => setHeight(Math.round(nativeEvent.layout.height))}
+          >
+            {floor}
+          </View>
         </View>
-      </View>
+      )}
     </View>
   )
 }

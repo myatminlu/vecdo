@@ -2,30 +2,37 @@ import { Stack, useRouter } from 'expo-router'
 import { useIsHere } from '@/data/source'
 import type { Kind } from '@/data/world'
 import { BAR } from '@/look/bar-icons'
-import { useLook } from '@/look/look'
+import { inBar, useLook } from '@/look/look'
 import { useWords } from '@/words'
 import { DemoTag } from './chips'
-import { NewButton } from './new-button'
 
-const IOS = process.env.EXPO_OS === 'ios'
+interface AddHereProps {
+  kind?: keyof Kind
+  label?: string
+  project?: string
+  /** Whether the name of the page says already that this is the demo. */
+  named?: boolean
+}
 
-/** The button for something new, where each system has it: in the bar of the iPhone, over the page on Android. */
-export function AddHere({ kind, project, ...own }: { kind: keyof Kind; label?: string; project?: string }) {
+/** The button for something new, at the same place of every page that has one. Without `kind` the user chooses what it is. */
+export function AddHere({ kind, project, named = false, ...own }: AddHereProps) {
   const look = useLook()
   const t = useWords()
   const router = useRouter()
   const here = useIsHere()
-  const label = own.label ?? t.add.names[kind]
-  const add = () => router.navigate({ pathname: '/new', params: { kind, ...(project && { project }) } })
   return (
-    <>
-      <Stack.Toolbar placement="right" tintColor={look.text}>
-        <Stack.Toolbar.View hidesSharedBackground>
-          <DemoTag />
-        </Stack.Toolbar.View>
-        <Stack.Toolbar.Button icon={BAR.add} hidden={!IOS} disabled={!here} accessibilityLabel={label} onPress={add} />
-      </Stack.Toolbar>
-      <NewButton label={label} off={!here} onPress={add} />
-    </>
+    <Stack.Toolbar placement="right" tintColor={look.text} backgroundColor={look.card}>
+      <Stack.Toolbar.View hidesSharedBackground hidden={named}>
+        <DemoTag />
+      </Stack.Toolbar.View>
+      <Stack.Toolbar.Button
+        icon={BAR.add}
+        {...inBar(look, !here)}
+        accessibilityLabel={own.label ?? (kind ? t.add.names[kind] : t.home.add)}
+        onPress={() =>
+          router.navigate({ pathname: '/new', params: { ...(kind && { kind }), ...(project && { project }) } })
+        }
+      />
+    </Stack.Toolbar>
   )
 }

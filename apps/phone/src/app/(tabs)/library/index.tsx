@@ -1,13 +1,15 @@
-import { type Href, Stack, useRouter } from 'expo-router'
+import { type Href, useRouter } from 'expo-router'
 import { View } from 'react-native'
 import { useWorld } from '@/data/source'
 import { useLook } from '@/look/look'
+import { AddHere } from '@/parts/add-here'
 import { Card, Line } from '@/parts/card'
-import { DemoTag } from '@/parts/chips'
-import { Page } from '@/parts/page'
+import { Floor } from '@/parts/floor'
+import { PageName } from '@/parts/page-name'
 import { Say } from '@/parts/say'
 import { Sign, type SignName } from '@/parts/sign'
 import { Tap } from '@/parts/tap'
+import { ToBot } from '@/parts/to-bot'
 import { useWords } from '@/words'
 
 /** One kind of thing with how many there are of it, as a big number. */
@@ -75,22 +77,21 @@ export default function Library() {
   const { projects, automations, files } = useWorld()
   const { library } = t
   return (
-    <Page>
-      <Stack.Toolbar placement="right">
-        <Stack.Toolbar.View hidesSharedBackground>
-          <DemoTag />
-        </Stack.Toolbar.View>
-      </Stack.Toolbar>
-      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12 }}>
-        <Tile sign="project" name={library.projects} n={projects.length} to="/library/projects" />
-        <Tile sign="automation" name={library.automations} n={automations.length} to="/library/automations" />
-        <Tile sign="photo" name={library.files} n={files.length} to="/library/files" />
-      </View>
-      <Card style={{ paddingVertical: 4 }}>
-        <Row sign="mac" name={t.mac.title} side={t.mac.demo} to="/mac" />
-        <Line from={50} />
-        <Row sign="settings" name={library.settings} to="/settings" testID="settings" />
-      </Card>
-    </Page>
+    <>
+      <PageName>{library.title}</PageName>
+      <AddHere named />
+      <Floor dims floor={<ToBot chat="/library/bot" />}>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12 }}>
+          <Tile sign="project" name={library.projects} n={projects.length} to="/library/projects" />
+          <Tile sign="automation" name={library.automations} n={automations.length} to="/library/automations" />
+          <Tile sign="photo" name={library.files} n={files.length} to="/library/files" />
+        </View>
+        <Card style={{ paddingVertical: 4 }}>
+          <Row sign="mac" name={t.mac.title} side={t.mac.demo} to="/mac" />
+          <Line from={50} />
+          <Row sign="settings" name={library.settings} to="/settings" testID="settings" />
+        </Card>
+      </Floor>
+    </>
   )
 }

@@ -2,7 +2,8 @@ appId: dev.vecdo.phone
 name: An address that an agent wrote opens only after a question
 ---
 - runFlow: parts/demo.yaml
-- tapOn: Board
+- tapOn:
+    id: tab-board
 - tapOn: Orders page.*
 - scrollUntilVisible:
     element: https://example.com

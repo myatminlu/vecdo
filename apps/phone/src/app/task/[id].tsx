@@ -1,7 +1,7 @@
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router'
 import { useEffect, useRef, useState } from 'react'
 import { View } from 'react-native'
-import { askAbout } from '@/data/drafts'
+import { useAskBot } from '@/data/act'
 import { useSource, useWorld } from '@/data/source'
 import type { Ask, Part, Task } from '@/data/world'
 import { BAR } from '@/look/bar-icons'
@@ -172,6 +172,7 @@ export default function TaskPage() {
   const look = useLook()
   const t = useWords()
   const router = useRouter()
+  const askBot = useAskBot()
   const source = useSource()
   const { tasks, asks, projects, computer } = useWorld()
   const [past, setPast] = useState(false)
@@ -194,10 +195,6 @@ export default function TaskPage() {
   }, [source, task])
 
   if (!task) return <Gone />
-  const askBot = () => {
-    askAbout(t.task.about(task.name))
-    router.dismissTo('/bot')
-  }
   const goOn = () => {
     feel('done')
     source.goOn(task.id)
@@ -215,7 +212,11 @@ export default function TaskPage() {
           accessibilityLabel={t.add.names.idea}
           onPress={() => router.navigate({ pathname: '/new', params: { kind: 'idea', project: task.project } })}
         />
-        <Stack.Toolbar.Button icon={BAR.bot} accessibilityLabel={t.task.toBot} onPress={askBot} />
+        <Stack.Toolbar.Button
+          icon={BAR.bot}
+          accessibilityLabel={t.task.toBot}
+          onPress={() => askBot(t.task.about(task.name))}
+        />
         <Stack.Toolbar.Button
           icon={BAR.stop}
           hidden={task.state !== 'working'}

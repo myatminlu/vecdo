@@ -2,7 +2,9 @@ appId: dev.vecdo.phone
 name: The bot answers, and everything can be stopped
 ---
 - runFlow: parts/demo.yaml
-- tapOn: Bot
+# The doll in the strip opens the chat, and the tab below it leads back from there.
+- tapOn:
+    id: open-bot
 - extendedWaitUntil:
     visible:
       id: say
@@ -12,8 +14,7 @@ name: The bot answers, and everything can be stopped
     timeout: 6000
 - takeScreenshot: 5-bot
 - tapOn:
-    text: Home
-    leftOf: Board
+    id: tab-home
 - tapOn: Stop everything
 - extendedWaitUntil:
     visible: Vecdo Bot and .*

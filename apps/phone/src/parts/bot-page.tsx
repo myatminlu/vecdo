@@ -1,35 +1,35 @@
-import { Stack, useIsFocused } from 'expo-router'
+import { Stack, useIsFocused, useNavigation } from 'expo-router'
+import { StackActions } from 'expo-router/react-navigation'
 import { useEffect, useLayoutEffect, useRef } from 'react'
 import { AccessibilityInfo, View } from 'react-native'
 import { useStopAll } from '@/data/act'
-import { BOT } from '@/data/drafts'
+import { askNothing, BOT } from '@/data/drafts'
 import { useSource, useWorld } from '@/data/source'
 import { countsOf, isAllStopped } from '@/data/views'
 import type { World } from '@/data/world'
 import { BAR } from '@/look/bar-icons'
 import { inBar, useLook } from '@/look/look'
-import { Dots, InChat, Unsent } from '@/parts/bot-chat'
-import { Between } from '@/parts/bubbles'
-import { DemoTag } from '@/parts/chips'
-import { Composer } from '@/parts/composer'
-import { Doll, type Mood } from '@/parts/doll'
-import { useStaysAtEnd } from '@/parts/ends'
-import { Floor } from '@/parts/floor'
-import { Glass } from '@/parts/glass'
-import { NO_TITLE } from '@/parts/page'
-import { Say } from '@/parts/say'
-import { Sign } from '@/parts/sign'
-import { Tap } from '@/parts/tap'
 import { useWords } from '@/words'
 import type { Words } from '@/words/en'
 import { dayOf, moment } from '@/words/time'
+import { Dots, InChat, Unsent } from './bot-chat'
+import { Between } from './bubbles'
+import { DemoTag } from './chips'
+import { Composer } from './composer'
+import { Doll, type Mood } from './doll'
+import { useStaysAtEnd } from './ends'
+import { Floor } from './floor'
+import { Glass } from './glass'
+import { Say } from './say'
+import { Sign } from './sign'
+import { Tap } from './tap'
 
 const IOS = process.env.EXPO_OS === 'ios'
 /** After so long without a word, the chat says when it goes on. */
 const PAUSE = 60 * 60_000
 
 /** How the bot stands: the face of its doll, a word, and what the user has to know before they write. */
-function standing({ computer, bot, tasks }: World, t: Words, now: number): [Mood, string, string | null] {
+export function standing({ computer, bot, tasks }: World, t: Words, now: number): [Mood, string, string | null] {
   if (computer.is === 'gone') return ['sleep', t.mac.gone, t.home.goneWhy(moment(computer.lastAt, now))]
   if (bot.is === 'stopped') return ['down', t.bot.stopped, null]
   if (bot.is === 'working') return ['working', t.bot.works, null]
@@ -37,7 +37,24 @@ function standing({ computer, bot, tasks }: World, t: Words, now: number): [Mood
   return ['quiet', working > 0 ? t.home.working(working) : t.bot.idle, null]
 }
 
-export default function Bot() {
+/** In a tab the chat goes when the user opens another tab, so that each tab shows what it is called after. */
+function useGoesWithTab() {
+  const navigation = useNavigation()
+  useEffect(() => {
+    const tabs = navigation.getParent()
+    return tabs?.addListener('blur', () => {
+      const { routes, index } = tabs.getState()
+      // A page over all of them takes the focus too, and the user comes back to the chat from there.
+      if (routes[index]?.state?.key !== navigation.getState()?.key) navigation.dispatch(StackActions.popToTop())
+    })
+  }, [navigation])
+}
+
+/**
+ * The chat of the bot, over the page from which the user opened it. `asks`: they want to ask something about what that
+ * page shows, so they write at once.
+ */
+export function BotPage({ asks = false }: { asks?: boolean }) {
   const look = useLook()
   const t = useWords()
   const source = useSource()
@@ -48,6 +65,8 @@ export default function Bot() {
   const { items, drafts } = bot
   const here = computer.is === 'here'
   const { moves, below, toEnd, stayAtEnd } = useStaysAtEnd()
+  useGoesWithTab()
+  useEffect(() => askNothing, [])
   const now = Date.now()
   const [mood, stands, why] = standing(world, t, now)
 
@@ -55,7 +74,7 @@ export default function Bot() {
     if (focused && bot.unread) source.readBot()
   }, [focused, bot.unread, source])
 
-  // Whatever the user writes is shown to them, also what they wrote behind the big button.
+  // Whatever the user writes is shown to them, also what they wrote on another page.
   const mine = drafts.at(-1)?.id ?? items.findLast(({ kind }) => kind === 'said')?.id
   useLayoutEffect(() => {
     if (mine) stayAtEnd()
@@ -91,12 +110,9 @@ export default function Bot() {
   return (
     <>
       {IOS ? (
-        <>
-          <Stack.Title>{NO_TITLE}</Stack.Title>
-          <Stack.Toolbar placement="left">
-            <Stack.Toolbar.View hidesSharedBackground>{head}</Stack.Toolbar.View>
-          </Stack.Toolbar>
-        </>
+        <Stack.Toolbar placement="left">
+          <Stack.Toolbar.View hidesSharedBackground>{head}</Stack.Toolbar.View>
+        </Stack.Toolbar>
       ) : (
         <Stack.Title asChild>{head}</Stack.Title>
       )}
@@ -129,6 +145,8 @@ export default function Bot() {
               place={BOT}
               testID="say"
               hint={t.bot.say}
+              speaks
+              autoFocus={asks}
               quick={bot.is === 'working' || !here ? [] : t.bot.quick}
               onSend={(text, files) => source.say(text, files)}
             />

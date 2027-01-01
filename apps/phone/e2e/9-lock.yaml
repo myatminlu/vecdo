@@ -3,7 +3,8 @@ name: Vecdo locks itself, also over a sheet, and opens for the user alone
 ---
 # On Android the phone needs a code for it: adb shell locksettings set-pin 1234
 - runFlow: parts/demo.yaml
-- tapOn: Library
+- tapOn:
+    id: tab-library
 - tapOn:
     id: settings
 - scrollUntilVisible:
@@ -54,15 +55,15 @@ name: Vecdo locks itself, also over a sheet, and opens for the user alone
       id: sentence
     timeout: 10000
 # A minute out of sight closes it too, with all that was open. What was written there is still there after that.
-- tapOn: Tell the Bot
+- tapOn: New
 - extendedWaitUntil:
     visible:
-      id: voice-words
+      id: what
     timeout: 10000
 - runFlow:
     file: parts/write.yaml
     env:
-      FIELD: voice-words
+      FIELD: what
       WORDS: Add gift cards
 - pressKey: Home
 - extendedWaitUntil:

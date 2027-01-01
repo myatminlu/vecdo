@@ -1,7 +1,7 @@
 import { Stack, useRouter } from 'expo-router'
 import { type PropsWithChildren, useEffect, useRef, useState } from 'react'
 import { Animated, View } from 'react-native'
-import { askAbout } from '@/data/drafts'
+import { useAskBot } from '@/data/act'
 import { useWorld } from '@/data/source'
 import { countsOf } from '@/data/views'
 import { projectColour, useLook } from '@/look/look'
@@ -43,6 +43,7 @@ export default function Asks() {
   const look = useLook()
   const t = useWords()
   const router = useRouter()
+  const askBot = useAskBot()
   const { asks, tasks, projects } = useWorld()
   const [id, setId] = useState<string | null>(null)
   const at = Math.max(
@@ -72,10 +73,6 @@ export default function Asks() {
         </Page>
       </>
     )
-  }
-  const askBot = () => {
-    askAbout(t.task.about(ask.task))
-    router.dismissTo('/bot')
   }
   return (
     <>
@@ -109,7 +106,12 @@ export default function Asks() {
                 }}
               >
                 <Press kind="quiet" label={t.later} onPress={later} testID="later" />
-                <Press kind="quiet" label={t.ask.askBot} onPress={askBot} testID="ask-bot" />
+                <Press
+                  kind="quiet"
+                  label={t.ask.askBot}
+                  onPress={() => askBot(t.task.about(ask.task))}
+                  testID="ask-bot"
+                />
               </View>
             </Answers>
           </Card>

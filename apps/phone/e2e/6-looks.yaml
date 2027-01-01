@@ -2,27 +2,24 @@ appId: dev.vecdo.phone
 name: Every main page in both languages, dark and light
 ---
 - runFlow: parts/demo.yaml
-- tapOn: Library
+- tapOn:
+    id: tab-library
 - tapOn:
     id: settings
 - tapOn: Dark
 - takeScreenshot: 6-settings
 - runFlow: parts/back.yaml
-- runFlow: parts/back.yaml
 - runFlow:
     file: parts/pages.yaml
-    env: { NAME: 6-dark-en, HOME: Home, BOARD: Board, IDEAS: Ideas, LIBRARY: Library, BOT: Bot }
+    env: { NAME: 6-dark-en }
 - tapOn:
-    text: Home
-    leftOf: Board
-- tapOn: Library
+    id: tab-library
 - tapOn:
     id: settings
 - tapOn: Light
 - tapOn: မြန်မာ
 - takeScreenshot: 6-settings-my
 - runFlow: parts/back.yaml
-- runFlow: parts/back.yaml
 - runFlow:
     file: parts/pages.yaml
-    env: { NAME: 6-light-my, HOME: ပင်မ, BOARD: Board, IDEAS: Idea, LIBRARY: အကုန်, BOT: Bot }
+    env: { NAME: 6-light-my }
