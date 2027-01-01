@@ -28,6 +28,7 @@ import {
   searchWords,
   type VoiceEvent,
   WORDS,
+  withoutTaskLinks,
 } from '@vecdo/protocol'
 import { type WebSocket, WebSocketServer } from 'ws'
 import { AskedTwice } from './asked-twice.ts'
@@ -566,7 +567,7 @@ class Connection implements Viewer, Speaker {
           .searchHistory(projectId ?? null, query, SEARCH_LIMIT, null)
           .map(({ chatId, workspaceId, what, text, at }) => ({
             ...{ chatId, workspaceId, what, at },
-            text: excerpt(text, searchWords(query)),
+            text: excerpt(withoutTaskLinks(text), searchWords(query)),
           })),
       'chat.part': ({ chatId, until, wanted }) => chatPart(store, chatId, until, wanted),
       'chat.pages': ({ chatId, until }) => store.readPages(chatId, until),

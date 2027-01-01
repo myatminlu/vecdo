@@ -121,6 +121,7 @@ import { UsagePage } from '../settings/UsagePage.tsx'
 import { VecdoBotPage } from '../settings/VecdoBotPage.tsx'
 import { VoicePage } from '../settings/VoicePage.tsx'
 import { type EngineData, useBrowsed, useEngineData } from '../state/engine-state.ts'
+import { LinkedTasks, OpensTask } from '../state/linked-tasks.ts'
 import { Pulls } from '../state/pulls.ts'
 import { useLists, useSame, useStable } from '../state/same.ts'
 import { useSteadyState } from '../state/steady-state.ts'
@@ -1306,7 +1307,7 @@ export function Shell({
     find: (chatId: string) => {
       const chat = everything.chats.find(({ id }) => id === chatId)
       const workspace = chat && allWorkspaces.find(({ id }) => id === chat.workspaceId)
-      return chat && workspace ? { chat, name: workspace.name } : null
+      return chat && workspace ? { chat, name: chat.title } : null
     },
     nameOf: ({ accountId, model, effort }: NonNullable<Chat['next']>) => {
       const account = data.allAccounts.find(({ id }) => id === accountId)
@@ -1372,6 +1373,8 @@ export function Shell({
   )
   const onStartTask = useStable(startTask)
   const onOpenTask = useStable((workspaceId: string) => openTask(workspaceId))
+  /** The same in the chat of the panel, whose own Back leads to that chat again. */
+  const onFollowTask = useStable((workspaceId: string) => openTask(workspaceId, { inside: true }))
   /** A conversation that has just begun gets the page. */
   const onStarted = useStable((workspaceId: string) => go({ kind: 'task', workspaceId }))
   /** One that is set aside, open in the list where the user lets it or drops it. */
@@ -1408,7 +1411,7 @@ export function Shell({
       whole: sideOver && ('chat' as const),
       onWhole: sideTight ? () => setSidePanel({ ...sidePanel, open: false }) : undefined,
     }
-    return (
+    const view = (
       <TaskView
         {...{ state, data, mac, pane, task: one }}
         {...(pane === 'page' ? ofPage : ofPanel)}
@@ -1435,6 +1438,7 @@ export function Shell({
         onNote={say}
       />
     )
+    return <OpensTask value={pane === 'beside' ? onFollowTask : onOpenTask}>{view}</OpensTask>
   }
   const besideHome = besideTask && data.projects.find(({ id }) => id === besideTask.workspace.projectId)
   /** What the chat in the panel was opened from there. */
@@ -1936,7 +1940,11 @@ export function Shell({
                           <VoiceContext value={voice}>
                             <Connecting value={connecting}>
                               <Pulls value={state.pulls}>
-                                <SelectionContext value={selection}>{screen}</SelectionContext>
+                                <LinkedTasks value={state.tasks}>
+                                  <OpensTask value={onOpenTask}>
+                                    <SelectionContext value={selection}>{screen}</SelectionContext>
+                                  </OpensTask>
+                                </LinkedTasks>
                               </Pulls>
                             </Connecting>
                           </VoiceContext>

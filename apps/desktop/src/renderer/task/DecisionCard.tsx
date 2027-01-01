@@ -28,6 +28,7 @@ import { adviceOfRun, type DeciderAdviceInfo } from '../decider/plan.ts'
 import { bridge } from '../engine.ts'
 import type { MenuRow } from '../parts/Menu.tsx'
 import { Button, CheckBox, Icon } from '../parts/parts.tsx'
+import { withTasks } from '../parts/TaskLink.tsx'
 import { useMeant } from '../parts/useMeant.ts'
 import { Viewer } from '../parts/Viewer.tsx'
 import { PermissionHere } from '../permission/FullPermission.tsx'
@@ -255,7 +256,7 @@ export function DecisionCard({
       <BotSays decision={decision} />
 
       {look === 'question' || look === 'spend' || look === 'signIn'
-        ? decision.detail && <p className={styles.explanation}>{decision.detail}</p>
+        ? decision.detail && <p className={styles.explanation}>{withTasks(decision.detail)}</p>
         : command &&
           (open ? (
             <div className={styles.commandBox}>

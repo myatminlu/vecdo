@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { Chat, Decision } from '@vecdo/protocol'
+import { type Chat, type Decision, taskLink } from '@vecdo/protocol'
 import { act } from 'react'
 import { afterEach, beforeAll, expect, onTestFinished, test, vi } from 'vitest'
 import { longChat } from '../../engine/test/long-chat.ts'
@@ -598,6 +598,43 @@ test('From a chat in the panel one of its tasks opens there too, and Back shows 
   await click(row('Prices on the page'))
   await press('Close')
   expect([beside(), document.activeElement === card('The page of the rooms')]).toEqual([null, true])
+})
+
+test('The name of a task in an answer opens it beside the page, and in the panel in the place of that chat', async () => {
+  const [PRICES, FOOTER, LOGIN] = ['prices-by-season', 'footer-of-the-shop', 'login-by-mail']
+  const window = await open([done(PRICES, 'Prices'), done(FOOTER, 'Footer'), done(LOGIN, 'Login')])
+  const { open: opens, engine, all, page, panel, click, beside, title, press, writes, fieldIn, tabs } = window
+  /** The agent of a chat says something about another task, as it does in its answers. */
+  const names = async (chat: string, words: string, id: string) => {
+    engine.comes(chat, `turn-${chat}`, { type: 'text.delta', text: `It waits for ${taskLink(words, id)}.` })
+    await settle()
+  }
+  const link = (words: string, within: ParentNode | null) =>
+    all('a[data-task]', within).find((one) => one.textContent?.includes(words))
+  await opens('Prices')
+  await names(PRICES, 'Footer', FOOTER.slice(0, 8))
+  await writes(page(), 'not sent yet')
+  await click(link('Footer', page()))
+  // The chat in which they read stays where it is, with what they wrote there, and it got no tab for that.
+  expect([beside(), title(), fieldIn(page()).textContent, tabs()]).toEqual([
+    'Footer',
+    'Prices',
+    'not sent yet',
+    ['Prices'],
+  ])
+  await names(FOOTER, 'the login', LOGIN)
+  const second = link('the login', panel())
+  // Words that are not its name have it beside them.
+  expect(second?.textContent).toContain('Login')
+  await click(second)
+  expect([beside(), title(), all('[data-view="beside"]').length]).toEqual(['Login', 'Prices', 1])
+  await press('Back to “Footer”')
+  expect([beside(), title()]).toEqual(['Footer', 'Prices'])
+  // The one that has the page is not there twice.
+  await names(FOOTER, 'Prices', PRICES)
+  await click(link('Prices', panel()))
+  expect([title(), beside(), all('[data-view]').length]).toEqual(['Prices', 'Footer', 2])
+  expect(engine.turns()).toEqual([])
 })
 
 test('The tools of the page give way where there is no room for all three, and are there again when the chat goes', async () => {

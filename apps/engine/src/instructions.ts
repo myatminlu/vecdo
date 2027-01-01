@@ -19,10 +19,11 @@ import type {
   Way,
   WentOn,
 } from '@vecdo/protocol'
-import { ageText, answeredItself, LEAVE_IT, type ProjectAccess, STATUS_FENCE } from '@vecdo/protocol'
+import { ageText, answeredItself, LEAVE_IT, type ProjectAccess, STATUS_FENCE, taskLink } from '@vecdo/protocol'
 import type { FigmaApp } from './mcp-servers.ts'
 import { THROWN } from './policy.ts'
 import { bytesInWords } from './trash.ts'
+import { asName } from './vecdo-bot-lines.ts'
 
 // What the engine says to agents. It is together in one file, because these texts refer to each other.
 
@@ -248,6 +249,8 @@ The rules of the repository are in AGENTS.md, and sometimes in CLAUDE.md. Both c
 const DECIDE = `Decide small things yourself. Use your question tool when the request can mean different things with clearly different results, or when a choice is hard to change later. Ask early, give 2 to 4 options, and put "(Recommended)" after the label of the one you recommend: when the user does not answer in time, the work may go on with it. The user may also write their own answer.`
 
 const TOOLS_AND_READING = `When the user asks you to start other tasks, to tell other tasks something, to stop them, to switch the branch of the project's folder or to add or clone a project, use the tools of ${HUB} for the tasks of Vecdo. They show the tasks and accounts too.
+
+Where you name another task of Vecdo to the user in this chat, write its name as a link, also in a list or a table: ${taskLink('its name', 'a1b2c3d4')}, with its name and the first 8 letters of its id as these tools or Vecdo said them. The user sees the name alone, and a press shows them that task. Nowhere else, like in a file, a commit or a pull request.
 
 When the user stops the work, for good, like "good, I like it, stop here" or "no more review", or for now, like "hold on, let me look first", call user_stops_work of ${HUB} before you answer: without it Vecdo has your work checked and reviewed after your answer, and goes on with what is left.
 
@@ -1893,14 +1896,17 @@ export function titleRequest(asked: string, answer: string | null, style = ''): 
   return `Write a title for this conversation, for a list of chats: 2 to 6 words that say what it is about, ${language}Answer with the title only, without quotes, a full stop or anything else.\n\nThe user wrote:\n${asked.slice(0, 2_000)}${said}`
 }
 
-/** The title in an answer: its first line, without quotes, marks and a full stop around it. `null` when there is none. */
+/**
+ * The title in an answer: its first line in plain words (`asName`), without quotes, marks and a full stop around it.
+ * `null` when there is none.
+ */
 export function readTitle(answer: string): string | null {
   const line = answer
     .split('\n')
     .map((words) => words.trim())
     .find(Boolean)
-  const title = line
-    ?.replace(/^(title|titel)\s*:\s*/i, '')
+  const title = asName(line ?? '')
+    .replace(/^(title|titel)\s*:\s*/i, '')
     .replace(/^[\s"'`*#_“”‘’«»]+|[\s"'`*_“”‘’«».。]+$/g, '')
     .trim()
   if (!title) return null

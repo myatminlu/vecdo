@@ -82,6 +82,7 @@ import {
   waitsWords,
   wentOnText,
   wholeCents,
+  withoutTaskLinks,
   wokeLine,
   wokeTasks,
 } from '@vecdo/protocol'
@@ -1131,7 +1132,7 @@ export function printDecision(decision: Decision): void {
   for (const line of botWords(decision)) console.log(dim(line))
   // What the agent says its command does, before the command.
   if (about) console.log(about)
-  if (detail) console.log(dim(detail))
+  if (detail) console.log(dim(withoutTaskLinks(detail)))
   if (decision.tried) console.log(dim(triedLine(decision.tried)))
   for (const [n, { label, description, picture }] of options.entries()) {
     console.log(`  ${n + 1}  ${label}${description ? dim(`  ${description}`) : ''}`)

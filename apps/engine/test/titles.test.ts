@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
-import type { AgentEvent, Change } from '@vecdo/protocol'
+import { type AgentEvent, type Change, PERMISSION } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
@@ -15,6 +15,7 @@ const until = <T>(check: () => T | Promise<T>) => vi.waitFor(check, { timeout: 2
 async function setup() {
   const asked: TurnInput[] = []
   const answer = { title: '"Fix the login page."' }
+  const echo = echoAdapter({ delayMs: 0 })
   let release = () => {}
   const going = new Promise<void>((resolve) => {
     release = resolve
@@ -30,6 +31,10 @@ async function setup() {
           yield { type: 'turn.failed', reason: 'other', message: 'It failed' }
           return
         }
+        if (!input.readOnly && input.text.startsWith('tool ')) {
+          yield* echo.run(input).events
+          return
+        }
         if (!input.readOnly && input.text.includes('slow')) await going
         yield { type: 'text.delta', text: input.readOnly ? answer.title : 'Done.' }
         yield { type: 'turn.finished' }
@@ -37,7 +42,6 @@ async function setup() {
     }),
   }
 
-  const echo = echoAdapter({ delayMs: 0 })
   const engine = await startEngine(
     join(temporaryFolder(), 'data'),
     { echo, claude: agent, codex: echo, antigravity: echo },
@@ -149,6 +153,66 @@ test('a title is written in the language and the way that the user wants to be t
     'in the language and the way that the user wants to be talked to:\nAlways reply me in Burmese.',
   )
   expect(asked[0]?.text).not.toContain('in the language the user wrote in')
+})
+
+test('a task is called like its chat everywhere, and is found by what it was called before', async () => {
+  const { client, changes, chat } = await setup()
+  const { chat: first, say, title } = await chat()
+  const task = async () => (await client.request('workspace.list', {})).find(({ id }) => id === first.workspaceId)
+  const made = (await task())?.name
+  expect(await task()).not.toHaveProperty('formerName')
+  await say('the login does not work any more')
+  await until(async () => expect(await title()).toBe('Fix the login page'))
+  // Agents and Vecdo Bot hear the name of the workspace, and the user reads that of the chat.
+  expect(await task()).toMatchObject({ name: 'Fix the login page', formerName: made })
+  const heard = changes.flatMap((one) => (one.kind === 'workspace' ? [one.workspace] : []))
+  expect(heard.findLast(({ id }) => id === first.workspaceId)?.name).toBe('Fix the login page')
+  // What the user calls it is its one name.
+  await client.request('chat.rename', { id: first.id, title: 'Login' })
+  expect(await task()).toMatchObject({ name: 'Login' })
+  expect(await task()).not.toHaveProperty('formerName')
+})
+
+test('a task that gets its name from who splits it off keeps that, by which the user hears of it', async () => {
+  const { client, asked, chat } = await setup()
+  const { chat: lead, send, end } = await chat()
+  await client.request('chat.rename', { id: lead.id, title: 'Lead' })
+  const starts = async (more: object) => {
+    await send(`tool new_task ${JSON.stringify(more)}`)
+    await until(async () => {
+      const [question] = await client.request('decision.list', { status: 'waiting' })
+      if (!question) throw new Error('Nothing is asked yet')
+      await client.request('decision.answer', { id: question.id, answer: PERMISSION.once })
+    })
+    await end()
+  }
+  const names = async () => (await client.request('chat.list', {})).map(({ title }) => title)
+  await starts({ name: 'Three *designs* for the board', task: 'Draw the board in three ways' })
+  await starts({ task: 'The login does not work any more\nsince the new server' })
+  // Only the one without a name gets a title from its agent.
+  await until(async () => expect(await names()).toEqual(['Lead', 'Three designs for the board', 'Fix the login page']))
+  expect(asked).toHaveLength(1)
+  expect(asked[0]?.text).toContain('The login does not work any more')
+})
+
+test('no agent gives its task the name that another one has or had, and none writes more than words into it', async () => {
+  const { client, answer, chat } = await setup()
+  const [one, two, three, four] = [await chat(), await chat(), await chat(), await chat()]
+  await one.say('the login does not work any more')
+  await until(async () => expect(await one.title()).toBe('Fix the login page'))
+  await two.say('the login again')
+  await until(async () => expect(await two.title()).toBe('Fix the login page (2)'))
+  // As the eye reads it: a joiner that nobody sees makes no other name of it.
+  answer.title = 'fix\u200d the  LOGIN page'
+  await three.say('and once more')
+  await until(async () => expect(await three.title()).toBe('fix the LOGIN page (3)'))
+  // It stands in quotes, in lists and as the words of a link where agents read and write it.
+  answer.title = '[Footer](vecdo:task/240e1a2b) is "ready" | <b>*and* `green`</b>'
+  await four.say('the footer')
+  const plain = "Footer is 'ready' / ‹b›and green‹/b›"
+  await until(async () => expect(await four.title()).toBe(plain))
+  const names = (await client.request('workspace.list', {})).map(({ name }) => name)
+  expect(names).toEqual(['Fix the login page', 'Fix the login page (2)', 'fix the LOGIN page (3)', plain])
 })
 
 test('a title is the first line of the answer, without marks around it, and short', () => {

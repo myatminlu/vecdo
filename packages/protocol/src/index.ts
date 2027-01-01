@@ -3311,7 +3311,13 @@ export type Manages = z.infer<typeof Manages>
 export const Workspace = z.object({
   id: Id,
   projectId: Id,
+  /**
+   * How the task is called: like its first chat, which is the name that the user sees everywhere, in one line of plain
+   * words. Agents hear this one, so that they and the user mean the same task by it.
+   */
   name: z.string(),
+  /** How it was called when it was made, where that is another name, for whoever looks for it by that. */
+  formerName: z.string().optional(),
   branch: z.string(),
   path: z.string(),
   /** The commit it started from. `null` for workspaces of older versions. */
@@ -6611,4 +6617,5 @@ export * from './schedule.ts'
 export * from './secrets.ts'
 export * from './state.ts'
 export * from './status.ts'
+export * from './task-links.ts'
 export * from './voice.ts'

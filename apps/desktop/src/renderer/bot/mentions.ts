@@ -105,7 +105,7 @@ export function atBotRows(data: Rows, rules: Rules, words: string): Suggestion[]
   const tasks = offered.map((task): Suggestion => {
     const { workspace, chat } = task
     return {
-      ...{ kind: 'task', group: 'Tasks', name: workspace.name },
+      ...{ kind: 'task', group: 'Tasks', name: chat.title, also: workspace.formerName },
       detail: [
         data.projects.find(({ id }) => id === workspace.projectId)?.name,
         isHidden(task) && 'hidden',

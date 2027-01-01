@@ -39,7 +39,7 @@ export function firstMessages(
       workspace.automationId === null,
   )
   const task: Part | null = works
-    ? { k: 'ref', ref: { kind: 'task', id: works.chat.id }, name: works.workspace.name }
+    ? { k: 'ref', ref: { kind: 'task', id: works.chat.id }, name: works.chat.title }
     : null
   return [
     {

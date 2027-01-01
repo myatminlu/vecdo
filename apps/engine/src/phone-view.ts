@@ -11,6 +11,7 @@ import {
   type TurnEvent,
   taskIs,
   type VecdoBot,
+  withoutTaskLinks,
   wokeLine,
 } from '@vecdo/protocol'
 import { HUB_NAME, toolTitle } from './hub.ts'
@@ -37,7 +38,7 @@ const NAME = 200
 
 const cut = (text: string, most: number) => (text.length > most ? `${text.slice(0, most - 1)}…` : text)
 /** Words of an agent or the user for a phone. */
-const words = (text: string, most = WORDS) => cut(withoutSecrets(text).trim(), most)
+const words = (text: string, most = WORDS) => cut(withoutTaskLinks(withoutSecrets(text)).trim(), most)
 const wordsOr = (text: string | null | undefined) => (text ? words(text) : null)
 
 export function phoneBot(bot: Omit<VecdoBot, 'board'>, chat: { status: string; readSeq?: number | undefined } | null) {

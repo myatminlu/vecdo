@@ -1,4 +1,12 @@
-import { type GoesOn, LEFT_TITLE, type LeftOption, OLD_LEFT, type WaitsYours, waitsWhyWords } from '@vecdo/protocol'
+import {
+  type GoesOn,
+  LEFT_TITLE,
+  type LeftOption,
+  OLD_LEFT,
+  type WaitsYours,
+  waitsWhyWords,
+  withoutTaskLinks,
+} from '@vecdo/protocol'
 import { type KeyboardEvent, memo, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import iconArrowUp from '../assets/icon-arrow-up.svg'
 import iconDecider from '../assets/icon-decider.svg'
@@ -8,6 +16,7 @@ import iconPrevious from '../assets/icon-previous.svg'
 import { composing } from '../composer/MessageEditor.tsx'
 import { bridge } from '../engine.ts'
 import { Icon, StateMark } from '../parts/parts.tsx'
+import { withTasks } from '../parts/TaskLink.tsx'
 import { isSecondHalf } from '../parts/useMeant.ts'
 import { GoesOnLine, GoesOnMark, type WhatNext } from './GoesOn.tsx'
 import { goesOnWhen, type Unanswered, unanswered } from './goes-on.ts'
@@ -565,7 +574,7 @@ function Things({
             <GoesOnMark is="waits" says={waitsWhyWords(alone.stays.get(at) ?? null)} />
           </span>
         )}
-        {item.what}
+        {withTasks(item.what)}
       </p>
       {item.why && (
         <p className={styles.why}>
@@ -690,7 +699,7 @@ function Unsent({
           return (
             // biome-ignore lint/suspicious/noArrayIndexKey: the things of a note never move
             <li key={n} className={styles.listItem}>
-              <span className={styles.listWhat}>{item.what}</span>
+              <span className={styles.listWhat}>{withTasks(item.what)}</span>
               <span className={styles.listAnswer}>{answer}</span>
             </li>
           )
@@ -836,14 +845,14 @@ function Dots({
             data-at={n === at ? '' : undefined}
             data-answered={answer && answer !== SKIPPED ? '' : undefined}
             data-skipped={answer === SKIPPED ? '' : undefined}
-            aria-label={`${n + 1}. ${item.what}. ${state}`}
+            aria-label={`${n + 1}. ${withoutTaskLinks(item.what)}. ${state}`}
             aria-current={n === at ? 'step' : undefined}
             onClick={() => onGo(n)}
           >
             <span className={styles.dotMark} />
             <span className={styles.tip} aria-hidden>
               <span className={styles.tipWhat}>
-                {n + 1}. {item.what}
+                {n + 1}. {withoutTaskLinks(item.what)}
               </span>
               <span className={styles.tipState}>{state}</span>
             </span>
@@ -1027,7 +1036,7 @@ function Quiet({
             return (
               // biome-ignore lint/suspicious/noArrayIndexKey: the things of a note never move
               <li key={n} className={styles.listItem}>
-                <span className={styles.listWhat}>{item.what}</span>
+                <span className={styles.listWhat}>{withTasks(item.what)}</span>
                 <span className={styles.listAnswer}>
                   {answer !== null
                     ? answerWords(answer)

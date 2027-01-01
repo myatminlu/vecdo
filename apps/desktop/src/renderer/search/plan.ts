@@ -72,6 +72,20 @@ const taskRow = (task: Task, projects: Project[]): SearchRow => {
 const WHAT: Record<FoundMessage['what'], string> = { asked: 'You asked', answered: 'Answered', decided: 'Decided' }
 
 /**
+ * The tasks with all of these words in their names, and after them those that were called so when they were made, which
+ * say that: who read the name of then somewhere looks for that one.
+ */
+function namedTasks(tasks: Task[], projects: Project[], words: string[]): SearchRow[] {
+  const now = tasks.filter(({ chat }) => hasAll(chat.title, words))
+  const then = tasks.filter((task) => hasAll(task.workspace.formerName ?? '', words) && !now.includes(task))
+  const was = ({ workspace }: Task) => `It was called “${workspace.formerName}”`
+  return [
+    ...now.map((task) => taskRow(task, projects)),
+    ...then.map((task) => ({ ...taskRow(task, projects), line: was(task) })),
+  ]
+}
+
+/**
  * The sections of Search. Without words the recent tasks, but for those that the user hid; with words the tasks and
  * projects whose names have all of them, and what was said or decided with them, which the engine finds. One that is
  * hidden or archived is found like any other, with a mark, and words like "archived" find the page of all of these.
@@ -92,10 +106,7 @@ export function searchSections(
     {
       key: 'tasks',
       heading: 'Tasks',
-      rows: newest
-        .filter(({ chat }) => hasAll(chat.title, words))
-        .slice(0, MOST)
-        .map((task) => taskRow(task, projects)),
+      rows: namedTasks(newest, projects, words).slice(0, MOST),
     },
     {
       key: 'projects',

@@ -1,4 +1,12 @@
-import { askingPart, type Located, lastStatusJson, readStatus, STATUS_FENCE, type StatusSection } from '@vecdo/protocol'
+import {
+  askingPart,
+  type Located,
+  lastStatusJson,
+  readStatus,
+  STATUS_FENCE,
+  type StatusSection,
+  taskIdOf,
+} from '@vecdo/protocol'
 import { createContext, isValidElement, memo, type ReactNode, useContext, useMemo, useState } from 'react'
 import ReactMarkdown, { type Components, defaultUrlTransform } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -9,6 +17,7 @@ import iconFolderOpen from '../assets/icon-folder-open.svg'
 import { bridge } from '../engine.ts'
 import type { MenuRow } from '../parts/Menu.tsx'
 import { PullChip, PullMark } from '../parts/Pull.tsx'
+import { TaskLink, withTasks } from '../parts/TaskLink.tsx'
 import { type AnswerLead, AnswerNames, PassageNames } from '../parts/TaskNames.tsx'
 import { useRowMenu } from '../parts/useRowMenu.tsx'
 import { namesAnother, pullTip, pullWords, useAsked, useLinkedPull } from '../state/pulls.ts'
@@ -169,6 +178,8 @@ export function Words({ text }: { text: string }) {
               {part.label}
             </WebLink>
           )
+        const task = taskIdOf(part.target)
+        if (task) return <TaskLink key={key} id={task} words={part.label} />
         const path = pathOfHref(part.target)
         return path ? (
           <PathLink key={key} path={path} look="link">
@@ -233,11 +244,26 @@ function remarkPaths() {
   return look
 }
 
-/** Addresses as they are written. A file:// address is a path for `PathLink`, never followed; the rest as usual. */
-const urlOf = (url: string) => (/^file:/i.test(url) || pathOfHref(url) ? url : defaultUrlTransform(url))
+/**
+ * Addresses as they are written. A file:// address is a path for `PathLink`, and the id of a task is one for `TaskLink`:
+ * neither is followed. The rest as usual.
+ */
+const urlOf = (url: string) =>
+  /^file:/i.test(url) || taskIdOf(url) || pathOfHref(url) ? url : defaultUrlTransform(url)
 
-/** Text as it was written, like a message of the user or a note, with its addresses of the web as links. */
-export function Linked({ text }: { text: string }) {
+/**
+ * Text as it was written, like a message of the user or a note, with its addresses of the web as links, and the names of
+ * tasks as in an answer, like in what Vecdo Bot wrote to another task.
+ */
+export const Linked = ({ text }: { text: string }) => (
+  <>
+    {withTasks(text, (words, key) => (
+      <WithPages key={key} text={words} />
+    ))}
+  </>
+)
+
+function WithPages({ text }: { text: string }) {
   const nodes: ReactNode[] = []
   let at = 0
   for (const match of text.matchAll(/https?:\/\/[^\s<>"'`]+/g)) {
@@ -378,6 +404,13 @@ function componentsFor(
     },
     a: ({ href, children }) => {
       if (!href || !/^https?:\/\//i.test(href)) {
+        const task = href ? taskIdOf(href) : null
+        if (task)
+          return (
+            <TaskLink id={task} words={textOf(children)}>
+              {children}
+            </TaskLink>
+          )
         const path = href ? pathOfHref(href) : null
         return path ? (
           <PathLink path={path} look="link">

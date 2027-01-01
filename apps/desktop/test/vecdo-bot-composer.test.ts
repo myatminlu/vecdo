@@ -69,12 +69,20 @@ function world() {
   } as unknown as VecdoBot
   const rules = { ...BOT_DEFAULTS, on: true, logins: [saya.id, codex.id, low.id], keep: 20 }
   const workspaces = [
-    { id: 'w1', projectId: stf.id, name: 'Offline ဖတ်ရန် ပြင်', archivedAt: null },
+    { id: 'w1', projectId: stf.id, name: 'Offline ဖတ်ရန် ပြင်', formerName: 'Reading on a plane', archivedAt: null },
     { id: 'w2', projectId: shop.id, name: 'Gone', archivedAt: 5 },
     { id: 'bot', projectId: 'c', name: 'Vecdo Bot', archivedAt: null },
   ]
   const chats = [
-    { id: 'c1', workspaceId: 'w1', title: 'x', createdAt: 0, updatedAt: 3, status: 'running', lastSeq: 0 },
+    {
+      id: 'c1',
+      workspaceId: 'w1',
+      title: 'Offline ဖတ်ရန် ပြင်',
+      createdAt: 0,
+      updatedAt: 3,
+      status: 'running',
+      lastSeq: 0,
+    },
     { id: 'c2', workspaceId: 'w2', title: 'y', createdAt: 0, updatedAt: 9, status: 'finished', lastSeq: 0 },
     { id: 'bot-chat', workspaceId: 'bot', title: 'b', createdAt: 0, updatedAt: 9, status: 'finished', lastSeq: 0 },
   ]
@@ -132,7 +140,8 @@ test('"@" lists projects, accounts and tasks by group, with the provider and why
 test('"@" has a task that the user hid only once they type something, and says then that it is hidden', () => {
   const all = world()
   const hidden = { id: 'w3', projectId: all.stf.id, name: 'Offline map', archivedAt: null, hiddenAt: 5 }
-  const chat = { id: 'c3', workspaceId: 'w3', title: 'z', createdAt: 0, updatedAt: 4, status: 'finished', lastSeq: 0 }
+  const times = { createdAt: 0, updatedAt: 4, lastSeq: 0 }
+  const chat = { id: 'c3', workspaceId: 'w3', title: 'Offline map', status: 'finished', ...times }
   Object.assign(all.data, { workspaces: [...all.data.workspaces, hidden], chats: [...all.data.chats, chat] })
   const found = (words: string) =>
     rowsOf(all, '@', words).flatMap(({ group, name, detail }) => (group === 'Tasks' ? [[name, detail]] : []))
@@ -141,6 +150,8 @@ test('"@" has a task that the user hid only once they type something, and says t
     ['Offline map', 'STF Mobile · hidden'],
     ['Offline ဖတ်ရန် ပြင်', 'STF Mobile · works now'],
   ])
+  // By the name that it was made with too, and it has the one of now in the list.
+  expect(found('reading on')).toEqual([['Offline ဖတ်ရန် ပြင်', 'STF Mobile · works now']])
 })
 
 test('"@" has an API key as one of its tasks can start on it: ticked, with room in its budget, and not paused', () => {
