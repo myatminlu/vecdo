@@ -42,11 +42,15 @@ async function release(file?: RequestListener) {
     zip: { url: `${origin}/app.zip`, sha256, size: ZIP.length },
     delta: { from: '0.1.0', url: `${origin}/app.delta`, sha256, size: DELTA.length },
   })
+  const ways: object[] = []
   const progress: DownloadProgress[] = []
   let time = 0
   const relay = await startRelay({
     feed: `${origin}/feed.json`,
-    fetch: (url, init) => fetch(url, init),
+    fetch: (url, { signal, ...how }) => {
+      ways.push(how)
+      return fetch(url, { signal, ...how })
+    },
     onProgress: (one) => progress.push(one),
     now: () => (time += 1_000),
   })
@@ -55,11 +59,11 @@ async function release(file?: RequestListener) {
     const { updateTo } = (await (await fetch(relay.url)).json()).releases[0]
     return updateTo as (typeof feed.releases)[0]['updateTo']
   }
-  return { origin, feed, asked, progress, relay, read }
+  return { origin, feed, asked, ways, progress, relay, read }
 }
 
 test('the feed stays as it is but for the addresses of its files, which come through with their progress', async () => {
-  const { origin, feed, asked, progress, relay, read } = await release()
+  const { origin, feed, asked, ways, progress, relay, read } = await release()
   const updateTo = await read()
   const original = feed.releases[0]?.updateTo
   expect({ ...updateTo, url: original?.url, delta: { ...updateTo.delta, url: original?.delta?.url } }).toEqual(original)
@@ -71,6 +75,8 @@ test('the feed stays as it is but for the addresses of its files, which come thr
   const delta = Buffer.from(await (await fetch(updateTo.delta?.url ?? '')).arrayBuffer())
   expect(delta.equals(DELTA)).toBe(true)
   expect(asked).toEqual(['/feed.json', '/app.delta'])
+  // No cookie is kept or sent, by which GitHub would know this installation again.
+  expect(ways).toEqual(asked.map(() => ({ cache: 'no-store', credentials: 'omit' })))
   expect(progress.at(-1)).toEqual({ version: '0.2.0', received: 3_000, total: 3_000 })
 
   progress.length = 0
