@@ -8,7 +8,7 @@ import iconWatching from '../assets/icon-watching-12.svg'
 import { PixelV, StillV } from './PixelV.tsx'
 import { Icon } from './parts.tsx'
 import styles from './TaskMark.module.css'
-import { type MarkIs, NAME_OF_MARK } from './task-marks.ts'
+import { type MarkCount, type MarkIs, NAME_OF_MARK } from './task-marks.ts'
 
 /**
  * How a task is, in front of it in the lists of tasks, by the mark and its colour alone, as the owner chose on 2026-12-30:
@@ -55,3 +55,18 @@ export function TaskMark({
     </span>
   )
 }
+
+/** How many tasks stand in each way (`countMarks`): each mark with its number beside it, and its name for the pointer. */
+export const MarkCounts = ({ counts }: { counts: readonly MarkCount[] }) => (
+  <span className={styles.counts}>
+    {counts.map(({ is, of }) => {
+      const says = `${NAME_OF_MARK[is]}: ${of}`
+      return (
+        <span key={is} className={styles.counted} role="img" aria-label={says} title={says}>
+          <TaskMark is={is} colour="var(--status-running)" says="" />
+          {of}
+        </span>
+      )
+    })}
+  </span>
+)

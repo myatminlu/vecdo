@@ -248,7 +248,7 @@ test('a step says why it does not go on, and a goal why it takes long', () => {
   expect(why(BEGAN + 6 * HOUR + 9 * MINUTE)).toBe('GitHub still checks its pull request #7')
   pull(workspaceId, 'green', BEGAN + 6 * HOUR + 10 * MINUTE)
   known.brakes.agents.used = 3
-  expect(why()).toBe('As many agents of Vecdo Bot work now as you allow, which is 3')
+  expect(why()).toBe('Vecdo Bot has as many agents now as you allow, which is 3')
   known.problem = { what: 'Vecdo Bot has no account to work on', until: null }
   expect(why()).toBe('Vecdo Bot has no account to work on')
   known.held = { what: 'You stopped Vecdo Bot, until you resume it', at: BEGAN }

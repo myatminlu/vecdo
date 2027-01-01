@@ -690,11 +690,26 @@ const KEYS_BY_ITSELF = `Vecdo takes one by itself while no account may start any
 const CALLED =
   'People also call one of these accounts a login. You say account yourself. The login of a product that a task works on is none of these, nor is their account on GitHub or in another service.'
 
-/** The brakes and the logins in words, for the bot. */
+/**
+ * How many of the agents that have a place work and how many only wait, in words for the bot: nobody reads there that all of
+ * them work.
+ */
+export function placesSaid(used: number, waits: number): string {
+  const works = used - waits
+  const wait =
+    waits === 1 ? '1 only waits, like for a command of its own' : `${waits} only wait, like for a command of their own`
+  return `${works} ${works === 1 ? 'works' : 'work'} now and ${wait}`
+}
+
+/**
+ * The brakes and the logins in words, for the bot. `waits`: how many of the agents that have a place only wait, so that it
+ * never tells the owner that all of them work.
+ */
 export function authorityText(
   { brakes, logins, keys = [] }: BotBoard,
   worksOn: string | null,
   byItself = false,
+  waits = 0,
 ): string {
   const { agents, tasks, wakes } = brakes
   const open = logins.filter(({ closed }) => closed === null)
@@ -703,8 +718,8 @@ export function authorityText(
     `${label} (${FAMILY_NAMES[family]}${left === null ? '' : `, ${Math.floor(left)}% left`}${lentUntil ? `, all of it lent to you by the owner until ${clock(lentUntil)}` : ''})`
   return [
     agents.of === null
-      ? `- Agents that work now: ${agents.used}. No number holds you: start as many tasks as the work has parts, and Vecdo starts their agents one after the other, as fast as this computer has room for them.`
-      : `- Agents at once: ${agents.used} of ${agents.of}${agents.used >= agents.of ? '. Full: new_task is refused until one ends' : ''}.`,
+      ? `- ${waits === 0 ? `Agents that work now: ${agents.used}` : `Agents: ${placesSaid(agents.used, waits)}`}. No number holds you: start as many tasks as the work has parts, and Vecdo starts their agents one after the other, as fast as this computer has room for them.`
+      : `- Agents at once: ${agents.used} of ${agents.of}${waits === 0 ? '' : ` have a place: ${placesSaid(agents.used, waits)}`}${agents.used >= agents.of ? '. Full: new_task is refused until one ends' : ''}.`,
     `- Tasks started today: ${tasks.used}${tasks.of === null ? '' : ` of ${tasks.of}`}.`,
     `- Wake-ups today: ${wakes.used}.`,
     `- Accounts for your tasks: ${open.map(named).join(', ') || 'none now'}.`,

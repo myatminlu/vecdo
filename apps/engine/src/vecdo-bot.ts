@@ -74,6 +74,7 @@ import { PullMoves } from './pull-moves.ts'
 import { loginName, type Named, namedIn, namedShort, namedText } from './references.ts'
 import type { Runner } from './runner.ts'
 import type { Skills } from './skills.ts'
+import { stoodOf } from './stands-words.ts'
 import type { KnownGoal, KnownPull, OfPhone, Store, Wake } from './store.ts'
 import { BOT, type Round, ToAndFro } from './to-and-fro.ts'
 import {
@@ -91,6 +92,7 @@ import {
   lacksReason,
   makeBoard,
   marksText,
+  placesSaid,
   readTodo,
   saysSomething,
   todoText,
@@ -1400,8 +1402,12 @@ export class VecdoBot implements BotWakes {
     const settings = botSettings(this.#store.getSettings())
     const brakes = this.#brakes(settings, this.#now())
     if (agents > 0 && isOver(brakes.agents, agents)) {
+      const { used, of } = brakes.agents
+      const waits = this.#onlyWait(brakes)
+      // It tells the owner what stands here, who sees on the Board how many work.
+      const now = waits === 0 ? `${used} agents work now` : `${used} agents have a place: ${placesSaid(used, waits)}`
       throw new BotRefused(
-        `${brakes.agents.used} agents work now, and the owner allows ${brakes.agents.of} at once. Put it into the todo list: you are woken when one ends.`,
+        `${now}, and the owner allows ${of} at once. Put it into the todo list: you are woken when one ends.`,
       )
     }
     if (tasks > 0 && isOver(brakes.tasks, tasks)) {
@@ -1547,10 +1553,16 @@ export class VecdoBot implements BotWakes {
     return `${names.slice(0, -1).join(', ')} and ${names.at(-1)} wrote to each other, ${times} rounds`
   }
 
+  /** Of the agents that have a place, how many only wait: a command of theirs still runs, or somebody has to answer them. */
+  #onlyWait({ agents: { chatIds = [] } }: VecdoBotState['board']['brakes']): number {
+    return chatIds.filter((id) => stoodOf(this.#store.getChat(id), this.#stateOf).is !== 'works').length
+  }
+
   #brakes(settings: BotSettings, now: number): VecdoBotState['board']['brakes'] {
     const today = dayStart(now)
+    const chatIds = this.#working()
     return {
-      agents: { used: this.#working().length + this.#starting, of: settings.agents },
+      agents: { used: chatIds.length + this.#starting, of: settings.agents, chatIds },
       tasks: { used: this.#store.countBotLog(['start'], today) + this.#startingTasks, of: settings.tasksADay },
       wakes: { used: this.#store.countBotLog(['wake'], today), of: null },
     }
@@ -2017,7 +2029,12 @@ export class VecdoBot implements BotWakes {
       at: clock(board.at),
       news: [isHeld(holding) && heldNote(holding), happened].filter(Boolean).join('\n'),
       authority: [
-        authorityText(board, `${account.label} (${FAMILY_NAMES[account.family]})`, keysAtLimit === true),
+        authorityText(
+          board,
+          `${account.label} (${FAMILY_NAMES[account.family]})`,
+          keysAtLimit === true,
+          this.#onlyWait(board.brakes),
+        ),
         answeringText(bot, bot.order ? clock(bot.order) : null),
         handedText(this.#handed()),
         this.#cards?.told(),

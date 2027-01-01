@@ -35,9 +35,10 @@ import {
 import { LOW_BUDGET } from '../composer/limits.ts'
 import { asideWords } from '../decisions/plan.ts'
 import { modelName } from '../new-conversation/plan.ts'
-import { type MarkIs, markOf, markOfState, NAME_OF_MARK } from '../parts/task-marks.ts'
+import { countMarks, type MarkCount, type MarkIs, markOf, markOfState, NAME_OF_MARK } from '../parts/task-marks.ts'
 import { canUndo, dayOf } from '../settings/kept.ts'
 import type { BoxEntry } from '../shell/lead.ts'
+import { canPause } from '../shell/pause-plan.ts'
 import type { Route } from '../shell/plan.ts'
 import type { EngineData } from '../state/engine-state.ts'
 import { timeOfDay, timeWithDay } from '../task/transcript.ts'
@@ -250,6 +251,50 @@ export function headWords(bot: VecdoBot, accounts: readonly Account[]): string {
   ]
     .filter(Boolean)
     .join(' · ')
+}
+
+type AgentsUsed = VecdoBot['board']['brakes']['agents']
+
+/**
+ * The agents that have a place, by how the task of each stands, as its mark says it everywhere. One that only waits, like
+ * for a command in the background, keeps its place too, and was told as one that works, as the owner saw on 2027-01-01:
+ * "15 / 8 agents" beside "Working 7". Those that are just about to begin have no chat yet. `null`: an older engine does not
+ * say which they are.
+ */
+export function agentsAt({ used, chatIds }: AgentsUsed, chats: readonly Chat[]): MarkCount[] | null {
+  if (!chatIds) return null
+  const places = new Set(chatIds)
+  const counts = countMarks(chats.filter((chat) => places.has(chat.id) && canPause(chat)))
+  const begin = used - chatIds.length
+  if (begin <= 0) return counts
+  const next = counts.find(({ is }) => is === 'next')
+  return next
+    ? counts.map((one) => (one === next ? { ...one, of: one.of + begin } : one))
+    : [
+        ...counts.filter(({ is }) => is === 'works'),
+        { is: 'next', of: begin },
+        ...counts.filter(({ is }) => is !== 'works'),
+      ]
+}
+
+/** The same in words, like "7 work and 8 only wait". */
+export function agentsWords(counts: readonly MarkCount[] | null, { used }: Pick<AgentsUsed, 'used'>): string {
+  if (!counts) return String(used)
+  const works = counts.find(({ is }) => is === 'works')?.of ?? 0
+  const waits = counts.reduce((sum, { of }) => sum + of, 0) - works
+  const words = [
+    works > 0 && `${works} ${works === 1 ? 'works' : 'work'}`,
+    waits > 0 && `${waits} only ${waits === 1 ? 'waits' : 'wait'}`,
+  ]
+  return words.filter(Boolean).join(' and ') || 'none'
+}
+
+/** Why no more agents begin, or that nothing holds them, for the pointer that rests on how many they are. */
+export function agentsHint(counts: readonly MarkCount[] | null, agents: AgentsUsed): string {
+  const { used, of } = agents
+  const now = `Now ${agentsWords(counts, agents)}. One that only waits, like for a command in the background, keeps its place.`
+  if (of === null) return `${now} Nothing limits how many they are.`
+  return used >= of ? `${now} You allow ${of} at once, so nothing new begins before one ends.` : now
 }
 
 /** The banner over its chat while it is stopped: who stopped it and when, and what follows from it. */
@@ -496,10 +541,17 @@ const FIRST: readonly MarkIs[] = [
   ...(['rests', 'paused', 'stopped', 'new'] as const),
 ]
 
-/** How a main chat stands with all of its tasks: like "1 / 3 done", with the mark of what needs someone first. */
-export function familyWord({ main, tasks, done, of }: BotFamily): { is: MarkIs; text: string } {
-  const marks = new Set([main, ...tasks].map((task) => taskWord(task).is))
-  return { is: FIRST.find((is) => marks.has(is)) ?? 'done', text: `${done} / ${of} done` }
+/**
+ * How a main chat stands with all of its tasks: like "1 / 3 done", with the mark of what needs someone first. `says`: whose
+ * mark that is, because every list shows the main chat itself by its own.
+ */
+export function familyWord({ main, tasks, done, of }: BotFamily): { is: MarkIs; says: string; text: string } {
+  const own = taskWord(main).is
+  const marks = new Set([own, ...tasks.map((task) => taskWord(task).is)])
+  const is = FIRST.find((one) => marks.has(one)) ?? 'done'
+  const name = NAME_OF_MARK[is]
+  const says = own === is ? name : `One of its tasks: ${name.charAt(0).toLowerCase()}${name.slice(1)}`
+  return { is, says, text: `${done} / ${of} done` }
 }
 
 /** A main chat with all of its tasks, as the board of the bot has it. One that is quiet for long is not on it. */

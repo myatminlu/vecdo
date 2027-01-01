@@ -16,6 +16,9 @@ import {
 import { expect, test } from 'vitest'
 import {
   actionName,
+  agentsAt,
+  agentsHint,
+  agentsWords,
   answeredWords,
   asideMeanwhile,
   awayLines,
@@ -426,6 +429,41 @@ test('the sidebar is not drawn again for a step of the bot that changes nothing 
   expect(listsOf(first, off, tasks, sideOf(off, false)).sidebar.bot?.look).toBe('off')
 })
 
+test('how many agents have a place is told by how their tasks stand, with those that begin in a moment', () => {
+  const chat = (id: string, more: Partial<Chat>) =>
+    ({ id, workspaceId: id, updatedAt: 0, lastTurn: null, ...more }) as Chat
+  const chats = [
+    chat('a', { status: 'running', state: stands('works') }),
+    chat('b', { status: 'running', state: stands('watches', { waitsFor: 'command' }) }),
+    chat('c', { status: 'waiting', state: stands('needs', { waitsFor: 'answer' }) }),
+    // It has ended, and the board of the bot comes a moment later.
+    chat('d', { status: 'finished', state: stands('done') }),
+    // The user started it themselves, so it has no place among these.
+    chat('e', { status: 'running', state: stands('works') }),
+  ]
+  const at = (used: number, chatIds: string[] | undefined, of: number | null = 4) => {
+    const agents = { used, of, ...(chatIds ? { chatIds } : {}) }
+    const counts = agentsAt(agents, chats)
+    return {
+      counts: counts?.map(({ is, of }) => `${is} ${of}`),
+      words: agentsWords(counts, agents),
+      hint: agentsHint(counts, agents),
+    }
+  }
+  expect(at(4, ['a', 'b', 'c', 'd'])).toMatchObject({
+    counts: ['works 1', 'watches 1', 'needs 1'],
+    words: '1 works and 2 only wait',
+    hint: 'Now 1 works and 2 only wait. One that only waits, like for a command in the background, keeps its place. You allow 4 at once, so nothing new begins before one ends.',
+  })
+  // One that was started a moment ago has no chat yet.
+  expect(at(2, ['a'])).toMatchObject({ counts: ['works 1', 'next 1'], words: '1 works and 1 only waits' })
+  expect(at(0, [])).toMatchObject({ counts: [], words: 'none' })
+  expect(at(1, ['a'], null).hint).toContain('Now 1 works. ')
+  expect(at(1, ['a'], null).hint).toContain('Nothing limits how many they are.')
+  // An older engine says only how many.
+  expect(at(3, undefined)).toMatchObject({ counts: undefined, words: '3' })
+})
+
 test('while it is stopped, the banner says by whom, when, and what is held', () => {
   const by = (more: object, now = AT) => {
     const stopped = { at: AT, by: 'user', tasks: 5, kept: 2, events: 3, ...more }
@@ -488,7 +526,10 @@ test('a task whose turn ended is told on the board by what is still open in it, 
   expect(taskWord(step)).toEqual({ is: 'asks', text: 'Needs you' })
   // So its main chat does not look as if an agent waited either.
   const over = { status: 'finished' as const, state: stands('done') }
-  expect(familyWord({ main: over, tasks: [over, step], done: 1, of: 2 } as unknown as BotFamily).is).toBe('asks')
+  const family = { main: over, tasks: [over, step], done: 1, of: 2 } as unknown as BotFamily
+  // Every list shows the main chat itself by its own mark, so this one says whose it is.
+  expect(familyWord(family)).toEqual({ is: 'asks', says: 'One of its tasks: needs you', text: '1 / 2 done' })
+  expect(familyWord({ ...family, main: step } as unknown as BotFamily).says).toBe('Needs you')
   // An older engine says only how its turn is.
   expect(taskWord({ status: 'finished' }).text).toBe('Done')
   expect(taskWord({ status: 'interrupted' })).toEqual({ is: 'problem', text: 'Cut off' })

@@ -1435,6 +1435,10 @@ export function timeWithDay(at: number, now = Date.now()): string {
   return `${DAY.format(date)}, ${timeOfDay(at)}`
 }
 
+/** The same where there is no room for both: the day alone, like "Dec 5", where that was not today. */
+export const timeOrDay = (at: number, now = Date.now()): string =>
+  new Date(at).toDateString() === new Date(now).toDateString() ? timeOfDay(at) : DAY.format(at)
+
 /** The same of a message, which was sent "Just now" for a minute. */
 export const sentAt = (at: number, now = Date.now()): string =>
   now - at < JUST_NOW_MS ? 'Just now' : timeWithDay(at, now)

@@ -69,7 +69,7 @@ import { goneIn } from './mentions.ts'
 import { type Needs, NeedsLine } from './NeedsLine.tsx'
 import { Perch } from './Perch.tsx'
 import { type BotPages, type BotTab, COMPUTER, listWidth, tabOfPage } from './panel.ts'
-import { askerName, botQuestions, haltedWords, ledByBot, stoppedWords } from './plan.ts'
+import { agentsAt, askerName, botQuestions, haltedWords, ledByBot, stoppedWords } from './plan.ts'
 import { openSetUp } from './setting-up.ts'
 import { SET_UP } from './setup.ts'
 import { useBotMentions } from './useBotMentions.ts'
@@ -352,6 +352,7 @@ export function BotPage(props: PageProps) {
                     />
                     <Board
                       bot={bot}
+                      places={agentsAt(bot.board.brakes.agents, data.chats)}
                       handed={handed}
                       own={settings?.vecdoBot ?? BOT_DEFAULTS}
                       picker={picker}

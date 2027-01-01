@@ -316,7 +316,7 @@ test('what holds all of the goals up is told once for each of them, and what the
   expect(line()).toEqual(['Vecdo Bot has started as many tasks today as you allow, which is 5', 'Then “Write it”'])
   known.brakes = { ...NO_BRAKES, agents: { used: 2, of: 2 } }
   pass(DAY)
-  expect(line()?.[0]).toBe('As many agents of Vecdo Bot work now as you allow, which is 2')
+  expect(line()?.[0]).toBe('Vecdo Bot has as many agents now as you allow, which is 2')
   expect(told()).toEqual([])
   expect(clock.now).toBeGreaterThan(NOW + DAY)
 })

@@ -882,7 +882,7 @@ function movesOf({ steps }: KnownGoal, states: readonly StepNow[], { held, probl
   const isFull = isReached(brakes.agents)
   const isUsedUp = isReached(brakes.tasks)
   const full = isFull
-    ? `As many agents of Vecdo Bot work now as you allow, which is ${brakes.agents.of}`
+    ? `Vecdo Bot has as many agents now as you allow, which is ${brakes.agents.of}`
     : isUsedUp
       ? `Vecdo Bot has started as many tasks today as you allow, which is ${brakes.tasks.of}`
       : null

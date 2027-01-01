@@ -4919,6 +4919,12 @@ export type BotLeftOut = z.infer<typeof BotLeftOut>
 
 /** `of`: `null` where no number holds it. */
 const Used = z.object({ used: z.int().min(0), of: z.int().min(0).nullable() })
+/**
+ * The agents that have a place. `chatIds`: in which chats, without those that are just about to begin. In some of them an
+ * agent only waits, like for a command in the background, and keeps its place all the same, so how many work is said by how
+ * these stand (`Chat.state`) and never by `used`. Older engines do not say them.
+ */
+const UsedByAgents = Used.extend({ chatIds: z.array(Id).optional().catch(undefined) })
 
 /** Something that Vecdo Bot put off until a time (`at`), or until something happens on GitHub (`what`, in words). */
 export const BotWaitsFor = z.object({
@@ -4956,7 +4962,7 @@ export const BotBoard = z.object({
   /** The API keys that the user ticked for its tasks. Older engines do not say it. */
   keys: z.array(BotKey).optional(),
   /** `wakes` is only a count and holds nothing: its `of` is always `null`, for windows that expect it. */
-  brakes: z.object({ agents: Used, tasks: Used, wakes: Used }),
+  brakes: z.object({ agents: UsedByAgents, tasks: Used, wakes: Used }),
   goals: z.array(BotGoal),
   /** What waits for the user on their list, the newest first, at most a hundred. Older engines do not say it. */
   aside: z.array(BotAside).optional(),

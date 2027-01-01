@@ -40,6 +40,23 @@ export const NAME_OF_MARK: Record<MarkIs, string> = {
   rests: ON_HOLD,
 }
 
+/** How many tasks have a mark. */
+export interface MarkCount {
+  is: MarkIs
+  of: number
+}
+/** In which order they are counted: what works, what goes on soon, what waits for something, and then what stands still. */
+const COUNTED: readonly MarkIs[] = [
+  ...(['works', 'looks', 'next', 'watches', 'needs', 'asks', 'later'] as const),
+  ...(['problem', 'rests', 'paused', 'stopped', 'new', 'done'] as const),
+]
+
+/** How many of these tasks stand in each way, by the same marks as in every list, so that nothing that waits is told as work. */
+export function countMarks(chats: readonly Stood[]): MarkCount[] {
+  const marks = chats.map((chat) => markOf(chat))
+  return COUNTED.map((is) => ({ is, of: marks.filter((one) => one === is).length })).filter(({ of }) => of > 0)
+}
+
 /** Whether it is the turn of its agent, also where that waits for who looks at what it asks before the user does. */
 export const isAtWork = (is: MarkIs): boolean => is === 'works' || is === 'looks'
 

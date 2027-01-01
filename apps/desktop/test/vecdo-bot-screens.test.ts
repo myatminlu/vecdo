@@ -491,10 +491,35 @@ test('all that is about the bot itself is one line, which says a brake that hold
   await click(button('Vecdo Bot', holder))
   // What is left of an account is kept for the user, in words to them.
   expect(holder.querySelector('[title*="kept for you"]')?.textContent).toContain('12% left')
-  expect(holder.textContent).toContain('Agents at once2 / 6Tasks started40 / 40Wake-ups31')
+  expect(holder.textContent).toContain('Agents at once2limit 6Tasks started40 / 40Wake-ups31')
   // Without one that holds there is nothing beside its name.
   await click(button('Vecdo Bot', holder))
   expect((await draw(board({ tasks: { used: 40, of: null } }))).textContent).toBe('Vecdo Bot')
+})
+
+test('the agents that have a place are told by what each does, so that one that only waits is not one that works', async () => {
+  const { bot } = world().data
+  const brakes = { ...BOARD.brakes, agents: { used: 15, of: 8 } }
+  const counts = [
+    { is: 'works' as const, of: 7 },
+    { is: 'watches' as const, of: 8 },
+  ]
+  const at = (places: typeof counts | null) =>
+    createElement(app.Board, {
+      ...{ bot: { ...bot, board: { ...BOARD, brakes } } as VecdoBot, places, own: BOT_DEFAULTS },
+      ...{ handed: [], picker: null, notes: [], onOpenTask: () => {}, onOpenProject: () => {}, onManage: () => {} },
+    })
+  const holder = await draw(at(counts))
+  const marks = (within: Element | null) =>
+    [...(within?.querySelectorAll('[role="img"]') ?? [])].map((one) => one.getAttribute('aria-label'))
+  const places = holder.querySelector('[title^="Now 7 work and 8 only wait."]')
+  expect(places?.textContent).toBe('78limit 8')
+  expect(marks(places)).toEqual(['Working: 7', 'Watching: 8'])
+  expect(places?.getAttribute('title')).toContain('You allow 8 at once, so nothing new begins before one ends.')
+  // Nothing there says 15, which looked like as many agents that work.
+  expect(holder.textContent).not.toContain('15')
+  // An older engine does not say which they are.
+  expect((await draw(at(null))).textContent).toContain('15limit 8')
 })
 
 test('beside its chat stands a main chat with its numbered tasks, and the user says who manages them', async () => {
@@ -536,7 +561,7 @@ test('beside its chat stands a main chat with its numbered tasks, and the user s
   // What needs someone first is the colour of the whole, although the main chat itself works.
   const marks = [...part.querySelectorAll('[role="img"]')].map((one) => one.getAttribute('aria-label'))
   expect(marks.filter((one) => one !== 'Led by Vecdo Bot')).toEqual([
-    ...['Stopped by a problem', 'Done', 'Stopped by a problem'],
+    One of its tasks: ...['Stopped by a problem', 'Done', 'Stopped by a problem'],
   ])
   expect(button('Main chat', part).getAttribute('aria-pressed')).toBe('true')
   expect(button('Main chat', part).title).toContain('may change this until you choose')
