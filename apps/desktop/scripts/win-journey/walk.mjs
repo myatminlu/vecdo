@@ -169,6 +169,18 @@ await openBrowsers('browser-early')
 await inGuard('guard-browser', 'The real agents start in the guard while a browser is open', { browser: true })
 
 const CANCELLED = 'Cancelled. Nothing was changed.'
+/**
+ * Connects an agent and waits until the setup says that the browser is open. The day's update of an agent begins as soon
+ * as its sign-in has ended, and whoever presses meanwhile reads "Try again in a moment": the user does that.
+ */
+const opens = async (see, agent) => {
+  for (const last = Date.now() + 120_000; ; await sleep(3_000)) {
+    await connect(see, agent)
+    const now = await follow(see, 60, ({ says }) => /Your browser is open|Try again in a moment/.test(says))
+    if (!now || /Your browser is open/.test(now.says)) return now !== null
+    if (Date.now() > last) return false
+  }
+}
 await step('sign-in-cancel', 'The browser is closed without a sign-in', async ({ see, shot }) => {
   closeBrowsers()
   const [agent] = AGENTS
@@ -192,12 +204,10 @@ await step(
   'The page says no to the account, and the next one is taken, while the browser stays open',
   async ({ see, shot, screen }) => {
     const before = pagesInEdge()
-    const opening = pagesWithin(120)
+    const opening = pagesWithin(240)
     const wrong = []
     for (const agent of AGENTS) {
-      await connect(see, agent)
-      const waits = await follow(see, 60, ({ says }) => /Your browser is open/.test(says))
-      if (!waits) wrong.push(`The sign-in of ${agent.name} does not say that the browser is open`)
+      if (!(await opens(see, agent))) wrong.push(`The sign-in of ${agent.name} does not say that the browser is open`)
       await sleep(4_000)
       await shot(agent.family)
       if (agent === AGENTS.at(-1)) break
@@ -371,7 +381,7 @@ await openBrowsers()
 for (const agent of AGENTS) await hi(agent, PROJECTS[0], ' while a browser is open', 'browser', { browser: true })
 closeBrowsers()
 
-await step('stop', 'Stop while an agent works, and going on', async ({ see, shot }) => {
+await step('stop', 'Stop while an agent works, a word to it after that, and going on', async ({ see, shot }) => {
   const sent = await send('wait', { project: PROJECTS[0].name, agent: AGENTS[1] })
   const chat = await ending(sent, 60, ({ status }) => status === 'running')
   await sleep(4_000)
@@ -381,18 +391,23 @@ await step('stop', 'Stop while an agent works, and going on', async ({ see, shot
   const stopped = await ending(sent, 30, ({ status }) => status !== 'running')
   see(`${stopped.status} after ${Date.now() - began} ms`)
   await shot('stopped')
+  const after = (turn) =>
+    ending(sent, 60, ({ status, lastTurn }) => status !== 'running' && lastTurn?.id !== turn.lastTurn?.id)
   await view.click({ selector: '[data-composer]' })
   await view.type('HI again')
   await view.click({ text: 'Send' })
-  const again = await ending(
-    sent,
-    60,
-    ({ status, lastTurn }) => status !== 'running' && lastTurn?.id !== chat.lastTurn?.id,
-  )
+  // That asks for no work, so it is answered and the task stays stopped, until the user has it go on.
+  const again = await after(chat)
   see(`${again.status}: ${again.lastTurn?.result}`)
+  await shot('answered')
+  if (again.status !== 'paused' || !again.lastTurn?.result?.endsWith('HI again'))
+    throw new Error(`It was not answered, or it goes on: ${again.lastTurn?.failure?.message ?? again.status}`)
+  await sleep(1_000)
+  await view.click({ text: 'Continue' })
+  const on = await after(again)
+  see(`${on.status}: ${on.lastTurn?.result}`)
   await shot('went-on')
-  if (again.status !== 'finished')
-    throw new Error(`It did not go on: ${again.lastTurn?.failure?.message ?? again.status}`)
+  if (on.status !== 'finished') throw new Error(`It did not go on: ${on.lastTurn?.failure?.message ?? on.status}`)
 })
 
 await step('close-while-working', 'Vecdo is closed and opened again while an agent works', async ({ see, shot }) => {
