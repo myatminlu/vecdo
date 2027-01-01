@@ -5,24 +5,13 @@ appId: dev.vecdo.phone
     when:
       platform: iOS
     commands:
-      # Only the first time: whether Vecdo may ask for a face at all.
-      - tapOn:
-          text: Allow|OK
-          optional: true
-      - evalScript: ${http.get('http://localhost:8931')}
+      - evalScript: ${http.get('http://localhost:8931/them')}
 - runFlow:
     when:
       platform: Android
     commands:
-      - runFlow:
-          when:
-            visible:
-              id: unlock
-          commands:
-            - tapOn:
-                id: unlock
-            - extendedWaitUntil:
-                visible: Unlock Vecdo
-                timeout: 10000
+      - extendedWaitUntil:
+          visible: (Unlock|Lock) Vecdo.*
+          timeout: 10000
       - inputText: "1234"
       - pressKey: Enter

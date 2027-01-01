@@ -8,6 +8,7 @@ import UIKit
 public class ThisPhoneModule: Module {
   private var hides = false
   private var cover: UIView?
+  private lazy var searchEnds = SearchEnds { [weak self] in self?.sendEvent("searchEnds") }
 
   public func definition() -> ModuleDefinition {
     Name("ThisPhone")
@@ -61,6 +62,13 @@ public class ThisPhoneModule: Module {
 
     // The system moves a page to the cursor only as somebody writes, and not when the keyboard or a button comes over it.
     AsyncFunction("showCursor") { self.showCursor() }.runOnQueue(.main)
+
+    // Since iOS 27 the search in a bar is not told any more that the user closed it, only who shows it.
+    Events("searchEnds")
+    AsyncFunction("watchSearch") {
+      guard let search = self.windows.lazy.compactMap(\.rootViewController).compactMap(self.search).first else { return }
+      search.delegate = self.searchEnds
+    }.runOnQueue(.main)
   }
 
   private var windows: [UIWindow] {
@@ -102,6 +110,21 @@ public class ThisPhoneModule: Module {
   private func written(in view: UIView) -> (UIView & UITextInput)? {
     if view.isFirstResponder { return view as? (UIView & UITextInput) }
     return view.subviews.lazy.compactMap(self.written).first
+  }
+
+  /// The search in the bar of a page, or of one in it.
+  private func search(in page: UIViewController) -> UISearchController? {
+    page.navigationItem.searchController ?? page.children.lazy.compactMap(self.search).first
+  }
+}
+
+private final class SearchEnds: NSObject, UISearchControllerDelegate {
+  private let tell: () -> Void
+  init(tell: @escaping () -> Void) { self.tell = tell }
+
+  func didDismissSearchController(_ search: UISearchController) {
+    search.searchBar.text = nil
+    tell()
   }
 }
 

@@ -5,7 +5,7 @@ import { Sources, useMaybeSource } from '@/data/source'
 import { Closed, useLock } from '@/lock/lock'
 import { LookGiver } from '@/look/giver'
 import { Doll } from '@/parts/doll'
-import { CHAT, NO_TITLE, useStackLook } from '@/parts/page'
+import { NO_TITLE, useChatLook, useStackLook } from '@/parts/page'
 import { Press } from '@/parts/press'
 import { Say } from '@/parts/say'
 import { Shield } from '@/parts/shield'
@@ -27,6 +27,7 @@ function Pages() {
   const chosen = useMaybeSource() !== null
   const t = useWords()
   const look = useStackLook(false)
+  const chat = useChatLook()
   const dark = useColorScheme() !== 'light'
   // What the app begins with, and where every page leads that is closed now, also when it was opened by a link.
   const instead = { name: chosen ? '(tabs)' : 'welcome' }
@@ -47,7 +48,7 @@ function Pages() {
         <Stack.Screen name="task/[id]" options={{ title: '' }} />
         <Stack.Screen name="file/[id]" options={{ title: '' }} />
         <Stack.Screen name="asks" options={{ title: '' }} />
-        <Stack.Screen name="ask-bot" options={CHAT} />
+        <Stack.Screen name="ask-bot" options={chat} />
         <Stack.Screen name="library/projects" options={{ ...large, title: t.library.projects }} />
         <Stack.Screen name="library/project/[name]" options={{ ...large, title: '' }} />
         <Stack.Screen name="library/automations" options={{ ...large, title: t.library.automations }} />

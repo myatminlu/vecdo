@@ -3,13 +3,16 @@ import { useCallback, useEffect, useRef } from 'react'
 /** So long after something came, a press was meant for what stood there before it. */
 export const NEW = 500
 
+/** For how long something takes. Nobody puts this clock back, as they may that of the phone, after which no press counted. */
+export const ticks = (): number => performance.now()
+
 /** Says of a press whether the user can have seen what it is on, since that is there. */
 export function useMeant(): () => boolean {
   const since = useRef(Number.POSITIVE_INFINITY)
   useEffect(() => {
-    since.current = Date.now()
+    since.current = ticks()
   }, [])
-  return useCallback(() => Date.now() - since.current >= NEW, [])
+  return useCallback(() => ticks() - since.current >= NEW, [])
 }
 
 /**
@@ -19,7 +22,7 @@ export function useMeant(): () => boolean {
 export function firstTaps(): () => boolean {
   let last = Number.NEGATIVE_INFINITY
   return () => {
-    const now = Date.now()
+    const now = ticks()
     const isFirst = now - last >= NEW
     last = now
     return isFirst

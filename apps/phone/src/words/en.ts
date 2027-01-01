@@ -130,7 +130,7 @@ export const en = {
     waits: 'Waits for your Mac',
     away: 'Your Mac does not answer. What you write down waits on this phone and goes there by itself.',
     used: (n: number) => `Used ${n}`,
-    from: (time: string) => `Your idea from ${time}`,
+    from: (time: string) => `Idea from ${time}`,
     noProject: 'No project',
     start: 'Start it as a task',
     needs: 'Choose a project to start it.',

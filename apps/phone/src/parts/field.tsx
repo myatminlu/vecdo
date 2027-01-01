@@ -1,4 +1,4 @@
-import { type ComponentRef, type Ref, useLayoutEffect, useRef, useState } from 'react'
+import { type ComponentRef, type Ref, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { TextInput, type TextInputProps, View, type ViewStyle } from 'react-native'
 import { inField, isTall } from '@/look/letters'
 import { inkOf, useLetters, useLook } from '@/look/look'
@@ -24,9 +24,13 @@ interface Props extends FieldProps {
   style?: ViewStyle
 }
 
+/** So long after the last letter the words of a field rest. */
+const RESTS = 150
+
 /**
  * An iPhone measures its field by what stood in it before, so one in which the app itself put words, or took them away,
- * keeps its earlier height. This says when it has to be measured once more, and is `onText` for what is typed.
+ * keeps its earlier height, and so does one that gets many at once while the app is busy. This says when it has to be
+ * measured once more, and is `onText` for what is typed.
  */
 function useMeasuredAnew(text: string, onText: (text: string) => void) {
   const typed = useRef(text)
@@ -35,6 +39,12 @@ function useMeasuredAnew(text: string, onText: (text: string) => void) {
     if (!IOS || text === typed.current) return
     typed.current = text
     setAnew((was) => !was)
+  }, [text])
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each letter begins this anew
+  useEffect(() => {
+    if (!IOS) return
+    const rests = setTimeout(() => setAnew((was) => !was), RESTS)
+    return () => clearTimeout(rests)
   }, [text])
   const write = (words: string) => {
     typed.current = words

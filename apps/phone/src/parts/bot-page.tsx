@@ -158,7 +158,7 @@ export function BotPage({ about }: { about?: string }) {
               autoFocus={about !== undefined}
               quick={task || bot.is === 'working' || !here ? [] : t.bot.quick}
               onSend={(text, files) => {
-                source.say([task && t.task.about(task.name), text].filter(Boolean).join(': '), files)
+                source.say([task && t.task.about(task.name), text].filter(Boolean).join(': '), files, task?.id)
                 setAsksAbout(undefined)
               }}
             />

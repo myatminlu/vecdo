@@ -37,8 +37,21 @@ export function useStackLook(large = true) {
 
 /** A bar with words of its own, and not only with buttons of glass, hides what goes on behind it. */
 export const HEAD = ANDROID ? {} : ({ scrollEdgeEffects: { top: 'hard' } } as const)
-/** The chat of the bot has the bot itself in its bar, beside the button that leads back, and no other name. */
-export const CHAT = { title: '', ...(!ANDROID && { ...HEAD, headerLargeTitleEnabled: false, headerBackVisible: true }) }
+/**
+ * The chat of the bot has the bot itself in its bar, beside the button that leads back, and no other name. How it stands is
+ * written small there, and nobody reads that over a message, so the bar of an iPhone lets nothing through here.
+ */
+export function useChatLook() {
+  const { ground } = useLook()
+  const solid = { backgroundColor: ground }
+  return {
+    title: '',
+    ...(!ANDROID && {
+      ...{ ...HEAD, headerLargeTitleEnabled: false, headerBackVisible: true },
+      ...{ headerStyle: solid, headerLargeStyle: solid },
+    }),
+  }
+}
 
 /** For the buttons of a page that close it. However fast they are pressed, the one below it stays, as it is. */
 export function useClose(): () => void {

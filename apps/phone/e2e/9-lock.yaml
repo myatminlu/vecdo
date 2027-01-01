@@ -28,6 +28,10 @@ name: Vecdo locks itself, also over a sheet, and opens for the user alone
             - tapOn:
                 id: Open with .*
                 point: 92%, 50%
+            # Only the first time: whether Vecdo may ask for a face at all.
+            - tapOn:
+                text: Allow|OK
+                optional: true
             - runFlow: parts/it-is-me.yaml
             - extendedWaitUntil:
                 visible:
@@ -49,6 +53,8 @@ name: Vecdo locks itself, also over a sheet, and opens for the user alone
 - takeScreenshot: 9-locked
 - assertNotVisible:
     id: sentence
+- tapOn:
+    id: unlock
 - runFlow: parts/it-is-me.yaml
 - extendedWaitUntil:
     visible:
@@ -79,6 +85,8 @@ name: Vecdo locks itself, also over a sheet, and opens for the user alone
     timeout: 20000
 - takeScreenshot: 9-locked-again
 - assertNotVisible: Add gift cards
+- tapOn:
+    id: unlock
 - runFlow: parts/it-is-me.yaml
 - extendedWaitUntil:
     visible: Add gift cards
