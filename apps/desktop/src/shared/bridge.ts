@@ -46,8 +46,10 @@ export interface BrowserBridge {
   /** Opens what the page of `tab` shows in the browser of the user. */
   openOutside(tab: string): void
   close(tab: string): void
-  /** Closes every page but those of `tabs`, like those of tasks that are gone. None of `working` rests meanwhile. */
-  keep(tabs: string[], working: string[]): void
+  /** Closes every page but those of `tabs`, like those of tasks that are gone. */
+  keep(tabs: string[]): void
+  /** In which pages agents work now, or wait for an answer: none of them rests meanwhile. */
+  atWork(tabs: string[]): void
   /** Forgets the cookies, sign-ins and caches of every site in the browser. */
   clear(): Promise<void>
   /** Does what an agent asked in the page of `tab`, which is made first when it opens an address. */

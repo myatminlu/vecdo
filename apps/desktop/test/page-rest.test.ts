@@ -122,6 +122,7 @@ vi.mock('electron', () => {
     net: { isOnline: () => fake.computer.online },
     session: {
       fromPartition: () => ({
+        on() {},
         setPermissionRequestHandler() {},
         setPermissionCheckHandler() {},
         getUserAgent: () => '',
@@ -293,7 +294,7 @@ const key = (press: Record<string, unknown>) => [
 const STAYS: [string, (page: Page) => void][] = [
   ['the panel shows it', () => browsers.place('shop', PANEL)],
   ['a menu covers it in the panel', () => browsers.place('shop', null)],
-  ['its agent works, or waits for an answer', () => browsers.keep(['shop'], ['shop'])],
+  ['its agent works, or waits for an answer', () => browsers.atWork(['shop'])],
   ['it still loads', (page) => Object.assign(page, { loading: true })],
   ['it plays something', (page) => Object.assign(page, { audible: true })],
   ['its DevTools are open', (page) => Object.assign(page, { tools: true })],
@@ -357,7 +358,8 @@ test('what was written in a page holds it only until the next page comes', async
 })
 
 test('a page that came as the answer to something that was sent is not loaded again, which would send it twice', async () => {
-  setUpBrowserSession('app')
+  // Only its listeners count here, and not how it is called.
+  ;(setUpBrowserSession as (...more: string[]) => void)('app')
   const page = open('shop')
   const answer = (method: string, url: string) => {
     fake.requests.response?.({ webContentsId: page.id, method, url, resourceType: 'mainFrame' })

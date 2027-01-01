@@ -94,21 +94,18 @@ const metrics = ({ width, height }: { width: number; height: number }) => ({
   mobile: false,
 })
 
-/** Who hears of the requests of pages: one listener of the storage for all pages. */
-interface RequestListener {
-  /** One that failed, for the logs that agents read. */
-  failed(contentsId: number, line: string): void
-  /** A page is about to come as the answer to a request with this method, or the one that says why it did not. */
-  coming(contentsId: number, method: string): void
-}
-const requestListeners = new Set<RequestListener>()
-const failed = (contentsId: number | undefined, line: string) => {
-  if (contentsId === undefined) return
-  for (const listener of requestListeners) listener.failed(contentsId, line)
-}
+/** Who hears that a page comes as the answer to a request with this method, or the one that says why it did not. */
+const comingListeners = new Set<(contentsId: number, method: string) => void>()
 const coming = (contentsId: number | undefined, method: string) => {
   if (contentsId === undefined) return
-  for (const listener of requestListeners) listener.coming(contentsId, method)
+  for (const listener of comingListeners) listener(contentsId, method)
+}
+
+/** Who hears of the requests of pages that failed: one listener of the storage for all pages. */
+const failedListeners = new Set<(contentsId: number, line: string) => void>()
+const failed = (contentsId: number | undefined, line: string) => {
+  if (contentsId === undefined) return
+  for (const listener of failedListeners) listener(contentsId, line)
 }
 
 /** What a page of the browser may use without asking: writing to the clipboard, like a button that copies a code. */
@@ -201,6 +198,9 @@ export class Browsers {
   readonly #fitting = new Map<string, Promise<void>>()
   /** The pages that began with an empty page for their size, which leaves their history once the first one came. */
   readonly #blankFirst = new Set<string>()
+  /** How long a command of the DevTools protocol may take. */
+  readonly #devtoolsMs: number
+  readonly #settleMs: number
   /** The pages whose program Vecdo ended, or ends now, until somebody uses them again. */
   readonly #resting = new Map<string, Rest>()
   /** When somebody used each page last: looked at it, opened an address in it, or its agent did something in it. */
@@ -223,16 +223,11 @@ export class Browsers {
   readonly #restTimer: ReturnType<typeof setInterval>
   readonly #restMs: number
   readonly #restLookMs: number
-  /** How long a command of the DevTools protocol may take. */
-  readonly #devtoolsMs: number
-  readonly #settleMs: number
-  readonly #requests: RequestListener = {
-    failed: (contentsId, line) => {
-      for (const [tab, view] of this.#pages) if (view.webContents.id === contentsId) this.#log(tab, `[request] ${line}`)
-    },
-    coming: (contentsId, method) => {
-      for (const [tab, view] of this.#pages) if (view.webContents.id === contentsId) this.#coming.set(tab, method)
-    },
+  readonly #comes = (contentsId: number, method: string) => {
+    for (const [tab, view] of this.#pages) if (view.webContents.id === contentsId) this.#coming.set(tab, method)
+  }
+  readonly #failed = (contentsId: number, line: string) => {
+    for (const [tab, view] of this.#pages) if (view.webContents.id === contentsId) this.#log(tab, `[request] ${line}`)
   }
 
   constructor(
@@ -245,13 +240,14 @@ export class Browsers {
     }: { devtoolsMs?: number; settleMs?: number; restMs?: number; restLookMs?: number } = {},
   ) {
     this.#window = window
-    this.#devtoolsMs = devtoolsMs
-    this.#settleMs = settleMs
     this.#restMs = restMs
     this.#restLookMs = restLookMs
-    requestListeners.add(this.#requests)
     this.#restTimer = setInterval(() => void this.#letRest(), restLookMs)
     this.#restTimer.unref()
+    comingListeners.add(this.#comes)
+    this.#devtoolsMs = devtoolsMs
+    this.#settleMs = settleMs
+    failedListeners.add(this.#failed)
   }
 
   /** The page of a task, made when it has none, for what an agent does in it. */
@@ -305,6 +301,11 @@ export class Browsers {
       contents.reload()
     })
     return true
+  }
+
+  /** The pages of tasks whose agents work now, none of which rests meanwhile. */
+  atWork(tabs: string[]): void {
+    this.#working = new Set(tabs)
   }
 
   /** Loads something into a page that somebody uses. One whose program is just ending, to rest, takes it after that. */
@@ -411,10 +412,10 @@ export class Browsers {
     for (const [name, view] of this.#pages) {
       const shown = name === tab && bounds !== null
       const was = view.getVisible()
-      if (shown) view.setBounds(this.#pixels(bounds))
-      view.setVisible(shown)
       // Seen until this moment, or from now on: then one that rests loads again.
       if (name === tab || was) this.wake(name)
+      if (shown) view.setBounds(this.#pixels(bounds))
+      view.setVisible(shown)
       if (name === tab && bounds === null) {
         this.#covered.add(name)
         clearTimeout(this.#settling.get(name))
@@ -615,10 +616,9 @@ export class Browsers {
     view.webContents.close()
   }
 
-  /** Closes the pages of tasks that are gone or archived. Those of `working`, whose agents work now, do not rest. */
-  keep(tabs: string[], working: string[]): void {
+  /** Closes the pages of tasks that are gone or archived. */
+  keep(tabs: string[]): void {
     const kept = new Set(tabs)
-    this.#working = new Set(working)
     for (const tab of [...this.#pages.keys()]) if (!kept.has(tab)) this.close(tab)
   }
 
@@ -634,9 +634,10 @@ export class Browsers {
   }
 
   closeAll(): void {
-    requestListeners.delete(this.#requests)
-    clearInterval(this.#restTimer)
+    failedListeners.delete(this.#failed)
     for (const tab of [...this.#pages.keys()]) this.close(tab)
+    comingListeners.delete(this.#comes)
+    clearInterval(this.#restTimer)
   }
 
   #page(tab: string): WebContentsView {
@@ -701,8 +702,8 @@ export class Browsers {
     // empty page that it may have begun with leaves the history.
     contents.on('did-navigate', (_event, url) => {
       this.#logs.delete(tab)
-      came()
       void this.#fit(tab)
+      came()
       if (url === 'about:blank' || !this.#blankFirst.delete(tab)) return
       const history = contents.navigationHistory
       if (history.getActiveIndex() > 0 && history.getEntryAtIndex(0)?.url === 'about:blank')
@@ -750,6 +751,7 @@ export class Browsers {
         ...{ shift: input.shift, alt: input.alt },
       }
       if (input.type !== 'keyDown') return
+      if (mayWrite(press) && !isAppKey(press, mac)) this.#holding.add(tab)
       // A key of the app that is held acts once, like ⇧⌘B, which would open and close the panel while it repeats.
       if (input.isAutoRepeat && isAppKey(press, mac)) return event.preventDefault()
       const action = pageKey(press, mac)
@@ -770,10 +772,7 @@ export class Browsers {
           .then((kept) => !kept && forward(), forward)
         return
       }
-      if (!isAppKey(press, mac)) {
-        if (mayWrite(press)) this.#holding.add(tab)
-        return
-      }
+      if (!isAppKey(press, mac)) return
       event.preventDefault()
       this.#window.webContents.focus()
       this.#window.webContents.send('vecdo:browser-key', press)

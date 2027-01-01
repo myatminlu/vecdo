@@ -67,7 +67,8 @@ const bridge: Bridge = {
     still: (tab) => ipcRenderer.invoke('vecdo:browser-still', tab),
     openOutside: (tab) => ipcRenderer.send('vecdo:browser-outside', tab),
     close: (tab) => ipcRenderer.send('vecdo:browser-close', tab),
-    keep: (tabs, working) => ipcRenderer.send('vecdo:browser-keep', tabs, working),
+    keep: (tabs) => ipcRenderer.send('vecdo:browser-keep', tabs),
+    atWork: (tabs) => ipcRenderer.send('vecdo:browser-work', tabs),
     clear: () => ipcRenderer.invoke('vecdo:browser-clear'),
     run: (tab, command) => ipcRenderer.invoke('vecdo:browser-run', tab, command),
     imports: {

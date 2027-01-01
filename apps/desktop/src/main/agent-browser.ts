@@ -112,13 +112,13 @@ const CLOSED = 'The user closed the browser of this task. Open the page again wi
 
 /** Does what an agent asked in the page of `tab`, and answers with the page after it. */
 export async function runForAgent(browsers: Browsers, tab: string, command: BrowserCommand): Promise<BrowserReply> {
-  /** What the agent hears with the page when that rested until now and loaded again for it (page-rest.ts). */
-  let again = ''
   const reply = async (said: string, contents: WebContents, look = true): Promise<BrowserReply> => {
     const page = look ? await lookAt(contents) : ''
     const text = [look ? again : '', said, page].filter(Boolean).join('\n\n')
     return { ok: true, url: contents.getURL(), title: contents.getTitle(), text, picture: null }
   }
+  /** What the agent hears with the page when that rested until now and loaded again for it (page-rest.ts). */
+  let again = ''
   if (command.action === 'where') {
     const contents = browsers.existing(tab)
     return { ok: true, url: contents?.getURL() ?? '', title: contents?.getTitle() ?? '', text: '', picture: null }
