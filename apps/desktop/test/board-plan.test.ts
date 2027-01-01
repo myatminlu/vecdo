@@ -322,6 +322,25 @@ describe('what a card says', () => {
     ])
   })
 
+  test('a card begins with what is nowhere but in the folder of its task, and not with what its mark shows already', () => {
+    const closed = (id: string, n: number, more: string) => {
+      const what = `#12 was closed without being merged${more}`
+      return task(id, stands('done', { what, at: NOW - n }), { pulls: [pull(12, 'closed')] })
+    }
+    const made = board([
+      closed('one', 1, ', and not all of its folders can be read'),
+      closed('more', 2, ', 1 commit did not go in, and 7 files are not committed'),
+    ])
+    expect(linesOf(made, 'done')).toEqual([
+      'Not all of its folders can be read',
+      '1 commit did not go in, and 7 files are not committed',
+    ])
+    // Who hears the screen hears it once.
+    const [card] = made.columns.find(({ is }) => is === 'done')?.groups.flatMap(({ cards }) => cards) ?? []
+    const words = card ? cardWords(card, { project: 'Shop', led: false, unread: false }, NOW) : ''
+    expect(words.match(/folders can be read/gi)).toHaveLength(1)
+  })
+
   test('when it goes on, the next one first, and once above those that go on together', () => {
     const at = (hour: number) => new Date(2026, 11, 30, hour, 0).getTime()
     const limit = (id: string, until: number) =>

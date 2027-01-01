@@ -242,12 +242,26 @@ const namesOf = ({ number, url }: TaskPull): string[] => [`#${number}`, `${url.s
 const isOnMark = (words: string, pulls: NonNullable<Chat['pulls']>): boolean =>
   pulls.some((pull) => namesOf(pull).some((name) => words === PULL_STANDS[pull.is](name)))
 
+/**
+ * What these words say besides what that mark shows, and `null` for nothing: of one that was closed while something of it is
+ * only in the folder of its task, just what that is, which would else be cut off behind what the eye has seen already.
+ */
+function besidesMark(words: string, pulls: NonNullable<Chat['pulls']>): string | null {
+  const shown = pulls
+    .flatMap((pull) => namesOf(pull).map((name) => PULL_STANDS[pull.is](name)))
+    .find((one) => words === one || words.startsWith(`${one}, `))
+  if (shown === undefined) return words
+  const more = words.slice(shown.length + ', '.length)
+  const rest = more.startsWith('and ') ? more.slice('and '.length) : more
+  return rest ? `${rest.slice(0, 1).toUpperCase()}${rest.slice(1)}` : null
+}
+
 /** What a card says besides its title: never what the name of its group or the mark of its pull request says already. */
 function lineOf(is: KindIs, chat: Chat, now: number): string | null {
   const { what, detail, until, waitsFor } = stateOf(chat)
   const pulls = chat.pulls ?? []
-  const says = what && what !== KINDS[is].name && !isOnMark(what, pulls) ? what : null
-  const own = detail && detail !== what && !isOnMark(detail, pulls) ? detail : null
+  const says = what && what !== KINDS[is].name ? besidesMark(what, pulls) : null
+  const own = detail && detail !== what ? besidesMark(detail, pulls) : null
   const when = until !== undefined && until > now ? stateLine({ what: null, until, waitsFor }, now) : null
   // What is asked says more than who looks at it.
   if (is === 'looks' || is === 'decides' || is === 'first') return own ?? says
@@ -429,7 +443,7 @@ export function cardWords(
   // What is not in that yet: a step that was set aside is not what its task says of itself.
   const besides = (line ?? '')
     .split(' · ')
-    .filter((part) => !says.includes(part) && !(isOnMark(part, pulls) && part === what))
+    .filter((part) => !says.toLowerCase().includes(part.toLowerCase()) && !(isOnMark(part, pulls) && part === what))
     .join(' · ')
   const parts = [
     ...[chat.title, project, says],
