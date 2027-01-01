@@ -42,16 +42,18 @@ import { DecisionCard } from '../task/DecisionCard.tsx'
 import { Earlier, KeepsPlace, nearsStart } from '../task/Earlier.tsx'
 import { type ChatPreview, OpenPreview } from '../task/file-preview.ts'
 import { foldsNow, isFolded, setFolds, settled, useFolds, withFold } from '../task/fold.ts'
-import { LatestTab } from '../task/LatestTab.tsx'
 import { answeredSince, useAllKept } from '../task/left-answers.ts'
 import { useNames } from '../task/names.ts'
+import { newsSince } from '../task/new-part.ts'
 import { sendingBlocks } from '../task/on-its-way.ts'
 import { Locator } from '../task/paths.ts'
 import { onShowLater, replyToOf, showLater, shownLater } from '../task/replies.ts'
 import { pageOfQuestion, type ShownFor, type ShownPage, shownFor } from '../task/shown.ts'
 import type { SendsYes } from '../task/steps-card.ts'
 import { blocksAfter, knownOf, transcript } from '../task/transcript.ts'
-import { freshSince } from '../task/wakes.ts'
+import { useNewPart } from '../task/useNewPart.ts'
+import { type Way, WayButton } from '../task/WayButton.tsx'
+import { freshSince, withWakesFolded } from '../task/wakes.ts'
 import { AwayCard } from './AwayCard.tsx'
 import { Board } from './Board.tsx'
 import { BotConversation } from './BotConversation.tsx'
@@ -449,12 +451,25 @@ function BotChat({
   const refused = useProblemOf({ id: chatId, title: chat?.title ?? 'Vecdo Bot' }, setProblem, onNote)
   const root = useRef<HTMLDivElement>(null)
   const { end, up } = useAtEnd(blocks.at(-1)?.key)
-  /** What came since the user reads further up. */
-  const fresh = up ? freshSince(blocks, up.since) : 0
 
   const nameOf = useNames(data.allAccounts)
   const last = chat?.lastTurn ?? null
   const running = last?.status === 'running'
+  const readNow = useMemo(() => {
+    // What stands behind the line of its quiet wake-ups is no news.
+    const standing = new Set(withWakesFolded(blocks).shown.map(({ key }) => key))
+    return { blocks: withSending, events, start, running, stands: (key: string) => standing.has(key) }
+  }, [blocks, withSending, events, start, running])
+  /** What is new to the user here, with the line above it. */
+  const news = useNewPart({
+    ...{ chat: chat ?? null, shown: readNow, sends: sending.length > 0, up, end },
+    readBack: (seq) => state.earlier(chatId, 'all', { seq }),
+  })
+  const way: Way | null = news.way
+    ? { to: 'new', ...news.way }
+    : wayBackShows(up, up ? freshSince(blocks, up.since) : 0, running)
+      ? { to: 'end', count: newsSince(blocks, up?.since, readNow.stands) }
+      : null
   const worker = data.allAccounts.find(({ id }) => id === last?.accountId)
   const colour = worker ? accountColour(worker) : 'var(--status-running)'
   const since = running ? last.createdAt : null
@@ -742,6 +757,7 @@ function BotChat({
               onQuote={readQuote}
               onYes={bot.on ? sayYes : undefined}
               onJump={followNoMore}
+              newLine={news}
             />
           </KeepsPlace>
           {happened.away && (
@@ -761,14 +777,12 @@ function BotChat({
 
       <div className={styles.dock}>
         {!empty && (
-          // Over the end it sits over no words, and further up it would.
-          <Perch hides={up !== null && up.end !== 'shows'}>
+          // Over the end it sits over no words, and further up it would. The button to another place stands where it sits.
+          <Perch hides={way !== null || (up !== null && up.end !== 'shows')}>
             <Listener size={PERCH_PX} words={text} on={bot.on} />
           </Perch>
         )}
-        {wayBackShows(up, fresh, running) && !empty && (
-          <LatestTab fresh={fresh} working={running} waiting={false} colour={colour} onClick={toLatest} />
-        )}
+        {way && !empty && <WayButton {...{ way, working: running, colour, onNew: news.go, onEnd: news.toEnd }} />}
         {decision && asker && (
           <DecisionCard
             key={decision.id}

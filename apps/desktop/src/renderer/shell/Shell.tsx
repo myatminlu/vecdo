@@ -163,6 +163,7 @@ import {
   withoutTabs,
   withTab,
 } from './plan.ts'
+import { Reading } from './reading.ts'
 import { useReads } from './reads.ts'
 import styles from './Shell.module.css'
 import { ShortcutHints } from './ShortcutHints.tsx'
@@ -540,14 +541,20 @@ export function Shell({
   /** The chat on the page lies under its tools now, or under the chat of another task, so that nothing in it is seen. */
   const covered = lies.covers || wholeNow || tools.over || (botTabs && !room)
   const onPage = task?.chat ?? botChat
+  // One that just begins is on the screen before its chat is there, and what it says first is nothing new after that.
+  const begins = activePending && everything.chats.find(({ id }) => id === activePending.createdChatId)
+  const seesPage = front && !covered
+  const seesBeside = front && !sideOver
   const reads = useReads({
     client,
-    shown: [
-      ...(onPage ? [{ chat: onPage, seen: front && !covered }] : []),
-      ...(besideTask ? [{ chat: besideTask.chat, seen: front && !sideOver }] : []),
-    ],
+    shown: [onPage ?? begins]
+      .flatMap((chat) => (chat ? [{ chat, seen: seesPage }] : []))
+      .concat(besideTask ? [{ chat: besideTask.chat, seen: seesBeside }] : []),
     onProblem: setProblem,
   })
+  const { onSaw, onRead } = reads
+  const pageReading = useMemo(() => ({ seen: seesPage, onSaw, onRead }), [seesPage, onSaw, onRead])
+  const besideReading = useMemo(() => ({ seen: seesBeside, onSaw, onRead }), [seesBeside, onSaw, onRead])
   const { seeing, markRead, markUnread, markAllRead } = reads
   // Only of what the lists show, so that "Mark all read" never says more than the user sees.
   const activeUnread = unreadTasksOf(
@@ -643,7 +650,8 @@ export function Shell({
       client.request('bot.dropLeft', { chatId, at }).catch(() => {})
     }
   }, [client, keptAnswers, data.chats])
-  const side = sideOf(whileBotLooks(everything), botChat !== undefined && front && !covered, waitingLeft(left).length)
+  const seesBot = botChat !== undefined && seeing.includes(botChat.id)
+  const side = sideOf(whileBotLooks(everything), seesBot, waitingLeft(left).length)
   // The sidebar, the Board and "New conversation" are drawn again only for what they show (state/same.ts): their lists stay
   // the same objects until a list would show them differently, and what they call stays the same functions. Before, every
   // change that the engine said, several a second while agents work, drew all of them again under the keys.
@@ -1438,7 +1446,11 @@ export function Shell({
         onNote={say}
       />
     )
-    return <OpensTask value={pane === 'beside' ? onFollowTask : onOpenTask}>{view}</OpensTask>
+    return (
+      <OpensTask value={pane === 'beside' ? onFollowTask : onOpenTask}>
+        <Reading value={pane === 'beside' ? besideReading : pageReading}>{view}</Reading>
+      </OpensTask>
+    )
   }
   const besideHome = besideTask && data.projects.find(({ id }) => id === besideTask.workspace.projectId)
   /** What the chat in the panel was opened from there. */
@@ -1833,7 +1845,7 @@ export function Shell({
                 <TwoChats value={twoChats}>
                   <FrameViews
                     {...{ box: at.box, frame: at.frame, lies, onWidth: at.chooseWidth }}
-                    page={task ? chatOf(task, 'page') : pagesShown}
+                    page={task ? chatOf(task, 'page') : <Reading value={pageReading}>{pagesShown}</Reading>}
                     beside={besideView}
                   />
                 </TwoChats>

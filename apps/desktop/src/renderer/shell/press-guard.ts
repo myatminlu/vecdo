@@ -55,3 +55,14 @@ export function guardPresses(): () => void {
     until.clear()
   }
 }
+
+/**
+ * For a button that brings something else under the pointer, like the way to another place of a chat: the clicks that follow
+ * this one in a row, as of a double click, are not meant for what stands there then.
+ */
+export function onlyThisClick(): void {
+  const row = new AbortController()
+  const next = (event: MouseEvent) => (event.detail > 1 ? swallow(event) : row.abort())
+  for (const what of ['mousedown', 'click', 'dblclick'] as const)
+    window.addEventListener(what, next, { capture: true, signal: row.signal })
+}

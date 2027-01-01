@@ -1,0 +1,47 @@
+/*
+ * The one button over the message box that leads to another place of the chat, at the end of its lines, where it covers the
+ * fewest words. Only icons and a number: what it does is in its title and for who hears the screen.
+ */
+.button {
+  position: absolute;
+  z-index: 2;
+  top: -46px;
+  right: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-width: 36px;
+  height: 36px;
+  padding: 0 11px;
+  border: 1px solid var(--line-card);
+  border-radius: 18px;
+  background: var(--bg-raised);
+  color: var(--text-soft);
+  box-shadow: 0 6px 16px rgb(0 0 0 / calc(0.4 * var(--shadow)));
+  animation: vecdo-rise var(--motion-fast) var(--ease-out);
+}
+
+.button:hover {
+  background: var(--bg-control);
+}
+
+.button:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}
+
+/* How much is new, in the blue of the line to which it leads. */
+.count {
+  color: var(--status-running);
+  font: 600 13px / 16px var(--font-ui);
+  font-variant-numeric: tabular-nums;
+}
+
+.up {
+  rotate: 180deg;
+}
+
+:root[data-motion="less"] .button {
+  animation: none;
+}

@@ -90,12 +90,12 @@ import { canEnd, goesOnHow, inRounds } from './enough.ts'
 import { familyLines, readSince, splitsOf, withFamily } from './family.ts'
 import { type ChatPreview, OpenPreview } from './file-preview.ts'
 import { foldsNow, isFolded, setFolds, settled, useFolds, withFold } from './fold.ts'
-import { LatestTab } from './LatestTab.tsx'
 import type { HoldsAsks } from './LeftCard.tsx'
 import { LimitCard } from './LimitCard.tsx'
 import { Moving } from './MovedLine.tsx'
 import { differs, limitMove, saysOfKey } from './moving.ts'
 import { useNames } from './names.ts'
+import { newsSince } from './new-part.ts'
 import { sendingBlocks } from './on-its-way.ts'
 import { PutInFolder } from './PutInFolder.tsx'
 import { Locator } from './paths.ts'
@@ -118,6 +118,8 @@ import {
   lastChecks,
   transcript,
 } from './transcript.ts'
+import { useNewPart } from './useNewPart.ts'
+import { type Way, WayButton } from './WayButton.tsx'
 
 const NO_BLOCKS: Block[] = []
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -341,8 +343,6 @@ export function TaskView({
     [shownBlocks, sending, members],
   )
   const { end, up } = useAtEnd(shownBlocks.at(-1)?.key)
-  /** What came since the user reads further up. */
-  const fresh = up ? countSince(shownBlocks, up.since) : 0
   // What is before that comes when the user scrolls up, or goes to a message there. Of a main chat it waits for those of
   // it and its tasks of which the least is read (`readSince`).
   const family = [chat.id, ...memberReads.keys()]
@@ -374,6 +374,26 @@ export function TaskView({
       if (later.every(({ id, from }) => state.read(id, showsOf(id)).start === from)) return
     }
   }
+  const isRunning = chat.status === 'running'
+  const readNow = useMemo(
+    () => ({ blocks: withSending, events, start, running: isRunning }),
+    [withSending, events, start, isRunning],
+  )
+  /** What is new to the user here, with the line above it. */
+  const news = useNewPart({
+    ...{ chat, shown: readNow, hidden: shownFile !== null, sends: sending.length > 0, up, end },
+    readBack: async (seq) => {
+      await state.earlier(chat.id, 'all', { seq })
+      // In a main chat what its tasks did since then belongs to it.
+      const at = state.read(chat.id).events.find((event) => event.seq >= seq)?.at
+      if (members.length > 0 && at !== undefined) await readBackTo({ chatId: chat.id, seq, at })
+    },
+  })
+  const way: Way | null = news.way
+    ? { to: 'new', ...news.way }
+    : wayBackShows(up, up ? countSince(shownBlocks, up.since) : 0, chat.lastTurn?.status === 'running')
+      ? { to: 'end', count: newsSince(shownBlocks, up?.since) }
+      : null
   // A task of a main chat: the main chat, and its number there.
   const leadId = leadOf(task, data.chats)
   const lead = leadId ? (all.find(({ workspace }) => workspace.id === leadId) ?? null) : null
@@ -1154,19 +1174,21 @@ export function TaskView({
                     goesOn={stateOf(chat).goesOn ?? null}
                     stays={stateOf(chat).stays ?? null}
                     onHold={task.workspace.archivedAt === null ? holdAsks : undefined}
+                    newLine={news}
                   />
                 </KeepsPlace>
                 {readProblem && <p className={styles.problem}>{readProblem}</p>}
               </div>
 
               <div className={shownFile === null ? styles.dockUnderChat : styles.dock}>
-                {wayBackShows(up, fresh, chat.lastTurn?.status === 'running') && shownFile === null && (
-                  <LatestTab
-                    fresh={fresh}
+                {way && shownFile === null && (
+                  <WayButton
+                    way={way}
                     working={chat.lastTurn?.status === 'running'}
                     waiting={ownDecisions.length > 0 || todoOf(chat) !== null}
                     colour={workingColour}
-                    onClick={toLatest}
+                    onNew={news.go}
+                    onEnd={news.toEnd}
                   />
                 )}
                 {decision && (

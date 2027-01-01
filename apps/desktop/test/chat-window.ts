@@ -8,6 +8,7 @@ import {
   type Decision,
   newestPart,
   onlyLines,
+  PartWanted,
   type Project,
   type TurnEvent,
   type VecdoBot,
@@ -234,7 +235,8 @@ export function engineOf({
     write: (params: Params) => request('turn.start', params),
     part: async (chatId: string, until: number, wanted: Wanted) => {
       if (!parts) return null
-      const part = partOf(stored.get(chatId) ?? [], until, wanted)
+      // What the real one does not take it takes for older than the parts, and then reads each chat whole.
+      const part = partOf(stored.get(chatId) ?? [], until, PartWanted.parse(wanted))
       send(chatId, part.events.length + part.before.length)
       return part
     },

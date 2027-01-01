@@ -124,6 +124,8 @@ import type { SendsAnswers } from './left.ts'
 import { type Kept, keptOf, useKept } from './left-answers.ts'
 import { Linked, Markdown, WebLink } from './Markdown.tsx'
 import { MovedLine } from './MovedLine.tsx'
+import { NewLine } from './NewLine.tsx'
+import { withLine } from './new-part.ts'
 import { PagePreview } from './PagePreview.tsx'
 import { PassedWords } from './PassedWords.tsx'
 import { copyOfPermission, PermissionAnswer } from './Permission.tsx'
@@ -169,9 +171,10 @@ import {
   workedFor,
 } from './transcript.ts'
 import { UnreadLine } from './UnreadLine.tsx'
+import type { NewPart } from './useNewPart.ts'
 import { AboutAnswer, QuietWakes, toldOf } from './WakeFold.tsx'
 import { VecdoLine, WakeLine } from './WakeLine.tsx'
-import { type Folded, type Lead, type Wake, withWakesFolded } from './wakes.ts'
+import { type Lead, type Wake, withWakesFolded } from './wakes.ts'
 
 /** The same while a chat folds no wake-ups. */
 const NO_LEADS: ReadonlyMap<string, Lead> = new Map()
@@ -250,6 +253,7 @@ export const Conversation = memo(function Conversation({
   goesOn = null,
   stays = null,
   onHold,
+  newLine = null,
 }: {
   blocks: Block[]
   nameOf: NameOf
@@ -348,6 +352,8 @@ export const Conversation = memo(function Conversation({
   /** What of it waits for them all the same, with why (`TaskState.stays`). */
   stays?: WaitsYours | null
   onHold?: HoldsAsks | undefined
+  /** Above which block the line of what is new stands, `null` for none, and what it is given (useNewPart.ts). */
+  newLine?: Pick<NewPart, 'above' | 'line'> | null
 }) {
   // Each chat for itself, because the lines of all chats have the same keys, and as the user left it when they come back.
   const [openedIn, setOpenedIn] = useState<Record<string, ReadonlySet<string>>>({})
@@ -388,7 +394,7 @@ export const Conversation = memo(function Conversation({
     (decider !== null && decider !== undefined && runOfDecision(decider.runs, block.decisionId)?.status === 'decided')
   const together = withStuckTogether(withAnswersTogether(blocks, notOfUser))
   const folded = foldsWakes ? withWakesFolded(together) : null
-  const shown: readonly Folded[] = folded?.shown ?? together
+  const shown = withLine(folded?.shown ?? together, newLine?.above ?? null)
   const leads = folded?.leads ?? NO_LEADS
   const terminal = useMemo(() => new Map(fromTerminal.map((decision) => [decision.id, decision])), [fromTerminal])
   /** Where the chat says last that the user ended the work here, which they can take back while it holds. */
@@ -490,6 +496,8 @@ export const Conversation = memo(function Conversation({
       >
         {shown.map(function draw(block): ReactNode {
           switch (block.type) {
+            case 'new':
+              return newLine && <NewLine key={block.key} line={newLine.line} />
             case 'quiet': {
               const { key, wakes, tasks } = block
               const isOpen = wakes.some((wake) => opened.has(wake.key))

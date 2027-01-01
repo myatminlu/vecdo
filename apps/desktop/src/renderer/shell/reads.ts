@@ -1,6 +1,6 @@
 import type { EngineClient } from '@vecdo/client'
 import type { Chat } from '@vecdo/protocol'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSame } from '../state/same.ts'
 import type { Task } from './plan.ts'
 
@@ -26,12 +26,17 @@ export interface Reads {
   markAllRead: (tasks: readonly Task[]) => void
   /** The user opened a chat that is on the screen once more, so it is read again. */
   openedAgain: (chatId: string) => void
+  /** They read further up in a chat on the screen, and have seen it up to this event. `null`: they are at its end again. */
+  onSaw: (chatId: string, seq: number | null) => void
+  /** They look away from a chat, and have read it up to this event, which the engine may not know yet. */
+  onRead: (chatId: string, seq: number) => void
 }
 
 /**
- * What the user has seen: all that comes into the chats on the screen while the window is in front. The engine keeps that for
- * every app, and the tab and the row of a chat show a dot for the rest. One that the user marks as unread while they look at
- * it stays so until they open it again, go elsewhere or something new comes into it.
+ * What the user has seen: all that comes into the chats on the screen while the window is in front, but what comes at the end
+ * of one while they read further up in it (`onSaw`). The engine keeps that for every app, the tab and the row of a chat show
+ * a dot for the rest, and in the chat a line says where that begins (new-part.ts). One that the user marks as unread while
+ * they look at it stays so until they open it again, go elsewhere or something new comes into it.
  */
 export function useReads({
   client,
@@ -55,10 +60,29 @@ export function useReads({
       all.some(({ chatId }) => ids.includes(chatId)) ? all.filter((one) => !ids.includes(one.chatId)) : all,
     )
 
-  const sees = shown.filter(({ chat, seen }) => seen && !stays.some(({ chatId }) => chatId === chat.id))
-  const seeing = useSame(sees.map(({ chat }) => chat.id))
-  const news = sees.flatMap(({ chat: { id, lastSeq, readSeq } }) =>
-    readSeq !== undefined && lastSeq > readSeq ? [{ id, seq: lastSeq }] : [],
+  /** Up to where they have seen the chats in which they read further up. */
+  const [saw, setSaw] = useState<ReadonlyMap<string, number>>(new Map())
+  const onSaw = useCallback<Reads['onSaw']>((chatId, seq) => {
+    setSaw((all) => {
+      if ((all.get(chatId) ?? null) === seq) return all
+      const next = new Map(all)
+      if (seq === null) next.delete(chatId)
+      else next.set(chatId, seq)
+      return next
+    })
+  }, [])
+  const onRead = useCallback<Reads['onRead']>(
+    (id, seq) => void client.request('chat.read', { id, seq }).catch(() => {}),
+    [client],
+  )
+
+  const sees = shown.flatMap(({ chat, seen }) => {
+    const isKept = stays.some(({ chatId }) => chatId === chat.id)
+    return seen && !isKept ? [{ chat, upTo: Math.min(chat.lastSeq, saw.get(chat.id) ?? chat.lastSeq) }] : []
+  })
+  const seeing = useSame(sees.flatMap(({ chat, upTo }) => (upTo === chat.lastSeq ? [chat.id] : [])))
+  const news = sees.flatMap(({ chat: { id, readSeq }, upTo }) =>
+    readSeq !== undefined && upTo > readSeq ? [{ id, seq: upTo }] : [],
   )
   const newest = useRef(news)
   newest.current = news
@@ -71,7 +95,7 @@ export function useReads({
 
   const onScreen = (chatId: string) => now.current.find(({ chat }) => chat.id === chatId)?.chat
   return {
-    seeing,
+    ...{ seeing, onSaw, onRead },
     openedAgain: drop,
     markRead: ({ id }) => {
       drop(id)
