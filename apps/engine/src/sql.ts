@@ -593,10 +593,22 @@ export function clientEffect(
   folder: string | null,
   fill?: Fill,
 ): Effect {
+  if (onlyTells(client)) return 'read'
   const effect = effectOf(client, calls, index, folder, fill)
   // What it reads first by itself may be a file that nobody read, where the line says which.
   const startsWithOwn = calls.slice(0, index + 1).some(({ words }) => words.some((word) => STARTS_WITH.test(word)))
   return effect === 'read' && (startsWithOwn || mayGetOptions(client, fill)) ? 'change' : effect
+}
+/** By these a client says what it is and ends, whatever comes in: alone, as the words beside one may be read first. */
+const TELLS: ReadonlySet<string> = new Set(['--version', '--help', '-V', '-?'])
+const TELLS_TOO: Readonly<Record<string, readonly string[]>> = {
+  sqlite3: ['-version', '-help'],
+  'redis-cli': ['-v'],
+  'valkey-cli': ['-v'],
+}
+function onlyTells({ name, args }: Client): boolean {
+  const [only = '', ...more] = args
+  return more.length === 0 && (TELLS.has(only) || TELLS_TOO[name]?.includes(only) === true)
 }
 /** "$@", $* and "${A[@]}", of which the shell makes as many words as there are. */
 const AS_MANY = /^\uE001?\$(?:[@*]|\{(?:[@*]|\w+\[[@*]\])\})/

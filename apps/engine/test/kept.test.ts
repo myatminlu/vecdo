@@ -307,6 +307,90 @@ notOnWindowsYet(
   },
 )
 
+notOnWindowsYet('a name that somebody gave a commit is kept first like a branch, and Undo gives it back', async () => {
+  const { client, task, backups } = await setup()
+  const { say, path } = await task()
+  const tip = branchWith(path, 'feature', 2)
+  git(path, 'update-ref', 'refs/tmp/look', tip)
+  git(path, 'branch', '-D', 'feature')
+
+  expect(await say('do git update-ref -d refs/tmp/look')).toMatchObject({ text: 'ran', asked: [] })
+  expect(git(path, 'for-each-ref', 'refs/tmp/')).toBe('')
+  const [backup] = await backups()
+  expect(backup).toMatchObject({
+    ...{ kind: 'branches', what: 'Git ref refs/tmp/look', detail: '2 commits that are on no other branch' },
+    ...{ status: 'kept', command: 'git update-ref -d refs/tmp/look' },
+  })
+  forgetLost(path)
+  expect(() => git(path, 'cat-file', '-e', `${tip}^{commit}`)).toThrow()
+  // Somebody gave that name to another commit meanwhile: Undo keeps that first, so that it can be undone too.
+  const main = git(path, 'rev-parse', 'main')
+  git(path, 'update-ref', 'refs/tmp/look', main)
+  expect((await client.request('backup.inTheWay', { id: backup?.id ?? '' })).lines).toEqual([
+    `refs/tmp/look is there again, on other commits (${main.slice(0, 7)})`,
+  ])
+  await client.request('backup.undo', { id: backup?.id ?? '' })
+  expect(git(path, 'rev-parse', 'refs/tmp/look')).toBe(tip)
+  const [second] = await backups()
+  expect(second).toMatchObject({ command: 'Undo', undoOf: backup?.id, what: 'Git ref refs/tmp/look', status: 'kept' })
+  await client.request('backup.undo', { id: second?.id ?? '' })
+  expect(git(path, 'rev-parse', 'refs/tmp/look')).toBe(main)
+
+  // The same for a branch by its full name, where no folder is on it, and for a name that gets another commit.
+  const other = branchWith(path, 'other', 1)
+  expect(await say('do git update-ref -m tidy refs/heads/other main')).toMatchObject({ text: 'ran', asked: [] })
+  expect(git(path, 'rev-parse', 'other')).toBe(main)
+  const [third] = await backups()
+  expect(third).toMatchObject({ what: 'Branch other', detail: '1 commit that is on no other branch' })
+  await client.request('backup.undo', { id: third?.id ?? '' })
+  expect(git(path, 'rev-parse', 'other')).toBe(other)
+})
+
+notOnWindowsYet('a name of git that is more than that is asked, and nothing of it is kept', async () => {
+  const { task, backups } = await setup()
+  const { say, path } = await task()
+  const tip = branchWith(path, 'feature', 1)
+  const never = async (command: string, words: RegExp) => {
+    const said = await say(`do ${command}`, PERMISSION.no)
+    expect(said.asked, command).toHaveLength(1)
+    expect(said.asked[0], command).toMatchObject({
+      ...{ title: 'Rewrite the git history?', backup: { kept: false, text: expect.stringMatching(words) } },
+    })
+    expect(said.text, command).toContain('refused')
+  }
+  await never('git update-ref refs/heads/main feature', /others work on too|is checked out in/)
+  await never('git update-ref -d refs/heads/release/2.0', /others work on too/)
+  // What git itself, or Vecdo, keeps there, and what the words do not say.
+  for (const name of [
+    'refs/tags/v1',
+    'refs/stash',
+    'refs/notes/commits',
+    'refs/replace/x',
+    'refs/vecdo/x',
+    'HEAD',
+    'x',
+  ])
+    await never(`git update-ref -d ${name}`, /cannot tell from the command/)
+  await never('git update-ref refs/remotes/origin/main feature', /cannot tell from the command/)
+  await never('git update-ref -d "refs/tmp/$X"', /cannot tell from the command/)
+  await never('git update-ref --stdin < names.txt', /cannot tell from the command/)
+  await never('GIT_DIR=.git git update-ref -d refs/tmp/x', /cannot tell from the command/)
+  // One that stands for a branch: git would go there, and take that away.
+  git(path, 'symbolic-ref', 'refs/tmp/led', 'refs/heads/feature')
+  await never('git update-ref -d refs/tmp/led', /only stands for refs\/heads\/feature/)
+  // One of a file, which would come back as something else.
+  const file = git(path, 'rev-parse', 'HEAD:README.md')
+  git(path, 'update-ref', 'refs/tmp/file', file)
+  await never('git update-ref -d refs/tmp/file', /is no name of a commit/)
+  // The branch on which a folder is: git branch does not take that away, and this would.
+  const there = join(temporaryFolder(), 'there')
+  git(path, 'worktree', 'add', '--quiet', there, 'feature')
+  await never('git update-ref -d refs/heads/feature', /is checked out in/)
+  expect(await backups()).toEqual([])
+  expect(git(path, 'rev-parse', 'feature')).toBe(tip)
+  expect(git(path, 'rev-parse', 'refs/tmp/file')).toBe(file)
+})
+
 notOnWindowsYet(
   'the main branch, release branches and what Vecdo cannot tell are asked, whatever could be kept',
   async () => {

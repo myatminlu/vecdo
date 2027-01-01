@@ -459,6 +459,8 @@ export function commandsInCode(given: string, isPython: boolean, depth = 0): str
       return isLater ? [...inside, text] : inside
     }
     if (first !== text) return [...inside, text]
+    // One that is a word of English as well counts only where a program stands, first of what starts it.
+    if (ALSO_WORDS.has(first) && !/[([{=`]\s*$/.test(code.slice(0, texts[n]?.from))) return inside
     // Like git, push, origin and main of ['git', 'push', 'origin', 'main'].
     const words = [text]
     for (let next = n + 1; next < texts.length && words.length < 20; next++) {
@@ -469,6 +471,7 @@ export function commandsInCode(given: string, isPython: boolean, depth = 0): str
     return [shown(words)]
   })
 }
+const ALSO_WORDS = split('pass')
 /** What stands in quotes there, and in %x(…) of Ruby and qx(…) of Perl. */
 const textsInCode = (code: string) =>
   [...code.matchAll(/('''|"""|["'`])((?:\\.|(?!\1)[^\\])*)\1|(?:%x|\bqx)\s*[({[|]([^)}\]|]*)/gs)].map((match) => ({

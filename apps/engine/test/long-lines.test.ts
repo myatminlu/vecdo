@@ -3,7 +3,7 @@ import { copiesOf } from '../src/copies.ts'
 import { goesWhere } from '../src/goes-where.ts'
 import { hidesOnlyValues } from '../src/masking.ts'
 import { agrees, mergesAgreed, mergesAsked, pullsIn, withPull } from '../src/merge-asked.ts'
-import type { Concern } from '../src/policy.ts'
+import { type Concern, concernsOf, UNREADABLE } from '../src/policy.ts'
 import { repositoryNamed } from '../src/remotes.ts'
 import {
   isWrittenOut,
@@ -16,6 +16,7 @@ import {
   speaksOf,
 } from '../src/step-names.ts'
 import { asShown, ownWords, picksIn, type Wrote, whoseWords } from '../src/whose-words.ts'
+import { temporaryFolder } from './helpers.ts'
 
 // An agent that a page fooled may write a line, or a text, that takes minutes or hours to read, and while the engine reads
 // it nothing else goes on, not even Stop. Each of these did once, and none of them may again.
@@ -119,6 +120,13 @@ test('a script whose variables hold each other, or stand for something very long
   expect(where(`cd "$B900"\n${found}`)).toMatchObject({ isUntold: true })
   const deep = `${'$(cd '.repeat(60)}x${')'.repeat(60)}`
   expect(where(each(500, () => `cd "${deep}"; cd ${deep}`).join('\n'))).toMatchObject({ isUntold: true })
+})
+
+test('a line that says a long value again and again, also as its program', () => {
+  const long = `A=${'a'.repeat(9_000)}`
+  const folder = temporaryFolder()
+  for (const line of [`echo ${'$A'.repeat(9_000)}`, `git ${'$A'.repeat(4_000)} x`, `${'$A'.repeat(4_000)} x`])
+    expect(concernsOf(`${long}; sh run.sh; ${line}`, folder).map(({ title }) => title)).toContain(UNREADABLE)
 })
 
 test('a line of nothing but signs that say where it goes', () => {

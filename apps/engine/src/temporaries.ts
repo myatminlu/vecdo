@@ -1,3 +1,5 @@
+import { realPath } from './platform.ts'
+
 /**
  * The temporary folder that the guard gave the agent of a task, as `TMPDIR` of all that it runs: only its guard knows
  * it, and the policy needs it to find what a command names by it. The last one of a folder counts, as a task may go on
@@ -25,3 +27,25 @@ export function temporaryOf(folders: readonly string[]): string | undefined {
   }
   return process.env.TMPDIR
 }
+
+/** The folders of the notes that Vecdo gave a task, by the folder of the task. */
+const notes = new Map<string, readonly string[]>()
+
+/**
+ * Where the notes of a task are, which its own folder shows as `.context/task`: by their own place, and never by that
+ * link, because an agent can put another one there.
+ */
+export function givesNotes(folder: string, places: readonly string[]): void {
+  notes.set(
+    folder,
+    places.map((place) => {
+      try {
+        return realPath(place)
+      } catch {
+        return place // it is not there yet
+      }
+    }),
+  )
+}
+
+export const notesOf = (folders: readonly string[]): string[] => folders.flatMap((folder) => notes.get(folder) ?? [])

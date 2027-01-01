@@ -1,6 +1,6 @@
 import { homedir } from 'node:os'
 import { isAbsolute, resolve } from 'node:path'
-import { type Decision, type Family, leftNow, PERMISSION, type Turn } from '@vecdo/protocol'
+import { type Account, type Decision, type Family, leftNow, PERMISSION, type Turn } from '@vecdo/protocol'
 import type { AgentAdapter } from './adapter.ts'
 import { isRefusedByBot } from './aside.ts'
 import type { Checker } from './checker.ts'
@@ -23,10 +23,12 @@ import { botRules, brokenLogin, closedFor } from './vecdo-bot-rules.ts'
 // nobody any more, what its agent hears instead of a question, and what the user reads who decides it all the same.
 //
 // It is read with the login with which the agent works in that moment, so what a task runs goes to nobody who does not
-// have it already. Never with an API key, because nobody said that this may cost money, never with a login that the user
-// paused, and for a task of Vecdo Bot never below what they keep of it for themselves. A CLI whose models nobody has
-// measured at this has no readers (`AgentAdapter.readers`), and there all is asked as the policy says, but what needs no
-// model: a line that word by word only looks, and what its own turn made on another computer.
+// have it already. Where that one may not read, like an API key, because nobody said that this may cost money, or one that
+// has nothing left, another login of the same company reads that the user ticked for Vecdo Bot: the independent check
+// reads such lines with exactly these (`botWorker`). Never a login that the user paused, and of these, as for a task of
+// Vecdo Bot, never below what they keep of it for themselves. A CLI whose models nobody has measured at this has no
+// readers (`AgentAdapter.readers`), and there all is asked as the policy says, but what needs no model: a line that word
+// by word only looks, and what its own turn made on another computer.
 //
 // The words of a reader come from what an agent wrote. So they are shown to whoever decides, as what an AI says, and
 // nothing runs because of them: who checks whether the user asked for a line hears them as that, and may only find in them
@@ -304,19 +306,36 @@ export class LinesRead {
     return this.#store.listDecisions({ status: 'answered', chatId }).some((one) => isNoOfBot(one) && isSo(one))
   }
 
-  /** Who may read for this agent now. `nobody`: its CLI has some, but not now. `null`: it has none. */
+  /**
+   * Who may read for this agent now: the login with which it works, else one of the same company that the user ticked for
+   * Vecdo Bot, the one with the most left. `nobody`: there are some, but not now. `null`: there is none.
+   */
   #readersOf({ id: turn, chatId }: Turn, accountId: string): LineToJudge<By>['readers'] {
-    const account = this.#store.listAccounts().find(({ id }) => id === accountId)
-    const models = account?.kind === 'login' ? (this.#adapters[account.family].readers?.(account) ?? null) : null
-    if (!account || !models) return null
+    const accounts = this.#store.listAccounts()
+    const own = accounts.find(({ id }) => id === accountId)
+    if (!own) return null
     const now = this.#now()
-    if (brokenLogin(account, now) !== null) return 'nobody'
-    const rules = this.#store.ledByBot(chatId) ? botRules(this.#store, now) : null
-    const isOpen = (model: string) =>
-      rules ? closedFor(account, model, rules, now) === null : leftNow(account, model, now).left !== 0
-    if (!models.every(isOpen)) return 'nobody'
-    const by = (model: string): By => ({ account: account.id, model, turn })
-    return { by: [by(models[0]), by(models[1])], language: languageOf(this.#style()) }
+    const rules = botRules(this.#store, now)
+    const modelsOf = (account: Account) =>
+      account.kind === 'login' ? (this.#adapters[account.family].readers?.(account) ?? null) : null
+    const isLed = this.#store.ledByBot(chatId)
+    const isOpen = (account: Account, model: string) =>
+      isLed || account !== own
+        ? closedFor(account, model, rules, now) === null
+        : brokenLogin(account, now) === null && leftNow(account, model, now).left !== 0
+    const leftOf = (account: Account, models: readonly string[]) =>
+      Math.min(...models.map((model) => leftNow(account, model, now).left ?? 0))
+    const ticked = accounts
+      .filter((one) => one !== own && one.family === own.family && rules.logins.includes(one.id))
+      .map((account) => ({ account, models: modelsOf(account) }))
+      .toSorted((a, b) => leftOf(b.account, b.models ?? []) - leftOf(a.account, a.models ?? []))
+    const all = [{ account: own, models: modelsOf(own) }, ...ticked]
+    for (const { account, models } of all) {
+      if (!models?.every((model) => isOpen(account, model))) continue
+      const by = (model: string): By => ({ account: account.id, model, turn })
+      return { by: [by(models[0]), by(models[1])], language: languageOf(this.#style()) }
+    }
+    return all.some(({ models }) => models !== null) ? 'nobody' : null
   }
 }
 

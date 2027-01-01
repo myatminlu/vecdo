@@ -1192,16 +1192,17 @@ export class Workspaces {
 
   /**
    * The repository of a task that `folder` is in, as the backups know it, for what a command takes away there
-   * (`Backups.keep`): also one that the task has in its own folder. `null` when the folder is of none of them, or of a
-   * copy of a folder without git.
+   * (`Backups.keep`): also one that the task has in its own folder, and the history that Vecdo has of a folder without
+   * git, in which a task may make branches too. There the folder itself is a branch, which counts as the main one.
+   * `null` when the folder is of none of them.
    */
   async keptOf(workspaceId: string, folder: string): Promise<KeptRepository | null> {
     const common = real(resolve(folder, await git(folder, 'rev-parse', '--git-common-dir')))
     for (const part of this.#parts(workspaceId)) {
-      if (isPlain(part)) continue
       const { backup, source, plain, path, branch } = this.#kept(part)
       if (real(source) !== common) continue
-      return { backup, source, plain, path, branch, main: (await mainOf(path))?.name ?? null }
+      const main = plain ? FOLDER : ((await mainOf(path))?.name ?? null)
+      return { backup, source, plain, path, branch, main }
     }
     return this.#insideOf(workspaceId, common)
   }

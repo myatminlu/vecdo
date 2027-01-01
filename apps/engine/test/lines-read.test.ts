@@ -32,14 +32,23 @@ function world({ kind = 'login', left = 80 }: { kind?: 'login' | 'key'; left?: n
   const projectId = randomUUID()
   const place = { path: join(folder, 'project'), git: true, branch: 'main' }
   store.addProject({ id: projectId, name: 'shop', ...place } as never)
-  const its = { id: randomUUID(), family: 'claude', label: 'Saya', home: join(folder, 'saya') }
-  const { id: accountId } = store.addAccount({ ...its, ...(kind === 'key' ? { budget: 50 } : {}) } as never)
   const model = (id: string) => ({ id, name: id, isDefault: false, efforts: ['low'], defaultEffort: null })
-  const limits = [{ period: 'week', model: null, usedPercent: 100 - left, resetsAt: Date.now() + 9e8, minutes: 10_080 }]
-  store.saveAccountInfo(accountId, {
-    ...{ signedIn: true, email: null, plan: 'Max', limitsAt: Date.now(), limits },
-    models: [model('sonnet'), model('opus')],
-  } as unknown as AccountInfo)
+  /** Another account: `has` percent are left of it. */
+  const add = (label: string, { has = 80, family = 'claude', isKey = false, signedIn = true } = {}) => {
+    const its = { id: randomUUID(), family, label, home: join(folder, label) }
+    const { id } = store.addAccount({ ...its, ...(isKey ? { budget: 50 } : {}) } as never)
+    const limits = [
+      { period: 'week', model: null, usedPercent: 100 - has, resetsAt: Date.now() + 9e8, minutes: 10_080 },
+    ]
+    store.saveAccountInfo(id, {
+      ...{ signedIn, email: null, plan: 'Max', limitsAt: Date.now(), limits },
+      models: [model('sonnet'), model('opus')],
+    } as unknown as AccountInfo)
+    return id
+  }
+  const accountId = add('Saya', { has: left, isKey: kind === 'key' })
+  const tick = (logins: string[], keep = 0) =>
+    store.changeSettings({ vecdoBot: { ...store.getSettings().vecdoBot, logins, keep } })
   const id = randomUUID()
   store.addWorkspace({
     ...{ id, projectId, name: 'Shop', branch: `vecdo/${id}`, path: folder, base: null, copy: false },
@@ -47,14 +56,14 @@ function world({ kind = 'login', left = 80 }: { kind?: 'login' | 'key'; left?: n
   } as never)
   const chatId = store.createChat({ id: randomUUID(), workspaceId: id, title: 'Shop' }).id
   const turn = store.startTurn({ id: randomUUID(), chatId, accountId, model: 'opus', text: 'Go' } as never) as Turn
-  const asked: { model: string; text: string }[] = []
+  const asked: { account: string; model: string; text: string }[] = []
   const says = { answer: JSON.stringify({ does: [], sure: true, words: '', what: '' }) }
   const adapter = { readers: () => ['sonnet', 'opus'] } as unknown as AgentAdapter
   const lines = new LinesRead({
     ...{ store, adapters: { claude: adapter } as never, style: () => 'Always answer in Burmese' },
     checker: {
-      async reads({ model }, { text }) {
-        asked.push({ model, text })
+      async reads({ account, model }, { text }) {
+        asked.push({ account: account.id, model, text })
         return says.answer
       },
     },
@@ -70,7 +79,7 @@ function world({ kind = 'login', left = 80 }: { kind?: 'login' | 'key'; left?: n
     if (read === 'over') throw new Error('Its turn was over')
     return read
   }
-  return { store, folder, accountId, chatId, turn, asked, says, adapter, lines, look }
+  return { store, folder, accountId, chatId, turn, asked, says, adapter, lines, look, add, tick }
 }
 const READ = 'S=sh; $S go.sh'
 
@@ -118,9 +127,8 @@ posix(
       [true, 10, true],
       [false, 10, false],
     ] as const) {
-      const { store, lines, turn, accountId, asked, look } = world({ left: 20 })
-      const { vecdoBot } = store.getSettings()
-      store.changeSettings({ vecdoBot: { ...vecdoBot, logins: ticks ? [accountId] : [], keep } })
+      const { store, lines, turn, accountId, asked, look, tick } = world({ left: 20 })
+      tick(ticks ? [accountId] : [], keep)
       store.ledByBot = () => true
       lines.starts(turn.id, accountId)
       const read = await look(READ)
@@ -132,10 +140,65 @@ posix(
   },
 )
 
+posix(
+  'where the account of its agent may not read, a login does that the user ticked for Vecdo Bot, with the most left',
+  async () => {
+    for (const [its, led] of [
+      [{ kind: 'key' }, true],
+      [{ kind: 'key' }, false],
+      [{ left: 0 }, true],
+      [{ left: 0 }, false],
+    ] as const) {
+      const { store, lines, turn, accountId, asked, look, add, tick } = world(its)
+      const [few, most] = [add('few', { has: 40 }), add('most', { has: 70 })]
+      tick([few, most], 30)
+      store.ledByBot = () => led
+      lines.starts(turn.id, accountId)
+      expect((await look(READ))?.passes.size).toBe(1)
+      expect(asked.map(({ account, model }) => [account, model]).toSorted()).toEqual([
+        [most, 'opus'],
+        [most, 'sonnet'],
+      ])
+    }
+    // The own one comes first wherever it may read.
+    const { lines, turn, accountId, asked, look, add, tick } = world({ left: 10 })
+    tick([add('more', { has: 90 })])
+    lines.starts(turn.id, accountId)
+    expect((await look(READ))?.passes.size).toBe(1)
+    expect(asked.map(({ account }) => account)).toEqual([accountId, accountId])
+  },
+)
+
+posix('none that they did not tick, paused or keep for themselves, no key and none of another company', async () => {
+  type World = ReturnType<typeof world>
+  for (const without of [
+    ({ add }: World) => void add('not ticked'),
+    ({ add, tick, store }: World) => {
+      const id = add('paused')
+      tick([id])
+      store.pauseAccount(id, { from: Date.now() - 1000, until: null })
+    },
+    ({ add, tick }: World) => tick([add('kept', { has: 20 })], 30),
+    ({ add, tick }: World) => tick([add('used up', { has: 0 })]),
+    ({ add, tick }: World) => tick([add('signed out', { signedIn: false })]),
+    ({ add, store }: World) =>
+      store.changeSettings({ vecdoBot: { ...store.getSettings().vecdoBot, keys: [add('key', { isKey: true })] } }),
+    ({ add, tick }: World) => tick([add('codex', { family: 'codex' })]),
+  ]) {
+    for (const led of [true, false]) {
+      const made = world({ kind: 'key' })
+      without(made)
+      made.store.ledByBot = () => led
+      made.lines.starts(made.turn.id, made.accountId)
+      const read = await made.look(READ)
+      expect([read?.passes.size ?? 0, made.asked]).toEqual([0, []])
+    }
+  }
+})
+
 posix('who goes on with another login in the same turn is read for with that one', async () => {
-  const { store, folder, lines, turn, accountId, asked, look } = world()
-  const key = { id: randomUUID(), family: 'claude', label: 'Key', home: join(folder, 'key'), budget: 50 }
-  const { id: other } = store.addAccount(key as never)
+  const { lines, turn, accountId, asked, look, add } = world()
+  const other = add('key', { isKey: true })
   lines.starts(turn.id, other)
   expect([await look(READ), asked]).toEqual([null, []])
   lines.starts(turn.id, accountId)

@@ -39,6 +39,12 @@ function programIn(call: Call): Program | null {
   return { name: programOf(first), given, args }
 }
 
+/** Whether a call only shows or looks for something by its words, so that it writes no file itself. */
+export function onlyShows(call: Call): boolean {
+  const own = programIn(call)
+  return own !== null && showsWith(own.name, own.args)
+}
+
 /** Options of grep and rg that let it print a number or the names of files, and none of the text that it finds. */
 const COUNTS = /^-[^\W\dABCDEMTdefgjmrt]*[cqlL]|^--(?:count|quiet|silent|files-with(?:out)?-match(?:es)?)$/
 

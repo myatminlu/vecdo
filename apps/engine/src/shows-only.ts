@@ -204,15 +204,16 @@ const git: Shows = (args) => {
 // ---- Text ----
 
 /**
- * A pattern between two /. One sed or awk sees its end also in brackets, and another does not: so these have no / and no
- * \ in them, no ] but the last, and a [ only for the name of a class, like [[:space:]].
+ * A pattern between two /. One sed or awk sees its end also in brackets, and another does not: so these have no / in them,
+ * no ] but the last, a [ only for the name of a class, like [[:space:]], and a \ only before a letter that ends nothing
+ * in either way to read it, like [^\t].
  */
-const PATTERN = String.raw`(?:[^\/\\\n[]|\\.|\[\^?(?:\[:[a-z]+:\]|[^\]\[\n\/\\])+\])*`
+const PATTERN = String.raw`(?:[^\/\\\n[]|\\.|\[\^?(?:\[:[a-z]+:\]|\\[a-z.+*$|(){}-]|[^\]\[\n\/\\])+\])*`
 const AWK_PATTERN = new RegExp(String.raw`^\/${PATTERN}\/`)
 
 /** The scripts of sed that only print: their addresses, and commands that neither write a file nor run a program. */
 const SED_ADDRESS = String.raw`(?:\d+(?:~\d+)?|\$|\/${PATTERN}\/I?)`
-const SED_COMMAND = String.raw`(?:[pdqQ=lnNgGhHxDP]|s\/${PATTERN}\/(?:[^\/\\\n]|\\.)*\/[gpiI\d]*|s([|#,:@!~%+])(?:(?!\1)[^\\\n[]|\\.|\[\^?(?:\[:[a-z]+:\](?<!\1\])|(?!\1)[^\]\[\n\\])+\])*\1(?:(?!\1)[^\\\n]|\\.)*\1[gpiI\d]*)`
+const SED_COMMAND = String.raw`(?:[pdqQ=lnNgGhHxDP]|s\/${PATTERN}\/(?:[^\/\\\n]|\\.)*\/[gpiI\d]*|s([|#,:@!~%+])(?:(?!\1)[^\\\n[]|\\.|\[\^?(?:\[:[a-z]+:\](?<!\1\])|\\(?!\1)[a-z.+*$|(){}-]|(?!\1)[^\]\[\n\\])+\])*\1(?:(?!\1)[^\\\n]|\\.)*\1[gpiI\d]*)`
 const SED_SCRIPT = new RegExp(`^\\s*(?:${SED_ADDRESS}(?:,[+~]?${SED_ADDRESS})?\\s*!?\\s*)?${SED_COMMAND}\\s*$`)
 const sed: Shows = (args) => {
   const scripts: string[] = []
