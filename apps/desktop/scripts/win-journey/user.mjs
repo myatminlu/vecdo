@@ -272,8 +272,10 @@ export async function open({ seconds = 120 } = {}) {
   started.unref()
   view = await windowOf(port, seconds, () => {
     const [window] = windows().filter(({ name, title }) => name === 'Vecdo' && title)
-    if (window) desk('front', String(window.handle))
-    log('  Another window covers Vecdo, so the user brings it forward')
+    const { front } = window ? desk('front', String(window.handle)) : {}
+    log(
+      `  Another window covers Vecdo, so the user brings it forward${front ? '' : ', but Windows leaves the other in use'}`,
+    )
   })
   if (!view) throw new Error(`No window of Vecdo came within ${seconds} s`)
   return Date.now() - began
