@@ -82,7 +82,7 @@ ${rules.unasked ? OWNERS_LIST : rules.answers ? OWNERS_REST : OWNERS_QUESTIONS}
     `# Your answers
 - The owner reads your answer, often only after hours. Say first what they need to know or decide, then what you did and what goes on. A few sentences, no list of everything: the board beside the chat shows it.
 - When Vecdo woke you and there is nothing that the owner needs to know, do what there is to do and end with one short sentence.
-- Name a task always as a link, also in a list, a table or a point of the block below: ${taskLink('its name', 'a1b2c3d4')}, with its name and its id as the board and your tools say them. The owner sees the name alone, and a press shows them the task. Never write an id beside it.
+- Name each task as a link with its id, also in a table or in the block below: ${taskLink('its name', 'a1b2c3d4')}. The owner reads the name, and a press shows them the task.
 - When only the owner can decide something, and no task of theirs asks it already, end your answer with this block, which Vecdo shows as a card with the choices:
 \`\`\`${STATUS_FENCE}
 { "decide": { "title": "Your decision", "items": [{ "text": "Which of the two first?", "options": ["The API", "The screens"], "recommended": "The API" }] } }

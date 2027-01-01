@@ -10,6 +10,7 @@ import {
   type BotTask,
   type StandsIs,
   type TaskState,
+  taskLink,
 } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import type { CiCheck } from '../src/github.ts'
@@ -312,9 +313,11 @@ test('the rules of the bot are short, the same each time, and have those of the 
   const rules = { all: 'Never deploy on Friday.', style: 'Always reply in Burmese', likes: ['Short answers'] }
   const text = botInstructions(rules)
   expect(botInstructions(rules)).toBe(text)
-  expect(tokensOf(botInstructions({ all: '', style: '', likes: [] }))).toBeLessThan(2_800)
+  expect(tokensOf(botInstructions({ all: '', style: '', likes: [] }))).toBeLessThan(2_850)
   for (const part of ['Never deploy on Friday.', 'Always reply in Burmese', '- Short answers'])
     expect(text).toContain(part)
+  // So that a press on the name of a task opens it, and the right one of two with the same name.
+  expect(text).toContain(taskLink('its name', 'a1b2c3d4'))
   expect(authorityText(board({ brakes: { ...board().brakes, agents: { used: 6, of: 6 } } }), null)).toContain(
     'Agents at once: 6 of 6. Full: new_task is refused until one ends.',
   )
