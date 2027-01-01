@@ -371,7 +371,7 @@ What is under HEARD they said by voice, and a program wrote it down, which may h
 "no" when their words are against it or it is something else. "unsure" for everything in between: then it is not done and they are told, which costs them one sentence, while a wrong yes may cost them much more.
 
 Answer with exactly one JSON object and nothing before or after it:
-{"says": "yes" | "no" | "unsure", "words": "for a yes, the words of the owner that ask for it, copied exactly from OWNER, else empty", "why": "one or two short sentences for the owner, in the language in which they wrote"}`
+{"says": "yes" | "no" | "unsure", "words": "for a yes, the words of the owner that ask for it, copied exactly from OWNER, else empty", "why": "one or two short sentences for the owner, in the language in which they wrote: what asks for it, or what is open or against it, and never what they should write"}`
 
 /**
  * What the same check is told of a message that may be the order to finish everything (standing-order.ts), as the owner
