@@ -1,6 +1,6 @@
 import { Stack } from 'expo-router'
 import { SafeAreaProvider, useSafeAreaFrame, useSafeAreaInsets } from 'react-native-safe-area-context'
-import { CHAT, HEAD, useStackLook } from './page'
+import { HEAD, useChatLook, useStackLook } from './page'
 
 interface TabStackProps {
   /** With the large title of the iPhone, and else with a head of its own. */
@@ -17,11 +17,12 @@ export function TabStack({ large = true, talks = true }: TabStackProps) {
   const insets = useSafeAreaInsets()
   const frame = useSafeAreaFrame()
   const look = useStackLook(large)
+  const chat = useChatLook()
   return (
     <SafeAreaProvider initialMetrics={{ insets, frame }}>
       <Stack screenOptions={large ? look : { ...look, ...HEAD }}>
         <Stack.Screen name="index" />
-        {talks && <Stack.Screen name="bot" options={CHAT} />}
+        {talks && <Stack.Screen name="bot" options={chat} />}
       </Stack>
     </SafeAreaProvider>
   )

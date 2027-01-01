@@ -20,6 +20,8 @@ interface ThisPhone {
   /** Only on the iPhone. */
   closeQuestions?(): Promise<void>
   showCursor?(): Promise<void>
+  watchSearch?(): Promise<void>
+  addListener(event: 'searchEnds', listener: () => void): { remove(): void }
 }
 
 const phone = requireOptionalNativeModule<ThisPhone>('ThisPhone')
@@ -59,6 +61,13 @@ export const closeQuestions = (): void => void phone?.closeQuestions?.().catch(n
 
 /** Moves the page of an iPhone to where the user writes in it. */
 export const showCursor = (): void => void phone?.showCursor?.().catch(nothing)
+
+/** Has an iPhone say when the user closes the search that is open in a bar now. */
+export const watchSearch = (): void => void phone?.watchSearch?.().catch(nothing)
+export const onSearchEnds = (listener: () => void): (() => void) => {
+  const heard = phone?.watchSearch && phone.addListener('searchEnds', listener)
+  return () => heard?.remove()
+}
 
 function needed(): ThisPhone {
   if (!phone) throw new Error('This app was built without the key of the phone')

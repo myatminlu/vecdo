@@ -1,5 +1,5 @@
 import { Stack, useRouter } from 'expo-router'
-import { type ComponentRef, useEffect, useRef, useState } from 'react'
+import { type ComponentRef, useEffect, useEffectEvent, useRef, useState } from 'react'
 import {
   Keyboard,
   type NativeScrollEvent,
@@ -44,6 +44,7 @@ import { heard, markOf, TaskName, TaskRow } from '@/parts/task-row'
 import { ToBot } from '@/parts/to-bot'
 import { V } from '@/parts/v'
 import { Square } from '@/parts/wordmark'
+import { onSearchEnds, watchSearch } from '@/phone'
 import { useWords } from '@/words'
 import type { Words } from '@/words/en'
 
@@ -258,13 +259,14 @@ function Counts({
   )
 }
 
-/** What is chosen in the filter, each to be taken away with one press. */
-function Chosen({ hidden }: { hidden: number }) {
+/** What is chosen in the filter, each to be taken away with one press. `words`: what was looked for, once its field is quiet. */
+function Chosen({ hidden, words }: { hidden: number; words: string }) {
   const look = useLook()
   const t = useWords()
   const { filter } = useBoard()
   const { states, projects, agents, unread } = filter
   const chips = [
+    ...(words ? [{ name: `“${words}”`, off: { words: '' } }] : []),
     ...states.map((state) => ({ name: t.states[state], off: { states: states.filter((one) => one !== state) } })),
     ...projects.map((name) => ({ name, off: { projects: projects.filter((one) => one !== name) } })),
     ...agents.map((name) => ({ name, off: { agents: agents.filter((one) => one !== name) } })),
@@ -284,7 +286,9 @@ function Chosen({ hidden }: { hidden: number }) {
             ...{ paddingVertical: 4, borderRadius: 19, backgroundColor: look.control },
           }}
         >
-          <Say size="side">{name}</Say>
+          <Say size="side" numberOfLines={1} style={{ flexShrink: 1 }}>
+            {name}
+          </Say>
           <Sign name="close" size={12} colour={look.soft} />
         </Tap>
       ))}
@@ -327,6 +331,8 @@ export default function Board() {
 
   // The field of the system begins empty, also when what was chosen here outlived its page.
   useEffect(() => setFilter({ words: '' }), [])
+  const ended = useEffectEvent(() => lookFor(''))
+  useEffect(() => onSearchEnds(() => ended()), [])
   // And it says nothing any more once somebody took all of the filter away.
   useEffect(() => {
     if (filter.words === '' && typed.current !== '') search.current?.cancelSearch()
@@ -366,7 +372,10 @@ export default function Board() {
         hintTextColor={look.soft}
         headerIconColor={look.text}
         tintColor={look.text}
-        onFocus={() => setSearches(true)}
+        onFocus={() => {
+          setSearches(true)
+          watchSearch()
+        }}
         onBlur={() => setSearches(false)}
         onChangeText={({ nativeEvent }) => lookFor(nativeEvent.text)}
         onCancelButtonPress={() => lookFor('')}
@@ -414,7 +423,7 @@ export default function Board() {
           at={columns ? at : only}
           onPick={(column) => (column === only ? setFilter({ states: [] }) : setBoard({ goTo: column }))}
         />
-        <Chosen hidden={tasks.length - shown.length} />
+        <Chosen hidden={tasks.length - shown.length} words={searches ? '' : filter.words.trim()} />
         {none ? (
           <View style={{ alignItems: 'center', gap: 14, paddingTop: 30 }}>
             <Doll mood="listen" size={130} />

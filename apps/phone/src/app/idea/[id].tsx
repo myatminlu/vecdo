@@ -1,7 +1,7 @@
 import { randomUUID } from 'expo-crypto'
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router'
-import { useEffect, useRef, useState } from 'react'
-import { AppState, View } from 'react-native'
+import { type ComponentRef, useEffect, useRef, useState } from 'react'
+import { AppState, type TextInput, View } from 'react-native'
 import { useIsHere, useSource, useWorld } from '@/data/source'
 import type { Idea } from '@/data/world'
 import { ask } from '@/lock/question'
@@ -65,6 +65,13 @@ function Open({ idea }: { idea: Idea }) {
   }
   useOnLeaving(keep)
 
+  // An iPhone has its cursor after the last word and goes there, but what is opened to be read again begins with its first.
+  const field = useRef<ComponentRef<typeof TextInput>>(null)
+  const isRead = useRef(IOS)
+  const toFirst = () => {
+    if (isRead.current) field.current?.setSelection(0, 0)
+  }
+
   const start = () => {
     if (project === null) return
     feel('done')
@@ -113,7 +120,17 @@ function Open({ idea }: { idea: Idea }) {
           </View>
         }
       >
-        <Writing testID="idea-words" text={now.text} onText={(words) => change({ text: words })} hint={t.add.idea} />
+        <Writing
+          testID="idea-words"
+          text={now.text}
+          onText={(words) => change({ text: words })}
+          hint={t.add.idea}
+          input={field}
+          onLayout={toFirst}
+          onFocus={() => {
+            isRead.current = false
+          }}
+        />
         <Along files={files} onFiles={(turn) => setNow((before) => ({ ...before, files: turn(before.files) }))} />
         <Card style={{ paddingVertical: 2, backgroundColor: look.control }}>
           <InProject project={project} none onPick={(picked) => change({ project: picked })} />
