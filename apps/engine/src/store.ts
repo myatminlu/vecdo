@@ -453,11 +453,12 @@ function fullAccessIn(stored: unknown): FullAccess {
   return { all: all === true, merge: stays('merge'), deploy: stays('deploy'), publish: stays('publish') }
 }
 
-/** How something stands that was set aside for the user (`Aside`): `open` is what is on their list. */
 /** What the first chat of a task is called, which is the name of the task that the user sees (`calledOf`). */
 const FIRST_TITLE = sql<
   string | null
 >`(select c.title from chat c where c.workspace_id = workspace.id order by c.created_at limit 1)`
+
+/** How something stands that was set aside for the user (`Aside`): `open` is what is on their list. */
 const ASIDE_STATE = sql<Aside['state']>`${decisions.aside} ->> '$.state'`
 const ASIDE_AT = sql<number>`${decisions.aside} ->> '$.at'`
 /** Why something is on the list of the user again that they let its task do before. */
@@ -652,7 +653,6 @@ const CHANGES_CHAT = new Set<TurnEvent['type']>([
   'turn.paused',
 ])
 
-/** All that an agent wrote in a question. */
 /**
  * What is asked, with the tasks in it by their names alone: it stands in lists, on buttons and in notifications, where
  * nothing of it opens. What a question says besides keeps where these names lead, for the card in the chat.
@@ -677,6 +677,7 @@ function calledOf(made: string, firstTitle: string | null): Pick<Workspace, 'nam
   return name === formerName ? { name } : { name, formerName }
 }
 
+/** All that an agent wrote in a question. */
 const askedIn = ({ title, detail, about, options }: Pick<Decision, 'title' | 'detail' | 'about' | 'options'>): string =>
   [title, detail, about, ...options.flatMap(({ label, description }) => [label, description])]
     .filter(Boolean)
@@ -2916,13 +2917,15 @@ export class Store {
       hiddenNeeds: false,
     }
     this.#db.insert(workspaces).values(row).run()
-    this.#changed({ kind: 'workspace', workspace: row })
+    // As it is read from now on, also by who makes it once more: its name is in plain words from the first moment.
+    const made = this.getWorkspace(row.id)
+    this.#changed({ kind: 'workspace', workspace: made })
     // Not for Vecdo Bot, its chat and the tasks that it starts: "Recent" is where the user works, and what a new
     // conversation begins with.
     const bot = this.getBot()
     const byBot = row.id === bot.workspaceId || (row.leadChatId !== null && row.leadChatId === bot.chatId)
     if (!byBot) this.#projectUsed(workspace.projectId)
-    return row
+    return made
   }
 
   /**

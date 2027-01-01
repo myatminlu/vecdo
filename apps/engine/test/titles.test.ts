@@ -6,7 +6,16 @@ import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
 import { readTitle, TITLE_INSTRUCTIONS } from '../src/instructions.ts'
-import { addAccount, collect, connect, ended, memorySecrets, newChat, temporaryFolder } from './helpers.ts'
+import {
+  addAccount,
+  collect,
+  connect,
+  ended,
+  memorySecrets,
+  newChat,
+  temporaryFolder,
+  temporaryRepository,
+} from './helpers.ts'
 
 /** Waits long enough for a slow computer, like the Macs of GitHub. */
 const until = <T>(check: () => T | Promise<T>) => vi.waitFor(check, { timeout: 20_000, interval: 20 })
@@ -171,6 +180,19 @@ test('a task is called like its chat everywhere, and is found by what it was cal
   await client.request('chat.rename', { id: first.id, title: 'Login' })
   expect(await task()).toMatchObject({ name: 'Login' })
   expect(await task()).not.toHaveProperty('formerName')
+})
+
+test('a task has its name in plain words from the first word of it on, also where it is made a second time', async () => {
+  const { client, changes } = await setup()
+  const project = await client.request('project.add', { id: randomUUID(), path: temporaryRepository() })
+  const asks = { id: randomUUID(), projectId: project.id, name: 'Which [colour](https://a.test)? | "Red" | `Blue`' }
+  const made = await client.request('workspace.create', asks)
+  expect(made.name).toBe("Which (colour)(https://a.test)? / 'Red' / Blue")
+  expect(await client.request('workspace.create', asks)).toEqual(made)
+  const heard = changes.flatMap((one) =>
+    one.kind === 'workspace' && one.workspace.id === made.id ? [one.workspace] : [],
+  )
+  expect(new Set(heard.map(({ name }) => name))).toEqual(new Set([made.name]))
 })
 
 test('a task that gets its name from who splits it off keeps that, by which the user hears of it', async () => {
