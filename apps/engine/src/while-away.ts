@@ -283,10 +283,12 @@ function troubleOf(
     // Nobody works out any more how one stands that Vecdo put away by itself.
     const state = workspace.archivedAt === null ? known.stateOf(chat) : undefined
     if (status === 'running' || status === 'waiting') {
-      const is = state && heldUp(state)
+      // A question of one of its tasks is told of that one, so a main chat is told here as it goes on itself.
+      const isBelow = status === 'running' && state?.is === 'needs' && !state.asks
+      const is = state && !isBelow ? heldUp(state) : null
       // One in which nothing moves was one that works until that lasted long enough.
-      if (is) found.push({ task, is, known: state.is === 'problem' ? is.at + STILL_MS : is.at })
-      else if (state?.is === 'watches') waits(workspace, state)
+      if (is) found.push({ task, is, known: state?.is === 'problem' ? is.at + STILL_MS : is.at })
+      else if (state && (isBelow ? chat.rests : state.is === 'watches')) waits(workspace, state)
       else working.add(workspace.id)
       continue
     }

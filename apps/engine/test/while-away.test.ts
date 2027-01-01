@@ -432,6 +432,30 @@ test('one that waits for what comes by itself does not stand still, and is count
   expect(report(BEGAN + 3 * HOUR + MINUTE).trouble[0]?.detail).toBe('Waits for the CI of main')
 })
 
+test('a question is told once, of the task that asks it, and its main chat goes on meanwhile', () => {
+  const { store, task, turn, handOver, report, trouble } = setup()
+  handOver()
+  const main = task('Main')
+  const its = turn(main.chatId, BEGAN + HOUR)
+  const part = turn(task('Part', { leadChatId: main.chatId }).chatId, BEGAN + HOUR + 1)
+  const asks = { category: 'question' as const, title: 'Which colour?', detail: null, options: [], multiple: false }
+  store.addDecision(part, { id: randomUUID(), ...asks })
+  // Every list shows the question at both, because it is answered in either, and it is one thing that stands still.
+  expect(trouble(BEGAN + 2 * HOUR)).toEqual(['stands Part: Waits for your answer'])
+  expect(report(BEGAN + 2 * HOUR)).toMatchObject({ working: 1, watched: 0, troubles: { stands: 1 } })
+  // It works no more than that its command runs.
+  const jobs = [{ id: 'a', title: 'The tests', since: BEGAN + HOUR }]
+  store.append(its, { type: 'jobs', jobs, waiting: true })
+  expect(trouble(BEGAN + 2 * HOUR)).toEqual(['stands Part: Waits for your answer'])
+  expect(report(BEGAN + 2 * HOUR)).toMatchObject({ working: 0, watched: 1, troubles: { stands: 1 } })
+  // What it asks itself is told of it.
+  store.addDecision(its, { id: randomUUID(), ...asks, title: 'Which size?' })
+  expect(trouble(BEGAN + 2 * HOUR)).toEqual([
+    'stands Main: Waits for your answer',
+    'stands Part: Waits for your answer',
+  ])
+})
+
 test('a pull request that nobody brings on by itself is told as what there is to do with it', () => {
   const { did, handOver, pull, report, trouble } = setup()
   handOver()
