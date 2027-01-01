@@ -168,18 +168,27 @@ describe('lines', () => {
       }
     }
   })
-  test('of Burmese stay whole where a line ends', () => {
-    const shown = (words: string) => whole(words).replaceAll('\u2060', '_')
-    expect(shown('မအောင်မြင်ရင် ဘာပြမလဲ')).toBe('မ_အောင်မြင်ရင် ဘာပြမ_လဲ')
-    expect(shown('Mac မှာ မဆောက်ရသေးဘူး။ ဘာမှ မလိုဘူး')).toBe('Mac မှာ မ_ဆောက်ရသေး_ဘူး။ ဘာ_မှ မ_လို_ဘူး')
-    expect(shown('ပြီးပါပြီ၊ main ထဲ ပေါင်းမလား')).toBe('ပြီးပါ_ပြီ၊ main ထဲ ပေါင်းမ_လား')
-    // None of these letters is such a word, and nothing comes between those of one syllable.
-    for (const words of ['မင်း', 'မြန်မာ', 'ပင်မ', 'သမဂ္ဂ', 'ဓမ္မ', 'အမည်', 'ပါဝင်', 'Mac', ''])
-      expect(shown(words)).toBe(words)
+  test('of Burmese end between its phrases, and not in one', () => {
+    const shown = (words: string, room = 11) => whole(words, room).replaceAll('\u2060', '_').replaceAll('\u00a0', '~')
+    expect(shown('ဘာပြမလဲ')).toBe('ဘာ_ပြ_မ_လဲ')
+    expect(shown('ပြီးပြီ။ ဘာမှ မလိုဘူး')).toBe('ပြီး_ပြီ။ ဘာ_မှ မ_လို_ဘူး')
+    // A number stays with what it counts, and a name with the short word that says something of it.
+    expect(shown('3 ခု၊ 10 MB အထိ')).toBe('3 _ခု၊ 10~MB _အ_ထိ')
+    expect(shown('Mac မှာ သိမ်းထားတယ်')).toMatch(/^Mac _မှာ သ/)
+    expect(shown('Orders စာမျက်နှာ')).toMatch(/^Orders စာ/)
+    for (const words of ['Mac', 'Orders 10', '']) expect(shown(words)).toBe(words)
+    // One that is wider than its place has to end a line somewhere, but in no syllable and not behind a "no".
+    expect(shown('အောက်ရောက်', 3)).toBe('အော_က်ရော_က်')
+    expect(shown('မပြောင်းဘူး', 3)).toBe('မ_ပြော_င်းဘူး')
+    // Who asks twice gets the same, also for another place.
+    for (const words of ['ဘာမှ မလိုဘူး', '3 ခု', '8 PM မှာ']) {
+      expect(whole(whole(words, 11), 11)).toBe(whole(words, 11))
+      expect(whole(whole(words, 11), 1)).toBe(whole(words, 1))
+    }
     // It is no letter of another font.
-    expect(partsOf(whole('3 ခု ရမယ်'), true)).toEqual([
+    expect(partsOf(whole('3 ခု', 11), true)).toEqual([
       { text: '3', other: true },
-      { text: ' ခု ရ\u2060မယ်', other: false },
+      { text: ' \u2060ခု', other: false },
     ])
   })
   test('that nothing could break are found', () => {

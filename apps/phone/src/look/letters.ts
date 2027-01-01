@@ -69,18 +69,46 @@ export function inField(
 export const grown = (size: number, scale: number): number =>
   scale <= 1 ? size * scale : size * (1 + (scale - 1) * Math.min(1, Math.max(0, (36 - size) / 22)))
 
+/** How wide the place of a text is at least, in points, where nobody says it. */
+export const ROOM = 180
+/** And about how wide each of three is that stand beside each other. */
+export const THIRD = 100
+/** About how wide a letter of Burmese is that stands in the line and not over or under another one, for its size. */
+const WIDE = 0.85
+const IN_LINE = /[က-ာေးျ]/g
+/** So few of them are a word that only says something about the one before it. */
+const SHORT = 4
+
 /** Nobody sees it, and no line ends where it is. The font for Burmese has it too. */
 const JOINER = '\u2060'
-/** What makes a "no" of the word behind it, or asks with the one before it, and not the start of a syllable like "မင်း". */
-const NO = /မ(?=[က-အ](?!့?[်္]))/g
-/** What a sentence ends with. Alone it is no word. */
-const END = new RegExp(`([${LETTERS}])(လဲ|လား|မယ်|တယ်|ဘူး|ပြီ|ပါ|မှ)(?![^\\s။၊])`, 'g')
+const BEHIND = `(?<=[${LETTERS}])(?<![၊။])`
+const ANYWHERE = new RegExp(`${BEHIND}(?=[က-ဪ၀-၉၌-၏])`, 'g')
+/** Before a letter that closes a syllable, and behind a "no", which is one letter and is read over at the end of a line. */
+const SOMEWHERE = new RegExp(`${BEHIND}(?=[က-ဪ]့?်)|(?<=မ)(?=[က-ဪ])`, 'g')
+/** Two letters that stand on each other. A line would end between them where the systems do not find their word whole. */
+const STACK = '္'
+/** What stands between two spaces, and before it the end of a number or of a word in another script. */
+const PHRASE = new RegExp(`(\\d |[^\\s${LETTERS}] )?([${LETTERS}]+)`, 'g')
+/** Between a number and two letters that say what it is, like PM or MB. */
+const UNIT = /(?<=\d) (?=[A-Z]{2}\b)/g
 
 /**
- * Words of Burmese with no line between what is read as one. Both systems break a line between any two syllables that are
- * words by themselves, also behind a "no", which then stands far from what it is about.
+ * Words in which no line ends within what is read as one. Burmese has spaces only between its phrases, but both systems
+ * also end a line between any two words that they find in one, so that the next line begins with the end of a verb. A number
+ * stays with what it counts, and a name with the short word behind it. `room`: how wide the lines are, for the size of the
+ * letters. A phrase that is wider ends a line where the system wants, but in no syllable and not behind a "no".
  */
-export const whole = (words: string): string => words.replace(NO, `$&${JOINER}`).replace(END, `$1${JOINER}$2`)
+export const whole = (words: string, room: number): string =>
+  words
+    .replaceAll(JOINER, '')
+    .replace(UNIT, '\u00a0')
+    .replace(PHRASE, (_, before: string | undefined, phrase: string) => {
+      const letters = phrase.match(IN_LINE)?.length ?? 0
+      const ends = letters * WIDE > room ? SOMEWHERE : ANYWHERE
+      const joined = phrase.includes(STACK) ? phrase : phrase.replace(ends, JOINER)
+      if (before === undefined) return joined
+      return `${before}${/\d/.test(before) || letters <= SHORT ? JOINER : ''}${joined}`
+    })
 
 /** Letters, numbers and signs of other scripts, one after the other. */
 const OTHERS = new RegExp(`([^\\s${JOINER}${LETTERS}]+)`)

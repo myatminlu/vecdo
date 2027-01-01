@@ -1,15 +1,13 @@
 import { Children, cloneElement, isValidElement, type ReactElement, type ReactNode } from 'react'
 import { type StyleProp, StyleSheet, Text, type TextProps, type TextStyle } from 'react-native'
-import { BURMESE, longestIn, OVER, partsOf, wordsIn } from '@/look/letters'
+import { BURMESE, longestIn, OVER, partsOf, ROOM, wordsIn } from '@/look/letters'
 
 // How an iPhone gets to draw Burmese. The font of the system has none of these letters and takes them from another one of the
 // phone, which needs higher lines. In a line that is less high than that, React Native moves all letters up by the heights of
 // the first font, and what stands above those of the first line is cut off. Asked for the font of the app by its name it
 // moves nothing: the lines stand where that one wants them, and only need some room above.
 
-/** A path or an address that is wider than its place is broken, and a line with nothing else would stand somewhere else. */
-const ROOM = 180
-/** How wide a letter is, for its size. */
+/** How wide a letter of another script is, for its size. */
 const WIDE = 0.55
 
 interface Lines {
@@ -60,6 +58,7 @@ export function inBurmese(
 ) {
   if (StyleSheet.flatten(style)?.fontFamily !== undefined) return { children, lines: { fontSize } }
   const letters = { fontFamily: BURMESE, fontSize }
+  // A path or an address that is wider than its place is broken, and a line with nothing else would stand somewhere else.
   const isBroken = longestIn(joined(children)) * fontSize * WIDE > room
   const above = fontSize * OVER
   // Where one is broken each line is as high as its letters need, which is uneven but cuts nothing off.

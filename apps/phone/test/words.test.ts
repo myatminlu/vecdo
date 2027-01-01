@@ -1,5 +1,6 @@
 import { expect, test } from 'vitest'
 import { DEMO } from '@/data/demo-words'
+import { ROOM, whole } from '@/look/letters'
 import { WORDS } from '@/words/all'
 
 const ALL = { app: WORDS, demo: DEMO }
@@ -70,6 +71,23 @@ test('what the app says in Burmese is Burmese, but for the names that everybody 
       ".tabs.library": "Library",
     }
   `)
+})
+
+test('no line of Burmese ends in the middle of what is read as one', () => {
+  // Both systems end a line between any two words that they find, and have the same list of words for it as this one.
+  const found = new Intl.Segmenter('my', { granularity: 'word' })
+  const cut = Object.values(ALL).flatMap(({ my }) =>
+    textsOf(my, '').flatMap(([way, text]) =>
+      whole(text, ROOM / 16)
+        .split(/\s/)
+        // Two letters that stand on each other: the systems have to find this word whole, so nothing in it holds it together.
+        .filter((phrase) => !phrase.includes('\u1039'))
+        .map((phrase) => Array.from(found.segment(phrase), ({ segment }) => segment).join('|'))
+        .filter((words) => /[\u1000-\u109f]\|[\u1000-\u1049]/.test(words))
+        .map((words) => `${way}: ${words}`),
+    ),
+  )
+  expect(cut).toEqual([])
 })
 
 test('Burmese is written with the digits that the numbers of Vecdo have', () => {

@@ -1,6 +1,6 @@
 import { FieldGroup, Icon, ListItem, RNHostView, Switch, Text } from '@expo/ui'
 import type { ReactElement, ReactNode } from 'react'
-import type { StyleProp, ViewStyle } from 'react-native'
+import { PixelRatio, type StyleProp, type ViewStyle } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { BAR, type BarIcon } from '@/look/bar-icons'
 import { fontOf, isTall, lineOf, whole } from '@/look/letters'
@@ -31,12 +31,21 @@ export function Form({ children, style }: { children: ReactNode; style?: StylePr
   )
 }
 
+/** About how wide a row is for its words, beside what stands at its start and its end. */
+const ROW = 240
+/** Words as their lines may end in a row, and how who hears the screen hears them. */
+function inRow(text: string, size: number) {
+  const said = whole(text, ROW / (size * PixelRatio.getFontScale()))
+  return { said, heard: said === text ? [] : named(text) }
+}
+
 /** Words in a form. Those of Burmese need more room than both systems give them: on the iPhone `Host` sees to that. */
 function words(text: string, look: Look, { size = 16, colour }: { size?: number; colour?: string } = {}): ReactElement {
   const drawn = { fontSize: size, lineHeight: lineOf(size, text), color: colour ?? look.text, ...fontOf(text) }
+  const { said, heard } = inRow(text, size)
   return (
-    <Text textStyle={ANDROID ? drawn : { color: colour }} modifiers={written(text)}>
-      {text}
+    <Text textStyle={ANDROID ? drawn : { color: colour }} modifiers={[...written(text), ...heard]}>
+      {said}
     </Text>
   )
 }
@@ -121,13 +130,13 @@ export function heading(text: string, look: Look): ReactElement {
 
 /** What stands below a section, in small letters. */
 export function note(text: string, look: Look): ReactElement {
-  const said = whole(text)
+  const { said, heard } = inRow(text, 13)
   return (
     <FieldGroup.SectionFooter key="note">
       {ANDROID ? (
-        words(said, look, { size: 13, colour: look.soft })
+        words(text, look, { size: 13, colour: look.soft })
       ) : (
-        <Text modifiers={written(said, 'footnote')}>{said}</Text>
+        <Text modifiers={[...written(text, 'footnote'), ...heard]}>{said}</Text>
       )}
     </FieldGroup.SectionFooter>
   )

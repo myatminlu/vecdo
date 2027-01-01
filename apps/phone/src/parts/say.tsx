@@ -1,5 +1,5 @@
-import { Text, type TextProps, type TextStyle } from 'react-native'
-import { fontOf, isTall, whole, wordsIn } from '@/look/letters'
+import { Text, type TextProps, type TextStyle, useWindowDimensions } from 'react-native'
+import { fontOf, isTall, ROOM, whole, wordsIn } from '@/look/letters'
 import { useLetters, useLook } from '@/look/look'
 import { inBurmese } from './burmese'
 
@@ -17,7 +17,9 @@ export const SIZES = {
   small: { fontSize: 12.5 },
 } as const satisfies Record<string, TextStyle>
 export type Size = keyof typeof SIZES
-/** What is large is read at a glance, so no line of it has only the end of a word. */
+/** What is large has the width of the page, but for the edges of that and of a card in it. */
+const EDGES = 80
+/** And it is read at a glance, so no line of it has only the end of a word. */
 const EVEN = { textBreakStrategy: 'balanced', lineBreakStrategyIOS: 'push-out' } as const
 
 interface Props extends Omit<TextProps, 'allowFontScaling' | 'maxFontSizeMultiplier'> {
@@ -49,11 +51,14 @@ export function Say({
   ...rest
 }: Props) {
   const look = useLook()
+  const { width } = useWindowDimensions()
   const { fontSize, ...drawn } = SIZES[size]
-  // What somebody may copy stays as it was written.
-  const said = typeof children === 'string' && !rest.selectable ? whole(children) : children
-  const words = wordsIn(said)
+  const isLarge = fontSize >= SIZES.sentence.fontSize
+  const words = wordsIn(children)
   const letters = useLetters()(fontSize, words, most)
+  // What somebody may copy stays as it was written.
+  const isJoined = typeof children === 'string' && !rest.selectable
+  const said = isJoined ? whole(children, (room ?? (isLarge ? width - EDGES : ROOM)) / letters.fontSize) : children
   const set = natural
     ? { children: said, lines: { fontSize: letters.fontSize } }
     : IOS && isTall(words)
@@ -63,7 +68,9 @@ export function Say({
   const more = letters.fontSize > fontSize * 1.25 ? 1 : 0
   return (
     <Text
-      {...(fontSize >= SIZES.sentence.fontSize && EVEN)}
+      {...(isLarge && EVEN)}
+      // Who hears the screen hears the words without what only keeps them together.
+      {...(isJoined && said !== children && { accessibilityLabel: children })}
       {...rest}
       allowFontScaling={false}
       numberOfLines={numberOfLines && numberOfLines + more}
