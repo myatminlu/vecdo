@@ -9,6 +9,7 @@ import {
   choicesOf,
   DEFAULT_BOARD,
   goalsOf,
+  hasWork,
   KINDS,
   type KindIs,
   keptBoard,
@@ -204,6 +205,20 @@ describe('whose turn it is', () => {
     ])
     expect(groupsOf(made, 'works')).toEqual({ works: ['writes'], looks: ['looked'], next: ['soon'] })
     expect(linesOf(made, 'works')).toEqual([null, 'Which?', null])
+    // So the name of the column moves only for the first.
+    expect(hasWork(columnOf(made, 'works'))).toBe(true)
+  })
+
+  test('the name of "Working" moves for nothing that only waits, and not when it is empty', () => {
+    const waiting = board([
+      task('soon', stands('works', { what: 'Goes on soon', at: NOW }), {
+        lined: { since: NOW, before: 1, waitsFor: 'turn' } as never,
+      }),
+      task('looked', stands('works', { waitsFor: 'bot', what: 'Vecdo Bot looks at what it asks', detail: 'Which?' })),
+      task('limit', stands('watches', { waitsFor: 'limit', what: 'At its limit', at: NOW })),
+      task('held', stands('paused', { at: NOW })),
+    ])
+    expect([hasWork(columnOf(waiting, 'works')), hasWork(columnOf(board([]), 'works'))]).toEqual([false, false])
   })
 })
 

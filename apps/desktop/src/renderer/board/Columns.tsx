@@ -108,7 +108,7 @@ export function Columns({
 }
 
 function Column({
-  column: { is, name, count, groups, older },
+  column,
   needs,
   beyond,
   empty,
@@ -130,6 +130,7 @@ function Column({
   onPutAway: CardActions['onPutAway']
   drawCard: DrawCard
 }) {
+  const { is, name, count, groups, older } = column
   const problems = groups.find((group) => group.is === 'problem')?.cards.length ?? 0
   const problemsAt = useRef<HTMLElement>(null)
   const ungrouped = (cards: readonly BoardCard[]) => (
@@ -141,7 +142,7 @@ function Column({
   const counted = is === 'needs' && needs > count ? `${count} of ${needs}` : String(count)
   const head = (
     <>
-      <ColumnMark is={is} />
+      <ColumnMark column={column} />
       <span className={styles.name}>{name}</span>
       <span className={styles.count} data-needs={is === 'needs' && needs > 0 ? '' : undefined}>
         {counted}
