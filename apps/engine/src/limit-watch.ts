@@ -10,7 +10,8 @@ const TICK_MS = 30_000
 const SLEPT_MS = 90_000
 /** An account that was asked this short ago is not asked again by itself. */
 const ASKED_MS = 60_000
-/** The waits between tries that do not bring the limits. The last one goes on. */
+/** The longest wait that a provider may ask for, and below it the waits between tries that do not bring the limits. */
+const MOST_WAIT_MS = 60 * 60_000
 const RETRY_MS = [60_000, 2 * 60_000, 5 * 60_000, 10 * 60_000, 30 * 60_000]
 
 export class LimitWatch {
@@ -86,6 +87,10 @@ export class LimitWatch {
     }
     const tries = this.#failed.get(id)?.tries ?? 0
     const wait = RETRY_MS[Math.min(tries, RETRY_MS.length - 1)] ?? ASKED_MS
-    this.#failed.set(id, { tries: tries + 1, next: this.#now() + wait })
+    const now = this.#now()
+    // The provider said itself from when on it answers again: right after that, and not before.
+    const retryAt = info?.limitsProblem?.why === 'busy' ? info.limitsProblem.retryAt : null
+    const next = retryAt === null ? now + wait : Math.max(now + ASKED_MS, Math.min(retryAt, now + MOST_WAIT_MS))
+    this.#failed.set(id, { tries: tries + 1, next })
   }
 }

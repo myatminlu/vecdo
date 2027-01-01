@@ -313,7 +313,7 @@ function AccountRow({
           </span>
           <span className={styles.accountDetail}>{secondLine(account)}</span>
         </span>
-        {week && <Week left={week.left} resets={week.resets} low={week.low} />}
+        {week && <Week left={week.left} resets={week.resets} low={week.low} old={week.old} />}
         <span className={styles.status}>
           {key ? (
             <>
@@ -485,12 +485,15 @@ function AccountRow({
 }
 
 /** How much of the week an account has left, with a meter, and when it starts again. */
-function Week({ left, resets, low }: { left: number; resets: string; low: boolean }) {
+function Week({ left, resets, low, old }: { left: number; resets: string; low: boolean; old: string | null }) {
   const ticks = Math.round(left / 5)
   return (
-    <span className={styles.week} title={`${left}% of this week is left${resets ? `, it ${resets}` : ''}`}>
+    <span
+      className={styles.week}
+      title={`${left}% of this week ${old ? `was left ${old}` : 'is left'}${resets ? `, it ${resets}` : ''}`}
+    >
       <span className={styles.weekTop}>
-        <span>This week</span>
+        <span>{old ?? 'This week'}</span>
         <span className={low ? styles.weekLow : styles.weekLeft}>{left}%</span>
         <span>left</span>
         {resets && <span className={styles.weekResets}>{resets}</span>}

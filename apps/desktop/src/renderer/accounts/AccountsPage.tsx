@@ -42,6 +42,7 @@ import {
   goOnWithout,
   groupsOf,
   isShared,
+  type Line,
   lineOf,
   nextChange,
   pauseTitle,
@@ -68,6 +69,12 @@ const HEADING_LOGOS: Record<string, string> = {
   codex: headingCodex,
   antigravity: headingAntigravity,
 }
+
+/** What an old figure means, on hover and for a screen reader, which sees no hollow bars. */
+const oldWords = ({ left, resets, why }: Line) =>
+  [left === '–' ? `${resets}.` : `It had ${left} left ${resets}. What is left now is not known.`, why]
+    .filter(Boolean)
+    .join(' ')
 
 /** Screen "4 Accounts": every account, what each has left, and whether tasks go on with another at a limit. */
 export function AccountsPage({
@@ -386,9 +393,10 @@ function AccountLine({
             <p className={line.signedIn ? styles.plan : styles.planOut}>{busy ?? planAndEmail(line)}</p>
           )}
         </div>
-        <div className={styles.now}>
+        <div className={styles.now} title={line.unsure ? oldWords(line) : undefined}>
           {line.signedIn ? (
             <>
+              {line.unsure && <span className={styles.forReaders}>{oldWords(line)}</span>}
               <span className={styles.level} aria-hidden>
                 {Array.from({ length: BARS }, (_, index) => (
                   <span
@@ -421,7 +429,7 @@ function AccountLine({
             )
           )}
         </div>
-        <span className={styles.week}>{line.week}</span>
+        <span className={line.unsure ? styles.weekOld : styles.week}>{line.week}</span>
         <span className={line.working === 'None' ? styles.notWorking : styles.working}>{line.working}</span>
         <span className={styles.moreWrap}>
           <button

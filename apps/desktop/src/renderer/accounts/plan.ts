@@ -12,6 +12,7 @@ import {
   LOW_LEFT,
   leftIsKnown,
   leftNow,
+  limitsProblemWords,
   loginChanged,
   type McpServer,
   nextAccounts,
@@ -102,8 +103,10 @@ export interface Line {
   /** Like "2 tasks" or "None". */
   working: string
   signedIn: boolean
-  /** What is left is not known now: `left` says so, and `resets` what it was the last time, like "34% 2h ago". */
+  /** What is left now is not known: `left` is what it was the last time, and `resets` how long ago, like "2h ago". */
   unsure?: boolean
+  /** Why it is not known, in a sentence. */
+  why?: string | null
   /** The user has paused it, so Vecdo never chooses it by itself: "Paused", or from when, like "Pauses Sat 8:45 am". */
   pause?: { words: string; now: boolean }
 }
@@ -114,9 +117,13 @@ const modelOf = (account: Account) =>
 
 /**
  * What is left of the week of an account and when it starts again, for its row in Settings. `null` for a key and
- * while its CLI has not said. A week that has passed is whole again.
+ * while its CLI has not said. A week that has passed is whole again. `old`: how long ago it was said, like "2h ago", where
+ * that is too long to be what is left now.
  */
-export function weekOf(account: Account, now = Date.now()): { left: number; resets: string; low: boolean } | null {
+export function weekOf(
+  account: Account,
+  now = Date.now(),
+): { left: number; resets: string; low: boolean; old: string | null } | null {
   if (account.kind === 'key' || !account.info?.signedIn) return null
   const week = account.info.limits.find((window) => window.period === 'week' && window.model === null)
   if (!week) return null
@@ -125,7 +132,9 @@ export function weekOf(account: Account, now = Date.now()): { left: number; rese
   if (over && !leftIsKnown(account, null, now)) return null
   const left = over ? 100 : Math.round(Math.max(0, 100 - week.usedPercent))
   const resets = !over && week.resetsAt !== null ? `resets ${clock(week.resetsAt, now)}` : ''
-  return { left, resets, low: left <= LOW_LEFT }
+  const { sure, at } = leftNow(account, null, now)
+  const old = sure ? null : at === null ? 'not known since' : `${ago(at, now)} ago`
+  return { left, resets, low: old === null && left <= LOW_LEFT, old }
 }
 
 /** The last turns of the chats that run or wait for the user with this account. */
@@ -188,6 +197,10 @@ export function lineOf(account: Account, chats: Chat[], now = Date.now()): Line 
       ...pauseOf(account, now),
     }
   }
+  if (account.kind === 'login' && !account.info && account.checkedAt === null) {
+    const unasked = { plan: '', email: account.email ?? '', bars: 0, left: '–', low: false, week: '–' }
+    return { ...unasked, resets: 'Not checked yet', unsure: true, working, signedIn: true, ...pauseOf(account, now) }
+  }
   if (!account.info?.signedIn) {
     const signedOut = { plan: 'Not signed in', email: '', bars: 0, left: '', low: true, resets: '', week: '–' }
     return { ...signedOut, working, signedIn: false, ...pauseOf(account, now) }
@@ -196,9 +209,9 @@ export function lineOf(account: Account, chats: Chat[], now = Date.now()): Line 
   const limits = account.info.limits
   const { left: known, sure, at } = leftNow(account, model, now)
   const left = known ?? 0
-  // The limit with the least left says when it resets.
+  // The limit that the percent is of says when it resets: of this model, not the fullest of any.
   const tightest = limits
-    .filter((w) => w.resetsAt !== null && w.resetsAt > now)
+    .filter((w) => countsFor(w, model) && w.resetsAt !== null && w.resetsAt > now)
     .toSorted((a, b) => b.usedPercent - a.usedPercent)[0]
   const week = limits.find((w) => w.period === 'week' && w.model === null)
   const who = {
@@ -208,11 +221,12 @@ export function lineOf(account: Account, chats: Chat[], now = Date.now()): Line 
   }
   // Never 100% only because the CLI could not say it, like without the internet, or because a limit reset since.
   if (!sure) {
-    const was = known === null ? 'Not checked yet' : `${Math.round(known)}%${at ? ` ${ago(at, now)} ago` : ''}`
     const weekKnown = week && (week.resetsAt === null || week.resetsAt > now)
     return {
       ...who,
-      ...{ bars: 0, left: 'Not sure', low: false, resets: was, unsure: true },
+      ...{ bars: 0, left: known === null ? '–' : `${Math.round(known)}%`, low: false, unsure: true },
+      resets: known === null ? 'Not known yet' : at ? `${ago(at, now)} ago` : '',
+      why: limitsProblemWords(account, now),
       ...{ week: weekKnown ? `${Math.round(Math.max(0, 100 - week.usedPercent))}%` : '–', working, signedIn: true },
     }
   }
@@ -409,12 +423,15 @@ export function checkedText(accounts: Account[], now = Date.now()): string {
   const logins = accounts.filter((account) => account.kind === 'login' && account.info?.signedIn)
   if (logins.length === 0) return ''
   // Also one whose last check brought no limits, while those of before are still good enough to show.
-  const unsaid = ({ info, checkedAt }: Account) => (checkedAt ?? 0) - (info?.limitsAt ?? checkedAt ?? 0) > 5_000
+  const saidOf = (account: Account) => leftNow(account, modelOf(account), now).at ?? account.checkedAt ?? 0
+  const unsaid = (account: Account) => (account.checkedAt ?? 0) - saidOf(account) > 5_000
   const unsure = logins.filter((account) => unsaid(account) || !leftNow(account, modelOf(account), now).sure)
-  if (unsure.length > 0)
-    return unsure.length === 1
-      ? `${unsure[0]?.label} could not be checked`
-      : `${unsure.length} accounts could not be checked`
-  const oldest = Math.min(...logins.map(({ info, checkedAt }) => info?.limitsAt ?? checkedAt ?? 0))
+  if (unsure.length > 0) {
+    const who = unsure.length === 1 ? unsure[0]?.label : `${unsure.length} accounts`
+    const next = Math.min(...unsure.map(({ info }) => info?.limitsProblem?.retryAt ?? Number.POSITIVE_INFINITY))
+    // Pressing Refresh before that brings nothing new, so it says when something may.
+    return `${who} could not be checked${Number.isFinite(next) && next > now ? ` · again ${clock(next, now)}` : ''}`
+  }
+  const oldest = Math.min(...logins.map(saidOf))
   return now - oldest < 60_000 ? 'Checked just now' : `Checked ${ago(oldest, now)} ago`
 }

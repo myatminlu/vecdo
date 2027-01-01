@@ -1,5 +1,5 @@
 import type { About, BotSettings, Manages, Quote, Reference, ReplyTo, StandsOpens, VecdoBot } from '@vecdo/protocol'
-import { BOT_DEFAULTS, EFFORT_NAMES, leftNow, workOf } from '@vecdo/protocol'
+import { BOT_DEFAULTS, EFFORT_NAMES, workOf } from '@vecdo/protocol'
 import {
   type CSSProperties,
   type ReactNode,
@@ -25,6 +25,7 @@ import { hasMessage, send as sendAway, usePressOnce, useSending } from '../compo
 import { adviceForDecision } from '../decider/plan.ts'
 import type { LogPart } from '../decisions/plan.ts'
 import { bridge } from '../engine.ts'
+import { usageAge, usageLeft } from '../new-conversation/plan.ts'
 import { PanelEdge } from '../panel/PanelEdge.tsx'
 import { attachmentTab, NO_PAGES, openPage, showPage } from '../panel/pages.ts'
 import { keepPanelWidth, keptPanelWidth, panelMost, panelWidth } from '../panel/tools.ts'
@@ -830,7 +831,8 @@ function BotChat({
               account={next?.account ?? null}
               model={next ? (nextModel?.name ?? next.model) : null}
               effort={next?.effort ? EFFORT_NAMES[next.effort] : null}
-              left={next ? leftNow(next.account, next.model).left : null}
+              left={next ? usageLeft(next.account, next.model) : null}
+              age={next ? usageAge(next.account, next.model) : null}
               low={next ? isLow(next.account, next.model) : false}
               running={running}
               onSend={send}

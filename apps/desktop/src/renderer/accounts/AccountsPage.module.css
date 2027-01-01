@@ -431,6 +431,11 @@
   width: 120px;
 }
 
+.weekOld {
+  composes: week;
+  color: var(--text-quiet);
+}
+
 .working {
   composes: ui soft cut from "../type.module.css";
   flex: none;
@@ -580,4 +585,12 @@
   .names[data-pause] .budget {
     display: none;
   }
+}
+
+.forReaders {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
 }

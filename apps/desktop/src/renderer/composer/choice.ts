@@ -1,5 +1,6 @@
 import {
   type Account,
+  ago,
   type Effort,
   type Family,
   LOW_LEFT,
@@ -257,8 +258,9 @@ export function leftLabel(account: Account, model: string | null): { text: strin
     return { text: account.budget === null ? 'Asks first' : keyLeft(account), low: budgetRow(account).low }
   if (!account.info?.signedIn) return { text: 'Not signed in', low: true }
   if (loginChanged(account)) return { text: 'Someone else now', low: true }
-  const { left: known, sure } = leftNow(account, model)
-  if (known === null || !sure) return { text: 'Not sure', low: false }
+  const { left: known, sure, at } = leftNow(account, model)
+  if (known === null) return { text: 'Not known yet', low: false }
+  if (!sure) return { text: `${Math.round(known)}%${at === null ? '' : ` ${ago(at)} ago`}`, low: false }
   const left = Math.round(known)
   return { text: `${left}%`, low: left <= LOW_LEFT }
 }

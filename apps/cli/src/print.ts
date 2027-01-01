@@ -42,6 +42,7 @@ import {
   lackWords,
   leftNow,
   letDoLine,
+  limitsProblemWords,
   loginChanged,
   type McpLogin,
   type McpServer,
@@ -225,7 +226,8 @@ export function printAccounts(accounts: Account[], notes: Map<string, string>): 
       const { sure, at } = leftNow(account, info.models.find((model) => model.isDefault)?.id ?? null)
       const old = sure ? '' : warn(at === null ? 'could not be read' : `not sure, as of ${ago(at)} ago:`)
       const none = at === null && !sure ? '' : 'no limits reported'
-      const said = [old, limits.join(dim(', ')) || none].filter(Boolean).join(' ')
+      const why = sure ? null : limitsProblemWords(account)
+      const said = [old, limits.join(dim(', ')) || none, why && dim(why)].filter(Boolean).join(' ')
       console.log(`${name}  ${dim((info.plan ?? '').padEnd(6))} ${said}${describePause(account)}`)
     }
   }

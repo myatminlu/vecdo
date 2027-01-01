@@ -1,4 +1,4 @@
-import type { FailureReason } from '@vecdo/protocol'
+import type { FailureReason, LimitsProblem } from '@vecdo/protocol'
 
 /** The kinds of errors that their words can tell, when a CLI names none. */
 export type Told = Extract<FailureReason, 'network' | 'overloaded' | 'rate' | 'invalid'>
@@ -28,6 +28,42 @@ export function kindOf(text: string): Told | null {
   if (OVERLOADED.test(text)) return 'overloaded'
   if (RATE.test(text)) return 'rate'
   return NETWORK.test(text) ? 'network' : null
+}
+
+/** How long a provider is left alone that was asked too often for the limits, where nobody says for how long. */
+const BUSY_MS = 5 * 60_000
+/** No longer than this, whatever is said, and no shorter than the next. */
+const MOST_BUSY_MS = 60 * 60_000
+const LEAST_BUSY_MS = 60_000
+
+/** Why the limits of a login could not be read, from the status of the answer or the words of the error. */
+export function limitsProblemOf(
+  {
+    status = null,
+    text = '',
+    waitMs = null,
+    late = false,
+  }: {
+    status?: number | null
+    text?: string
+    /** For how long the provider does not want to be asked again. */
+    waitMs?: number | null
+    /** No answer came in time. */
+    late?: boolean
+  },
+  now = Date.now(),
+): LimitsProblem {
+  const code = status ?? (Number(STATUS.exec(text)?.[1]) || null)
+  const kind = kindOf(code === null ? text : `status ${code}`)
+  const why = (() => {
+    if (code === 401 || code === 403) return 'signIn'
+    if (kind === 'rate') return 'busy'
+    if (kind === 'overloaded') return 'provider'
+    if (kind === 'network') return 'offline'
+    return late ? 'slow' : 'unknown'
+  })()
+  const wait = Math.min(MOST_BUSY_MS, Math.max(LEAST_BUSY_MS, waitMs ?? BUSY_MS))
+  return { why, since: now, retryAt: why === 'busy' ? now + wait : null }
 }
 
 /**

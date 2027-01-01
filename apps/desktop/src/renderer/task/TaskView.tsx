@@ -40,7 +40,7 @@ import { useMentions } from '../composer/useMentions.ts'
 import { adviceForDecision } from '../decider/plan.ts'
 import type { Rate } from '../decider/Rating.tsx'
 import { bridge } from '../engine.ts'
-import { modelName, usageLeft } from '../new-conversation/plan.ts'
+import { isEmpty, modelName, usageAge, usageLeft } from '../new-conversation/plan.ts'
 import { DiffView } from '../panel/DiffView.tsx'
 import { fileKey, foldersOf, isSameFile, type TaskFile } from '../panel/files.ts'
 import { PanelEdge } from '../panel/PanelEdge.tsx'
@@ -548,7 +548,7 @@ export function TaskView({
       )
     }
     // While the agent works, the message goes to it, with the account that works.
-    if (!asks && !to && !running && !other && left !== null && left <= 0) return setBounces(bounces + 1)
+    if (!asks && !to && !running && !other && next && isEmpty(next.account, next.model)) return setBounces(bounces + 1)
     try {
       following.current = true
       // While the agent waits for a decision, what the user writes answers it, in their own words.
@@ -1229,6 +1229,7 @@ export function TaskView({
                       model={next ? modelName(next.account, next.model) : null}
                       effort={next?.effort ? EFFORT_NAMES[next.effort] : null}
                       left={left}
+                      age={next ? usageAge(next.account, next.model) : null}
                       low={next ? isLow(next.account, next.model) : false}
                       running={running}
                       onSend={() => void send()}

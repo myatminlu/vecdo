@@ -122,13 +122,19 @@ test('what is left is only sure while the CLI has said it lately and no limit ha
     if (account.info) Object.assign(account.info, { limitsAt, limits: [limit(66, { resetsAt })] })
     return account
   }
-  expect(leftNow(of(10 * minute, 500 * minute), 'opus', 20 * minute)).toEqual({ left: 34, sure: true, at: 10 * minute })
+  expect(leftNow(of(10 * minute, 500 * minute), 'opus', 20 * minute)).toEqual({
+    ...{ left: 34, careful: 34 },
+    ...{ sure: true, at: 10 * minute },
+  })
   // Asked long ago, like while the computer had no internet.
   expect(leftNow(of(10 * minute, 500 * minute), 'opus', 90 * minute)).toMatchObject({ left: 34, sure: false })
   // It has reset, but nobody asked since: what it was, never 100%. Asked after it, the reset counts.
   expect(leftNow(of(10 * minute, 15 * minute), 'opus', 20 * minute)).toMatchObject({ left: 34, sure: false })
   expect(leftNow(of(16 * minute, 15 * minute), 'opus', 20 * minute)).toMatchObject({ left: 100, sure: true })
-  expect(leftNow(of(null, 500 * minute), 'opus', 20 * minute)).toEqual({ left: null, sure: false, at: null })
+  expect(leftNow(of(null, 500 * minute), 'opus', 20 * minute)).toEqual({
+    ...{ left: null, careful: null },
+    ...{ sure: false, at: null },
+  })
   // Nobody knows about it, so a task goes to one that surely has something left, however little.
   const unknown = { ...of(null, 500 * minute), label: 'Unknown' }
   const little = { ...login('Little', 5), label: 'Little' }

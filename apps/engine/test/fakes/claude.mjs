@@ -89,12 +89,26 @@ const answers = {
   mcp_status: () => ({ mcpServers: mcpServers() }),
   // Connects again: the next status reads the sign-ins of the folder again.
   mcp_reconnect: () => ({}),
+  // What the CLI answers itself, without asking Anthropic.
+  get_session_cost: () => ({ text: `Estimated cost:        $${bill().toFixed(4)}\nTotal duration (API):  0s` }),
   get_usage: () => {
     // Outside the data guard the CLI can save a renewed login, unless the login is gone.
     if (!existsSync(join(home, 'stays-expired'))) rmSync(join(home, 'token-expired'), { force: true })
     const percent = limited ? 100 : Number(/-(\d+)$/.exec(home)?.[1] ?? 0)
     const limit = { kind: 'weekly_all', group: 'weekly', percent, resets_at: '2099-01-01T00:00:00+00:00', scope: null }
-    return { session: { total_cost_usd: bill() }, rate_limits: signedIn && !key ? { limits: [limit] } : null }
+    return { session: { total_cost_usd: bill() }, rate_limits: signedIn && !key ? limits() : null }
+    // The file `usage-busy` in its folder: Anthropic refuses the question. The CLI then answers with old figures, without the
+    // list, and says why only among what is for finding mistakes (measured with 2.1.358).
+    function limits() {
+      appendFileSync(join(home, 'usage-asked'), 'x')
+      if (!existsSync(join(home, 'usage-busy'))) return { limits: [limit] }
+      if (args.includes('--debug-to-stderr')) {
+        const at = new Date().toISOString()
+        console.error(`${at} [DEBUG] fetchUtilization: 429 remembered for this bearer; not asking again for 300s`)
+        console.error(`${at} [ERROR] Failed to load usage data: Request failed with status code 429`)
+      }
+      return { seven_day: { utilization: percent, resets_at: limit.resets_at } }
+    }
   },
 }
 
@@ -393,13 +407,20 @@ for await (const line of createInterface({ input: process.stdin })) {
       void authenticate(message.request.serverName).then((answer) =>
         say({ type: 'control_response', response: { request_id: message.request_id, ...answer } }),
       )
-    } else if (subtype === 'get_usage' && process.env.FAKE_NO_COST) {
+    } else if (
+      (subtype === 'get_usage' && process.env.FAKE_NO_COST) ||
+      (subtype === 'get_session_cost' && process.env.FAKE_OLD_CLI)
+    ) {
       // As the real one answers what it does not know (measured with 2.1.358).
       const error = `Unsupported control request subtype: ${subtype}`
       const response = { subtype: 'error', request_id: message.request_id, error, error_code: 'unsupported_request' }
       say({ type: 'control_response', response })
     } else {
-      if (subtype === 'get_usage' && unfinished !== null && !unfinished.endsWith(READ_FIRST)) {
+      if (
+        ['get_usage', 'get_session_cost'].includes(subtype) &&
+        unfinished !== null &&
+        !unfinished.endsWith(READ_FIRST)
+      ) {
         const waits = unfinished.endsWith(NO_ANSWER)
         reportUnfinished()
         if (waits) await new Promise((resolve) => setTimeout(resolve, 60_000))
@@ -431,6 +452,14 @@ for await (const line of createInterface({ input: process.stdin })) {
     const content = '<local-command-stdout>Compacted </local-command-stdout>'
     if (request === '/compact') say({ type: 'user', parent_tool_use_id: null, message: { role: 'user', content } })
     end(request === '/cost' ? 'Estimated cost: $0.01' : '', false, 0)
+  } else if (request.startsWith('heard ')) {
+    // "heard <percent>": Anthropic says with its answer how full the week is now, as 2.1.358 passes it on.
+    const resetsAt = Date.parse('2099-01-01T00:00:00Z') / 1000
+    const week = { utilization: Number(request.slice(6)) / 100, resetsAt, status: 'allowed' }
+    const info = { status: 'allowed', resetsAt, rateLimitType: 'seven_day', unifiedWindows: { seven_day: week } }
+    say({ type: 'rate_limit_event', rate_limit_info: info })
+    text('heard')
+    end('heard')
   } else if (request === 'nothing') {
     // Ends without a word and without a step.
     end('', false, 1)

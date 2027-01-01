@@ -1939,6 +1939,11 @@ export const LimitWindow = z.object({
   resetsAt: z.int().nullable(),
   /** How long the period is, like 300 for five hours. `null` when the CLI does not say. */
   minutes: z.int().positive().nullable().default(null),
+  /**
+   * When this one was said, where that is later than the rest (`AccountInfo.limitsAt`): an agent that works hears with
+   * each answer how full the limits of every model are, but not those of one model. Missing: with the rest.
+   */
+  at: z.int().optional(),
 })
 export type LimitWindow = z.infer<typeof LimitWindow>
 
@@ -1955,6 +1960,20 @@ export const Model = z.object({
 })
 export type Model = z.infer<typeof Model>
 
+/**
+ * Why the last check of a login did not bring its limits. `busy`: the provider was asked too often and says from when on it
+ * answers again. `offline`: nothing was reached. `signIn`: it did not take the sign-in. `provider`: it had an error of its
+ * own. `slow`: no answer came in time. `unknown`: the CLI did not say why.
+ */
+export const LimitsProblem = z.object({
+  why: z.enum(['busy', 'offline', 'signIn', 'provider', 'slow', 'unknown']),
+  /** Since when no check has brought them. */
+  since: z.int(),
+  /** Before this nobody asks the provider again. Only with `busy`. */
+  retryAt: z.int().nullable(),
+})
+export type LimitsProblem = z.infer<typeof LimitsProblem>
+
 /** What the CLI says about a login. */
 export const AccountInfo = z.object({
   signedIn: z.boolean(),
@@ -1967,6 +1986,8 @@ export const AccountInfo = z.object({
    * and their time. `null`: it has never said any, so nothing is known. Missing in what older engines have kept.
    */
   limitsAt: z.int().nullable().optional(),
+  /** Why the last check did not bring the limits. Missing or `null` once one did. */
+  limitsProblem: LimitsProblem.nullable().optional(),
 })
 export type AccountInfo = z.infer<typeof AccountInfo>
 
@@ -2283,31 +2304,113 @@ export const LIMITS_FRESH_MS = 30 * 60_000
 const limitsFor = (limits: LimitWindow[], model: string | null) =>
   limits.filter((w) => w.model === null || model?.toLowerCase().includes(w.model.toLowerCase()))
 
+/** When a limit was said: with the others of its account, or later by an agent that worked. `null`: nobody knows. */
+export const saidAt = (window: LimitWindow, limitsAt: number | null | undefined): number | null =>
+  window.at === undefined ? (limitsAt ?? null) : Math.max(window.at, limitsAt ?? 0)
+
+/** When the limits that count for a model were said, the oldest of them. */
+function limitsSaidAt(info: AccountInfo, model: string | null): number | null {
+  const times = limitsFor(info.limits, model).map((window) => saidAt(window, info.limitsAt))
+  const known = times.filter((at) => at !== null)
+  return known.length > 0 ? Math.min(...known) : (info.limitsAt ?? null)
+}
+
 /**
  * Whether what is left of a login for a model is known: its CLI has said it, and no limit has reset since, after which
  * nobody has asked. What older engines have kept counts as known until the next check.
  */
 export function leftIsKnown({ info }: Account, model: string | null, now = Date.now()): boolean {
   if (!info || info.limitsAt === null) return false
-  const at = info.limitsAt ?? now
-  return limitsFor(info.limits, model).every(({ resetsAt }) => resetsAt === null || resetsAt > now || resetsAt <= at)
+  return limitsFor(info.limits, model).every((window) => {
+    const { resetsAt } = window
+    return resetsAt === null || resetsAt > now || resetsAt <= (saidAt(window, info.limitsAt) ?? now)
+  })
+}
+
+/** What an hour may have used of a limit since it was said, at least, in percent: nobody saw it. */
+const UNSEEN_AN_HOUR = 5
+const AN_HOUR_MS = 60 * 60_000
+
+/**
+ * What is left at least of a login for a model, for what Vecdo decides by itself, never to be shown: what the CLI said,
+ * and where that is old, less what agents and other apps may have used since, at twice the speed of the period so far.
+ * So nothing that is kept for the user is used because a figure is old. What has reset since counts as unused, as in
+ * `percentLeft`.
+ */
+export function carefulLeft(info: AccountInfo | null, model: string | null, now = Date.now()): number {
+  const used = limitsFor(info?.limits ?? [], model)
+    .filter(({ resetsAt }) => resetsAt === null || resetsAt > now)
+    .map((window) => {
+      const at = saidAt(window, info?.limitsAt) ?? now
+      if (now - at <= LIMITS_FRESH_MS) return window.usedPercent
+      const passed = at - ((window.resetsAt ?? 0) - (window.minutes ?? 0) * 60_000)
+      const isTimed = window.resetsAt !== null && window.minutes !== null && passed > 0
+      const pace = isTimed ? (window.usedPercent / passed) * AN_HOUR_MS : 0
+      return window.usedPercent + (Math.max(UNSEEN_AN_HOUR, 2 * pace) * (now - at)) / AN_HOUR_MS
+    })
+  return Math.max(0, 100 - Math.max(0, ...used))
 }
 
 /**
- * What is left of a login for a model as it can be told to the user: `sure` while it is known and was asked lately, else
+ * What is left of a login for a model as it can be told to the user: `sure` while it is known and was said lately, else
  * what it was `at` the last time the CLI said it. `left` is `null` when it never did. Never 100% only because nothing is
- * known.
+ * known. `careful`: what Vecdo decides by instead, the same while it is `sure` and never more (`carefulLeft`).
  */
 export function leftNow(
   account: Account,
   model: string | null,
   now = Date.now(),
-): { left: number | null; sure: boolean; at: number | null } {
+): { left: number | null; sure: boolean; at: number | null; careful: number | null } {
   const { info } = account
-  if (!info || info.limitsAt === null) return { left: null, sure: false, at: null }
-  const at = info.limitsAt ?? null
+  if (!info || info.limitsAt === null) return { left: null, sure: false, at: null, careful: null }
+  const at = limitsSaidAt(info, model)
   const sure = leftIsKnown(account, model, now) && (at === null || now - at <= LIMITS_FRESH_MS)
-  return { left: percentLeft(info.limits, model, sure ? now : (at ?? now)), sure, at }
+  const left = percentLeft(info.limits, model, sure ? now : (at ?? now))
+  return { left, sure, at, careful: sure ? left : Math.min(left, carefulLeft(info, model, now)) }
+}
+
+/** What is left in words that never take an old figure for a new one: "27% left", or "27% left 42m ago, not known since". */
+export function leftWithAge(
+  { left, sure, at }: Pick<ReturnType<typeof leftNow>, 'left' | 'sure' | 'at'>,
+  now = Date.now(),
+): string | null {
+  if (left === null) return null
+  const since = at === null ? ' when it was last said' : ` ${ago(at, now)} ago, not known since`
+  return `${Math.floor(left)}% left${sure ? '' : since}`
+}
+
+/** Why what is left of a login could not be read, in a sentence for the user. `null` while nothing is in the way. */
+export function limitsProblemWords(
+  { family, info }: Pick<Account, 'family' | 'info'>,
+  now = Date.now(),
+): string | null {
+  const problem = info?.signedIn ? info.limitsProblem : null
+  if (!problem) return null
+  const provider = PROVIDER_NAMES[family]
+  switch (problem.why) {
+    case 'busy':
+      return problem.retryAt !== null && problem.retryAt > now
+        ? `${provider} was asked too often how much is left. Vecdo asks again ${atTime(problem.retryAt, now)}.`
+        : `${provider} was asked too often how much is left. Vecdo asks again soon.`
+    case 'offline':
+      return `${provider} could not be reached. Vecdo asks again by itself.`
+    case 'signIn':
+      return `${provider} did not take the sign-in for this question. If that stays so, sign in again.`
+    case 'provider':
+      return `${provider} had an error and did not say how much is left. Vecdo asks again by itself.`
+    case 'slow':
+      return `No answer came in time. Vecdo asks again by itself.`
+    case 'unknown':
+      return `${FAMILY_NAMES[family]} did not say why. Vecdo asks again by itself.`
+  }
+}
+
+/** Who answers how much is left of a login. */
+const PROVIDER_NAMES: Record<Family, string> = {
+  claude: 'Anthropic',
+  codex: 'OpenAI',
+  antigravity: 'Google',
+  echo: 'The provider',
 }
 
 /** Whether the user has paused an account now: Vecdo does not choose it by itself, and only the user can, by hand. */
@@ -2395,7 +2498,7 @@ export function loginsByLeft(accounts: Account[], family: Family, model: string 
       .map((account) => ({
         account,
         known: leftIsKnown(account, model, now),
-        left: percentLeft(account.info?.limits ?? [], model, now),
+        left: carefulLeft(account.info, model, now),
       }))
       // One that has nothing left for sure is no better than one that nobody knows about.
       .sort((a, b) => Number(b.known && b.left > 0) - Number(a.known && a.left > 0) || b.left - a.left)
@@ -4763,6 +4866,8 @@ export const BotLogin = z.object({
   family: Family,
   /** Percent, `null` while nobody knows it. */
   left: z.number().nullable(),
+  /** When its CLI said that, while it is too old to be what is left now. `null` or missing: it is what is left now. */
+  leftAt: z.int().nullable().optional(),
   /** Why nothing new starts on it now, like that less than what is kept is left. `null`: it may be used. */
   closed: z.string().nullable(),
   /**
