@@ -39,7 +39,16 @@ const info = (limits: LimitWindow[], limitsAt: number | null, more: Partial<Acco
   ...more,
 })
 const login = (of: AccountInfo): Account =>
-  ({ id: 'a', family: 'claude', kind: 'login', label: 'One', email: null, removedAt: null, info: of }) as Account
+  ({
+    id: 'a',
+    family: 'claude',
+    kind: 'login',
+    label: 'One',
+    email: null,
+    removedAt: null,
+    checkedAt: NOW,
+    info: of,
+  }) as Account
 const busy: LimitsProblem = { why: 'busy', since: NOW, retryAt: NOW + 5 * MINUTE }
 
 /** An engine with the pretended CLI of Claude and an account of which 73% is used. */
@@ -292,6 +301,17 @@ test('an old figure closes an account for Vecdo Bot before what is kept for the 
     'had 27% left 1h ago, not known since, so maybe less than the 25% that are kept for the owner',
   )
   expect(closedFor(login(info([week(73)], NOW - HOUR)), 'opus', { ...rules, keep: 0 }, NOW)).toBeNull()
+})
+
+test('of an account that rested nobody asked, so its age alone closes it only once a check brought nothing new', () => {
+  const rested = { ...login(info([week(73)], NOW - 12 * HOUR)), checkedAt: NOW - 12 * HOUR }
+  const rules = { logins: ['a'], keep: 25 }
+  // Still told as old, and never as what is left now.
+  expect(leftNow(rested, 'opus', NOW)).toMatchObject({ left: 27, sure: false, careful: 27 })
+  expect(closedFor(rested, 'opus', rules, NOW)).toBeNull()
+  expect(closedFor({ ...rested, checkedAt: NOW - MINUTE }, 'opus', rules, NOW)).toContain('maybe less than the 25%')
+  const refused = info([week(73)], NOW - 12 * HOUR, { limitsProblem: busy })
+  expect(closedFor({ ...rested, info: refused }, 'opus', rules, NOW)).toContain('maybe less than the 25%')
 })
 
 test('a provider that wants to be left alone is asked again right after that, not before', async () => {

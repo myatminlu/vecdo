@@ -2354,7 +2354,9 @@ export function carefulLeft(info: AccountInfo | null, model: string | null, now 
 /**
  * What is left of a login for a model as it can be told to the user: `sure` while it is known and was said lately, else
  * what it was `at` the last time the CLI said it. `left` is `null` when it never did. Never 100% only because nothing is
- * known. `careful`: what Vecdo decides by instead, the same while it is `sure` and never more (`carefulLeft`).
+ * known. `careful`: what Vecdo decides by instead, the same while it is `sure` and never more (`carefulLeft`). It gets less
+ * only once Vecdo asked and heard nothing new: of an account that rested, like while the computer slept, nobody asked, and
+ * whoever begins something on it does that first. Else its age alone would close it for good where no app is open.
  */
 export function leftNow(
   account: Account,
@@ -2366,7 +2368,8 @@ export function leftNow(
   const at = limitsSaidAt(info, model)
   const sure = leftIsKnown(account, model, now) && (at === null || now - at <= LIMITS_FRESH_MS)
   const left = percentLeft(info.limits, model, sure ? now : (at ?? now))
-  return { left, sure, at, careful: sure ? left : Math.min(left, carefulLeft(info, model, now)) }
+  const asked = Boolean(info.limitsProblem) || now - (account.checkedAt ?? 0) <= LIMITS_FRESH_MS
+  return { left, sure, at, careful: sure || !asked ? left : Math.min(left, carefulLeft(info, model, now)) }
 }
 
 /** What is left in words that never take an old figure for a new one: "27% left", or "27% left 42m ago, not known since". */
