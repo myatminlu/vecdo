@@ -1,14 +1,6 @@
 import type { DeciderMerge, MergeStep, Turn } from '@vecdo/protocol'
 import { type CiCheck, type GitHub, type MergeMethod, type PullRequest, repositoryOf } from './github.ts'
-import {
-  andList,
-  COMMIT_FIRST,
-  goOntoFirst,
-  isMergedAlready,
-  OPEN_FIRST,
-  PUSH_FIRST,
-  THEN_END,
-} from './instructions.ts'
+import { andList, commitFirst, goOntoFirst, isMergedAlready, OPEN_FIRST, PUSH_FIRST, THEN_END } from './instructions.ts'
 import type { OwnBranches, Stands } from './own-branches.ts'
 import { MERGE_PULL } from './policy.ts'
 import type { GreenForMerge, LocalCiResult } from './runner.ts'
@@ -32,7 +24,8 @@ export type NotMerged =
   /**
    * Not yet: the agent fixes what `work` says first, and the Decider decides again at the end of its turn. `commit`: what
    * it was looked at on. `number`: the pull request of the task that it is about, where its folder has or had all of that.
-   * `isElsewhere`: it stands on another branch now, so nothing that is so there says anything of this one.
+   * `isElsewhere`: it stands on another branch now, so nothing that is so there says anything of this one. `pushed`: the
+   * commit that the pull request has on GitHub, whatever its folder has besides.
    */
   | {
       kind: 'fix'
@@ -42,6 +35,7 @@ export type NotMerged =
       commit?: string
       number?: number
       isElsewhere?: true
+      pushed?: string
     }
   /** The user decides, for `why`. `done`: this one is merged already, so there is nothing to decide, and `work` says so. */
   | { kind: 'left'; merge: DeciderMerge | null; why: string; work?: string; done?: Pick<Found, 'repo' | 'pr'> }
@@ -268,9 +262,9 @@ export class Merging {
     }
     const fix = (why: string, work: string): NotMerged => ({
       ...{ kind: 'fix', why, work, merge: null, commit: head },
-      ...(hasAll && { number: pr.number }),
+      ...(hasAll && { number: pr.number, pushed: pr.headRefOid }),
     })
-    if (!clean) return fix('Not everything is committed.', COMMIT_FIRST)
+    if (!clean) return fix('Not everything is committed.', commitFirst(await this.#workspaces.openFiles(workspaceId)))
     if (!hasAll) return left(`Pull request #${pr.number} has commits that the task does not have.`)
     if (!isSame) return fix('The newest commits are not pushed.', PUSH_FIRST)
     return { kind: 'found', repo, pr, login, branch, base, head, methods }

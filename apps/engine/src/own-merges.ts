@@ -629,9 +629,13 @@ export class OwnMerges {
       if (done && !isAbout(asked, done))
         return this.#not(asking, { why: `${itsOwn}, #${done.pr.number}, which is merged already.` }, asked)
       const commit = found.kind === 'fix' ? found.commit : undefined
-      // With Full access it goes on without the files of its folder, so those of its next one are in nobody's way.
-      const goesOn = found.kind === 'fix' && found.isElsewhere && this.#isFull(turn)
-      return this.#not(asking, { why, work: goesOn ? undefined : work, done: done !== undefined }, asked, { commit })
+      // With Full access it goes on without the files of its folder: those of its next one, and what it has there besides
+      // the commit that was pushed, are in nobody's way where the line names exactly that one.
+      const isPushed = found.kind === 'fix' && saysAll(asked, null) && asked.commit?.toLowerCase() === found.pushed
+      const goesOn = found.kind === 'fix' && (found.isElsewhere || isPushed) && this.#isFull(turn)
+      const besides = isPushed ? `${why} What its folder has besides is not in the pull request.` : why
+      const not = goesOn ? { why: besides } : { why, work, done: done !== undefined }
+      return this.#not(asking, not, asked, { commit })
     }
     const { pr, base, head } = found
     if (!isAbout(asked, found)) return this.#not(asking, { why: `${itsOwn}, #${pr.number}.` }, asked, { commit: head })

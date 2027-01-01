@@ -24,6 +24,7 @@ import type { FigmaApp } from './mcp-servers.ts'
 import { THROWN } from './policy.ts'
 import { filesOf, type InDocs } from './secrets-in-text.ts'
 import { bytesInWords } from './trash.ts'
+import { inLine } from './vecdo-bot-lines.ts'
 
 // What the engine says to agents. It is together in one file, because these texts refer to each other.
 
@@ -1803,9 +1804,16 @@ Find the cause and fix it. Do not weaken, skip or remove a check to make it pass
 export const CHECKS_CHANGED =
   'Vecdo ran the checks of the project before it merges your pull request, and they changed files, like a formatter does. Commit and push what they changed, so that the pull request has it.'
 
-/** For the agent, when its pull request is to be merged, but not everything is committed. */
-export const COMMIT_FIRST =
-  'Before Vecdo merges your pull request, everything has to be committed and pushed, so that what it checks is exactly what is merged. Commit what is not committed yet, and push it to the branch of the pull request.'
+/** So many files the agent hears of that are not committed, and how many more there are. */
+const MOST_OPEN = 8
+
+/** For the agent, when its pull request is to be merged, but not everything is committed. `files`: what that is. */
+export function commitFirst(files: readonly string[]): string {
+  const names = files.slice(0, MOST_OPEN).map((file) => inLine(file, 120))
+  const more = files.length > MOST_OPEN ? ` and ${files.length - MOST_OPEN} more` : ''
+  const which = names.length > 0 ? ` Not committed yet: ${names.join(', ')}${more}.` : ''
+  return `Before Vecdo merges your pull request, everything has to be committed and pushed, so that what it checks is exactly what is merged.${which} Commit what belongs to the pull request, and push it to its branch. What does not belong to it you leave out of it: commit it on a branch of its own, or put it into .context/task until the merge is done.`
+}
 
 /** For the agent, when its pull request is to be merged, but its newest commits are not pushed. */
 export const PUSH_FIRST =

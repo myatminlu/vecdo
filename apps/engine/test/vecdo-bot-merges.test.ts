@@ -122,7 +122,12 @@ test('what its agent can do something about it is told, once for the same commit
   const world = await shop()
   const { plan, does, github, push, path, merged, why, cards, reviews } = world
   writeFileSync(join(path, 'cart.ts'), 'export const cart = []\n')
-  expect(await does(`run ${MERGE}`)).toContain('everything has to be committed and pushed')
+  // Also where its line names the commit that was pushed: the checks would run on the file that is not in it.
+  const told = await does(`run ${world.whole()}`)
+  expect(told).toContain('everything has to be committed and pushed')
+  expect(told).toContain('Not committed yet: cart.ts.')
+  expect(told).toContain('What does not belong to it you leave out of it')
+  expect([merged(), reviews()]).toEqual([[], []])
   git(path, 'add', '-A')
   git(path, 'commit', '--quiet', '-m', 'Cart')
   expect(await does(`run ${MERGE}`)).toContain('push the newest commits of its branch')

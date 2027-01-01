@@ -1271,6 +1271,12 @@ export class Workspaces {
     return { head, clean: files === committed }
   }
 
+  /** What of the task's own folder is not committed, by the names that git has for it. Nothing where it does not say. */
+  async openFiles(workspaceId: string): Promise<string[]> {
+    const open = await notCommitted(this.#part(workspaceId).path).catch(() => [])
+    return open.map(({ path }) => path)
+  }
+
   /**
    * Whether a commit is all that a task has done: its own folder has it with exactly its files, and nothing was changed
    * in its folders of other repositories, of which that commit says nothing.

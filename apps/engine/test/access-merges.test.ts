@@ -6,7 +6,7 @@ import { AccessMerges } from '../src/access-merges.ts'
 import type { PullLook } from '../src/their-merges.ts'
 import { logOf } from './full-permission-setup.ts'
 import { temporaryFolder } from './helpers.ts'
-import { answers, git, MERGE, opening, type Plan, REPO, shop } from './merges-setup.ts'
+import { answers, commit, git, MERGE, opening, type Plan, REPO, shop } from './merges-setup.ts'
 import { afterTurns, decide, leftRows, RAN, rowOf, SET_ASIDE, says, together, tool } from './vecdo-bot-setup.ts'
 
 // The user gave a project Full access, with which agents merge there by themselves (packages/protocol/src/full-access.ts),
@@ -538,6 +538,43 @@ test('so do all that the task opened from branches of its own, from wherever its
   expect(
     checks().map(({ text }) => /It is a pull request of this task itself, from its branch "(\w+)"/.exec(text)?.[1]),
   ).toEqual(['cart', 'orders', 'sizes'])
+})
+
+test('what its folder has besides the commit that was pushed holds nothing up there, once the line names exactly that', async () => {
+  const { does, whole, path, head, went, checks, yes, merged } = await open()
+  const pushed = whole()
+  expect(pushed).toContain(head)
+  // Notes that have nothing to do with it. Without the commit nobody knows which one is meant.
+  writeFileSync(join(path, 'notes.md'), 'What comes next\n')
+  expect(await does(`run ${MERGE}`)).toContain('Not committed yet: notes.md.')
+  yes()
+  expect(await does(`run ${pushed}`)).toContain(`${RAN}: ${pushed}`)
+  expect(checks()[0]?.text).toContain('What its folder has besides is not in the pull request.')
+
+  // Its work went on: a commit that is not pushed is not in the pull request, so it is not what is merged.
+  const next = commit(path, { 'orders.ts': 'export const orders = []\n' })
+  const newer = whole()
+  expect(newer).toContain(next)
+  expect(await does(`run ${newer}`)).toContain('push the newest commits of its branch')
+  yes()
+  expect(await does(`run ${pushed}`)).toContain(`${RAN}: ${pushed}`)
+  expect(await went()).toEqual([
+    ['fullAccess', pushed],
+    ['fullAccess', pushed],
+  ])
+  expect([checks().length, merged()]).toEqual([2, []])
+})
+
+test('a no of theirs counts there all the same, and so does what they keep for themselves', async () => {
+  const world = await open()
+  const { client, does, whole, path, went, checks } = world
+  writeFileSync(join(path, 'notes.md'), 'What comes next\n')
+  world.plan.checks.push(says('no'))
+  expect(await does(`run ${whole()}`)).not.toContain(RAN)
+  expect(checks()).toHaveLength(1)
+  await client().request('settings.set', { fullAccess: { merge: 'all' } })
+  expect(await does(`run ${whole()}`)).not.toContain(RAN)
+  expect([checks().length, await went()]).toEqual([1, []])
 })
 
 test('one in which the review of Vecdo itself found a problem does not go on by Full access either', async () => {
