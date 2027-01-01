@@ -277,24 +277,40 @@ test('whoever ends a git waits until all that it started has ended too', async (
   expect(existsSync(root)).toBe(false)
 })
 
-test('one that is ended while git writes leaves no half of a pack', async () => {
+test.each(['half of a pack', 'a whole pack'])('one that is ended while git writes leaves not %s', async (what) => {
   const { repository, copy, textOf } = shop()
-  const others = secret()
-  copy('gone', 't1', { 'notes.txt': secret() })
+  const [others, later] = [secret(), secret()]
+  const gone = copy('gone', 't1', { 'notes.txt': secret() })
   copy('stays', 't1', { 'mine.txt': others })
+  const all = objectsOf(repository)
   packAll(repository)
   await forget(repository, 'gone')
-  const files = readdirSync(inPacks(repository)).sort()
+  const files = readdirSync(inPacks(repository))
+  const goes = git(repository, ['rev-list', '--objects', gone, '^main']).split('\n')
+  const stays = all.filter((object) => !goes.some((line) => line.startsWith(object)))
+  const write = (objects: string[]) =>
+    git(repository, ['pack-objects', '-q', join(inPacks(repository), 'pack')], `${objects.join('\n')}\n`)
+  let theirs = ''
   const end = new AbortController()
-  // Right after git has begun with the new pack, which it leaves unfinished then.
-  end.signal.addEventListener('abort', () => writeFileSync(join(inPacks(repository), 'tmp_pack_half'), 'half'))
+  // Right after git has begun with the new pack. It leaves it unfinished then, or still finishes it, as on Windows, where
+  // ending it takes a moment. And another task has got a pack of its own meanwhile, with one object that is only there.
+  end.signal.addEventListener('abort', () => {
+    if (what === 'half of a pack') writeFileSync(join(inPacks(repository), 'tmp_pack_half'), 'half')
+    else expect(files.join()).not.toContain(write(stays))
+    const commit = copy('later', 't1', { 'mine.txt': later })
+    theirs = write([...stays, ...git(repository, ['rev-list', '--objects', '--no-object-names', commit]).split('\n')])
+    git(repository, ['prune-packed', '-q'])
+  })
   const free = async () => {
     setTimeout(() => end.abort(), 0)
     return 1_000_000 * MB
   }
   await expect(erase(repository, how({ signal: end.signal, free }))).rejects.toThrow()
-  expect(readdirSync(inPacks(repository)).sort()).toEqual(files)
+  const left = readdirSync(inPacks(repository)).filter((name) => !name.includes(theirs))
+  expect(left.sort()).toEqual(files.sort())
   expect(textOf('stays', 't1', 'mine.txt')).toBe(others)
+  expect(textOf('later', 't1', 'mine.txt')).toBe(later)
+  git(repository, ['fsck', '--full', '--strict'])
 })
 
 test('one that was killed between the new pack and the end of the old one goes on', async () => {

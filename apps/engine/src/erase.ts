@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, rmSync, unlinkSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { Readable } from 'node:stream'
 import { type Backups, gitWith, KEEP_LIMITS, US } from './backups.ts'
-import { isLeft, OVER_PACKS, type Pack, packAt, stampOf, UNFINISHED } from './doubles.ts'
+import { everyIn, isLeft, OVER_PACKS, type Pack, packAt, stampOf, UNFINISHED } from './doubles.ts'
 import { gitEnv, gitProgram, unguardedGit } from './guard.ts'
 import { removeTree, renameOver } from './own-files.ts'
 import { endTree, freeOn, isWindows } from './platform.ts'
@@ -282,18 +282,15 @@ async function withoutIn(
   const pack = packAt(folder, file)
   if (!pack) return true
   if (!(await fits(pack, goes, how))) return false
-  const stamp = stampOf(folder, file)
+  let stamp = stampOf(folder, file)
   const before = new Set(readdirSync(folder))
-  const made: string[] = []
-  /** What was made for nothing, only while the old pack is there, which has all of it. */
-  const takeBack = (isThere = stampOf(folder, file) === stamp) => {
-    if (!isThere) return
-    for (const name of made) if (!before.has(name)) removePack(folder, basename(name, '.idx'))
-  }
+  /** What was made for nothing. A new pack only while the old one is there as it was, which has all of it. */
+  const takeBack = () =>
+    how.alone(async () => removeNeedless(folder, before, stampOf(folder, file) === stamp ? pack : null))
   const aside = join(dirname(repository), `${LEAVING}${randomUUID()}`)
   let moved: string[] | null = null
   try {
-    if (!stayingIn(pack, goes).next().done) await write(repository, pack, goes, made, how.signal)
+    const made = stayingIn(pack, goes).next().done ? [] : await written(repository, pack, goes, how.signal)
     const stamps = made.map((name) => stampOf(folder, name))
     await how.alone(async () => {
       const back = await lookAgain()
@@ -308,16 +305,18 @@ async function withoutIn(
       }
       moved = movePack(folder, aside, basename(file, '.idx'))
     })
-    // The new one is proven already (`write`). Git itself is asked once more, while the old one can still come back,
+    // The new one is proven already (`written`). Git itself is asked once more, while the old one can still come back,
     // and others go on meanwhile, because this takes long for millions of them.
     if (moved) await allThere(repository, stayingIn(pack, goes), how.signal)
   } catch (error) {
-    if (moved) bringBack(aside, folder, moved)
-    takeBack(moved ? true : undefined)
-    await how.alone(async () => removeHalves(folder, before))
+    if (moved) {
+      bringBack(aside, folder, moved)
+      stamp = stampOf(folder, file)
+    }
+    await takeBack()
     throw error
   }
-  if (!moved) takeBack()
+  if (!moved) await takeBack()
   // One that cannot go now goes when the engine starts again (`Workspaces.removeLeftovers`).
   if (existsSync(aside)) await removeTree(aside)
   return true
@@ -325,18 +324,18 @@ async function withoutIn(
 
 /**
  * Writes what stays of a pack into a new one, which git then reads to the last byte. Its data is copied as it is, without
- * looking for what its files share. `made`: gets the lists of what was written, also when it fails after that.
+ * looking for what its files share. Returns the lists of what was written.
  */
-async function write(
+async function written(
   repository: string,
   pack: Pack,
   goes: ReadonlySet<string>,
-  made: string[],
   signal: AbortSignal,
-): Promise<void> {
+): Promise<string[]> {
   const folder = packsAt(repository)
   const settings = ['-c', 'pack.packSizeLimit=0', '-c', 'core.fsync=pack,pack-metadata']
   const args = [...settings, 'pack-objects', '-q', '--window=0', '--delta-base-offset', join(folder, 'pack')]
+  const made: string[] = []
   await gitLines(repository, args, stayingIn(pack, goes), signal, (line) => {
     if (OBJECT.test(line)) made.push(`pack-${line}.idx`)
   })
@@ -346,6 +345,7 @@ async function write(
     if (!packs.some((one) => hasObject(one, object)))
       throw new Error(`${object} is not in the new pack of ${repository}`)
   }
+  return made
 }
 
 /** Throws when git does not find one of these objects. */
@@ -389,14 +389,22 @@ function removePack(folder: string, pack: string): void {
 }
 
 /**
- * What a git of this left unfinished in the folder of the packs when it was ended, which can be as large as all of a
- * pack. Only while nobody else writes there. `before`: what was there before it.
+ * What was written into the folder of the packs for nothing, which can be as large as all of a pack: what git left
+ * unfinished when it was ended, and a whole pack, which it may still have finished by then without saying so, as on
+ * Windows, where ending it takes a moment. A whole one goes only when `pack`, which stays, has every object of it, so it
+ * does not matter who wrote it. Only while nobody else writes there. `before`: what was there before.
  */
-function removeHalves(folder: string, before: ReadonlySet<string>): void {
+function removeNeedless(folder: string, before: ReadonlySet<string>, pack: Pack | null): void {
   const names = readdirSync(folder)
-  const isHalf = (name: string) =>
-    UNFINISHED.test(name) || (name.startsWith('pack-') && !names.includes(`${name.replace(/\..*$/, '')}.idx`))
-  for (const name of names) if (!before.has(name) && isHalf(name)) rmSync(join(folder, name), { force: true })
+  const lists = new Set(names.filter((name) => name.endsWith('.idx')))
+  for (const name of names) {
+    if (before.has(name)) continue
+    if (lists.has(name)) {
+      const one = pack && packAt(folder, name)
+      if (one && everyIn(one, [pack])) removePack(folder, basename(name, '.idx'))
+    } else if (UNFINISHED.test(name) || (name.startsWith('pack-') && !lists.has(`${name.replace(/\..*$/, '')}.idx`)))
+      rmSync(join(folder, name), { force: true })
+  }
 }
 
 /** What a git that was killed left unfinished, like half of a copy. */

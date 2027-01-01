@@ -193,7 +193,8 @@ export function packAt(folder: string, file: string): Pack | null {
   return new Pack(name, pack.size, list, count, length)
 }
 
-function everyIn(pack: Pack, others: Pack[]): boolean {
+/** Whether others have every object of a pack. */
+export function everyIn(pack: Pack, others: Pack[]): boolean {
   // The one that had the last object most likely has the next one too.
   let last = others[0]
   for (let n = 0; n < pack.count; n++) {
