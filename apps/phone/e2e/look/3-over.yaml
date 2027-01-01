@@ -1,0 +1,75 @@
+appId: dev.vecdo.phone
+name: The chat over a task, a question, and the sheet for something new
+---
+- runFlow: ../parts/start.yaml
+- scrollUntilVisible:
+    element:
+      text: "${TASK}"
+    centerElement: true
+    timeout: 15000
+- tapOn:
+    text: "${TASK}"
+    index: 0
+- extendedWaitUntil:
+    visible:
+      id: tell
+    timeout: 12000
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-3-task
+- tapOn:
+    text: "${ASK}"
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-3-ask-bot
+- inputText: "${WORDS}"
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-3-ask-bot-words
+- tapOn:
+    id: send
+- waitForAnimationToEnd:
+    timeout: 7000
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-3-told
+- runFlow: ../parts/back.yaml
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-3-task-again
+- runFlow: ../parts/back.yaml
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-3-home-half
+- swipe:
+    start: 50%, 35%
+    end: 50%, 75%
+    duration: 400
+- swipe:
+    start: 50%, 35%
+    end: 50%, 75%
+    duration: 400
+- tapOn:
+    id: first-ask
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-3-question
+- runFlow: ../parts/back.yaml
+- tapOn:
+    text: "${NEW}"
+- extendedWaitUntil:
+    visible:
+      id: make
+    timeout: 12000
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-3-new
+- inputText: "${LONG}"
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-3-new-long
+- tapOn:
+    text: "${PROJECT}"
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-3-new-project

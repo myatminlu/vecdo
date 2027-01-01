@@ -1,0 +1,101 @@
+appId: dev.vecdo.phone
+name: The four pages and the chat
+---
+- runFlow: ../parts/start.yaml
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-1-home
+- swipe:
+    start: 50%, 65%
+    end: 50%, 25%
+    duration: 400
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-1-home-down
+- runFlow:
+    file: tab.yaml
+    env: { TAB: tab-board, AT: '39%, 95%' }
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-1-board
+- swipe:
+    start: 50%, 65%
+    end: 50%, 25%
+    duration: 400
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-1-board-down
+- swipe:
+    start: 50%, 35%
+    end: 50%, 75%
+    duration: 400
+- swipe:
+    start: 50%, 35%
+    end: 50%, 75%
+    duration: 400
+- tapOn:
+    id: filter
+- extendedWaitUntil:
+    visible:
+      id: show
+    timeout: 12000
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-1-filter
+- tapOn:
+    id: show
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-1-board-again
+- tapOn:
+    optional: true
+    text: "Search|${SEARCH}"
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-1-search
+- inputText: "pay"
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-1-search-words
+- tapOn:
+    optional: true
+    text: "${CANCEL}|Close|close|Cancel"
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-1-search-over
+- runFlow:
+    file: tab.yaml
+    env: { TAB: tab-library, AT: '84%, 95%' }
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-1-library
+- tapOn:
+    id: open-bot
+- extendedWaitUntil:
+    visible:
+      id: say
+    timeout: 12000
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-1-chat
+- runFlow: ../parts/back.yaml
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-1-library-again
+- runFlow:
+    file: tab.yaml
+    env: { TAB: tab-ideas, AT: '61%, 95%' }
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-1-ideas
+- tapOn:
+    point: 50%, 30%
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-1-ideas-list
+- runFlow:
+    file: tab.yaml
+    env: { TAB: tab-home, AT: '16%, 95%' }
+- waitForAnimationToEnd:
+    timeout: 1200
+- takeScreenshot: ${NAME}-1-home-again

@@ -1,37 +1,46 @@
 #!/usr/bin/env bash
-# Looks at every page, in English on black and in Burmese on white with large letters, and at the lock. Nothing fails here:
-# what is wrong is in the pictures and in the reports.
+# Looks at every page, in English on white, in Burmese on black and with large letters. Nothing fails here: what is wrong
+# is in the pictures and in the reports.
 set -uo pipefail
 app=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 cd "$(dirname "$0")"
 rm -rf ../looks
 mkdir ../looks
-phone=$(xcrun simctl list devices booted --json | node -e '
+# The same iPhone that iphone.sh takes after this.
+phone=$(xcrun simctl list devices available --json | node -e '
   const { devices } = JSON.parse(require("node:fs").readFileSync(0, "utf8"))
-  console.log(Object.values(devices).flat()[0].udid)
+  const number = (text) => {
+    const [, major, minor] = /(\d+)[-.](\d+)/.exec(text) ?? [0, 0, 0]
+    return major * 100 + Number(minor)
+  }
+  const model = ({ name }) => Number(/iPhone (\d+) Pro$/.exec(name)?.[1] ?? 0)
+  const [system] = Object.keys(devices).filter((key) => /iOS/.test(key) && devices[key].some(model)).sort((a, b) => number(b) - number(a))
+  const [newest] = devices[system].toSorted((a, b) => model(b) - model(a))
+  console.log(newest.udid)
 ')
+xcrun simctl bootstatus "$phone" -b
+xcrun simctl status_bar "$phone" override --time 9:41 --batteryState charged --batteryLevel 100
+xcrun simctl spawn "$phone" defaults write com.apple.Accessibility ReduceMotionEnabled -bool true
+xcrun simctl install "$phone" "$app"
 look() {
   local name=$1 what=$2
   shift 2
   (mkdir -p "../looks/$name" && cd "../looks/$name" && maestro --device "$phone" test --format junit --output report.xml --debug-output debug --flatten-debug-output -e "NAME=$name" "$@" "../../look/$what") || true
 }
-words='The box needs a label with the number of the order and the name of the person who packed it.'
-burmese='ဘူးပေါ်မှာ အော်ဒါနံပါတ်နဲ့ ထုပ်ပိုးတဲ့သူရဲ့ နာမည်ကို label ကပ်ပေးပါ။ Shop app ထဲမှာလည်း ပြပေးပါ။'
-en=(-e "LONG=$words $words $words $words $words" -e PHOTOS=Photos -e 'SLEEP=Let it sleep' -e LANGUAGE=English -e HOME=Home -e BOARD=Board -e BOT=Bot -e IDEAS=Ideas -e LIBRARY=Library -e 'SETTINGS=Settings.*' -e 'FILES=Pictures and files.*'
-  -e VIEW=View -e LIST=List -e 'SEARCH=Search tasks' -e CLOSE=Close -e 'TELL=Tell the Bot' -e NEW=New -e 'CHAT=Open the chat' -e 'TASK=.*Test the search.*')
-my=(-e "LONG=$burmese $burmese $burmese $burmese" -e PHOTOS=ဓာတ်ပုံ -e SLEEP=အိပ်ခိုင်းကြည့်မယ် -e LANGUAGE=မြန်မာ -e HOME=ပင်မ -e BOARD=Board -e BOT=Bot -e IDEAS=Idea -e LIBRARY=အကုန် -e 'SETTINGS=ဆက်တင်.*' -e 'FILES=ပုံနဲ့ ဖိုင်.*'
-  -e VIEW=ပြပုံ -e LIST=စာရင်း -e 'SEARCH=Task ရှာမယ်' -e CLOSE=ပိတ်မယ် -e 'TELL=Bot ကို ပြောပါ' -e NEW=အသစ် -e 'CHAT=Chat ကို ဖွင့်မယ်' -e 'TASK=.*ရှာတဲ့ကွက် စမ်းတာ.*')
+all() {
+  for one in 1-pages 2-strip 3-over 4-ideas; do look "$1" "$one.yaml" "${@:2}"; mv "../looks/$1/report.xml" "../looks/$1/report-$one.xml"; done
+}
+long='The box needs a label with the number of the order and the name of the person who packed it.'
+burmese='ဘူးပေါ်မှာ အော်ဒါနံပါတ်နဲ့ ထုပ်ပိုးတဲ့သူရဲ့ နာမည်ကို label ကပ်ပေးပါ။'
+en=(-e 'WORDS=Add gift cards to the shop' -e "LONG=$long $long $long $long" -e LANGUAGE=English -e NEW=New -e PROJECT=Project -e BACK=Back -e CANCEL=Cancel -e 'SEARCH=Search tasks' -e 'ASK=Ask Vecdo Bot about this' -e 'TASK=.*Test the search.*' -e CLOSE=Close)
+my=(-e 'WORDS=ဆိုင်ထဲမှာ လက်ဆောင်ကတ် ထည့်ပေးပါ' -e "LONG=$burmese $burmese $burmese $burmese" -e LANGUAGE=မြန်မာ -e NEW=အသစ် -e PROJECT=Project -e BACK=ပြန်သွားမယ် -e CANCEL=မလုပ်တော့ဘူး -e 'SEARCH=Task ရှာမယ်' -e 'ASK=ဒီအကြောင်း Bot ကို မေးမယ်' -e 'TASK=.*ရှာတဲ့ကွက် စမ်းတာ.*' -e CLOSE=ပိတ်မယ်)
+xcrun simctl ui "$phone" appearance light
+all light "${en[@]}"
 xcrun simctl ui "$phone" appearance dark
-look en . "${en[@]}"
+all dark "${my[@]}"
 xcrun simctl ui "$phone" appearance light
 xcrun simctl ui "$phone" content_size accessibility-large
-look my . "${my[@]}"
+all large "${my[@]}"
 xcrun simctl ui "$phone" appearance dark
 xcrun simctl ui "$phone" content_size large
-# A face that this pretended phone knows, which looks at it every eight seconds.
-xcrun simctl spawn "$phone" notifyutil -s com.apple.BiometricKit.enrollmentChanged 1
-xcrun simctl spawn "$phone" notifyutil -p com.apple.BiometricKit.enrollmentChanged
-(while true; do sleep 8; xcrun simctl spawn "$phone" notifyutil -p com.apple.BiometricKit_Sim.pearl.match; done) &
-face=$!
-look lock lock "${en[@]}"
-kill "$face"
+xcrun simctl uninstall "$phone" dev.vecdo.phone

@@ -1,10 +1,10 @@
 appId: dev.vecdo.phone
-name: Ideas
+name: An idea with many words
 ---
 - runFlow: ../parts/start.yaml
-- startRecording: ${NAME}-4-ideas
-- tapOn:
-    text: "${IDEAS}"
+- runFlow:
+    file: tab.yaml
+    env: { TAB: tab-ideas, AT: '61%, 95%' }
 - waitForAnimationToEnd:
     timeout: 1200
 - takeScreenshot: ${NAME}-4-ideas
@@ -13,7 +13,7 @@ name: Ideas
     timeout: 1200
 - takeScreenshot: ${NAME}-4-ideas-long
 - tapOn:
-    id: "send"
+    id: send
 - waitForAnimationToEnd:
     timeout: 1200
 - takeScreenshot: ${NAME}-4-ideas-kept
@@ -25,17 +25,17 @@ name: Ideas
     timeout: 1200
 - takeScreenshot: ${NAME}-4-ideas-list
 - tapOn:
-    id: "idea"
+    id: idea
     index: 0
 - extendedWaitUntil:
     visible:
-      id: "idea-words"
+      id: idea-words
     timeout: 12000
 - waitForAnimationToEnd:
     timeout: 1200
 - takeScreenshot: ${NAME}-4-idea
 - tapOn:
-    id: "idea-words"
+    id: idea-words
 - waitForAnimationToEnd:
     timeout: 1200
 - takeScreenshot: ${NAME}-4-idea-keyboard
@@ -43,38 +43,9 @@ name: Ideas
 - waitForAnimationToEnd:
     timeout: 1200
 - takeScreenshot: ${NAME}-4-idea-long
-- stopRecording
-- hideKeyboard
-- swipe:
-    start: 50%, 70%
-    end: 50%, 25%
-    duration: 400
-- swipe:
-    start: 50%, 70%
-    end: 50%, 25%
-    duration: 400
 - tapOn:
-    id: "add-files"
+    optional: true
+    point: 50%, 12%
 - waitForAnimationToEnd:
     timeout: 1200
-- takeScreenshot: ${NAME}-4-idea-files
-- tapOn:
-    optional: true
-    text: "${PHOTOS}"
-- extendedWaitUntil:
-    visible: never on any page
-    timeout: 4000
-    optional: true
-- takeScreenshot: ${NAME}-4-idea-photos
-- tapOn:
-    point: 16%, 45%
-- tapOn:
-    optional: true
-    text: "Add|Done"
-- extendedWaitUntil:
-    visible: never on any page
-    timeout: 3000
-    optional: true
-- waitForAnimationToEnd:
-    timeout: 1200
-- takeScreenshot: ${NAME}-4-idea-photo
+- takeScreenshot: ${NAME}-4-idea-end

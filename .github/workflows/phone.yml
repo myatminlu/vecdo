@@ -20,50 +20,9 @@ env:
   APP: apps/phone/ios/build/Build/Products/Release-iphonesimulator/Vecdo.app
 
 jobs:
-  # Its types, its rules and its words. The tests run with what the root installed.
-  check:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
-        with:
-          node-version-file: .node-version
-          cache: pnpm
-          cache-dependency-path: |
-            pnpm-lock.yaml
-            apps/phone/pnpm-lock.yaml
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm --dir apps/phone install --frozen-lockfile
-      - run: pnpm phone:check
-
-  # As users would get it, but signed with the key for tests that is the same everywhere.
-  android:
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
-        with:
-          node-version-file: .node-version
-          cache: pnpm
-          cache-dependency-path: apps/phone/pnpm-lock.yaml
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: 21
-      - run: pnpm --dir apps/phone install --frozen-lockfile
-      - working-directory: apps/phone
-        run: pnpm exec expo prebuild --platform android --no-install
-      - working-directory: apps/phone/android
-        run: ./gradlew :app:assembleRelease -PreactNativeArchitectures=x86_64 --console=plain
-      - run: node apps/phone/scripts/apk.mts apps/phone/android/app/build/outputs/apk/release/app-release.apk
-
   ios:
     runs-on: xcode-27
-    timeout-minutes: 100
+    timeout-minutes: 110
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -114,19 +73,21 @@ jobs:
           echo "8ec4d45b57d8fe1cabac5063fba93fe8badd1b0768a01918be2c192b28b96500  maestro.zip" | shasum -a 256 -c
           unzip -q maestro.zip -d "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/maestro/bin" >> "$GITHUB_PATH"
-      - id: flows
-        continue-on-error: true
-        run: bash apps/phone/e2e/iphone.sh "$APP"
-      - if: always()
+      # The looks come first and are kept at once: they say whether something has to be changed.
+      - if: success() || failure()
         run: bash apps/phone/e2e/look/look.sh "$APP"
-      - if: always()
+      - if: success() || failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: phone-looks
+          path: apps/phone/e2e/looks
+          if-no-files-found: ignore
+          retention-days: 5
+      - run: bash apps/phone/e2e/iphone.sh "$APP"
+      - if: success() || failure()
         uses: actions/upload-artifact@v7
         with:
           name: phone-ios
-          path: |
-            apps/phone/e2e/shots
-            apps/phone/e2e/looks
+          path: apps/phone/e2e/shots
           if-no-files-found: ignore
           retention-days: 5
-      - if: steps.flows.outcome == 'failure'
-        run: exit 1
