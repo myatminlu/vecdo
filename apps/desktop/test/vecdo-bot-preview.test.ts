@@ -247,8 +247,10 @@ test('a picture of a question opens beside the chat too, and what is opened is s
   const board = holder.querySelector<HTMLButtonElement>('[role="tab"]')
   await act(async () => board?.click())
   expect(tabs()).toEqual(['[Tasks]', PAGE, 'one.png'])
-  // It is always the first tab, and never closes.
-  expect(find('Close')).toBeUndefined()
+  // It is always the first tab, and never closes. Each of the others can be closed while it is shown, and it stays.
+  expect(find('Close Tasks')).toBeUndefined()
+  await click(`Close ${PAGE}`)
+  expect(tabs()).toEqual(['[Tasks]', 'one.png'])
 })
 
 test('the tabs lie over the whole window and go back with Esc, and what comes in under them is not seen', async () => {
