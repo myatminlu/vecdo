@@ -37,6 +37,7 @@ import {
   type FileChange,
   FULL_PERMISSION,
   hasFullPermission,
+  isLookedFirst,
   isPaused,
   LOW_LEFT,
   leftNow,
@@ -52,7 +53,6 @@ import { asideNote } from '../aside.ts'
 import { answeredDocs, describeOffer, offeredDocs } from '../docs.ts'
 import { editText } from '../edit.ts'
 import {
-  botLooks,
   botWords,
   describeApplied,
   describeBudget,
@@ -65,6 +65,7 @@ import {
   describeSkills,
   describeTakenOut,
   dollars,
+  looksFirst,
   pauseWords,
   triedLine,
 } from '../print.ts'
@@ -334,11 +335,12 @@ class App {
     const soon = tasks.filter(({ chat }) => chat.lined).length
     const working = tasks.filter(({ chat }) => stateOf(chat).is === 'works' && !chat.lined).length
     const waiting = this.#waitingElsewhere + needsOf(tasks).length
+    const cutOff = cutOffTasks(tasks).cutOff.length
     const lines = [
       waiting > 0 && `${amber(`${waiting} waiting for you`)}${quiet(' · /decisions')}`,
       working > 0 && `${blue(`${working} working`)}${quiet(' · /tasks')}`,
       soon > 0 && `${blue(`${soon} ${soon === 1 ? 'goes' : 'go'} on soon`)}${quiet(' · /tasks')}`,
-      count('interrupted') > 0 && `${amber(`${count('interrupted')} cut off`)}${quiet(' · /continue')}`,
+      cutOff > 0 && `${amber(`${cutOff} cut off`)}${quiet(' · /continue')}`,
       count('paused') > 0 && `${amber(`${count('paused')} paused`)}${quiet(' · /unpause')}`,
     ].filter(Boolean)
     if (lines.length) this.#transcript.say(lines.join(quiet('   ')), (text) => text)
@@ -361,7 +363,7 @@ class App {
     const frame = FRAMES[Math.floor(Date.now() / 100) % FRAMES.length] ?? ''
     // Only the time it really worked: while it waits for the user, the question says for how long.
     const time = duration(this.#transcript.workedUntil(Date.now()))
-    const waits = this.#decision && strongAmber(botLooks(this.#decision) ? 'Vecdo Bot looks first' : 'Waiting for you')
+    const waits = this.#decision && strongAmber(looksFirst(this.#decision) ?? 'Waiting for you')
     const doing = waits ?? `${blue(frame)} ${this.#checksWait || this.#doing || 'Working'}`
     return [ends(` ${doing}`, quiet(`${time} · esc to stop `), width)]
   }
@@ -398,7 +400,7 @@ class App {
     // How a command that would run outside the guard ended in it.
     const tried = decision.tried ? new Text(quiet(triedLine(decision.tried)), 1, 0).render(width).slice(0, 4) : []
     // How long it has waited for the user, above it like in the app: here, and never on the clock of the status line.
-    const waits = botLooks(decision) ? 'Vecdo Bot looks first' : 'Waiting for your answer'
+    const waits = looksFirst(decision) ?? 'Waiting for your answer'
     const waited = new Text(quiet(`${waits} · ${duration(Date.now() - decision.createdAt)}`), 1, 0)
     // What Vecdo Bot prepared, and why it is the user's.
     const bot = botWords(decision).flatMap((line) => new Text(quiet(line), 1, 0).render(width))
@@ -444,10 +446,10 @@ class App {
     return left <= LOW_LEFT ? amber(`${left}% left`) : `${left}% left`
   }
 
-  /** How many questions wait for the user in the other tasks. */
+  /** How many questions wait for the user in the other tasks. What somebody looks at first is not theirs yet. */
   get #waitingElsewhere(): number {
     const { chat } = this.#task ?? {}
-    return this.#waiting.filter((d) => d.chatId !== chat?.id && !botLooks(d) && !this.#away.has(d.chatId)).length
+    return this.#waiting.filter((d) => d.chatId !== chat?.id && !isLookedFirst(d) && !this.#away.has(d.chatId)).length
   }
 
   /** The question that the open task waits for. */
@@ -1094,18 +1096,23 @@ class App {
   async #pickDecision(): Promise<void> {
     const tasks = await this.#listed()
     const waiting = this.#waiting.filter(({ chatId }) => !this.#away.has(chatId))
-    const items = waiting.map(({ chatId, title }) => {
-      const task = tasks.find(({ chat }) => chat.id === chatId)
-      return { value: chatId, label: task ? taskName(task.workspace) : 'unknown', description: title }
-    })
+    const itemOf = (decision: Decision) => {
+      const task = tasks.find(({ chat }) => chat.id === decision.chatId)
+      const description = [looksFirst(decision), decision.title].filter((part) => part !== null).join(' · ')
+      return { value: decision.chatId, label: task ? taskName(task.workspace) : 'unknown', description }
+    }
+    const items = waiting.filter((decision) => !isLookedFirst(decision)).map(itemOf)
     for (const { task, text } of needsOf(tasks))
       items.push({ value: task.chat.id, label: taskName(task.workspace), description: text })
+    const isTheirs = items.length > 0
+    // What somebody looks at first they may answer too, so it is there, after what waits for them.
+    items.push(...waiting.filter(isLookedFirst).map(itemOf))
     if (items.length === 0) {
       const bot = await this.#client.request('bot.get', {}).catch(() => null)
       const aside = bot?.board?.aside ?? []
       return this.#transcript.say(`Nobody waits for you.${aside.length > 0 ? ` ${asideNote(aside.length)}` : ''}`)
     }
-    const id = await this.#pick('Waiting for you', items)
+    const id = await this.#pick(isTheirs ? 'Waiting for you' : 'Looked at before you are asked', items)
     const task = tasks.find(({ chat }) => chat.id === id)
     if (task && task.chat.id !== this.#task?.chat.id) await this.#open(task)
     this.#tui.requestRender()

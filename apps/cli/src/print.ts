@@ -81,6 +81,7 @@ import {
   waitingFor,
   waitsWords,
   wentOnText,
+  whoLooksFirst,
   wholeCents,
   wokeLine,
   wokeTasks,
@@ -499,13 +500,21 @@ export function goalLine({ did, needs, title, text, report }: Extract<TurnEvent,
 export const learnedWords = ({ did, text }: { did: string; text: string }): string =>
   did === 'offered' || did === 'week' ? `${text} Hand it over in the app, in Settings › Vecdo Bot.` : text
 
-/** Whether Vecdo Bot looks at a question first: the user may answer it too, but it does not wait for them yet. */
-export const botLooks = ({ bot }: Pick<Decision, 'bot'>): boolean => bot?.did === 'looks'
+/**
+ * What stands where a question says for whom it waits, while Vecdo Bot or the Decider looks at it first: the user may
+ * answer it too, but it does not wait for them yet. `null`: for the user.
+ */
+export function looksFirst(decision: Pick<Decision, 'status' | 'deciding' | 'bot'>): string | null {
+  const who = whoLooksFirst(decision)
+  return who && `${who} looks first`
+}
 
-/** What Vecdo Bot says of a question of a task that it leads: that it looks at it first, or what it prepared, and why it is the user's. */
-export function botWords({ bot }: Pick<Decision, 'bot'>): string[] {
-  if (!bot || bot.did === 'answered') return []
-  if (bot.did === 'looks') return ['Vecdo Bot looks at this first. You can answer it too.']
+/** Who looks at a question first, or what Vecdo Bot prepared of one of a task that it leads, and why it is the user's. */
+export function botWords(decision: Pick<Decision, 'status' | 'deciding' | 'bot'>): string[] {
+  const first = whoLooksFirst(decision)
+  if (first) return [`${first} looks at this first. You can answer it too.`]
+  const { bot } = decision
+  if (!bot || bot.did === 'answered' || bot.did === 'looks') return []
   const rows = [
     bot.did === 'prepared' ? 'Prepared by Vecdo Bot, for you to decide.' : '',
     bot.changes && `What changes: ${bot.changes}`,

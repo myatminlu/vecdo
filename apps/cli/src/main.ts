@@ -14,6 +14,7 @@ import {
   type Chat,
   CONTINUE,
   type DeciderSettings,
+  type Decision,
   DocsAnswer,
   type DocsOffer,
   DocsSetting,
@@ -23,6 +24,7 @@ import {
   type FoundProject,
   FULL_PERMISSION,
   hasFullPermission,
+  isLookedFirst,
   isOutOfSight,
   linedWords,
   newTaskModel,
@@ -1021,19 +1023,23 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     // What they hid while it waited for them already, so that they did not have it before their eyes.
     const away = new Set(tasks.filter((task) => !seen.includes(task)).map(({ chat }) => chat.id))
     const waiting = all.filter(({ chatId }) => !away.has(chatId))
+    const theirs = waiting.filter((decision) => !isLookedFirst(decision))
     const inHidden = all.length - waiting.length + needsOf(tasks).length - needs.length
     const { aside, leftOut } = await listAside(client).catch(() => ({ aside: [], leftOut: [] }))
-    if (waiting.length + needs.length === 0) console.log('Nobody waits for you.')
-    for (const decision of waiting) {
+    if (theirs.length + needs.length === 0) console.log('Nobody waits for you.')
+    const show = (decision: Decision) => {
       const chat = chats.find((c) => c.id === decision.chatId)
       const workspace = workspaces.find((w) => w.id === chat?.workspaceId)
       console.log(`\n${dim(workspace ? taskName(workspace) : 'unknown task')}\n${bold(decision.title)}`)
       printDecision(decision)
     }
+    for (const decision of theirs) show(decision)
     for (const { task, text, about } of needs) {
       console.log(`\n${dim(taskName(task.workspace))}\n${bold(text)}`)
       if (about) console.log(dim(about))
     }
+    // What somebody looks at first says so, and comes last: they may answer it too, but nothing of it waits for them yet.
+    for (const decision of waiting.filter(isLookedFirst)) show(decision)
     if (waiting.length > 0) console.log(dim('\nAnswer with: vecdo answer <task> <number or your own words>'))
     if (needs.some(({ task: { chat } }) => chat.goOn)) console.log(dim(`\n${STOPPED_ASKS}`))
     if (needs.some(({ task: { chat } }) => chat.status === 'finished' && !chat.goOn))
@@ -1232,7 +1238,11 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     if (options.archived)
       return console.log(dim('\nRead one: vecdo watch <task>. The app restores it: Hidden and archived.'))
     if (options.hidden) console.log(dim('\nA message shows one again: vecdo say <task> "..."'))
-    const shown = workspaces.flatMap((workspace) => chatOf(workspace) ?? [])
+    const listed = workspaces.flatMap((workspace) => {
+      const chat = chatOf(workspace)
+      return chat ? [{ workspace, chat }] : []
+    })
+    const shown = listed.map(({ chat }) => chat)
     const soon = shown.filter(({ lined }) => lined).length
     if (soon > 0)
       console.log(
@@ -1240,7 +1250,7 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
           `\n${soon} ${soon === 1 ? 'goes' : 'go'} on by ${soon === 1 ? 'itself' : 'themselves'}, one after the other.`,
         ),
       )
-    if (shown.some((chat) => chat.lastTurn?.status === 'interrupted' && !chat.lined)) {
+    if (cutOffTasks(listed).cutOff.length > 0) {
       console.log(dim('\nGo on with what was interrupted: vecdo continue'))
     }
     if (shown.some((chat) => chat.status === 'paused')) {
