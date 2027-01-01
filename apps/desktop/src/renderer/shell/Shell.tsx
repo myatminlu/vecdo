@@ -552,9 +552,10 @@ export function Shell({
       .concat(besideTask ? [{ chat: besideTask.chat, seen: seesBeside }] : []),
     onProblem: setProblem,
   })
-  const { onSaw, onRead } = reads
-  const pageReading = useMemo(() => ({ seen: seesPage, onSaw, onRead }), [seesPage, onSaw, onRead])
-  const besideReading = useMemo(() => ({ seen: seesBeside, onSaw, onRead }), [seesBeside, onSaw, onRead])
+  const { onSaw, onRead, sawTasks } = reads
+  const heard = useMemo(() => ({ onSaw, onRead, sawTasks }), [onSaw, onRead, sawTasks])
+  const pageReading = useMemo(() => ({ seen: seesPage, ...heard }), [seesPage, heard])
+  const besideReading = useMemo(() => ({ seen: seesBeside, ...heard }), [seesBeside, heard])
   const { seeing, markRead, markUnread, markAllRead } = reads
   // Only of what the lists show, so that "Mark all read" never says more than the user sees.
   const activeUnread = unreadTasksOf(

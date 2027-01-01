@@ -44,7 +44,6 @@ import { type ChatPreview, OpenPreview } from '../task/file-preview.ts'
 import { foldsNow, isFolded, setFolds, settled, useFolds, withFold } from '../task/fold.ts'
 import { answeredSince, useAllKept } from '../task/left-answers.ts'
 import { useNames } from '../task/names.ts'
-import { newsSince } from '../task/new-part.ts'
 import { sendingBlocks } from '../task/on-its-way.ts'
 import { Locator } from '../task/paths.ts'
 import { onShowLater, replyToOf, showLater, shownLater } from '../task/replies.ts'
@@ -463,12 +462,12 @@ function BotChat({
   /** What is new to the user here, with the line above it. */
   const news = useNewPart({
     ...{ chat: chat ?? null, shown: readNow, sends: sending.length > 0, up, end },
-    readBack: (seq) => state.earlier(chatId, 'all', { seq }),
+    readBack: ({ seq }) => state.earlier(chatId, 'all', { seq: seq + 1 }),
   })
   const way: Way | null = news.way
     ? { to: 'new', ...news.way }
     : wayBackShows(up, up ? freshSince(blocks, up.since) : 0, running)
-      ? { to: 'end', count: newsSince(blocks, up?.since, readNow.stands) }
+      ? { to: 'end', count: news.fresh }
       : null
   const worker = data.allAccounts.find(({ id }) => id === last?.accountId)
   const colour = worker ? accountColour(worker) : 'var(--status-running)'

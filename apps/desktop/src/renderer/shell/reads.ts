@@ -30,6 +30,8 @@ export interface Reads {
   onSaw: (chatId: string, seq: number | null) => void
   /** They look away from a chat, and have read it up to this event, which the engine may not know yet. */
   onRead: (chatId: string, seq: number) => void
+  /** Up to when they have seen what the tasks of each main chat did there, see `ReadingHere`. */
+  sawTasks: Map<string, number>
 }
 
 /**
@@ -75,6 +77,7 @@ export function useReads({
     (id, seq) => void client.request('chat.read', { id, seq }).catch(() => {}),
     [client],
   )
+  const [sawTasks] = useState(() => new Map<string, number>())
 
   const sees = shown.flatMap(({ chat, seen }) => {
     const isKept = stays.some(({ chatId }) => chatId === chat.id)
@@ -95,7 +98,7 @@ export function useReads({
 
   const onScreen = (chatId: string) => now.current.find(({ chat }) => chat.id === chatId)?.chat
   return {
-    ...{ seeing, onSaw, onRead },
+    ...{ seeing, onSaw, onRead, sawTasks },
     openedAgain: drop,
     markRead: ({ id }) => {
       drop(id)

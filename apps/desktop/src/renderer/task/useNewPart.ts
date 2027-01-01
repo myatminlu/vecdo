@@ -5,7 +5,19 @@ import { keysToView } from '../parts/pane.ts'
 import { Reading } from '../shell/reading.ts'
 import { Under } from '../shell/under.ts'
 import type { AtEnd, Up } from './at-end.ts'
-import { lineOf, type NewLine, type Now, type Shown, sawOf, type Visit, visitOf } from './new-part.ts'
+import {
+  drawnTo,
+  lineOf,
+  type NewLine,
+  type Now,
+  newsSince,
+  type Place,
+  type Shown,
+  type Side,
+  sawOf,
+  type Visit,
+  visitOf,
+} from './new-part.ts'
 import { bringTo, watchSide } from './to-line.ts'
 
 /** The line as the chat draws it: the block above which it stands, `null` for none, and what the line itself is given. */
@@ -22,11 +34,29 @@ export interface NewPart {
    * further up than the chat is read, so there is more than that.
    */
   way: { side: 'above' | 'below'; count: number; more: boolean } | null
+  /** How much came since they were at the end of the chat. */
+  fresh: number
   /** Goes there. `byKeys`: with the keyboard, which then goes on from there. */
   go: (byKeys: boolean) => void
   /** The same to the end of the chat. */
   toEnd: (byKeys: boolean) => void
 }
+
+/** They want to go to a line to which the chat has to be read back first. */
+interface Wish {
+  /** Where the part begins that the line is of (`Part.from`): the line of another one, like in another chat, is not meant. */
+  of: Place
+  /** What they pressed with the keys, `null` with the mouse. The line gets the keys, unless they have gone elsewhere since. */
+  keys: Element | null
+  /** Whether they have left the chat alone since. */
+  isAlone: () => boolean
+  /** It was read back, or as far as that went. */
+  isRead: boolean
+}
+
+/** Whether the keys are where they were then, or nowhere, because what had them is gone. */
+const hasKeys = ({ keys }: Wish): boolean =>
+  keys !== null && (document.activeElement === keys || document.activeElement === document.body)
 
 /** What is new to the user in a chat on the screen (new-part.ts), with the line above it and the way there. */
 export function useNewPart({
@@ -47,17 +77,20 @@ export function useNewPart({
   sends: boolean
   up: Up | null
   end: AtEnd
-  /** Reads the chat back to this event, the first that is new. */
-  readBack: (seq: number) => Promise<void>
+  /** Reads the chat back to this place, after which it is new. */
+  readBack: (to: Place) => Promise<void>
 }): NewPart {
   const under = useContext(Under)
-  const { seen, onSaw, onRead } = useContext(Reading)
+  const { seen, onSaw, onRead, sawTasks } = useContext(Reading)
   const [visit, setVisit] = useState<Visit | null>(null)
-  const [place, setPlace] = useState<Now['line']>(null)
-  const looked = { seen: seen && !under && !hidden, up: up !== null && up.end !== 'shows', line: place, sends }
+  /** On which side the line is that was drawn last, and of which part it was. */
+  const [place, setPlace] = useState<{ of: Place; at: Side } | null>(null)
+  const sideOf = (from: Place | null | undefined) => (place && place.of === from ? place.at : null)
+  const looked = { seen: seen && !under && !hidden, up: up !== null && up.end !== 'shows', sends }
   const hasNews: Now['hasNews'] = (part) => lineOf(shown, { part, unread: false }) !== null
-  const drawn = shown.events.at(-1)?.seq ?? 0
-  const now = chat && visitOf(visit, { ...looked, chat, drawn, hasNews })
+  const drawn = useMemo(() => drawnTo(shown), [shown])
+  const knew = (chat && sawTasks.get(chat.id)) ?? null
+  const now = chat && visitOf(visit, { ...looked, chat, drawn, line: sideOf(visit?.part?.from), hasNews, knew })
   // Before anything is drawn with it. Asked again with the same it stays the same.
   if (now !== visit) setVisit(now)
 
@@ -79,14 +112,18 @@ export function useNewPart({
 
   // What they have not seen stays unread, in every app.
   const id = chat?.id ?? null
-  const saw = now && now.sees !== 'all' ? now.saw : null
+  const saw = now && now.sees !== 'all' ? now.saw.seq : null
   useEffect(() => {
     if (id !== null) onSaw(id, saw)
   }, [id, saw, onSaw])
   useEffect(() => () => (id === null ? undefined : onSaw(id, null)), [id, onSaw])
 
   // Of an answer that is being written the engine hears only once they look away from that, and not with each word.
-  const had = now && !now.byHand ? sawOf(now, drawn) : 0
+  const had = now && !now.byHand ? sawOf(now, drawn).seq : 0
+  const hadOfTasks = now ? sawOf(now, drawn).at : 0
+  useEffect(() => {
+    if (id !== null && hadOfTasks > 0) sawTasks.set(id, hadOfTasks)
+  }, [id, hadOfTasks, sawTasks])
   const atEnd = now?.sees === 'all'
   /** What they had seen when it was drawn last, where that is more than the engine knows. */
   const untold = useRef<number | null>(null)
@@ -101,8 +138,6 @@ export function useNewPart({
     untold.current = chat?.readSeq !== undefined && had > chat.readSeq ? had : null
   })
 
-  /** They want to go to the line, which comes once the chat is read back to it. */
-  const wants = useRef<{ byKeys: boolean } | null>(null)
   const goTo = (byKeys: boolean) => {
     if (!line.current) return
     bringTo(end, line.current)
@@ -113,30 +148,34 @@ export function useNewPart({
     // The button goes once the end is there, and the keys do not go with it.
     if (byKeys && end.scroller.current) keysToView(end.scroller.current)
   }
+  const [wish, setWish] = useState<Wish | null>(null)
   useLayoutEffect(() => {
-    if (!wants.current || above === null) return
-    const { byKeys } = wants.current
-    wants.current = null
-    goTo(byKeys)
+    if (!wish) return
+    const goes = wish.of === of && wish.isAlone()
+    if (goes && above === null && !wish.isRead) return
+    setWish(null)
+    if (goes && above !== null) return goTo(hasKeys(wish))
+    // It could not be read back to the line: at its top the chat says so, with another try.
+    if (goes && found) return end.scroller.current?.scrollTo({ top: 0, behavior: 'auto' })
+    // Nothing of what came there is anything to read, like steps. So there is no line.
+    if (goes) setVisit((last) => last && { ...last, part: null })
+    end.stay()
   })
   const go = (byKeys: boolean) => {
     if (above !== null) return goTo(byKeys)
-    if (wants.current || of === null) return
-    wants.current = { byKeys }
+    if (of === null) return
+    // Until then nothing moves what they see. And nothing far up in a long chat goes, as it does while that shows its end.
     end.leave()
-    void readBack(of + 1).then(() =>
-      // Once what was read is drawn, which brings them there.
-      requestAnimationFrame(() => {
-        if (!wants.current) return
-        // It could not be read: there it is said, with another try.
-        wants.current = null
-        end.scroller.current?.scrollTo({ top: 0, behavior: 'auto' })
-      }),
-    )
+    const keys = byKeys ? document.activeElement : null
+    const next: Wish = { of, keys, isAlone: end.leftAlone(), isRead: false }
+    setWish(next)
+    // It is drawn together with what was read, so that one look says whether the line is there.
+    void readBack(of).then(() => setWish((last) => (last === next ? { ...next, isRead: true } : last)))
   }
 
-  const at = place && place.of === of ? place.at : null
+  const at = sideOf(of)
   const side = above === null ? 'above' : at === 'shows' ? null : at
   const way = found && side && !now?.passed ? { side, count: found.count, more: above === null } : null
-  return { inChat, way, go, toEnd }
+  const fresh = useMemo(() => (now && now.sees !== 'all' ? newsSince(shown, now.saw) : 0), [shown, now])
+  return { inChat, way, fresh, go, toEnd }
 }

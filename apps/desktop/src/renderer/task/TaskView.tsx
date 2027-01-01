@@ -95,7 +95,7 @@ import { LimitCard } from './LimitCard.tsx'
 import { Moving } from './MovedLine.tsx'
 import { differs, limitMove, saysOfKey } from './moving.ts'
 import { useNames } from './names.ts'
-import { newsSince } from './new-part.ts'
+import { timeOf } from './new-part.ts'
 import { sendingBlocks } from './on-its-way.ts'
 import { PutInFolder } from './PutInFolder.tsx'
 import { Locator } from './paths.ts'
@@ -375,24 +375,33 @@ export function TaskView({
     }
   }
   const isRunning = chat.status === 'running'
+  const isLead = members.length > 0
   const readNow = useMemo(
-    () => ({ blocks: withSending, events, start, running: isRunning }),
-    [withSending, events, start, isRunning],
+    () => ({
+      // A main chat is there once its tasks are.
+      ...(isThere ? { events, start } : { events: [], start: 0 }),
+      ...{ blocks: withSending, running: isRunning, since: isLead ? since : null },
+    }),
+    [isThere, events, start, withSending, isRunning, isLead, since],
   )
   /** What is new to the user here, with the line above it. */
   const news = useNewPart({
     ...{ chat, shown: readNow, hidden: shownFile !== null, sends: sending.length > 0, up, end },
-    readBack: async (seq) => {
+    readBack: async (to) => {
+      if (!isLead) return state.earlier(chat.id, 'all', { seq: to.seq + 1 })
+      // What its tasks did since then belongs to it, and only the event itself says when that was.
+      const seq = Math.max(1, to.seq)
       await state.earlier(chat.id, 'all', { seq })
-      // In a main chat what its tasks did since then belongs to it.
-      const at = state.read(chat.id).events.find((event) => event.seq >= seq)?.at
-      if (members.length > 0 && at !== undefined) await readBackTo({ chatId: chat.id, seq, at })
+      const own = state.read(chat.id)
+      if (own.start < seq) await readBackTo({ chatId: chat.id, seq, at: timeOf(own, to) })
     },
   })
+  /** How much came below what they read, also where the last that they saw there is gone, like a question once it is answered. */
+  const cameBelow = Math.max(news.fresh, up ? countSince(shownBlocks, up.since) : 0)
   const way: Way | null = news.way
     ? { to: 'new', ...news.way }
-    : wayBackShows(up, up ? countSince(shownBlocks, up.since) : 0, chat.lastTurn?.status === 'running')
-      ? { to: 'end', count: newsSince(shownBlocks, up?.since) }
+    : wayBackShows(up, cameBelow, chat.lastTurn?.status === 'running')
+      ? { to: 'end', count: news.fresh }
       : null
   // A task of a main chat: the main chat, and its number there.
   const leadId = leadOf(task, data.chats)
