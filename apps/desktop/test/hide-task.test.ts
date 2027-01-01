@@ -191,8 +191,8 @@ describe('Hide', () => {
     const ids = ['w-Pay', 'w-Card', 'w-Cash']
     const was = ids.map((workspaceId) => ({ workspaceId, hiddenAt: null }))
     expect(sent('workspace.hide').at(-1)).toEqual({ workspaceIds: ids, hidden: false, was })
-    // It was on the screen, so it is there again.
-    expect(opened).toHaveBeenCalledExactlyOnceWith('w-Pay')
+    // It was on the screen, so it is there again, where it was.
+    expect(opened).toHaveBeenCalledExactlyOnceWith('w-Pay', true)
     expect(note()).toBeNull()
   })
 
@@ -262,7 +262,7 @@ describe('Archive', () => {
     expect(gone).toHaveBeenCalledExactlyOnceWith('w-Pay')
     await press('Undo')
     expect(asked.slice(1)).toEqual([['workspace.restore', { id: 'w-Pay' }]])
-    expect(opened).toHaveBeenCalledExactlyOnceWith('w-Pay')
+    expect(opened).toHaveBeenCalledExactlyOnceWith('w-Pay', true)
   })
 
   test('taken back leaves a task hidden that was hidden before', async () => {
