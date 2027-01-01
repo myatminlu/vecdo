@@ -379,7 +379,8 @@ type Session = NonNullable<TurnInput['session']> & { turnId: string }
 export type GreenForMerge =
   /** `tree`: the files that both of them saw. */
   | { ok: true; tree: string }
-  | { ok: false; fix: true; why: string; work: string }
+  /** `holds`: a check of the project failed, so nothing that was allowed for all of it merges this either. */
+  | { ok: false; fix: true; why: string; work: string; holds?: true }
   | { ok: false; fix: false; why: string }
 
 /** What the CI of a project on this computer said, before a merge of the Decider. Not green: why, for the user. */
@@ -3420,7 +3421,7 @@ export class Runner {
       if (wrong.length > 0) {
         const fail = `${andList(wrong.map(({ name }) => name))} ${wrong.length === 1 ? 'fails' : 'fail'}`
         step({ kind: 'checks', state: 'failed', text: fail })
-        return { ok: false, fix: true, why: `${fail}.`, work: checksFailed(wrong, '') }
+        return { ok: false, fix: true, why: `${fail}.`, work: checksFailed(wrong, ''), holds: true }
       }
       if (failed.length > 0) {
         step({ kind: 'checks', state: 'failed', text: 'a service that they need is not there' })

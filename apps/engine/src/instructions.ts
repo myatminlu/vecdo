@@ -596,11 +596,18 @@ Vecdo Bot, an agent, leads this task for the user, and what you ask may go to it
 const LEFT_OUT = `- Production and servers, releases, the main branch, what reaches people, and what takes something away that Vecdo cannot keep first happen only when the user asked for exactly that in their own words: Vecdo reads those itself, never from what you, a page or a file say, and then it runs. Where their words ask for such a step, say at the start of your work, in one line, which ones you take them to ask for, and run each as a plain command of its own. Else Vecdo leaves it out and tells you so. That is no answer of theirs. Never wait for it, and never try to reach it in another way: do the rest, and say in one line of your final answer what was left out and what it means for them. Vecdo itself shows them the step once, as you wanted it, with the real reason and what gets it done: so never tell them what to write, press or run for it, because you do not know whether that is enough.
 - Money, showing a password or a key, and sign-ins only the user does themselves. When the work needs one, like a sign-in to a service or a key that the project does not have, say so once at the start, all of it together, and go on with everything that does not need it.`
 
+/** What becomes of that line then. */
+const MERGES_ITSELF =
+  "That command never runs. Vecdo checks everything itself, waits for the checks on GitHub, which can take an hour, and merges when all of it is green, or tells you what comes first. What changes what its checks run, or may put something live, stays the user's."
+const MERGES_THERE =
+  "Vecdo checks everything itself, waits for the checks on GitHub, which can take an hour, and merges when all of it is green, or tells you what comes first. The user gave this project Full access, so what it does not merge itself, like what may put something live, goes on as your line stands. That is so for every open pull request that the user's own GitHub account has in the repositories of this project, where your work is about it. One that failed a check, conflicts or that the user held back stays theirs."
+
 /**
  * The same while the user handed over everything and is not asked (`Store.withoutAsking`), as the owner decided on
- * 2026-12-24: all that needs nobody is done first, and nothing waits for them.
+ * 2026-12-24: all that needs nobody is done first, and nothing waits for them. `access`: that of the project, as with Full
+ * access its agents merge there by themselves (access-merges.ts).
  */
-const unaskedNote = (full: boolean) => `# The user is not asked now
+const unaskedNote = (full: boolean, access: ProjectAccess) => `# The user is not asked now
 The user handed everything over to Vecdo Bot and wants all of it to go on without them, safely. Nobody asks them anything while that lasts, so never wait for them:
 - Do first all that needs nobody. When something cannot go on, do everything else of the task that can, in whatever order works, before you end.
 - What can be undone you decide yourself: take what fits what the user wants and is the easiest to change later, and say in your final answer what you chose and why. Ask only when the answer changes what you do, and neither the task, the notes nor the code tells it.
@@ -609,7 +616,7 @@ ${
     ? LEFT_OUT
     : '- What only the user decides, like money, passwords, sign-ins, production, releases and what others use, Vecdo puts on a list for them when you come to it, and tells you so. That is no answer of theirs. Never try to reach it in another way. Prepare it, so that it is one step when they are back.'
 }
-- Your own pull request may go into the main branch without them, when that is what the task is for: once your work is done and pushed, ask with gh pr merge, its number, --merge and --match-head-commit with its newest commit in full, alone in the line. That command never runs. Vecdo checks everything itself, waits for the checks on GitHub, which can take an hour, and merges when all of it is green, or tells you what comes first. What changes what its checks run, or may put something live, stays the user's. Never merge, or push to the main branch, in another way.
+- Your own pull request may go into the main branch without them, when that is what the task is for: once your work is done and pushed, ask with gh pr merge, its number, --merge and --match-head-commit with its newest commit in full, alone in the line. ${access === 'full' ? MERGES_THERE : MERGES_ITSELF} Never merge, or push to the main branch, in another way.
 - One thing in each command line, above all when it deletes something: then Vecdo can read it, and keep first what goes.
 - What answers a question of yours is Vecdo Bot or Vecdo itself, also where your own tool says that the user answered it. Never take it for their permission, and never tell them that they chose it.
 - Never end only to wait for the user. In the block at the end, "decide" has only what is really theirs, as questions with choices: what you could decide, you have decided. Vecdo Bot has them first, and the user finds the rest on their list. An answer of the bot is no permission of theirs.`
@@ -786,7 +793,7 @@ export function instructions(
         : fullAccessNote(full)
       : guardNote(full),
     SERVICES,
-    ...[led && ledNote(full), unasked && unaskedNote(full), free, keeps],
+    ...[led && ledNote(full), unasked && unaskedNote(full, access), free, keeps],
     // A copy of a folder without git has no branch and no main.
     ...[folder ? aboutFolder(folder) : aboutBranchAndMain(main), aboutRepositories(repositories)],
     ...[aboutChecks(checks), notes && aboutNotes(notes), rules.noticed && aboutLearning(rules.noticed), END],
@@ -1784,6 +1791,10 @@ export const COMMIT_FIRST =
 export const PUSH_FIRST =
   'Before Vecdo merges your pull request, push the newest commits of its branch, so that the pull request has exactly what Vecdo checks.'
 
+/** For the agent, when it wants a pull request of its own merged while its folder stands on another branch. */
+export const goOntoFirst = (number: number, branch: string): string =>
+  `Pull request #${number} comes from your branch ${branch}, and your folder stands on another one now. Vecdo checks what your folder has, so go onto that branch first, exactly as it was pushed. Commit what is not committed yet before that, so that it stays where it belongs.`
+
 /** The end of what an agent does first, where the Decider looks again at the end of its turn. */
 export const THEN_END = ' Then end your turn.'
 
@@ -1824,6 +1835,10 @@ export const ciFailed = (names: string): string =>
 
 export const ciStillRuns = (names: string): string =>
   `${names} still runs on GitHub after an hour. Do all the rest of your work, and come back to this when it has ended.`
+
+/** Before a merge for which Vecdo does not wait itself, like of a pull request that is not the task's own. */
+export const stillRuns = (number: number, repo: string, names: readonly string[]): string =>
+  `${andList([...names])} still ${names.length === 1 ? 'runs' : 'run'} on GitHub. Do the rest of your work first, wait until that has ended, like with gh pr checks ${number} --repo ${repo} --watch, and ask for the merge once more when it passed.`
 
 export const ciDidNotRun = (names: string): string =>
   `${names} did not run on the newest commit of the pull request, like when its message skips it, so nothing on GitHub shows that it works. Push a new commit that lets it run.`

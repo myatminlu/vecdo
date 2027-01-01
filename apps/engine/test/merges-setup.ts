@@ -142,47 +142,68 @@ export const madeAt = (timestamp: number, login: string, after: string) => [
   { timestamp: new Date(timestamp).toISOString(), activity_type: 'branch_creation', actor: { login }, after },
 ]
 
+/** A pull request that the agent of a task opens from another branch, and what it does then, like pushing that. */
+interface Opens {
+  name: string
+  lines: (head: string) => string[]
+  begins?: () => unknown
+  opened?: number
+  made?: number
+  by?: string
+  number?: number
+  /** What GitHub has as its newest commit, like one that somebody else added. */
+  newest?: (own: string) => string
+}
+
+/** What the agent of a task does to have other pull requests than #12: `opens` one, or `opensAll` of these in one turn. */
+export function opening({ plan, does, github, path }: Awaited<ReturnType<typeof shop>>) {
+  const open = new Map<number, Record<string, unknown>>()
+  const madeThere: Record<string, unknown> = {}
+  const begin = ({ name, begins, opened = 1, made = 1, by = 'me', number = 13, newest = (own) => own }: Opens) => {
+    if (begins) begins()
+    else git(path, 'switch', '--quiet', '-c', name)
+    const head = commit(path, { [`${name}.ts`]: 'export {}\n' })
+    const now = Date.now()
+    const pr = { number, title: name, headRefName: name, headRefOid: newest(head), createdAt: at(now, opened) }
+    const same = { isDraft: false, author: { login: 'me' }, isCrossRepository: false, baseRefName: 'main' }
+    const url = `https://${REPO}/pull/${number}`
+    open.set(number, { ...pr, ...same, url, state: 'OPEN', mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN' })
+    madeThere[name] = madeAt(now + made * 1_000, by, head)
+    github({ more: [...open.values()], made: madeThere, ranAt: at(now, 60) })
+    return head
+  }
+  /** The agent begins each, commits and opens one from it, and then does its lines, all in one turn. */
+  const opensAll = async (all: Opens[]) => {
+    const heads: string[] = []
+    const asked = `Open ${all.map(({ name }) => name).join(' and ')}`
+    plan.tasks.set(asked, async function* (input, stopped) {
+      for (const one of all) {
+        const head = begin(one)
+        heads.push(head)
+        for await (const event of uses(...one.lines(head))(input, stopped))
+          if (event.type !== 'turn.finished') yield event
+      }
+      yield* uses('The rest.')(input, stopped)
+    })
+    return { said: await does(asked), heads }
+  }
+  const opens = async (name: string, lines: Opens['lines'], how: Omit<Opens, 'name' | 'lines'> = {}) => {
+    const { said, heads } = await opensAll([{ name, lines, ...how }])
+    return { said, head: heads[0] ?? '' }
+  }
+  return { opens, opensAll }
+}
+
 /** A task whose pull request #12 is merged, and what its agent does to have another one, #13, from another branch. */
 export async function second(
   options: Parameters<typeof shop>[0] = {},
   first: (world: Awaited<ReturnType<typeof shop>>) => Promise<unknown> = async () => {},
 ) {
   const world = await shop(options)
-  const { plan, does, github, path, branch } = world
+  const { plan, does, branch } = world
   await first(world)
   plan.checks.push(says('yes'))
   expect(await does(`run ${MERGE}`)).toContain(DONE)
-  /** The agent begins `name`, commits and opens #13 from it, and then does these lines, all in one turn. */
-  const opens = async (
-    name: string,
-    lines: (head: string) => string[],
-    {
-      begins = () => {
-        git(path, 'switch', '--quiet', '-c', name)
-      },
-      opened = 1,
-      made = 1,
-      by = 'me',
-    } = {},
-  ) => {
-    let head = ''
-    plan.tasks.set(`Open ${name}`, async function* (input, stopped) {
-      begins()
-      head = commit(path, { [`${name}.ts`]: 'export {}\n' })
-      const now = Date.now()
-      const pr = { ...{ number: 13, title: name, headRefName: name, headRefOid: head }, createdAt: at(now, opened) }
-      const same = { isDraft: false, author: { login: 'me' }, isCrossRepository: false, baseRefName: 'main' }
-      const url = `https://${REPO}/pull/13`
-      github({
-        more: [{ ...pr, ...same, url, state: 'OPEN', mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN' }],
-        made: { [name]: madeAt(now + made * 1_000, by, head) },
-        ranAt: at(now, 60),
-      })
-      yield* uses(...lines(head), 'The rest.')(input, stopped)
-    })
-    const said = await does(`Open ${name}`)
-    return { said, head }
-  }
-  return { ...world, first: branch, opens }
+  return { ...world, first: branch, ...opening(world) }
 }
 export const at = (now: number, seconds: number) => new Date(now + seconds * 1_000).toISOString()

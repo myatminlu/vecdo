@@ -228,4 +228,6 @@ const isSaid = (value: unknown): value is string | number => typeof value === 's
 /** What the check of the user's words is told with it. */
 export const NAMED =
   'Only words that name this pull request, or this change of what agents may do, ask for it, not words like “merge it when you are done”.'
+/** The same for who does not go by their words, and for the user themselves. */
+export const withoutNamed = (rights: string): string => rights.replace(NAMED, '').trim()
 const NOT_SEEN = `Vecdo could not see what this brings in, so maybe it changes what agents may do. ${NAMED}`

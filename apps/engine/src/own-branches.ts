@@ -5,7 +5,7 @@ import { type BranchMade, repositoryOf } from './github.ts'
 import { gitEnv, gitProgram, unguardedGit } from './guard.ts'
 import { readItself } from './own-files.ts'
 import { samePath } from './platform.ts'
-import { concernsOf, SHARED } from './policy.ts'
+import { pushesIn, SHARED } from './policy.ts'
 import { execFile } from './processes.ts'
 import { isShared } from './pushes.ts'
 import { repositoryNamed } from './remotes.ts'
@@ -14,10 +14,11 @@ import type { Store } from './store.ts'
 // Which branches a task made itself beside the one that Vecdo made for it, for the pull request that it opens after its
 // first one is merged. The engine sees it itself, by git before and after a turn, and never by what an agent says: a
 // branch that was not there when the turn began, neither here nor on a server as this repository knew it, on which the
-// folder of the task stands, and no other folder of the repository ever did. Or the folder stayed on the branch before, and
-// the task only pushed the new one: a command of it ran when that was made on the server, and ended well, whose words push
-// exactly this name from its folder to this repository, and GitHub says that it began with a commit that was made in this
-// folder. That proves it, because a line that ended well does not say that its push did, or that it pushed at all.
+// folder of the task stands, and no other folder of the repository ever did. Or the folder stands elsewhere, because the
+// task only pushed the new one, or went on to the next: a command of it ran when that was made on the server, and ended
+// well, whose words push exactly this name from its folder to this repository, or the branch on which the folder stood just
+// then, and GitHub says that it began with a commit that was made in this folder. That proves it, because a line that ended
+// well does not say that its push did, or that it pushed at all.
 // What the engine cannot tell is not the task's own.
 // It allows nothing: which pull request is the task's own is one thing of all that has to hold for a merge
 // (merging.ts, own-merges.ts), and GitHub has to say there too that the branch is not older than that turn.
@@ -40,7 +41,10 @@ export interface Stands {
 }
 
 const NAMES = ['for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remotes']
+const HEADS = 'refs/heads/'
 const HEAD = ['symbolic-ref', '--short', '--quiet', 'HEAD']
+/** The start of what the log of a folder says where it went onto another branch, and where its branch got another name. */
+const MOVES = ['checkout: moving from ', 'Branch: renamed ']
 /** The git folder of a folder itself, and the one that all folders of its repository share. */
 const FOLDERS = ['rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir']
 /** So far the clock of this computer and that of GitHub, which leaves out parts of a second, may be from each other. */
@@ -102,7 +106,14 @@ export class OwnBranches {
     const { id: workspaceId, path } = this.#store.getWorkspace(this.#store.getChat(chatId).workspaceId)
     if (isShared(branch) || this.#isOfAnother(workspaceId, branch) || !(await isMadeIn(path, commit))) return false
     const ran = this.#store.ranBetween(workspaceId, at - CLOCKS_MS, at + CLOCKS_MS)
-    return ran.some((line) => pushes(line, path, repo, branch))
+    const stoodThere = await stoodThen(path, branch, at)
+    return ran.some((line) => pushes(line, path, repo, { branch, stoodThere }))
+  }
+
+  /** Whether the folder of the task of a turn ever stood on this commit, so that all up to it was there. */
+  async hadAll({ chatId }: Pick<Turn, 'chatId'>, commit: string): Promise<boolean> {
+    const { path } = this.#store.getWorkspace(this.#store.getChat(chatId).workspaceId)
+    return (await wentOnto(path, commit)).length > 0
   }
 
   /** Writes down the branch on which the folder stands, when the task made it in this turn. */
@@ -126,18 +137,26 @@ export class OwnBranches {
 }
 
 /**
- * Whether a line says itself that it pushes exactly this branch from the checkout of a task to this repository, as Vecdo
- * reads each push. With one in it of which nobody can tell where it goes, or what it writes, the line says nothing.
+ * Whether a line pushes exactly this branch from the checkout of a task to this repository, as Vecdo reads each push: it
+ * says so itself, or it leaves the branch to git, like with HEAD, and the folder stood on this one then (`stoodThere`).
+ * With one in it of which nobody can tell where it goes, or what it writes, the line says nothing.
  */
-function pushes(line: string, folder: string, repo: string, branch: string): boolean {
-  const all = concernsOf(line, folder).flatMap((concern) => concern.pushes ?? [])
+function pushes(
+  line: string,
+  folder: string,
+  repo: string,
+  { branch, stoodThere }: { branch: string; stoodThere: boolean },
+): boolean {
+  const all = pushesIn(line, folder)
   const isHere = (address: string) => repositoryNamed(repositoryOf(address) ?? '') === repositoryNamed(repo)
   return (
-    all.every(({ to, writes }) => to !== null && writes !== null) &&
-    all.some(
-      ({ isOfTask, isUnsaid, to, writes }) =>
-        isOfTask && !isUnsaid && to?.some(isHere) && writes?.some(({ name, isTag }) => name === branch && !isTag),
-    )
+    all.every(({ to, writes }) => to !== null && (writes !== null || stoodThere)) &&
+    all.some(({ isOfTask, isUnsaid, to, writes }) => {
+      if (!isOfTask || !to?.some(isHere)) return false
+      // Where the folder stands now says nothing of what was pushed from it then.
+      if (isUnsaid || writes === null) return stoodThere
+      return writes.some(({ name, isTag }) => name === branch && !isTag)
+    })
   )
 }
 
@@ -146,15 +165,39 @@ function pushes(line: string, folder: string, repo: string, branch: string): boo
  * commit has. Onto one that was made elsewhere, by another task or on a server, it went later.
  */
 async function isMadeIn(folder: string, commit: string): Promise<boolean> {
-  const [own] = (await git(folder, FOLDERS))?.split('\n') ?? []
-  const went = (own ? logOf(own) : null)?.flatMap((line) => {
-    // The commit before, this one, by whom and when, and behind a tab what was done.
-    const words = line.split('\t', 1)[0]?.split(' ') ?? []
-    return words[1] === commit ? [words.at(-2)] : []
-  })
-  if (!went?.length) return false
+  const went = await wentOnto(folder, commit)
+  if (went.length === 0) return false
   const [made] = (await git(folder, ['rev-list', '--max-count=1', '--timestamp', commit]))?.split(' ') ?? []
   return made !== undefined && went.includes(made)
+}
+
+/** When a folder went onto a commit, in seconds as its log has them. */
+const wentOnto = async (folder: string, commit: string): Promise<string[]> =>
+  (await stepsIn(folder)).flatMap((step) => (step.to === commit ? [step.at] : []))
+
+/** Whether a folder stood on a branch at a time, as far as the clocks agree, by its log of where it went. */
+async function stoodThen(folder: string, branch: string, at: number): Promise<boolean> {
+  const went = (await stepsIn(folder)).flatMap(({ at: seconds, did }) => {
+    if (!MOVES.some((start) => did.startsWith(start))) return []
+    const name = did.slice(did.lastIndexOf(' to ') + ' to '.length)
+    return [{ onto: name.startsWith(HEADS) ? name.slice(HEADS.length) : name, at: Number(seconds) * 1_000 }]
+  })
+  return went.some(({ onto, at: from }, index) => {
+    const until = went[index + 1]?.at ?? Number.POSITIVE_INFINITY
+    return onto === branch && from <= at + CLOCKS_MS && until >= at - CLOCKS_MS
+  })
+}
+
+/** The steps of a folder from commit to commit and from branch to branch, the oldest first, by its log. */
+async function stepsIn(folder: string): Promise<{ to: string; at: string; did: string }[]> {
+  const [own] = (await git(folder, FOLDERS))?.split('\n') ?? []
+  return ((own ? logOf(own) : null) ?? []).flatMap((line) => {
+    // The commit before, the one after, by whom and when, and behind a tab what was done.
+    const [who = '', did = ''] = line.split('\t', 2)
+    const words = who.split(' ')
+    const [to, at] = [words[1], words.at(-2)]
+    return to && at ? [{ to, at, did }] : []
+  })
 }
 
 /** The branch that a folder stands on, `null` for none, and for a name that a program would read as an option. */
