@@ -29,6 +29,7 @@ import { PanelEdge } from '../panel/PanelEdge.tsx'
 import { attachmentTab, NO_PAGES, openPage, showPage } from '../panel/pages.ts'
 import { keepPanelWidth, keptPanelWidth, panelMost, panelWidth } from '../panel/tools.ts'
 import { useWindowWidth } from '../panel/width.ts'
+import { isInFront } from '../parts/pane.ts'
 import { accountColour, Button } from '../parts/parts.tsx'
 import { useSteady } from '../parts/steady.ts'
 import { tasksOf } from '../shell/plan.ts'
@@ -225,7 +226,7 @@ export function BotPage(props: PageProps) {
   /** Puts away what stands beside the chat, or over it in a narrow window. The message box has the keys then. */
   const close = () => {
     onBoard?.(room ? false : null)
-    requestAnimationFrame(() => focusComposer(false))
+    requestAnimationFrame(() => focusComposer(false, page.current))
   }
   /** Shows what needs the user beside the chat, with the keys on the first of it. */
   const see = () => {
@@ -249,7 +250,7 @@ export function BotPage(props: PageProps) {
     // While the bot is off there is nobody to write to, and its settings turn it on.
     else if (opens.kind === 'settings' || !bot.on) onSettings()
     // In a narrow window the goals lie over the message box.
-    else if (room) inChat(() => focusComposer(false))
+    else if (room) inChat(() => focusComposer(false, page.current))
     else close()
   }
   // The keys stay in reach: from the chat, which goes under the tabs, they go to the button that brings it back.
@@ -446,6 +447,7 @@ function BotChat({
   const pressOnce = usePressOnce()
   const [problem, setProblem] = useState<string | null>(null)
   const refused = useProblemOf({ id: chatId, title: chat?.title ?? 'Vecdo Bot' }, setProblem, onNote)
+  const root = useRef<HTMLDivElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const following = useRef(true)
   const end = useStaysAtEnd(scroller, following)
@@ -609,11 +611,11 @@ function BotChat({
       const { running, stop, latest, inChat } = keys.current
       const inWords = hasWords(document.activeElement)
       const key = taskKeyOf(shortcutOf(event, mac), { running, folded: false, inWords })
-      if (!key) return
+      if (!key || !isInFront(root.current)) return
       event.preventDefault()
       if (key === 'stop') stop()
       else if (key === 'latest') inChat(latest)
-      else inChat(() => focusComposer(false))
+      else inChat(() => focusComposer(false, root.current))
     }
     window.addEventListener('keydown', press, true)
     return () => window.removeEventListener('keydown', press, true)
@@ -642,7 +644,7 @@ function BotChat({
   /** Begins a reply to a message of the chat. The words that are typed already stay. */
   const beginReply = useSteady((quote: Quote) => {
     setReply(quote)
-    requestAnimationFrame(() => focusComposer(false))
+    requestAnimationFrame(() => focusComposer(false, root.current))
   })
   /** Reads the chat back to a quoted message that is not read yet, which then shows. */
   const readQuote = useSteady((quote: Quote) => {
@@ -683,7 +685,7 @@ function BotChat({
   }
 
   return (
-    <div className={styles.chat}>
+    <div ref={root} className={styles.chat}>
       {words && (
         <div className={styles.banner} role="status" data-bot="stopped">
           <span className={styles.bannerStrong}>{words.strong}</span>

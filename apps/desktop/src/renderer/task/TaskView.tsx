@@ -58,6 +58,7 @@ import {
 } from '../panel/tools.ts'
 import { useWidthOf, useWindowWidth } from '../panel/width.ts'
 import { Menu, type MenuRow } from '../parts/Menu.tsx'
+import { isInFront } from '../parts/pane.ts'
 import { accountColour, Button } from '../parts/parts.tsx'
 import { Slide } from '../parts/Slide.tsx'
 import { useSteady } from '../parts/steady.ts'
@@ -251,6 +252,13 @@ export function TaskView({
   /** The chat, under the panel while that lies over the whole window. */
   const chatView = useRef<HTMLDivElement>(null)
   const room = useWidthOf(row)
+  /**
+   * The message box of this chat gets the keys, or the field of the answer in its place: never that of the chat beside it,
+   * and not once the user went there meanwhile.
+   */
+  const toBox = (end = true) => {
+    if (isInFront(row.current)) focusComposer(end, row.current)
+  }
   /** How wide the user made the panel by dragging its edge, the same for every task on this computer. */
   const [chosenWidth, setChosenWidth] = useState(keptPanelWidth)
   const [resizing, setResizing] = useState(false)
@@ -395,7 +403,7 @@ export function TaskView({
   const folded = decision !== null && (boxStays || isFolded(folds, chat.id, waitingIds))
   const fold = (next: boolean) => {
     setFolds(withFold(foldsNow(), chat.id, waitingIds, next))
-    if (next && keepsBox(chat.id)) requestAnimationFrame(() => focusComposer(false))
+    if (next && keepsBox(chat.id)) requestAnimationFrame(() => toBox(false))
   }
   // biome-ignore lint/correctness/useExhaustiveDependencies: the decisions that wait are in their key
   useEffect(() => setFolds(settled(foldsNow(), chat.id, waitingIds)), [chat.id, waitingKey])
@@ -600,18 +608,28 @@ export function TaskView({
   // ⌘L writes a message, also the answer of a folded card, ⌘. stops the agent, ⌘↓ goes to the latest message.
   const keys = useRef({
     ...{ running, stop: () => {}, latest: () => {}, folded, open: () => {} },
-    ...{ whole, leaveWhole: () => {} },
+    ...{ whole, leaveWhole: () => {}, write: (_: boolean) => {} },
   })
   useEffect(() => {
     const mac = (bridge?.platform ?? 'darwin') === 'darwin'
     const press = (event: KeyboardEvent) => {
-      const { running, folded: cardFolded, latest, stop: stopIt, open, whole: overChat, leaveWhole } = keys.current
+      const {
+        running,
+        folded: cardFolded,
+        latest,
+        stop: stopIt,
+        open,
+        write,
+        whole: overChat,
+        leaveWhole,
+      } = keys.current
       const key = taskKeyOf(shortcutOf(event, mac), {
         running,
         folded: cardFolded,
         inWords: hasWords(document.activeElement),
       })
-      if (!key || isOfShell(event, mac)) return
+      // Another chat can be on the screen beside this one, and a key is only for the one in front.
+      if (!key || isOfShell(event, mac) || !isInFront(row.current)) return
       event.preventDefault()
       if (key === 'stop') return stopIt()
       /** The chat is under the panel while that lies over the whole window: it comes back first, then this happens. */
@@ -621,12 +639,12 @@ export function TaskView({
         requestAnimationFrame(then)
       }
       if (key === 'latest') inChat(latest)
-      else if (key === 'write') inChat(() => focusComposer(false))
+      else if (key === 'write') inChat(() => write(false))
       else
         inChat(() => {
           // A folded card opens first, so that its field can take the cursor once it shows, after what was kept in it.
           open()
-          requestAnimationFrame(() => focusComposer())
+          requestAnimationFrame(() => write(true))
         })
     }
     window.addEventListener('keydown', press, true)
@@ -745,14 +763,14 @@ export function TaskView({
   /** Starts an answer to a point that the agent left to the user, after what is typed already. */
   const replyTo = useSteady((point: string) => {
     setText(`${text.trim() ? `${text.trimEnd()}\n` : ''}${point} — `)
-    requestAnimationFrame(() => focusComposer())
+    requestAnimationFrame(() => toBox())
   })
 
   /** Begins a reply to a message of the chat. The words that are typed already stay. */
   const beginReply = useSteady((quote: Quote) => {
     setReply(quote)
     setReplyGoes(null)
-    requestAnimationFrame(() => focusComposer(false))
+    requestAnimationFrame(() => toBox(false))
   })
   /**
    * Shows a quoted message that is not here: from before what is read of the chat, or of another task, like of the main
@@ -824,7 +842,7 @@ export function TaskView({
   }
   keys.current = {
     ...{ running, stop, latest: toLatest, folded, open: () => fold(false) },
-    ...{ whole, leaveWhole: () => onWhole(false) },
+    ...{ whole, leaveWhole: () => onWhole(false), write: toBox },
   }
 
   const openDiff = useSteady((file: TaskFile) => {
@@ -913,7 +931,7 @@ export function TaskView({
   const saysOfDocs = useSteady<Parameters<SaysOfDocs>, Promise<void>>(async (answer, asked) => {
     await client.request('chat.docs', { id: chat.id, answer, asked })
     // The line goes, and the keys stay where the user writes.
-    focusComposer(false)
+    toBox(false)
   })
   /** It goes on although they had stopped it, because they say so to the question about it. */
   const goOnNow = async () => {
@@ -1242,7 +1260,7 @@ export function TaskView({
                             onEnd={() =>
                               endHere(true).then(
                                 // The button goes, and the keys stay where the user writes.
-                                () => focusComposer(false),
+                                () => toBox(false),
                                 (error: unknown) => setProblem(messageOf(error)),
                               )
                             }
@@ -1398,7 +1416,7 @@ export function TaskView({
                         onOpen={onOpenTask}
                         onMessage={(member) => {
                           chooseTo(member.task.workspace.id)
-                          inSight(() => focusComposer(false))
+                          inSight(() => toBox(false))
                         }}
                         onStop={(member) => {
                           const turn = member.task.chat.lastTurn

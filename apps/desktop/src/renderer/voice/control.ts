@@ -1,6 +1,7 @@
 import type { EngineClient } from '@vecdo/client'
 import type { VoiceEvent, VoiceHere } from '@vecdo/protocol'
 import type { VoiceBridge } from '../../shared/voice.ts'
+import { isInFront } from '../parts/pane.ts'
 import type { OpenMicrophone } from './microphone.ts'
 import { type Problem, problemOf, type Trouble } from './plan.ts'
 import type { OpenPlayer } from './player.ts'
@@ -159,13 +160,16 @@ export class VoiceControl {
     else this.dictate(box)
   }
 
-  /** The keys of the app: into the box that has the cursor, else into the one that came to the screen last. */
+  /**
+   * The keys of the app: into the box that has the cursor, else into the one that came to the screen last, of two chats
+   * there into that of the one in front.
+   */
   toggleHere(): void {
     if (this.#speaks()) {
       this.finish()
       return
     }
-    const seen = this.#boxes.filter(onScreen)
+    const seen = this.#boxes.filter((one) => onScreen(one) && isInFront(one.element()))
     const box = seen.find((one) => one.element()?.contains(document.activeElement)) ?? seen.at(-1)
     if (box) this.dictate(box)
   }

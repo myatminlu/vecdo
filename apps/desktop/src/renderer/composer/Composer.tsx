@@ -36,6 +36,7 @@ import iconLogin from '../assets/icon-you.svg'
 import { bridge, pathOfFile } from '../engine.ts'
 import { isOfShell } from '../panel/terminal-keys.ts'
 import { Menu, type MenuRow } from '../parts/Menu.tsx'
+import { isInFront } from '../parts/pane.ts'
 import { AccountTile, Icon, KeyMark, PauseMark, Tile } from '../parts/parts.tsx'
 import { QuoteLine } from '../parts/QuoteLine.tsx'
 import { Viewer } from '../parts/Viewer.tsx'
@@ -217,12 +218,12 @@ export function Ring({ left, low = left <= LOW_LEFT }: { left: number; low?: boo
 }
 
 /**
- * The composer that ⌘U and ⇧⌘U add to: the one with the keys, else the first on the screen, and while something is open
- * over the window only one in it, like Keep an idea.
+ * The composer that ⌘U and ⇧⌘U add to: the one with the keys, else the first on the screen, of two chats there the one in
+ * front, and while something is open over the window only one in it, like Keep an idea.
  */
 function takesFiles(): HTMLElement | null {
   const open = [...document.querySelectorAll<HTMLElement>('[data-takes-files]')].filter(
-    (composer) => composer.getClientRects().length > 0,
+    (composer) => composer.getClientRects().length > 0 && isInFront(composer),
   )
   const over = document.querySelector('[data-dim]')
   const here = over ? open.filter((composer) => over.contains(composer)) : open
@@ -723,6 +724,7 @@ export function Composer({
     if (!picker) return
     const shortcut = (event: globalThis.KeyboardEvent) => {
       if (!event.ctrlKey || !event.metaKey || !/^[1-9]$/.test(event.key)) return
+      if (!isInFront(section.current)) return
       const { accounts, own } = picker
       const model = shownModels(accounts, picker.settings, own?.offered)[Number(event.key) - 1]
       // The same places as in every menu, also of one that cannot be used here.

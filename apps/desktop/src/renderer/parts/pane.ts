@@ -1,0 +1,60 @@
+// The panes of the window: the page, and the chat of a task that came in beside it. Both can have a message box and an
+// agent that works, so a key of the window, like ⌘. that stops, is only for one of them: the pane in front.
+
+/** `page`: the page with its title bar. `beside`: the chat that came in from the right. */
+export type Pane = 'page' | 'beside'
+
+/** The pane that the user touched last, or that came last. */
+let last: Pane = 'page'
+
+/** What the user did last came from the keyboard. */
+let keys = false
+
+/** Whether a pane is there and can be used: what lies under another one is `inert`. */
+const isThere = (pane: Pane): boolean =>
+  [...document.querySelectorAll(`[data-pane="${pane}"]`)].some((one) => one.closest('[inert]') === null)
+
+/** The pane that an element is in, `null` for what is in none, like the sidebar. */
+export function paneOf(element: Element | null | undefined): Pane | null {
+  const pane = element?.closest<HTMLElement>('[data-pane]')?.dataset.pane
+  return pane === 'page' || pane === 'beside' ? pane : null
+}
+
+/** The pane that the keys of the window are for. */
+export function paneInFront(): Pane {
+  const other: Pane = last === 'page' ? 'beside' : 'page'
+  return !isThere(last) && isThere(other) ? other : last
+}
+
+/** Whether a key of the window is for the part that has this element. What is in no pane shares the window with nothing. */
+export const isInFront = (element: Element | null | undefined): boolean => {
+  const pane = paneOf(element)
+  return pane === null || pane === paneInFront()
+}
+
+/** This pane is what the user looks at now, like a chat that has just come in. */
+export function toFront(pane: Pane): void {
+  last = pane
+}
+
+/**
+ * Whether the user works with the keyboard now, so that what they open gets the keys: with the mouse these stay where they
+ * are, like on the card that was pressed.
+ */
+export const byKeys = (): boolean => keys
+
+/** Listens to which pane the user touches, with the pointer or with the keys. Gives what ends it. */
+export function watchPanes(): () => void {
+  const touched = (event: Event) => {
+    if (event.type !== 'focusin') keys = event.type === 'keydown'
+    const pane = event.target instanceof Element ? paneOf(event.target) : null
+    if (pane) last = pane
+  }
+  const all = ['pointerdown', 'focusin', 'keydown']
+  for (const what of all) window.addEventListener(what, touched, true)
+  return () => {
+    for (const what of all) window.removeEventListener(what, touched, true)
+    last = 'page'
+    keys = false
+  }
+}

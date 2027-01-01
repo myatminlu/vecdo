@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { isInFront } from '../parts/pane.ts'
 import styles from './ShortcutHints.module.css'
 import { keysOf } from './shortcuts.ts'
 
@@ -18,8 +19,11 @@ interface Hint {
 /** Narrower than this, a button has its key on its middle. */
 const SMALL_PX = 56
 
-/** The keys of what is on the screen now: every visible element with `data-shortcut`, like "⌘N", as this computer writes it. */
-function hintsOnScreen(mac: boolean): Hint[] {
+/**
+ * The keys of what is on the screen now: every visible element with `data-shortcut`, like "⌘N", as this computer writes it.
+ * Of two chats only those of the one that they are for.
+ */
+export function hintsOnScreen(mac: boolean): Hint[] {
   return [...document.querySelectorAll<HTMLElement>('[data-shortcut]')].flatMap((element, index) => {
     const box = element.getBoundingClientRect()
     const seen =
@@ -30,7 +34,8 @@ function hintsOnScreen(mac: boolean): Hint[] {
       box.top < window.innerHeight &&
       box.left < window.innerWidth &&
       getComputedStyle(element).visibility !== 'hidden' &&
-      !element.closest('[aria-hidden="true"]')
+      !element.closest('[aria-hidden="true"], [inert]') &&
+      isInFront(element)
     const keys = element.dataset.shortcut
     if (!seen || !keys) return []
     const centred = box.width < SMALL_PX
