@@ -26,12 +26,9 @@ name: A second tap neither does the same once more nor undoes it
     timeout: 5000
 - runFlow: parts/back.yaml
 # "Go on" comes where "Stop" was.
-- tapOn:
-    id: task-find
-- extendedWaitUntil:
-    visible:
-      id: tell
-    timeout: 10000
+- runFlow:
+    file: parts/task.yaml
+    env: { TASK: task-find }
 - doubleTapOn:
     text: Stop
     delay: 300
@@ -46,8 +43,6 @@ name: A second tap neither does the same once more nor undoes it
 - takeScreenshot: 10-stopped
 - runFlow: parts/back.yaml
 # The bar of the system is below the button that closes the filter.
-- tapOn:
-    id: tab-board
 - tapOn:
     id: filter
 - extendedWaitUntil:
