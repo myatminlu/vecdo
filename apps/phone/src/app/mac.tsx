@@ -6,7 +6,7 @@ import { useSource, useWorld } from '@/data/source'
 import { NO_FILTER } from '@/data/views'
 import { ask } from '@/lock/question'
 import { useLook } from '@/look/look'
-import { Form, note, row, Section, toggle } from '@/parts/form'
+import { Form, heading, note, row, Section, toggle } from '@/parts/form'
 import { useWords } from '@/words'
 import { moment } from '@/words/time'
 
@@ -39,8 +39,14 @@ export default function Mac() {
         {toggle(t.mac.sleep, !here, (on) => source.sleep(on), look)}
         {note(t.mac.sleepWhy, look)}
       </Section>
-      <Section title={t.mac.sees}>{t.mac.may.map((label) => row({ label, icon: 'done' }, look))}</Section>
-      <Section title={t.mac.onlyThere}>{t.mac.mayNot.map((label) => row({ label, icon: 'lock' }, look))}</Section>
+      <Section>
+        {heading(t.mac.sees, look)}
+        {t.mac.may.map((label) => row({ label, icon: 'done' }, look))}
+      </Section>
+      <Section>
+        {heading(t.mac.onlyThere, look)}
+        {t.mac.mayNot.map((label) => row({ label, icon: 'lock' }, look))}
+      </Section>
       <Section>
         {row({ label: t.connect.title, icon: 'link', onPress: () => router.navigate('/connect') }, look)}
         {row({ label: t.mac.leave, icon: 'leave', severe: true, onPress: leave }, look)}

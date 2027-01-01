@@ -21,6 +21,7 @@ import { Picture } from '@/parts/pictures'
 import { Press } from '@/parts/press'
 import { Say } from '@/parts/say'
 import { Stages } from '@/parts/stages'
+import { Title } from '@/parts/title'
 import { Square } from '@/parts/wordmark'
 import { feel } from '@/phone/feel'
 import { useWords } from '@/words'
@@ -210,7 +211,7 @@ export default function TaskPage() {
   }
   return (
     <>
-      <Stack.Title>{past ? task.name : NO_TITLE}</Stack.Title>
+      <Title>{past ? task.name : NO_TITLE}</Title>
       <Stack.Toolbar placement="right" tintColor={look.text} backgroundColor={look.card}>
         <Stack.Toolbar.Button
           icon={BAR.idea}

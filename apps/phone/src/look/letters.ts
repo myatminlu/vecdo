@@ -1,9 +1,18 @@
 import { isValidElement } from 'react'
 
-const BURMESE = '\\u1000-\\u109f\\ua9e0-\\ua9ff\\uaa60-\\uaa7f'
-const TALL = new RegExp(`[${BURMESE}]`)
+const LETTERS = '\\u1000-\\u109f\\ua9e0-\\ua9ff\\uaa60-\\uaa7f'
+const TALL = new RegExp(`[${LETTERS}]`)
 /** Burmese stacks its letters over and under each other, and is cut off in lines that are high enough for English. */
 export const isTall = (words: string): boolean => TALL.test(words)
+
+/** The font that the app has for Burmese. Its files have no other letters, so all those stay as the phone draws them. */
+export const BURMESE = 'VECTOR Myanmar Round'
+/**
+ * What a text needs for that. An iPhone needs more, which is in `parts/burmese.tsx`. `strong`: what stands a little heavier
+ * than a text in the font of the phone. This one has only two weights, and would take the lighter one.
+ */
+export const fontOf = (words: string, strong = false) =>
+  isTall(words) ? { fontFamily: BURMESE, ...(strong && { fontWeight: '600' as const }) } : undefined
 
 /**
  * How high a line is for its letters. It goes by the words themselves and not by the language of the app: the name of a
@@ -12,10 +21,10 @@ export const isTall = (words: string): boolean => TALL.test(words)
 export const lineOf = (size: number, words: string): number => Math.ceil(size * (isTall(words) ? 1.65 : 1.32))
 
 /**
- * Of the letters of Burmese so much stands above their line, for their size, when an iPhone draws them with the font that
- * has them. It is given to a text and taken from what follows.
+ * In a line that is lower than this font asks for, an iPhone has its letters begin right at the top. So much room above
+ * it, for their size, stands them where Android does. It is given to a text and taken from what follows.
  */
-export const OVER = 0.315
+export const OVER = 0.105
 /** How high an iPhone makes a line by itself, for the size of its letters. */
 const OWN = 1.193
 /** An iPhone moves a long text only so far that its last line is just seen. This keeps that line off the edge of its box. */
@@ -61,9 +70,9 @@ export const grown = (size: number, scale: number): number =>
   scale <= 1 ? size * scale : size * (1 + (scale - 1) * Math.min(1, Math.max(0, (36 - size) / 22)))
 
 /** Letters, numbers and signs of other scripts, one after the other. */
-const OTHERS = new RegExp(`([^\\s${BURMESE}]+)`)
-const BEFORE_BREAK = new RegExp(`([^\\s${BURMESE}])(?=\\n)`, 'g')
-const AT_END = new RegExp(`[^\\s${BURMESE}]$`)
+const OTHERS = new RegExp(`([^\\s${LETTERS}]+)`)
+const BEFORE_BREAK = new RegExp(`([^\\s${LETTERS}])(?=\\n)`, 'g')
+const AT_END = new RegExp(`[^\\s${LETTERS}]$`)
 
 /**
  * A text in parts of which each is of one font: Burmese with the spaces around it, and all else (`other`). Each line has

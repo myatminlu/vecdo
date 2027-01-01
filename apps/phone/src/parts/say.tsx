@@ -1,5 +1,5 @@
 import { Text, type TextProps, type TextStyle } from 'react-native'
-import { isTall, wordsIn } from '@/look/letters'
+import { fontOf, isTall, wordsIn } from '@/look/letters'
 import { useLetters, useLook } from '@/look/look'
 import { inBurmese } from './burmese'
 
@@ -54,7 +54,7 @@ export function Say({
     ? { children, lines: { fontSize: letters.fontSize } }
     : IOS && isTall(words)
       ? inBurmese(children, letters, style, room)
-      : { children, lines: letters }
+      : { children, lines: { ...letters, ...fontOf(words) } }
   // Large letters get one line more before their words are cut off.
   const more = letters.fontSize > fontSize * 1.25 ? 1 : 0
   return (

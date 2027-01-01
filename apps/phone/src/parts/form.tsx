@@ -3,11 +3,12 @@ import type { ReactElement, ReactNode } from 'react'
 import type { StyleProp, ViewStyle } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { BAR, type BarIcon } from '@/look/bar-icons'
-import { lineOf } from '@/look/letters'
+import { fontOf, isTall, lineOf } from '@/look/letters'
 import { type Look, useLook } from '@/look/look'
 import { Host } from './host'
 import { named, picked } from './named'
 import { switched } from './switched'
+import { written } from './written'
 
 const ANDROID = process.env.EXPO_OS === 'android'
 
@@ -31,13 +32,13 @@ export function Form({ children, style }: { children: ReactNode; style?: StylePr
 }
 
 /** Words in a form. Those of Burmese need more room than both systems give them: on the iPhone `Host` sees to that. */
-function words(
-  text: string,
-  look: Look,
-  { size = 16, colour }: { size?: number; colour?: string } = {},
-): ReactElement | string {
-  if (!ANDROID) return colour ? <Text textStyle={{ color: colour }}>{text}</Text> : text
-  return <Text textStyle={{ fontSize: size, lineHeight: lineOf(size, text), color: colour ?? look.text }}>{text}</Text>
+function words(text: string, look: Look, { size = 16, colour }: { size?: number; colour?: string } = {}): ReactElement {
+  const drawn = { fontSize: size, lineHeight: lineOf(size, text), color: colour ?? look.text, ...fontOf(text) }
+  return (
+    <Text textStyle={ANDROID ? drawn : { color: colour }} modifiers={written(text)}>
+      {text}
+    </Text>
+  )
 }
 
 interface Row {
@@ -103,11 +104,30 @@ export function toggle(
   return switched({ label, words: words(label, look), on, onTurn, off })
 }
 
+/** What a section is called, above it: as each system writes the `title` of one, which takes no other font. */
+export function heading(text: string, look: Look): ReactElement {
+  const drawn = {
+    ...{ fontSize: 16, fontWeight: '500' as const, letterSpacing: 0.15, color: look.soft },
+    ...{ lineHeight: isTall(text) ? lineOf(16, text) : 24, ...fontOf(text, true) },
+  }
+  return (
+    <FieldGroup.SectionHeader key="heading">
+      <Text textStyle={ANDROID ? drawn : undefined} modifiers={written(text, 'headline')}>
+        {text}
+      </Text>
+    </FieldGroup.SectionHeader>
+  )
+}
+
 /** What stands below a section, in small letters. */
 export function note(text: string, look: Look): ReactElement {
   return (
     <FieldGroup.SectionFooter key="note">
-      {ANDROID ? words(text, look, { size: 13, colour: look.soft }) : <Text>{text}</Text>}
+      {ANDROID ? (
+        words(text, look, { size: 13, colour: look.soft })
+      ) : (
+        <Text modifiers={written(text, 'footnote')}>{text}</Text>
+      )}
     </FieldGroup.SectionFooter>
   )
 }

@@ -4,7 +4,7 @@ import { AppState } from 'react-native'
 import { keep, type LookChoice, useKept } from '@/data/kept'
 import { type How, howItAsks, isTheUser } from '@/lock/ask'
 import { useLook } from '@/look/look'
-import { Form, note, row, Section, toggle } from '@/parts/form'
+import { Form, heading, note, row, Section, toggle } from '@/parts/form'
 import { useLanguage, useWords } from '@/words'
 import { LANGUAGES, type Language } from '@/words/languages'
 
@@ -29,12 +29,14 @@ export default function Settings() {
   }
   return (
     <Form>
-      <Section title={t.settings.language}>
+      <Section>
+        {heading(t.settings.language, look)}
         {(Object.keys(LANGUAGES) as Language[]).map((one) =>
           row({ key: one, label: LANGUAGES[one], chosen: one === language, onPress: () => speak(one) }, look),
         )}
       </Section>
-      <Section title={t.settings.look}>
+      <Section>
+        {heading(t.settings.look, look)}
         {LOOKS.map((one) =>
           row(
             { key: one, label: t.settings.looks[one], chosen: one === chosen, onPress: () => keep({ look: one }) },
@@ -42,11 +44,13 @@ export default function Settings() {
           ),
         )}
       </Section>
-      <Section title={t.settings.lock}>
+      <Section>
+        {heading(t.settings.lock, look)}
         {toggle(t.settings.lockWith(how ? t.lock[how] : t.lock.code), lock, turnLock, look, !how)}
         {note(how === null ? t.settings.noLock : t.settings.lockWhy, look)}
       </Section>
-      <Section title={t.settings.about}>
+      <Section>
+        {heading(t.settings.about, look)}
         {row({ label: t.settings.version, side: Constants.expoConfig?.version ?? '' }, look)}
         {note(`${t.settings.private}\n${t.settings.source}`, look)}
       </Section>

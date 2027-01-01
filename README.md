@@ -643,7 +643,7 @@ A task can also change some of those repositories itself. Choose them in the but
 
 Vecdo is free software under the [GNU Affero General Public License 3.0](LICENSE), only that version (`AGPL-3.0-only`). Copyright © 2026 Myat Min Lu.
 
-The AGPL covers Vecdo itself, not the code that you write with it, also not what its agents write for you. Who changes Vecdo and gives it to others, or lets people use a changed Vecdo over a network, like in a cloud service, shares the source of those changes under the AGPL as well.
+The AGPL covers Vecdo itself, not the code that you write with it, also not what its agents write for you. It does not cover the font with which the app for phones writes Burmese, in `apps/phone/assets/fonts`: that is VECTOR Myanmar Round of Myat Min Lu, all rights reserved, which may be used only in Vecdo. Who changes Vecdo and gives it to others, or lets people use a changed Vecdo over a network, like in a cloud service, shares the source of those changes under the AGPL as well.
 
 A company that cannot use software under the AGPL, or that wants to build Vecdo into a product of its own without sharing its changes, can get a commercial license: write to myatminlu@myvectorai.com.
 

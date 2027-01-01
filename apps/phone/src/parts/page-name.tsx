@@ -2,6 +2,7 @@ import { Stack } from 'expo-router'
 import { View } from 'react-native'
 import { DemoTag } from './chips'
 import { Say } from './say'
+import { Title } from './title'
 
 interface PageNameProps {
   children: string
@@ -24,7 +25,7 @@ export function PageName({ children, real = false }: PageNameProps) {
     )
   return (
     <>
-      <Stack.Title>{children}</Stack.Title>
+      <Title>{children}</Title>
       {!real && (
         <Stack.Toolbar placement="left">
           <Stack.Toolbar.View hidesSharedBackground>

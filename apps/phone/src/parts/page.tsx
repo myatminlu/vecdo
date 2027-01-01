@@ -4,8 +4,10 @@ import { type ComponentRef, type ReactNode, type Ref, useState } from 'react'
 import { ScrollView, type ScrollViewProps } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { SIDE, useLook } from '@/look/look'
+import { useLanguage } from '@/words'
 import { FIRST, useBars } from './ends'
 import { shield } from './shield'
+import { useBarLetters } from './title'
 
 const ANDROID = process.env.EXPO_OS === 'android'
 
@@ -18,9 +20,12 @@ export const NO_TITLE = ANDROID ? ' ' : ''
  */
 export function useStackLook(large = true) {
   const look = useLook()
+  const [language] = useLanguage()
+  const letters = useBarLetters(language === 'my')
   return {
     headerTintColor: look.text,
-    headerTitleStyle: { color: look.text },
+    headerTitleStyle: { color: look.text, ...letters.style },
+    headerLargeTitleStyle: letters.largeStyle,
     headerShadowVisible: false,
     headerBackButtonDisplayMode: 'minimal',
     contentStyle: { backgroundColor: look.ground },

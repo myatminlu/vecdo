@@ -12,6 +12,8 @@ public class ThisPhoneModule: Module {
 
   public func definition() -> ModuleDefinition {
     Name("ThisPhone")
+    OnCreate { Letters.begin() }
+    OnDestroy { Letters.end() }
 
     // The language that was chosen for this app alone, here or in the settings of the phone. Never the one of the phone.
     Function("language") { () -> String? in

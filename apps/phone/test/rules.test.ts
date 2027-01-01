@@ -125,10 +125,11 @@ describe('words in a field of the iPhone', () => {
       edge: 0,
       field: { minHeight: 120, maxHeight: undefined, paddingTop: 6, paddingBottom: 6 },
     })
-    // Burmese stands so far above its line that it takes all of the room, to less than a point.
+    // Burmese stands lower in the same room. The hint brings what that takes itself.
     const { field, hint } = inField(letters(20, 'မ'), true, 'top', sheet)
-    expect(field.paddingBottom).toBe(0)
-    expect(Math.abs(hint.paddingTop - 6)).toBeLessThan(0.5)
+    expect(hint.paddingTop).toBeCloseTo(6)
+    expect(field.paddingTop).toBeCloseTo(6 + 20 * OVER)
+    expect(field.paddingTop + field.paddingBottom).toBeCloseTo(12)
   })
   test('are not cut off above, however large somebody chose them, and the box grows', () => {
     for (const size of [12, 16, 20, 24, 29, 36, 44]) {

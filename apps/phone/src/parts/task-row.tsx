@@ -1,6 +1,7 @@
 import { useRouter } from 'expo-router'
 import { View } from 'react-native'
 import type { Task } from '@/data/world'
+import { isTall } from '@/look/letters'
 import { useLook } from '@/look/look'
 import { useWords } from '@/words'
 import type { Words } from '@/words/en'
@@ -23,9 +24,11 @@ export function heard(task: Task, t: Words): string {
 /** The name of a task. While something in it is new, a point stands right behind it, apart from how the task stands. */
 export function TaskName({ task, size = 'strong', lines = 1 }: { task: Task; size?: Size; lines?: number }) {
   const look = useLook()
+  // Burmese has nothing between light and heavy.
+  const fontWeight = size === 'strong' || isTall(task.name) ? '600' : '500'
   return (
     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
-      <Say size={size} numberOfLines={lines} style={{ flexShrink: 1, fontWeight: size === 'strong' ? '600' : '500' }}>
+      <Say size={size} numberOfLines={lines} style={{ flexShrink: 1, fontWeight }}>
         {task.name}
       </Say>
       {task.unread && <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: look.ember }} />}
