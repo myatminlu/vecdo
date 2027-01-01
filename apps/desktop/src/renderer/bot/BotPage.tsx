@@ -35,7 +35,7 @@ import { tasksOf } from '../shell/plan.ts'
 import { shortcutOf, taskKeyOf } from '../shell/shortcuts.ts'
 import { type EngineData, type EngineState, useChat } from '../state/engine-state.ts'
 import { useProblemOf } from '../task/answering.ts'
-import { useStaysAtEnd } from '../task/at-end.ts'
+import { useAtEnd, wayBackShows } from '../task/at-end.ts'
 import { DecisionCard } from '../task/DecisionCard.tsx'
 import { Earlier, KeepsPlace, nearsStart } from '../task/Earlier.tsx'
 import { type ChatPreview, OpenPreview } from '../task/file-preview.ts'
@@ -79,18 +79,12 @@ import { useBeginsAt, useWhileAway } from './useWhileAway.ts'
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 const openLink = (url: string) => (bridge ? void bridge.open(url) : void window.open(url, '_blank', 'noopener'))
 
-/** How close to the end the chat must be shown to follow what comes in, like in a task. */
-const FOLLOW_PX = 48
-const LATEST_PX = 160
-
 /** How wide the page must be for the tasks beside the chat. */
 const BESIDE_FROM = 760
 
 /** How large its character is in the empty chat, and then on the message box. */
 const CHARACTER_PX = 112
 const PERCH_PX = 52
-/** So far above its end the chat has words where the character sits. */
-const HIDES_PX = 12
 /** How long it looks at the last letter after it was written. */
 const LISTENS_MS = 1_500
 
@@ -445,13 +439,9 @@ function BotChat({
   const pressOnce = usePressOnce()
   const [problem, setProblem] = useState<string | null>(null)
   const refused = useProblemOf({ id: chatId, title: chat?.title ?? 'Vecdo Bot' }, setProblem, onNote)
-  const scroller = useRef<HTMLDivElement>(null)
-  const following = useRef(true)
-  const end = useStaysAtEnd(scroller, following)
-  const [away, setAway] = useState(false)
-  const [higher, setHigher] = useState(false)
-  /** The last block of the chat when the user went up. */
-  const seen = useRef<string | undefined>(undefined)
+  const { end, up } = useAtEnd(blocks.at(-1)?.key)
+  /** What came since the user reads further up. */
+  const fresh = up ? freshSince(blocks, up.since) : 0
 
   const nameOf = useNames(data.allAccounts)
   const last = chat?.lastTurn ?? null
@@ -506,16 +496,15 @@ function BotChat({
 
   /** Reads what is before, once the user comes near to it, or where the chat does not fill its box. */
   const readAhead = () => {
-    const box = scroller.current
+    const box = end.scroller.current
     if (box && start > 0 && !earlier.reading && earlier.problem === null && nearsStart(box)) void state.earlier(chatId)
   }
   // A chat shows its end and follows what comes in.
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new block, a new decision or its card growing or folding moves it
   useLayoutEffect(() => {
-    const box = scroller.current
-    if (box && following.current) box.scrollTop = box.scrollHeight
+    const showsEnd = end.look()
     readAhead()
-    if (following.current) state.cut(chatId)
+    if (showsEnd) state.cut(chatId)
   }, [withSending, decision?.id, showedFor, folded])
   // What the user wrote here stands under the message that passed it on to a task, which opened this chat to show it, and
   // it is before what is read of it.
@@ -530,16 +519,11 @@ function BotChat({
     chats.some((one) => one.workspaceId === workspaceId && answeredSince(answers, one.id, at)),
   )
   const card = useRef<HTMLElement>(null)
-  useBeginsAt(scroller, following, card, { ...happened, ready: blocks.length > 0 || chat?.lastSeq === 0 })
+  useBeginsAt(end, card, { ...happened, ready: blocks.length > 0 || chat?.lastSeq === 0 })
   const nothing = withSending.length === 0 && events.length === 0 && chat?.lastSeq === 0
   const empty = nothing && !happened.away
 
-  const toLatest = () => {
-    const box = scroller.current
-    if (!box) return
-    following.current = true
-    box.scrollTo({ top: box.scrollHeight, behavior: lessMotion() ? 'auto' : 'smooth' })
-  }
+  const toLatest = () => end.toEnd(lessMotion() ? 'auto' : 'smooth')
   const stop = useSteady(() => {
     if (last) client.request('turn.stop', { id: last.id }).catch((error: unknown) => setProblem(messageOf(error)))
   })
@@ -565,8 +549,9 @@ function BotChat({
       ...(message.chips.length > 0 ? { chips: message.chips } : {}),
       ...(replyTo ? { replyTo } : {}),
     }
+    const sent = end.sending()
     await client.write(params)
-    following.current = true
+    sent()
     happened.fold(true)
   }
   const send = () => {
@@ -576,7 +561,7 @@ function BotChat({
     if (gone) return setProblem(`“${gone}” is not in Vecdo any more. Take it out of the message, or pick another one.`)
     setProblem(null)
     if (!pressOnce()) return
-    following.current = true
+    end.follow()
     const { folded, fold } = happened
     fold(true)
     const went = sendAway(draftKey, { text, reply, about: null, to: null }, async (id) => {
@@ -655,9 +640,7 @@ function BotChat({
   const sayYes: SendsYes = useSteady(({ words, to }, id) => say(id, wordsOnly(words), null, to))
   const openTask = useSteady(onOpenTask)
   const openSkill = useSteady(onOpenSkill)
-  const followNoMore = useCallback(() => {
-    following.current = false
-  }, [])
+  const followNoMore = useCallback(() => end.leave(), [end])
   const chips = useMemo(
     () => ({
       describe: (path: string) => client.request('folder.describe', { path }),
@@ -723,20 +706,11 @@ function BotChat({
           ref={end.box}
           className={styles.scroll}
           onScroll={(event) => {
-            const box = event.currentTarget
-            const below = box.scrollHeight - box.scrollTop - box.clientHeight
-            // Whoever scrolled it: the character sits over no words.
-            setHigher(below > HIDES_PX)
-            if (!end.byUser(box)) return
-            following.current = below < FOLLOW_PX
-            readAhead()
-            if (below > LATEST_PX === away) return
-            if (!away) seen.current = blocks.at(-1)?.key
-            setAway(!away)
+            if (end.scrolled(event)) readAhead()
           }}
         >
           <Earlier more={start > 0} {...earlier} onRead={() => void state.earlier(chatId)} />
-          <KeepsPlace box={scroller} of={chatId} first={blocks[0]?.key}>
+          <KeepsPlace box={end.scroller} of={chatId} first={blocks[0]?.key}>
             <BotConversation
               data={data}
               blocks={withSending}
@@ -777,18 +751,13 @@ function BotChat({
 
       <div className={styles.dock}>
         {!empty && (
-          <Perch hides={higher}>
+          // Over the end it sits over no words, and further up it would.
+          <Perch hides={up !== null && up.end !== 'shows'}>
             <Listener size={PERCH_PX} words={text} on={bot.on} />
           </Perch>
         )}
-        {away && !empty && (
-          <LatestTab
-            fresh={freshSince(blocks, seen.current)}
-            working={running}
-            waiting={false}
-            colour={colour}
-            onClick={toLatest}
-          />
+        {wayBackShows(up, fresh, running) && !empty && (
+          <LatestTab fresh={fresh} working={running} waiting={false} colour={colour} onClick={toLatest} />
         )}
         {decision && asker && (
           <DecisionCard

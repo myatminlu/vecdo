@@ -75,7 +75,7 @@ import { sameDeep, useMembers } from '../state/same.ts'
 import { addressedIn, withTasks } from './addressed.ts'
 import { useAllThere } from './all-there.ts'
 import { useProblemOf } from './answering.ts'
-import { useStaysAtEnd } from './at-end.ts'
+import { useAtEnd, wayBackShows } from './at-end.ts'
 import { keepsBox, useBoxStays } from './box-stays.ts'
 import { Conversation } from './Conversation.tsx'
 import { holdsAsks, isCutOff, sendAnswer, signsIn } from './card-answers.ts'
@@ -105,15 +105,19 @@ import type { TaskPlace } from './steps.ts'
 import type { SaysYes, SendsYes } from './steps-card.ts'
 import { TasksTool } from './TasksTool.tsx'
 import styles from './TaskView.module.css'
-import { type Block, blocksAfter, filesVersion, jobsOf, knownOf, lastChecks, transcript } from './transcript.ts'
+import {
+  type Block,
+  blocksAfter,
+  countSince,
+  filesVersion,
+  jobsOf,
+  knownOf,
+  lastChecks,
+  transcript,
+} from './transcript.ts'
 
 const NO_BLOCKS: Block[] = []
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
-
-/** How close to the end the chat must be shown to follow what comes in. */
-const FOLLOW_PX = 48
-/** Further up than this, a tab above the composer leads back to the latest message. */
-const LATEST_PX = 160
 
 function TaskFiles({
   places,
@@ -259,13 +263,6 @@ export function TaskView({
   /** The files opened from the changes as tabs next to Chat, and the one shown; `null` is the chat. */
   const [files, setFiles] = useState<TaskFile[]>([])
   const [shownFile, setShownFile] = useState<TaskFile | null>(null)
-  const scroller = useRef<HTMLDivElement>(null)
-  const following = useRef(true)
-  const end = useStaysAtEnd(scroller, following)
-  /** Whether the user reads higher up, and the last block of the chat then: those after it are new to the user. */
-  const [away, setAway] = useState(false)
-  const seen = useRef<string | undefined>(undefined)
-
   const nameOf = useNames(data.allAccounts)
   // A main chat: the tasks it split off, which it manages, their events, and the lines of them among its own blocks.
   const all = useMemo(() => tasksOf(data.workspaces, data.chats), [data.workspaces, data.chats])
@@ -309,6 +306,9 @@ export function TaskView({
     () => (sending.length > 0 ? [...shownBlocks, ...sendingBlocks(sending, members)] : shownBlocks),
     [shownBlocks, sending, members],
   )
+  const { end, up } = useAtEnd(shownBlocks.at(-1)?.key)
+  /** What came since the user reads further up. */
+  const fresh = up ? countSince(shownBlocks, up.since) : 0
   // What is before that comes when the user scrolls up, or goes to a message there. Of a main chat it waits for those of
   // it and its tasks of which the least is read (`readSince`).
   const family = [chat.id, ...memberReads.keys()]
@@ -324,7 +324,7 @@ export function TaskView({
   }
   /** Reads it once the user comes near to it, or where the chat does not fill its box. After a problem they say when. */
   const readAhead = () => {
-    const box = scroller.current
+    const box = end.scroller.current
     if (box && behind.length > 0 && !earlier.reading && earlier.problem === null && nearsStart(box)) readEarlier()
   }
   /** Reads back to a message of the chat or of one of its tasks, which then shows (`shownLater`). */
@@ -445,8 +445,7 @@ export function TaskView({
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: another task starts at its end
   useLayoutEffect(() => {
-    following.current = true
-    setAway(false)
+    end.follow()
     setTarget(null)
     asked.current = null
     setFiles([])
@@ -457,11 +456,10 @@ export function TaskView({
   // A chat shows its end, and keeps following what comes in while it is shown there.
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new block, a new decision or its card folding is what moves it
   useLayoutEffect(() => {
-    const box = scroller.current
-    if (box && following.current) box.scrollTop = box.scrollHeight
+    const showsEnd = end.look()
     readAhead()
     // One that is open for days and shows its end does not grow for ever.
-    if (following.current) for (const id of family) state.cut(id, showsOf(id))
+    if (showsEnd) for (const id of family) state.cut(id, showsOf(id))
   }, [withSending, decision?.id, folded])
   // A quote in another task opened this one, and what it quotes is before what is read of it.
   // biome-ignore lint/correctness/useExhaustiveDependencies: once, when the chat is there
@@ -550,7 +548,7 @@ export function TaskView({
     // While the agent works, the message goes to it, with the account that works.
     if (!asks && !to && !running && !other && left !== null && left <= 0) return setBounces(bounces + 1)
     try {
-      following.current = true
+      end.follow()
       // While the agent waits for a decision, what the user writes answers it, in their own words.
       if (asks) {
         await client.request('decision.answer', { id: asks.id, answer: words })
@@ -780,8 +778,9 @@ export function TaskView({
 
   /** Sends the answers that the user gave in a card, as one message of theirs, with the choice of the composer. */
   const answerLeft = useSteady(async (words: string, id: string, to?: ReplyTo) => {
+    const sent = end.sending()
     await sendAnswer(client, chat, { next, where: 'below' }, { id, words, to })
-    following.current = true
+    sent()
   })
 
   /** Sends the yes of the user to what Vecdo showed as left out, as a reply to exactly that. */
@@ -816,12 +815,7 @@ export function TaskView({
     if (turn) client.request('turn.stop', { id: turn.id }).catch((error: unknown) => setProblem(messageOf(error)))
   })
   /** Back to the end of the chat, which it follows again from there. */
-  const toLatest = () => {
-    const box = scroller.current
-    if (!box) return
-    following.current = true
-    box.scrollTo({ top: box.scrollHeight, behavior: lessMotion() ? 'auto' : 'smooth' })
-  }
+  const toLatest = () => end.toEnd(lessMotion() ? 'auto' : 'smooth')
   keys.current = {
     ...{ running, stop, latest: toLatest, folded, open: () => fold(false) },
     ...{ whole, leaveWhole: () => onWhole(false) },
@@ -932,9 +926,7 @@ export function TaskView({
     setShown(order)
     fold(false)
   })
-  const followNoMore = useCallback(() => {
-    following.current = false
-  }, [])
+  const followNoMore = useCallback(() => end.leave(), [end])
 
   // An archived task has no folder to look into until it is restored.
   const panelOpen = panel.open && task.workspace.archivedAt === null
@@ -1037,18 +1029,11 @@ export function TaskView({
                 ref={end.box}
                 className={shownFile === null ? styles.scroll : styles.hidden}
                 onScroll={(event) => {
-                  const box = event.currentTarget
-                  if (!end.byUser(box)) return
-                  const below = box.scrollHeight - box.scrollTop - box.clientHeight
-                  following.current = below < FOLLOW_PX
-                  readAhead()
-                  if (below > LATEST_PX === away) return
-                  if (!away) seen.current = shownBlocks.at(-1)?.key
-                  setAway(!away)
+                  if (end.scrolled(event)) readAhead()
                 }}
               >
                 <Earlier key={chat.id} more={since !== null} {...earlier} onRead={readEarlier} />
-                <KeepsPlace box={scroller} of={chat.id} first={shownBlocks[0]?.key}>
+                <KeepsPlace box={end.scroller} of={chat.id} first={shownBlocks[0]?.key}>
                   <Conversation
                     blocks={withSending}
                     nameOf={nameOf}
@@ -1103,9 +1088,9 @@ export function TaskView({
               </div>
 
               <div className={shownFile === null ? styles.dockUnderChat : styles.dock}>
-                {away && shownFile === null && (
+                {wayBackShows(up, fresh, chat.lastTurn?.status === 'running') && shownFile === null && (
                   <LatestTab
-                    fresh={shownBlocks.length - 1 - shownBlocks.findLastIndex(({ key }) => key === seen.current)}
+                    fresh={fresh}
                     working={chat.lastTurn?.status === 'running'}
                     waiting={ownDecisions.length > 0 || todoOf(chat) !== null}
                     colour={workingColour}

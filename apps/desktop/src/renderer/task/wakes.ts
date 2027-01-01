@@ -1,5 +1,5 @@
 import type { Woke } from '@vecdo/protocol'
-import { type Block, checksLook, hasFailed, type Shown, timeOfDay, timesOf } from './transcript.ts'
+import { type Block, checksLook, countSince, hasFailed, type Shown, timeOfDay, timesOf } from './transcript.ts'
 
 // What the chat of Vecdo Bot shows of the times that Vecdo woke it, as the owner chose on 2026-12-30: about a hundred a day,
 // after most of which there is nothing to tell them. Those stand behind one line for a stretch of time, and what led to an
@@ -129,7 +129,7 @@ export function withWakesFolded(blocks: readonly Shown[]): { shown: Folded[]; le
 /** How many of the last blocks of a chat are news: what stands behind the line of its quiet wake-ups is none. */
 export function freshSince(blocks: readonly Block[], seen: string | undefined): number {
   // All of it is folded first: the last one that they saw can stand in the middle of a wake-up that is folded by now.
-  const later = new Set(blocks.slice(blocks.findLastIndex(({ key }) => key === seen) + 1).map(({ key }) => key))
+  const later = new Set(blocks.slice(blocks.length - countSince(blocks, seen)).map(({ key }) => key))
   return withWakesFolded(blocks).shown.filter(({ type, key }) => type !== 'quiet' && later.has(key)).length
 }
 
