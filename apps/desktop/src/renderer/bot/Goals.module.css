@@ -14,15 +14,13 @@
   composes: count from "../board/SideHead.module.css";
 }
 
-/* Those that the user should look at, beside how many there are. */
-.toLookAt {
-  composes: meta from "../type.module.css";
-  flex: none;
+/* How many of them stand in each way. All of these are there also in a narrow window, below each other then. */
+.chips {
+  composes: meta soft from "../type.module.css";
   display: flex;
-  align-items: center;
-  gap: 4px;
-  color: var(--is);
-  font-variant-numeric: tabular-nums;
+  flex-wrap: wrap;
+  gap: 0 8px;
+  min-width: 0;
 }
 
 /* The colours of a step or a goal, for its mark, its piece of the bar and its words. */
@@ -36,18 +34,9 @@
   --is: var(--status-done);
 }
 
-[data-is="works"],
-[data-is="checks"] {
-  --is: var(--status-running);
-}
-
-[data-is="waits"],
+/* Something was not done, in a report. */
 [data-is="look"] {
   --is: var(--status-waiting);
-}
-
-[data-is="stuck"] {
-  --is: var(--status-danger);
 }
 
 [data-is="open"],
@@ -183,55 +172,34 @@
   gap: 3px;
 }
 
+/* What waits, comes later or was put off is only not done yet, so it has no colour. */
 .piece {
   flex: 1 1 0;
   min-width: 2px;
   height: 5px;
   border-radius: 3px;
-  background: var(--is);
+  background: var(--bg-control);
 }
 
-.piece[data-is="open"] {
-  background: var(--bg-control);
+.piece[data-is="done"] {
+  background: var(--status-done);
+}
+
+.piece[data-is="works"] {
+  background: var(--status-running);
+}
+
+.piece[data-is="needs"] {
+  background: var(--status-waiting);
+}
+
+.piece[data-is="look"] {
+  background: var(--status-danger);
 }
 
 /* Not tested is never the full green: that is only for what was. */
 .piece[data-is="untested"] {
   background: repeating-linear-gradient(135deg, var(--is) 0 3px, var(--bg-control) 3px 6px);
-}
-
-.rows {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin: 0;
-}
-
-.row {
-  display: grid;
-  grid-template-columns: 52px minmax(0, 1fr);
-  gap: 0 10px;
-}
-
-.name {
-  color: var(--text-quiet);
-}
-
-.row[data-is] .name {
-  color: var(--is);
-}
-
-.text {
-  margin: 0;
-}
-
-.text b {
-  font-weight: 400;
-  color: var(--text-main);
-}
-
-.quiet {
-  color: var(--text-quiet);
 }
 
 /* What else can be done with it, below its steps. */
@@ -323,15 +291,8 @@ button.open:focus-visible {
 }
 
 .mark[data-is="done"],
-.mark[data-is="waits"],
-.mark[data-is="stuck"],
 .mark[data-is="look"] {
   background: var(--is);
-}
-
-.mark[data-is="works"],
-.mark[data-is="checks"] {
-  background: color-mix(in srgb, var(--is) 40%, transparent);
 }
 
 .mark[data-is="untested"] {
@@ -401,26 +362,20 @@ button.open:focus-visible {
   margin: 0;
 }
 
-/* Narrow, like beside the chat: how a goal stands comes under its name, and a name over its words. */
+/* Narrow, as beside the chat: how a goal ended comes under its name. How far one is stays beside it. */
 @container (width < 420px) {
-  .line {
+  .over .line {
     flex-wrap: wrap;
     row-gap: 0;
   }
 
-  .title,
   .over .title {
     flex: 1 0 calc(100% - 20px);
   }
 
-  .stands {
+  .over .stands {
     flex: 1;
     margin-left: 20px;
-  }
-
-  .row {
-    grid-template-columns: minmax(0, 1fr);
-    padding-top: 2px;
   }
 
   .item {

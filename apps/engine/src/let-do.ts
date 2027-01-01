@@ -13,6 +13,7 @@ import {
 import type { GateOfBot } from './authority.ts'
 import { letDoWords, unreadIn } from './instructions.ts'
 import type { Pauses } from './pauses.ts'
+import { withoutSaid } from './reader-says.ts'
 import type { Runner } from './runner.ts'
 import type { Teaches } from './schema.ts'
 import type { Store } from './store.ts'
@@ -208,9 +209,8 @@ export class LetDo {
         first.category === category && first.title === title && first.detail === detail && same(first.also, also)
       if (!isIt || (known?.folder ?? null) !== (teaches?.folder ?? null)) continue
       if (!this.#isAsBefore(first, known, step)) {
-        // Back on their list, where the new one takes its place: what they read is not what would happen now.
-        this.#store.changeAside(id, { state: 'open' })
-        this.#note('notDone', (name) => `Not the same any more, and on your list again, from ${name}`, first)
+        // The new one takes its place there: what they read is not what would happen now.
+        this.isOther(id)
         continue
       }
       this.#store.changeAside(id, { state: 'used', at: now })
@@ -220,11 +220,26 @@ export class LetDo {
     return null
   }
 
+  /**
+   * What the user let a task do is not the same any more, so it stands on their list again. Also of one that was to run,
+   * and of which this was seen only right before that: the log has both, and nothing of it ran.
+   */
+  isOther(id: string): void {
+    const back = this.#store.changeAside(id, { state: 'open' })
+    // What its task came to is the same step as the one on their list, which the log tells once.
+    if (back.aside?.state === 'same') return
+    // With full permission there is no list.
+    const then = back.aside?.state === 'left' ? 'left out again' : 'on your list again'
+    this.#note('notDone', (name) => `Not the same any more, and ${then}, from ${name}`, back)
+  }
+
   /** Whether the engine finds of the step what it found when the user read it, and Vecdo keeps no less of what goes. */
   #isAsBefore(first: Decision, known: Teaches | null, { consequence, backup, teaches }: Step): boolean {
     const keepsLess = first.backup?.kept === true && backup?.kept !== true
     const finds = (of: Teaches | null) => [of?.parts, of?.exact]
-    return same(first.consequence, consequence) && same(finds(known), finds(teaches)) && !keepsLess
+    // What an AI made of the line it may say in other words this time: what counts is what the engine found.
+    const isSaid = withoutSaid(first.consequence) === withoutSaid(consequence)
+    return isSaid && same(finds(known), finds(teaches)) && !keepsLess
   }
 
   /**
@@ -240,6 +255,11 @@ export class LetDo {
     const [one, another] = named
     if (!one || another) return { open }
     return { closed: this.#close(one, `Its task says that it is not needed any more: ${inLine(why, 300)}`) }
+  }
+
+  /** The user ended the work in a task (enough.ts): none of its steps waits for them any more. Gives what was closed. */
+  closeAll(chatId: string, why: string): Decision[] {
+    return this.#store.listOpenSteps(chatId).map((decision) => this.#close(decision, why))
   }
 
   /** Whether a task has such a step, so that its agent gets the tool for that. */

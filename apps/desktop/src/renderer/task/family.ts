@@ -135,9 +135,16 @@ export function familyLines(
         words = ''
         break
       case 'turn.finished':
-        answered()
-        if (said) lines.push({ ...here, kind: 'said', text: said })
+      case 'turn.paused':
+        // One that only answered, while the user lets its work rest, says what it said as after any turn.
+        if (event.type === 'turn.finished' || event.still) {
+          answered()
+          if (said) lines.push({ ...here, kind: 'said', text: said })
+          handOver(at)
+          break
+        }
         handOver(at)
+        lines.push({ ...here, kind: 'ended', how: 'paused', text: '' })
         break
       // What an answer handed over before the turn ended badly is still handed over, like in the chat of the task.
       case 'turn.failed':
@@ -147,10 +154,6 @@ export function familyLines(
       case 'turn.stopped':
         handOver(at)
         lines.push({ ...here, kind: 'ended', how: 'stopped', text: '' })
-        break
-      case 'turn.paused':
-        handOver(at)
-        lines.push({ ...here, kind: 'ended', how: 'paused', text: '' })
         break
       case 'decision.asked': {
         questions.set(event.decisionId, event.title)

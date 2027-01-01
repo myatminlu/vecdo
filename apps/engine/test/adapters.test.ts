@@ -37,7 +37,7 @@ import {
 
 /** The engine's own tools in the hub, before those of the servers of the user. */
 const OWN_TOOLS = [
-  'search_history sign_in add_skill list_projects list_tasks read_task list_accounts new_task new_tasks show_artifact show_file ask_user list_artifacts read_artifact message_task follow_up remember_preference cancel_follow_up local_setup copy_database open_docker add_project save_secret move_to_trash run_outside_guard change_repository switch_branch stop_task',
+  'search_history sign_in add_skill list_projects list_tasks read_task list_accounts new_task new_tasks show_artifact show_file ask_user list_artifacts read_artifact message_task follow_up remember_preference cancel_follow_up local_setup copy_database open_docker add_project save_secret move_to_trash run_outside_guard change_repository switch_branch stop_task user_stops_work',
   'browser_open browser_look browser_click browser_type browser_press browser_scroll browser_history browser_screenshot browser_logs browser_run browser_wait',
 ].join(' ')
 
@@ -501,6 +501,69 @@ test('claude: an agent with only the tools of the hub, like Vecdo Bot, has nothi
     ...{ '--tools': null, '--setting-sources': 'project', '--system-prompt': null, '--append-system-prompt': 'Rules.' },
     '--add-dir': expect.any(String),
   })
+})
+
+test('claude: what is asked once, like about a command line, is kept nowhere', async () => {
+  const folder = temporaryFolder()
+  const historyDir = join(folder, 'history')
+  const claude = new ClaudeAdapter({
+    ...{ guard: (command: string[]) => command, historyDir, linkDir: join(folder, 'links') },
+    ...{ checkDir: join(folder, 'cli'), tmpDir: join(folder, 'claude-tmp'), command: fake('claude') },
+  })
+  const home = join(folder, 'claude-one')
+  mkdirSync(home)
+  const says = async (once: boolean) => {
+    const input = {
+      ...{ account: { id: 'one', family: 'claude', label: 'one', home, kind: 'login' } as Account, model: 'opus' },
+      ...{ effort: 'low', key: null, instructions: 'Rules.', text: 'effort', attachments: [], withoutConversation: '' },
+      ...{ cwd: folder, writable: [], readOnly: true, unguarded: false, onlyHub: true, hub: null, direct: [], once },
+      ...{ session: null, skills: { user: join(folder, 'skills'), project: null, builtin: null, off: [] } },
+      ...{ useTool: async () => ({ allowed: false, message: 'no' }), ask: async () => '', log: () => {} },
+      permit: async () => ({ allowed: false, message: 'no' }),
+    } as unknown as TurnInput
+    let said = ''
+    for await (const event of claude.run(input).events) if (event.type === 'text.delta') said += event.text
+    return said
+  }
+  const kept = () => readdirSync(historyDir, { recursive: true }).filter((name) => String(name).endsWith('.jsonl'))
+  expect([await says(true), kept()]).toEqual(['low', []])
+  expect([await says(false), kept().length]).toEqual(['low', 1])
+})
+
+test('claude: a Sonnet and an Opus read command lines, and none that was not measured', () => {
+  const claude = new ClaudeAdapter({
+    ...{ guard: (command: string[]) => command, historyDir: '', linkDir: '', checkDir: '', tmpDir: '' },
+  })
+  const readers = (...models: [id: string, name: string, older?: true][]) =>
+    claude.readers({
+      info: { models: models.map(([id, name, older]) => ({ id, name, ...(older ? { older } : {}) })) },
+    } as unknown as Account)
+  const now: [string, string][] = [
+    ['opus', 'Opus 5.6'],
+    ['fable', 'Fable 5.2'],
+    ['sonnet', 'Sonnet 5.6'],
+    ['haiku', 'Haiku 5.5'],
+  ]
+  expect(readers(...now, ['claude-opus-5-5', 'Opus 5.5', true])).toEqual(['sonnet', 'opus'])
+  // Where the CLI has newer ones, those that were measured read as long as it has them too, and else nobody does.
+  const newer: [string, string][] = [
+    ['opus', 'Opus 6'],
+    ['sonnet', 'Sonnet 5.10'],
+  ]
+  const [opus, sonnet] = [
+    ['claude-opus-5-6', 'Opus 5.6', true] as const,
+    ['claude-sonnet-5-6', 'Sonnet 5.6', true] as const,
+  ]
+  expect(readers(...newer, [...opus], [...sonnet])).toEqual(['claude-sonnet-5-6', 'claude-opus-5-6'])
+  expect(readers(...newer)).toBeNull()
+  expect(readers(...newer, [...opus])).toBeNull()
+  // With one of them alone nothing is read, nor with one that is older, or that may cost extra.
+  expect(readers(['opus', 'Opus 5.6'], ['haiku', 'Haiku 5.5'])).toBeNull()
+  expect(readers(['opus', 'Opus 5.5'], ['sonnet', 'Sonnet 5.6'])).toBeNull()
+  expect(readers(['opus', 'Opus 5.6'], ['sonnet', 'Sonnet 5'])).toBeNull()
+  expect(readers(['opus', 'Opus'], ['sonnet', 'Sonnet 5.6'])).toBeNull()
+  expect(readers(['opus[1m]', 'Opus 5.6 (1M context)'], ['sonnet', 'Sonnet 5.6'])).toBeNull()
+  expect(claude.readers({ info: null } as Account)).toBeNull()
 })
 
 test('claude: starts with rules of any length, also where Windows takes no longer command line', async () => {

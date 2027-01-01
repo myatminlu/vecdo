@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import {
+  atTime,
   type Chat,
   type ChatEvent,
   CONTINUE,
@@ -89,8 +90,9 @@ function asks(
     } as TurnEvent),
   }
 }
+const GOES_ON_AT = NOW + 14 * 60_000
 const goesOn = (name: string, ...numbers: number[]): GoesOn => ({
-  at: NOW + 14 * 60_000,
+  at: GOES_ON_AT,
   turnId: `turn-${idOf(name)}`,
   asks: numbers,
 })
@@ -398,7 +400,8 @@ test('one that goes on by itself says with what, is changed there, and all of th
   const { textContent: short } = page.section('The theme')
   expect(short).toContain('Which colour?→ Blue')
   expect(short).toContain('Which font?→ Inter')
-  expect(short).toMatch(/Goes on at \d+:\d\d [ap]m/)
+  // In the last minutes of a day that is tomorrow.
+  expect(short).toContain(`Goes on ${atTime(GOES_ON_AT)}`)
 
   await page.press('Change', page.section('The theme'))
   // The card takes the keys of the button, which is gone, and only what they do there holds the task.

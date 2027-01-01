@@ -80,13 +80,16 @@ export function useFailedSignIns(accounts: readonly Account[]): FailedSignIn[] {
 /** The most that is said of why: more than any sentence of Vecdo. */
 const WHY_LENGTH = 400
 
+/** What a program said last often has no end, and another sentence comes after it. */
+export const asSentence = (said: string): string => (/[.!?…]$/.test(said) ? said : `${said}.`)
+
 /** Why a sign-in did not work, for the user. */
 function whyNot(error: unknown): string {
   const said = (error instanceof Error ? error.message : String(error)).trim()
   if (/^The (?:connection to the )?engine (?:is|was) /.test(said))
     return 'The connection to the engine was lost, which ended the sign-in. Try again.'
   if (said.length > WHY_LENGTH) return `${[...said].slice(0, WHY_LENGTH - 1).join('')}…`
-  return /[.!?…]$/.test(said) ? said : `${said}.`
+  return asSentence(said)
 }
 
 /**

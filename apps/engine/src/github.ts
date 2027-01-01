@@ -10,7 +10,12 @@ const exec = promisify(execFile)
 /** How long the list is kept: an account with many repositories takes a few seconds. */
 const KEEP_MS = 5 * 60_000
 /** The usual way to install the GitHub CLI on this computer. */
-export const INSTALL_GH = isWindows ? 'winget install GitHub.cli' : 'brew install gh'
+const INSTALL_GH = isWindows ? 'winget install GitHub.cli' : 'brew install gh'
+/** Where the app connects GitHub, for whoever never used a terminal. */
+const IN_THE_APP = 'GitHub is not connected. Press "Connect GitHub" in "Clone a repository" in the app'
+/** What to do where nobody is signed in to GitHub, or where not even its CLI is there: whatever asks GitHub says this. */
+export const NOT_SIGNED_IN = `${IN_THE_APP}, or run "gh auth login" in a terminal. Then try again.`
+export const NO_GITHUB_CLI = `${IN_THE_APP}, which gets the GitHub CLI too. Or install that yourself, like with "${INSTALL_GH}", and run "gh auth login".`
 /** Owned, shared and those of the organisations of the user, as GitHub lists them on its own pages. */
 const LIST = 'user/repos?per_page=100&affiliation=owner,collaborator,organization_member&sort=pushed'
 const FIELDS = '.[] | {name: .full_name, private: .private, pushedAt: .pushed_at, url: .clone_url, description}'
@@ -137,6 +142,13 @@ export function repositoryOf(remote: string): string | null {
   return host === 'github.com' || host === 'www.github.com' ? `${owner}/${name}` : `${host}/${owner}/${name}`
 }
 
+/** How a branch came to be on the server. `commit` is empty where GitHub does not say which one it began with. */
+export interface BranchMade {
+  at: number
+  by: string
+  commit: string
+}
+
 /** All of a pull request at one moment, so that nothing changes between two of its parts. */
 const PULL_NOW = `query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
@@ -185,8 +197,15 @@ export class GitHub {
   #kept: { at: number; repos: GithubRepo[] } | null = null
   #login: string | null = null
 
-  constructor(command: string[] = [program('gh')]) {
+  /** `command`: the fake of a test. Else gh as it is when it is asked, since Vecdo may get it only later (own-gh.ts). */
+  constructor(command: string[] = []) {
     this.#command = command
+  }
+
+  /** The user signed in anew, maybe as somebody else: nothing of before counts. */
+  forget(): void {
+    this.#kept = null
+    this.#login = null
   }
 
   /**
@@ -206,19 +225,10 @@ export class GitHub {
       const { code, stderr, stdout } = error as { code?: string | number; stderr?: string; stdout?: string }
       // Like failed checks, which `gh pr checks` prints and then exits with 1.
       if (typeof code === 'number' && allowed.includes(code) && stdout?.trim()) return stdout
-      if (code === 'ENOENT') {
-        throw new RequestError(
-          'not_found',
-          `The GitHub CLI is not installed. Install it, like with "${INSTALL_GH}", and sign in with "gh auth login".`,
-        )
-      }
+      if (code === 'ENOENT') throw new RequestError('not_found', NO_GITHUB_CLI)
       const said = (stderr || stdout || String(error)).trim()
-      if (/auth login|not logged|authentication|HTTP 401/i.test(said)) {
-        throw new RequestError(
-          'unauthorized',
-          'Sign in to GitHub in the terminal with "gh auth login", then try again.',
-        )
-      }
+      if (/auth login|not logged|authentication|HTTP 401/i.test(said))
+        throw new RequestError('unauthorized', NOT_SIGNED_IN)
       throw new RequestError('internal', `GitHub did not answer: ${said.split('\n')[0]}`)
     }
   }
@@ -252,10 +262,21 @@ export class GitHub {
     return repos
   }
 
-  /** Who is signed in to the GitHub CLI, by their login. Kept, since it does not change while Vecdo runs. */
-  async login(): Promise<string> {
+  /** Who is signed in to the GitHub CLI, by their login. Kept, since it hardly changes while Vecdo runs. */
+  async login(anew = false): Promise<string> {
+    if (anew) this.#login = null
     this.#login ??= (await this.#gh(['api', 'user', '--jq', '.login'])).trim()
     return this.#login
+  }
+
+  /**
+   * Whom the commits of the user are by: their name, and the address that GitHub gives everybody for this, by which it
+   * knows them and which shows nobody their own one.
+   */
+  async author(): Promise<{ name: string; email: string }> {
+    const { id, login, name } = asRecord(JSON.parse(await this.#gh(['api', 'user', '--jq', '{id, login, name}'])))
+    if (typeof login !== 'string' || typeof id !== 'number') throw new Error('GitHub does not say who is signed in.')
+    return { name: textOf(name) || login, email: `${id}+${login}@users.noreply.github.com` }
   }
 
   /**
@@ -370,13 +391,13 @@ export class GitHub {
     return Date.parse(textOf(asRecord(await this.#api(repo, `pulls/${number}`)).created_at)) || null
   }
 
-  /** When a branch was made on the server last, and by whom. `null`: GitHub does not say it. */
-  async branchMade(repo: string, branch: string): Promise<{ at: number; by: string } | null> {
+  /** When a branch was made on the server last, by whom, and with which commit. `null`: GitHub does not say it. */
+  async branchMade(repo: string, branch: string): Promise<BranchMade | null> {
     const ref = encodeURIComponent(`refs/heads/${branch}`)
     const made = await this.#api(repo, `activity?ref=${ref}&activity_type=branch_creation&per_page=1`)
-    const [{ timestamp, actor } = {}] = listOf(made)
+    const [{ timestamp, actor, after } = {}] = listOf(made)
     const at = Date.parse(textOf(timestamp))
-    return at ? { at, by: textOf(asRecord(actor).login) } : null
+    return at ? { at, by: textOf(asRecord(actor).login), commit: textOf(after) } : null
   }
 
   /**

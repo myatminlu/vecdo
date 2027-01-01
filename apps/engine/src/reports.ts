@@ -1,5 +1,5 @@
 import type { Aside, Decision, Quote, Turn, TurnEvent, Workspace } from '@vecdo/protocol'
-import { answeredItself, CONTINUE, lackWords, problemsIn } from '@vecdo/protocol'
+import { answeredItself, CONTINUE, docsNames, lackWords, problemsIn } from '@vecdo/protocol'
 import { atOnce } from './in-pieces.ts'
 import { aboutLines, inReplyTo, isLeftToAgent } from './instructions.ts'
 import { GOES_ON_ITSELF } from './managing.ts'
@@ -136,13 +136,14 @@ export const conversation = (...all: Parameters<typeof writesConversation>): str
 
 /**
  * Whose words a turn began with, when Vecdo wrote them itself: to wake the chat with news of the tasks that it started,
- * because nobody answered what the task asked, or because the user let it do a step of their list. `null`: the user's, or
- * of who wrote for them.
+ * because nobody answered what the task asked, or because the user let it do a step of their list, or write what its work
+ * left behind in the documents. `null`: the user's, or of who wrote for them.
  */
 export const begunIn = ([started]: TurnEvent[]): string | null => {
   if (started?.type !== 'turn.started') return null
   if (started.woke) return 'Vecdo, which woke the chat, not the user'
   if (started.wentOn) return 'Vecdo, because nobody answered in time, not the user'
+  if (started.letDo?.docs) return 'Vecdo, because the user let it bring documents up to date'
   return started.letDo ? 'Vecdo, because the user let it do a step of their list' : null
 }
 
@@ -202,10 +203,12 @@ function saidIn(events: TurnEvent[]): string[] {
 }
 
 /** That the user let a task do a step from their list, for the notes: the words beside it are for its agent. */
-export const letDoIn = ({ letDo }: Pick<Extract<TurnEvent, { type: 'message.added' }>, 'letDo'>): string =>
-  letDo
+export const letDoIn = ({ letDo }: Pick<Extract<TurnEvent, { type: 'message.added' }>, 'letDo'>): string => {
+  if (letDo?.docs) return `The user lets it bring ${docsNames(letDo.docs)} up to date`
+  return letDo
     ? `The user ${letDo.asks ? 'can be asked now about this' : 'lets it do this, once'}: ${cut(letDo.what, 200)}`
     : ''
+}
 
 /** Who answered something, as the notes say it: what is no word of the user never stands there as one. */
 function answeredBy({ byBot, instead }: Extract<TurnEvent, { type: 'decision.answered' }>): string {

@@ -1,17 +1,24 @@
 import { readdirSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import type { Turn } from '@vecdo/protocol'
+import { type BranchMade, repositoryOf } from './github.ts'
 import { gitEnv, gitProgram, unguardedGit } from './guard.ts'
 import { readItself } from './own-files.ts'
 import { samePath } from './platform.ts'
-import { SHARED } from './policy.ts'
+import { concernsOf, SHARED } from './policy.ts'
 import { execFile } from './processes.ts'
+import { isShared } from './pushes.ts'
+import { repositoryNamed } from './remotes.ts'
 import type { Store } from './store.ts'
 
 // Which branches a task made itself beside the one that Vecdo made for it, for the pull request that it opens after its
 // first one is merged. The engine sees it itself, by git before and after a turn, and never by what an agent says: a
 // branch that was not there when the turn began, neither here nor on a server as this repository knew it, on which the
-// folder of the task stands, and no other folder of the repository ever did. What it cannot tell is not the task's own.
+// folder of the task stands, and no other folder of the repository ever did. Or the folder stayed on the branch before, and
+// the task only pushed the new one: a command of it ran when that was made on the server, and ended well, whose words push
+// exactly this name from its folder to this repository, and GitHub says that it began with a commit that was made in this
+// folder. That proves it, because a line that ended well does not say that its push did, or that it pushed at all.
+// What the engine cannot tell is not the task's own.
 // It allows nothing: which pull request is the task's own is one thing of all that has to hold for a merge
 // (merging.ts, own-merges.ts), and GitHub has to say there too that the branch is not older than that turn.
 //
@@ -36,6 +43,8 @@ const NAMES = ['for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remote
 const HEAD = ['symbolic-ref', '--short', '--quiet', 'HEAD']
 /** The git folder of a folder itself, and the one that all folders of its repository share. */
 const FOLDERS = ['rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir']
+/** So far the clock of this computer and that of GitHub, which leaves out parts of a second, may be from each other. */
+const CLOCKS_MS = 10_000
 /** The log of where a folder stood is read to its end, but no file that grew without one. */
 const MOST_OF_LOG = 32 * 1024 * 1024
 
@@ -82,6 +91,20 @@ export class OwnBranches {
     return { branch, since: own?.since ?? null }
   }
 
+  /**
+   * Whether the task of a turn made a branch of this repository on the server itself, without going onto it, by what GitHub
+   * says of how that was made.
+   */
+  async hasPushed(
+    { chatId }: Pick<Turn, 'chatId'>,
+    { repo, branch, at, commit }: { repo: string; branch: string } & Pick<BranchMade, 'at' | 'commit'>,
+  ): Promise<boolean> {
+    const { id: workspaceId, path } = this.#store.getWorkspace(this.#store.getChat(chatId).workspaceId)
+    if (isShared(branch) || this.#isOfAnother(workspaceId, branch) || !(await isMadeIn(path, commit))) return false
+    const ran = this.#store.ranBetween(workspaceId, at - CLOCKS_MS, at + CLOCKS_MS)
+    return ran.some((line) => pushes(line, path, repo, branch))
+  }
+
   /** Writes down the branch on which the folder stands, when the task made it in this turn. */
   async #look(turnId: string): Promise<void> {
     const start = this.#starts.get(turnId)
@@ -100,6 +123,38 @@ export class OwnBranches {
       this.#store.ownBranches().some((one) => one.workspaceId !== workspaceId && one.branch === branch)
     )
   }
+}
+
+/**
+ * Whether a line says itself that it pushes exactly this branch from the checkout of a task to this repository, as Vecdo
+ * reads each push. With one in it of which nobody can tell where it goes, or what it writes, the line says nothing.
+ */
+function pushes(line: string, folder: string, repo: string, branch: string): boolean {
+  const all = concernsOf(line, folder).flatMap((concern) => concern.pushes ?? [])
+  const isHere = (address: string) => repositoryNamed(repositoryOf(address) ?? '') === repositoryNamed(repo)
+  return (
+    all.every(({ to, writes }) => to !== null && writes !== null) &&
+    all.some(
+      ({ isOfTask, isUnsaid, to, writes }) =>
+        isOfTask && !isUnsaid && to?.some(isHere) && writes?.some(({ name, isTag }) => name === branch && !isTag),
+    )
+  )
+}
+
+/**
+ * Whether a commit was made in a folder: the log of where that stood says that it went onto it in the very second that the
+ * commit has. Onto one that was made elsewhere, by another task or on a server, it went later.
+ */
+async function isMadeIn(folder: string, commit: string): Promise<boolean> {
+  const [own] = (await git(folder, FOLDERS))?.split('\n') ?? []
+  const went = (own ? logOf(own) : null)?.flatMap((line) => {
+    // The commit before, this one, by whom and when, and behind a tab what was done.
+    const words = line.split('\t', 1)[0]?.split(' ') ?? []
+    return words[1] === commit ? [words.at(-2)] : []
+  })
+  if (!went?.length) return false
+  const [made] = (await git(folder, ['rev-list', '--max-count=1', '--timestamp', commit]))?.split(' ') ?? []
+  return made !== undefined && went.includes(made)
 }
 
 /** The branch that a folder stands on, `null` for none, and for a name that a program would read as an option. */
@@ -129,11 +184,14 @@ async function stoodOnlyHere(folder: string, branch: string): Promise<boolean> {
 }
 
 /** Whether the folder of this git folder ever went onto a branch, by its log. `null`: it has none that can be read. */
-function stoodOn(gitFolder: string, branch: string): boolean | null {
-  const log = readItself(join(gitFolder, 'logs', 'HEAD'), { limit: MOST_OF_LOG })?.toString('utf8')
-  if (log === undefined) return null
-  return log.split('\n').some((line) => line.endsWith(` to ${branch}`) || line.endsWith(` to refs/heads/${branch}`))
-}
+const stoodOn = (gitFolder: string, branch: string): boolean | null =>
+  logOf(gitFolder)?.some((line) => line.endsWith(` to ${branch}`) || line.endsWith(` to refs/heads/${branch}`)) ?? null
+
+/** The lines of the log of where the folder of this git folder stood. `null`: it has none that can be read. */
+const logOf = (gitFolder: string): string[] | null =>
+  readItself(join(gitFolder, 'logs', 'HEAD'), { limit: MOST_OF_LOG })
+    ?.toString('utf8')
+    .split('\n') ?? null
 
 /** What git says in a folder, `null` where it says no. */
 function git(folder: string, args: string[]): Promise<string | null> {

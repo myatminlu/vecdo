@@ -136,10 +136,21 @@ const isApp = (folder: string) =>
   /\.app$/i.test(folder) &&
   (dirname(folder) === '/Applications' || ['Contents', 'Wrapper'].some((name) => existsSync(join(folder, name))))
 
+/**
+ * Whether a real path is a folder for many things and not that of one project: `all`, like the home folder or a whole
+ * disk, or `many`, like Downloads.
+ */
+export function manyAt(path: string, places: Places): 'all' | 'many' | null {
+  const here = around(path)
+  if (here.isIt(parse(path).root) || here.holds(places.home)) return 'all'
+  return places.itself.some(here.isIt) ? 'many' : null
+}
+
 /** Why a real path is no place for a project, `null` when it may be one. */
 export function closedPlace(path: string, places: Places, store: Pick<Store, 'listAccounts'>): string | null {
   const here = around(path)
-  if (here.isIt(parse(path).root) || here.holds(places.home)) return 'this is the home folder or holds it'
+  const many = manyAt(path, places)
+  if (many === 'all') return 'this is the home folder or holds it'
   if (here.isIn(places.data) || here.holds(places.data)) return 'this belongs to Vecdo itself or holds its data'
   const homes = store.listAccounts({ removed: true }).flatMap(({ home }) => (home ? [home] : []))
   if (homes.some((home) => here.isIn(home) || here.holds(home))) return 'this is the folder of an account or holds one'
@@ -153,8 +164,7 @@ export function closedPlace(path: string, places: Places, store: Pick<Store, 'li
     !(home.isIn(place) && here.isIn(places.home))
   if (places.inside.some(isClosed)) return 'the system, its programs or temporary files are there'
   if (wayUp(path).some(isApp)) return 'this is part of an app'
-  if (places.itself.some(here.isIt)) return 'this is a folder for many things, not that of one project'
-  return null
+  return many ? 'this is a folder for many things, not that of one project' : null
 }
 
 // ---- What is there ----

@@ -23,15 +23,22 @@ function refusedAt(decision: Decision): number | null {
 }
 
 /** When the user last refused a permission in one of these chats, or dropped one from their list. 0: never. */
-function lastRefusal(store: Pick<Store, 'listDecisions'>, chatIds: readonly string[]): number {
+function lastRefusal(
+  store: Pick<Store, 'listDecisions'>,
+  chatIds: readonly string[],
+  isIt: (decision: Decision) => boolean = () => true,
+): number {
   const decided = chatIds.flatMap((chatId) => store.listDecisions({ status: 'answered', chatId }))
-  return Math.max(0, ...decided.map((decision) => refusedAt(decision) ?? 0))
+  return Math.max(0, ...decided.filter(isIt).map((decision) => refusedAt(decision) ?? 0))
 }
 
 /** When the user last said no in one of these chats, also with Stop. 0: never. */
 export const lastNo = (store: Knows, chatIds: readonly string[]): number =>
   Math.max(lastRefusal(store, chatIds), ...chatIds.map((chatId) => store.stoppedByUser(chatId)))
 
-/** Whether the user refused something in a chat and has written nothing there since. */
-export const hasRefused = (store: Pick<Store, 'listDecisions' | 'lastWordAt'>, chatId: string): boolean =>
-  lastRefusal(store, [chatId]) > store.lastWordAt(chatId)
+/** Whether the user refused something in a chat, or something like `isIt`, and has written nothing there since. */
+export const hasRefused = (
+  store: Pick<Store, 'listDecisions' | 'lastWordAt'>,
+  chatId: string,
+  isIt?: (decision: Decision) => boolean,
+): boolean => lastRefusal(store, [chatId], isIt) > store.lastWordAt(chatId)

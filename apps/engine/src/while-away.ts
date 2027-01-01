@@ -291,6 +291,8 @@ function troubleOf(
       working.add(workspace.id)
       continue
     }
+    // They ended the work in it themselves, or let it rest there (enough.ts), so what was left is nothing that went wrong.
+    if (chat.enough && store.isStopped(chat.id)) continue
     const events = ends.get(turn.id) ?? []
     const at = turn.endedAt ?? chat.updatedAt
     if (status === 'paused' && isTogether(task)) continue
@@ -347,6 +349,8 @@ export function standsNow(chat: Chat, asks: ReturnType<typeof openAsks>, still: 
   return { tone: 'stands', what, at: still }
 }
 
+/** What a turn is told as that stopped because the user paused its account, and not the task itself. */
+export const WITH_ACCOUNT = 'Paused with its account'
 /** What a turn is told as that goes on when its limit resets. */
 export const WAITS_AT_LIMIT = 'Waits until its limit resets'
 /** The same of one that goes on in a moment, because the user chose another account for it. */
@@ -372,7 +376,7 @@ export function endedAs(
     const pause = events.findLast((event) => event.type === 'turn.paused')
     if (pause?.why)
       return { ...stands, is: 'needs', what: 'Paused by Vecdo, until you let it go on', detail: pause.why }
-    const by = pause?.by === 'account' ? 'Paused with its account' : 'Paused by you, until you resume it'
+    const by = pause?.by === 'account' ? WITH_ACCOUNT : 'Paused by you, until you resume it'
     return { ...stands, is: 'paused', what: by }
   }
   if (status !== 'failed') return null

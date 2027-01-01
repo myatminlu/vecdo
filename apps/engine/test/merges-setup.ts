@@ -137,9 +137,9 @@ export async function shop({
   }
 }
 
-/** What GitHub says of a branch that was made there at this time, and by whom. */
-export const madeAt = (timestamp: number, login = 'me') => [
-  { timestamp: new Date(timestamp).toISOString(), activity_type: 'branch_creation', actor: { login } },
+/** What GitHub says of a branch that was made there at this time, by whom and with which commit. */
+export const madeAt = (timestamp: number, login: string, after: string) => [
+  { timestamp: new Date(timestamp).toISOString(), activity_type: 'branch_creation', actor: { login }, after },
 ]
 
 /** A task whose pull request #12 is merged, and what its agent does to have another one, #13, from another branch. */
@@ -175,7 +175,7 @@ export async function second(
       const url = `https://${REPO}/pull/13`
       github({
         more: [{ ...pr, ...same, url, state: 'OPEN', mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN' }],
-        made: { [name]: madeAt(now + made * 1_000, by) },
+        made: { [name]: madeAt(now + made * 1_000, by, head) },
         ranAt: at(now, 60),
       })
       yield* uses(...lines(head), 'The rest.')(input, stopped)

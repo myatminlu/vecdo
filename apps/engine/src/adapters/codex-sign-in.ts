@@ -1,26 +1,14 @@
 import { stripVTControlCharacters } from 'node:util'
 import { AGENT_NAMES, type DeviceCode, RequestError, type SignInState } from '@vecdo/protocol'
-import {
-  type AgentProcess,
-  finishedLogin,
-  type LoginEnd,
-  type LoginWay,
-  lastWords,
-  minutes,
-  noneWaits,
-  originOf,
-  runLogin,
-} from '../agent-process.ts'
+import { finishedLogin, type LoginEnd, lastWords, minutes, noneWaits, originOf, runLogin } from '../agent-process.ts'
 import { execFile } from '../processes.ts'
+import { type CodeFound, ShownCode } from '../shown-code.ts'
 
 // The sign-in of Codex. The browser comes back to a port of this computer, and where it cannot, like when something
 // closes localhost for it, Codex goes on waiting without a word. Then the user can go on with a device code, as OpenAI
 // calls it (`codex login --device-auth`): the other way round than with Claude Code, it is Codex that gives a code, and
-// the user enters it on a page of OpenAI, in any browser, also that of a phone. Nothing has to reach this computer.
-//
-// Whoever has that code can sign this Codex in with an account of their own, which would then get all that the user
-// writes. So it is only what the program of this one sign-in just said, it is in the memory of the engine until that
-// program ends, and only an app of the user gets it.
+// the user enters it on a page of OpenAI, in any browser, also that of a phone (shown-code.ts). Nothing has to reach this
+// computer.
 
 /** The one page on which a code of Codex is entered (0.180.0). Vecdo opens and shows no other, whatever Codex says. */
 export const DEVICE_PAGE = 'https://auth.openai.com/codex/device'
@@ -28,11 +16,7 @@ export const DEVICE_PAGE = 'https://auth.openai.com/codex/device'
 const CODE_MINUTES = 15
 /** How long Codex may take to get a code from OpenAI. It takes less than a second mostly. */
 const CODE_WITHIN_MS = 60_000
-/** Codex asks OpenAI every few seconds whether the code was entered: who did it in its last moment is signed in too. */
-const GRACE_MS = 20_000
 const HELP_TIMEOUT_MS = 15_000
-/** How much of what Codex says is looked at for the code. */
-const SAID_KEPT = 16_000
 
 const NAME = AGENT_NAMES.codex
 const CODE = /^[A-Z0-9]{3,8}(?:-[A-Z0-9]{3,8}){1,3}$/
@@ -42,7 +26,7 @@ const CODE = /^[A-Z0-9]{3,8}(?:-[A-Z0-9]{3,8}){1,3}$/
  * line of their own, in colours that are none of it. `elsewhere`: where the page leads that Codex names instead of the
  * one that Vecdo knows.
  */
-export function deviceCodeIn(said: string): { code: string; minutes: number } | { elsewhere: string } | null {
+export function deviceCodeIn(said: string): CodeFound | null {
   const plain = stripVTControlCharacters(said.slice(0, said.lastIndexOf('\n') + 1))
   const lines = plain.split('\n').map((line) => line.trim())
   const at = lines.findIndex((line) => /^[a-z][a-z0-9+.-]*:\S+$/i.test(line))
@@ -55,54 +39,15 @@ export function deviceCodeIn(said: string): { code: string; minutes: number } | 
   return { code, minutes: Math.max(1, counts) }
 }
 
-/** The code of one run of `codex login --device-auth`, and how long it counts. */
-class ShownCode implements LoginWay {
-  code: string | null = null
-  failure: Error | null = null
-  /** By the clock, from before Codex asked for the code, so that Vecdo never says that it counts longer than it does. */
-  #until = Date.now()
-  #clock: NodeJS.Timeout | undefined
-  readonly #shown: () => void
-
-  constructor(shown: () => void) {
-    this.#shown = shown
-  }
-
-  begin(login: AgentProcess, { stop, wait }: { stop: () => void; wait: (ms?: number) => void }): void {
-    let said = ''
-    login.hear((text, from) => {
-      if (from !== 'stdout' || this.code || this.failure) return
-      said = (said + text).slice(-SAID_KEPT)
-      const found = deviceCodeIn(said)
-      if (!found) return
-      if ('elsewhere' in found) {
-        const why = `Codex gave a page for its code that Vecdo does not open: ${found.elsewhere}`
-        this.failure = new RequestError('invalid', `${why}. Try again to sign in with the browser.`)
-        return stop()
-      }
-      const counts = found.minutes * 60_000
-      this.code = found.code
-      this.#until += counts
-      wait(counts + 2 * GRACE_MS)
-      // While the computer sleeps no timer goes on, nor that of Codex: only the clock says that the code has run out.
-      this.#clock = setInterval(() => this.left < -GRACE_MS && stop(), 1_000)
-      this.#shown()
-    })
-  }
-
-  end(): void {
-    clearInterval(this.#clock)
-  }
-
-  /** How long the code still counts. */
-  get left(): number {
-    return this.#until - Date.now()
-  }
-
-  hide(said: string): string {
-    return this.code ? said.replaceAll(this.code, '…').replaceAll(this.code.replaceAll('-', ''), '…') : said
-  }
-}
+/** The code of one run of `codex login --device-auth`. */
+const shownCode = (shown: () => void) =>
+  new ShownCode({
+    name: 'Codex',
+    from: 'stdout',
+    find: deviceCodeIn,
+    otherwise: 'Try again to sign in with the browser.',
+    shown,
+  })
 
 interface Parts {
   command: string[]
@@ -161,7 +106,7 @@ export class CodexSignIn {
     this.#turn = new AbortController()
     const turned = this.#turn.signal
     const stop = signal ? AbortSignal.any([signal, turned]) : turned
-    const shown = way === 'code' ? new ShownCode(() => this.#given.resolve()) : null
+    const shown = way === 'code' ? shownCode(() => this.#given.resolve()) : null
     this.#shown = shown
     let end: LoginEnd
     try {

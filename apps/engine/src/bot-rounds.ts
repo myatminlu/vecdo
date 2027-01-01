@@ -4,6 +4,7 @@ import { triedBefore } from './authority.ts'
 import { placeWords, pullLine } from './bot-pull-line.ts'
 import { isOpen, isUnderWay, mainOf, managesOf } from './managing.ts'
 import { type KnownPull, pointsOf, type RoundState, type Store } from './store.ts'
+import { readStep } from './todo-marks.ts'
 import { clock, dayStart, goalsOf } from './vecdo-bot-board.ts'
 import { count, inLine, lowerFirst, shortId } from './vecdo-bot-lines.ts'
 import { endedAs, hasPassed, notFine } from './while-away.ts'
@@ -149,9 +150,9 @@ export function openThings(store: Store, known: OpenNow, now: number): OpenThing
 }
 
 /**
- * The tasks that it leads and in which nothing happens by itself: none that works, that the user or an agent stopped or
- * paused, or that Vecdo goes on with, and of the runs of an automation only the newest, and not when it found nothing.
- * Of a main chat whose tasks still go on neither the chat nor they, because it hears of them.
+ * The tasks that it leads and in which nothing happens by itself: none that works, that the user ended (enough.ts), that
+ * they or an agent stopped or paused, or that Vecdo goes on with, and of the runs of an automation only the newest, and
+ * not when it found nothing. Of a main chat whose tasks still go on neither the chat nor they, because it hears of them.
  */
 function restingTasks(store: Store, known: OpenNow, now: number): Task[] {
   const led = store.ledChats(now)
@@ -173,6 +174,7 @@ function restingTasks(store: Store, known: OpenNow, now: number): Task[] {
     const turn = chat.lastTurn
     if (!workspace || !turn || !led.has(chat.id) || chat.lined || chat.id in pausing) return []
     if (!['waiting', 'finished', 'failed', 'interrupted'].includes(chat.status)) return []
+    if (store.isStopped(chat.id)) return []
     if (chat.status === 'failed' && known.goesOn(chat.id)) return []
     const { automationId } = workspace
     if (automationId && (quiet.has(workspace.id) || lastRun.get(automationId) !== workspace)) return []
@@ -240,10 +242,15 @@ function stepsDue(
 ): OpenThing[] {
   const steps = goalsOf(todo, []).flatMap(({ steps }) => steps.filter(({ done }) => !done))
   return steps.flatMap(({ text }): OpenThing[] => {
-    const [day] = daysIn([text]).filter((one) => one - now < DAY_MS && now - one < LOST_MS)
+    const { task: id, mark } = readStep(text)
+    // What waits until a time is nothing before that comes, and what the user put off is nothing.
+    if (mark?.is === 'off') return []
+    const waited = mark?.is === 'time' ? mark : null
+    const near = waited ? [waited.at].filter((at) => at <= now) : daysIn([text]).filter((one) => one - now < DAY_MS)
+    const day = near.find((one) => now - one < LOST_MS)
     if (day === undefined) return []
-    const id = /\(([0-9a-f]{8})[0-9a-f-]*\)\s*$/i.exec(text)?.[1]?.toLowerCase()
     const chat = id ? store.listChats().find((one) => one.id.startsWith(id)) : undefined
+    if (chat && store.isStopped(chat.id)) return []
     const workspace = chat && store.findWorkspace(chat.workspaceId)
     const key = `due:${hashOf(text)}`
     return [
@@ -251,7 +258,8 @@ function stepsDue(
         ...{ kind: 'due', key, line: key, chatId: chat?.id ?? botId, workspaceId: workspace?.id ?? botPlace },
         name: chat && workspace ? store.quoted(chat.id, workspace.name) : 'Your todo list',
         project: projects.get(workspace?.projectId ?? '') ?? '',
-        ...{ what: `a step of your todo list names ${dayOf(day)}`, detail: text, at: day },
+        ...{ what: `a step of your todo list ${waited ? `waited until ${whenOf(waited)}` : `names ${dayOf(day)}`}` },
+        ...{ detail: text, at: day },
       },
     ]
   })
@@ -268,6 +276,7 @@ function daysIn(texts: string[]): number[] {
   return days.toSorted((a, b) => a - b)
 }
 const dayOf = (at: number): string => clock(at).slice(0, 10)
+const whenOf = ({ at, day }: { at: number; day: boolean }): string => (day ? dayOf(at) : clock(at))
 
 const hashOf = (text: string): string => createHash('sha256').update(text).digest('hex').slice(0, 8)
 

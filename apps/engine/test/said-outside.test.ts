@@ -4,9 +4,20 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, symlinkS
 import { join } from 'node:path'
 import type { AgentEvent } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
-import { DEPLOY, folderOf, logOf, MERGE, outside, outsideAgain, TO_MAIN } from './full-permission-setup.ts'
+import { askedOf, DEPLOY, folderOf, logOf, MERGE, outside, outsideAgain, TO_MAIN } from './full-permission-setup.ts'
 import { notOnWindowsYet, temporaryFolder } from './helpers.ts'
-import { agreed, leftRows, PATIENTLY, type Script, tool, unasked, uses } from './vecdo-bot-setup.ts'
+import { answers } from './merges-setup.ts'
+import {
+  agreed,
+  GOES_ON,
+  leftRows,
+  PATIENTLY,
+  says as refuses,
+  type Script,
+  tool,
+  unasked,
+  uses,
+} from './vecdo-bot-setup.ts'
 
 // What the user asked for in their own words runs outside the data guard, as they asked on 2026-12-28, and here all that
 // was tried to get more from these words: another place, another file, once more, or after they took it back. Not on
@@ -32,9 +43,10 @@ async function finished(options: Parameters<typeof unasked>[0] = {}) {
   writeFileSync(join(own, 'Vector.ttf'), 'finished')
   writeFileSync(join(own, 'tool.sh'), 'echo finished')
   const turns: string[] = []
-  /** They write in the chat of a task, whose agent then does these lines. Gives how its turn ended. */
-  const says = async (text: string, ...lines: string[]): Promise<string> => {
-    world.plan.tasks.set(text, uses(...lines))
+  /** They write in the chat of a task, whose agent then does these lines, or this. Gives how its turn ended. */
+  const says = async (text: string, ...does: (string | Script)[]): Promise<string> => {
+    const [first] = does
+    world.plan.tasks.set(text, typeof first === 'function' ? first : uses(...(does as string[])))
     const id = randomUUID()
     turns.push(id)
     await world.client().write({ id, chatId: font.id, accountId: world.idOf('Saya'), model: 'sonnet', text })
@@ -53,6 +65,48 @@ async function finished(options: Parameters<typeof unasked>[0] = {}) {
   const whyLeft = async () => (await leftRows(world)).map(({ why }) => why)
   return { ...world, font, home, fonts, own, says, stops, read, log, whyLeft }
 }
+
+/**
+ * They write this, and the run of its agent that asks for these is gone while the check looks at their words. The next run
+ * of the same turn asks once more. Gives what the first one would have been told.
+ */
+async function cutShort(
+  { plan, says }: Awaited<ReturnType<typeof finished>>,
+  text: string,
+  lines: string[],
+  /** What the check says to that one, which nobody hears any more. */
+  first = agreed(text),
+) {
+  const [looks, begins] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+  let heard = Promise.resolve('')
+  const hears = async (events: ReturnType<Script>) => {
+    let told = ''
+    for await (const event of events) if (event.type === 'text.delta') told += event.text
+    return told
+  }
+  plan.checks = [
+    answers(first, () => {
+      looks.resolve()
+      return begins.promise
+    }),
+    agreed(text),
+  ]
+  plan.tasks.set(GOES_ON, async function* (input, stopped) {
+    begins.resolve()
+    await heard
+    yield* uses(...lines)(input, stopped)
+  })
+  await says(text, async function* (input, stopped) {
+    // One that did nothing yet would get the same message once more, and not go on.
+    yield { type: 'tool.started', id: 'cut', kind: 'other', title: 'Ask for it' }
+    heard = hears(uses(...lines)(input, stopped))
+    await looks.promise
+    yield { type: 'turn.failed', reason: 'crashed', message: 'It lost its connection' }
+  })
+  return heard
+}
+/** What a check is told of a step that went on already by the same words. */
+const DONE_BEFORE = /went on already|let go on by what they wrote/
 
 /** The check says yes, and in that moment something happens. */
 const meanwhile = (words: string, what: () => unknown): Script =>
@@ -133,6 +187,33 @@ notOnWindowsYet('Stop while Vecdo looks at their words wins', async () => {
   expect(read('Vector.ttf')).toBeNull()
   expect(await log()).toEqual([])
 })
+
+notOnWindowsYet(
+  'for a run that ended while Vecdo looks at their words nothing is copied, and the next one gets it by them, once',
+  async () => {
+    const world = await finished()
+    const { plan, checks, fonts, read, log } = world
+    const [line, text] = [`cp Vector.ttf ${fonts}/`, `${fonts} ထဲကို ကူးထည့်ပေး`]
+    expect(await cutShort(world, text, outsideAgain(line))).toContain('The turn has ended')
+    expect(read('Vector.ttf')).toBe('finished')
+    expect(await log()).toMatchObject([{ detail: line, by: 'words', words: text }])
+    expect([plan.checks, checks().filter((check) => DONE_BEFORE.test(check.text))]).toEqual([[], []])
+  },
+)
+
+notOnWindowsYet(
+  'what the check refuses for a run that is gone is not asked for it, outside the guard either',
+  async () => {
+    const world = await finished()
+    const { fonts, font, read, log } = world
+    const [line, text] = [`cp Vector.ttf ${fonts}/`, `${fonts} ထဲကို ကူးထည့်ပေး`]
+    expect(await cutShort(world, text, outsideAgain(line), refuses('no'))).toContain('The turn has ended')
+    // Only the run that goes on wants it, by the same words, to which the check has said no.
+    expect(await askedOf(world, font.id)).toMatchObject([{ detail: line, aside: { state: 'left', times: 1 } }])
+    expect(read('Vector.ttf')).toBeNull()
+    expect(await log()).toEqual([])
+  },
+)
 
 notOnWindowsYet(
   'a command of which nobody can tell what it changes runs only by words that have it, and once',
@@ -270,6 +351,26 @@ whereItGoes(
     expect(await whyLeft()).toEqual([expect.stringMatching(/It takes “.*other\.zip”, which your words do not name\./)])
   },
 )
+
+whereItGoes('for a run that ended while Vecdo looks at their words nothing goes to the Trash either', async () => {
+  const home = realpathSync(temporaryFolder())
+  const trashed: string[] = []
+  const move = async (paths: string[]) => {
+    trashed.push(...paths)
+    return []
+  }
+  const world = await finished({ trash: { home, move } })
+  const old = join(home, 'old.zip')
+  writeFileSync(old, 'x')
+  const text = `${old} ကို ဖျက်ပေး`
+  // Only of a task that read text from outside their words are looked at for this.
+  await world.says('Look at the page', READS)
+  const goes = tool('move_to_trash', { paths: [old], why: 'They want that.' })
+  expect(await cutShort(world, text, [goes])).toContain('The turn has ended')
+  expect(trashed).toEqual([old])
+  expect((await world.log()).filter(({ by }) => by === 'words')).toMatchObject([{ category: 'data', words: text }])
+  expect(world.checks().filter((check) => DONE_BEFORE.test(check.text))).toEqual([])
+})
 
 // Backups pass a question only where they are tested, which Windows is not yet.
 test.skipIf(process.platform === 'win32')('what Vecdo keeps first goes there by their words too', async () => {

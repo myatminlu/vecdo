@@ -12,6 +12,7 @@ import { ClaudeAdapter } from '../../engine/src/adapters/claude.ts'
 import { echoAdapter } from '../../engine/src/adapters/echo.ts'
 import { terminalSigner } from '../../engine/src/device-key.ts'
 import { startEngine } from '../../engine/src/engine.ts'
+import { ASKED_INSTRUCTIONS } from '../../engine/src/vecdo-bot-words.ts'
 import { notOnWindowsYet } from '../../engine/test/helpers.ts'
 import { openApp } from '../src/ui/app.ts'
 import { FakeTerminal } from './screen.ts'
@@ -59,10 +60,31 @@ function fakeClaude(): ClaudeAdapter {
   return new ClaudeAdapter({ guard: (words) => words, ...folders, command })
 }
 
+/**
+ * The echo agent. Where Vecdo has it read whether the user asks for more in work that they had stopped, it says at once
+ * that they do not: it would repeat all that it reads there, which is much longer than what they wrote.
+ */
+function parrot(delayMs: number): AgentAdapter {
+  const echo = echoAdapter({ delayMs })
+  return {
+    ...echo,
+    run(input) {
+      if (input.instructions !== ASKED_INSTRUCTIONS) return echo.run(input)
+      return {
+        stop() {},
+        events: (async function* () {
+          yield { type: 'text.delta' as const, text: JSON.stringify({ says: 'no', why: 'They ask for no work.' }) }
+          yield { type: 'turn.finished' as const }
+        })(),
+      }
+    },
+  }
+}
+
 async function setup({
   delayMs = 0,
   accounts = ['Parrot', 'Magpie'],
-  claude = echoAdapter({ delayMs }) as AgentAdapter,
+  claude = parrot(delayMs),
   crowded = (): boolean => false,
   startLine = {} as { gapMs?: number },
 } = {}) {
@@ -75,7 +97,7 @@ async function setup({
   git('add', '-A')
   git('-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit', '--quiet', '-m', 'First')
 
-  const echo = echoAdapter({ delayMs })
+  const echo = parrot(delayMs)
   const secrets = {
     save: async () => {},
     remove: async () => {},
@@ -260,7 +282,8 @@ test('what is written while the agent works goes to it without stopping it, or w
   await sees('Stopped after')
   await send('so then')
   await sees(wrapped('did not get before it ended: not any more'))
-  await sees(/so then\s+Done in/)
+  // They stopped it, and these words ask for no work, so it stays so.
+  await sees(/so then\s+Still stopped by you after/)
 })
 
 test('a message while the agent works stays with its task, also when another one is opened', async () => {
@@ -729,7 +752,7 @@ test('/pause holds the open task at a safe point and /unpause goes on with it', 
   await send('work 40')
   await sees('esc to stop')
   await send('/pause')
-  await sees(/Paused: work-40\.\s+Go on with everything: \/unpause/)
+  await sees(/Paused: work-40\.\s+Go on: \/unpause/)
   await sees(/Paused by you after .*To go on: \/unpause/)
   const client = await connect()
   expect((await client.request('chat.list', {})).map((chat) => chat.status)).toEqual(['paused'])
@@ -1080,6 +1103,66 @@ test('a review in a clean session is shown, and /review turns it off', async () 
   await sees(
     /The agent that did the work reviews every change .*\n +Another agent finds more: vecdo review by <account>/s,
   )
+})
+
+test('documents that finished work left behind are asked about once under its answer, and /docs answers', async () => {
+  const status = JSON.stringify({ docs: { files: ['README.md'], what: 'How orders are exported' } })
+  let worked = 0
+  // Each message changes code and leaves the README behind. What Vecdo has it do after a yes writes that.
+  const claude: AgentAdapter = {
+    ...echoAdapter({ delayMs: 0 }),
+    run({ text, cwd, readOnly }) {
+      const isWork = text.includes('Add the export')
+      if (!readOnly) writeFileSync(join(cwd, isWork ? 'export.ts' : 'README.md'), `${++worked}`)
+      const say = readOnly
+        ? 'VERDICT: OK'
+        : isWork
+          ? `It is there.\n\n\`\`\`vecdo-status\n${status}\n\`\`\``
+          : 'It says so now.'
+      return {
+        stop() {},
+        events: (async function* () {
+          yield { type: 'text.delta' as const, text: say }
+          yield { type: 'turn.finished' as const }
+        })(),
+      }
+    },
+  }
+  const { open, add, connect } = await setup({ accounts: [], claude })
+  await add('claude', 'Writer')
+  const { sees, send, text, terminal } = await open({ columns: 120 })
+  await send('/docs yes')
+  await sees('Open a task first: /tasks')
+  await send('Add the export')
+  const question = wrapped('Bring README.md up to date? How orders are exported Answer with: /docs yes, or no.')
+  await sees(question)
+  // Enter takes what the list shows first, and a "yes" begins something, so it shows only what they began to type.
+  terminal.type('/docs y')
+  await sees(/→ yes /)
+  terminal.type('\x7f')
+  await vi.waitFor(async () => expect(await text()).not.toContain('→ yes'), 5_000)
+  terminal.type('\x15')
+  const client = await connect()
+  const [chat] = await client.request('chat.list', {})
+  // It is a line and nothing else: the task is done.
+  expect(chat && stateOf(chat).is).not.toBe('needs')
+  await send('/docs perhaps')
+  await sees('Say "/docs yes", "/docs no" or "/docs always"')
+  await send('/docs yes')
+  await sees(/You let this task bring README\.md up to date\s+.*It says so now\..*Done in/s)
+  await send('/docs')
+  await sees('This task asks about no documents now.')
+
+  // One that came while this screen showed nothing of it is shown first, and only then answered.
+  await send('Add the export again')
+  await vi.waitFor(async () => expect((await text(true)).split('Bring README.md up to date?')).toHaveLength(3), 20_000)
+  await send('/docs no')
+  await sees('The documents stay as they are, and nobody asks again in this task.')
+  await send('Add the export once more')
+  await sees(/Add the export once more.*It is there\..*Done in/s)
+  await send('/docs yes')
+  await vi.waitFor(async () => expect((await text(true)).split('asks about no documents now.')).toHaveLength(3), 20_000)
+  expect((await text(true)).split('Bring README.md up to date?')).toHaveLength(3)
 })
 
 notOnWindowsYet(

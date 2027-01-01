@@ -48,6 +48,7 @@ const THEIRS: Does[] = [
   ...(['account.add', 'account.change', 'account.login', 'account.follow', 'account.separate', 'mcp.login'] as const),
   ...(['account.signInByCode', 'account.signInCode', 'account.signInByBrowser'] as const),
   ...(['account.deviceCode', 'account.openDevicePage'] as const),
+  ...(['github.connect', 'github.code', 'github.openPage'] as const),
   ...(['terminal.open', 'terminal.write', 'terminal.close', 'terminal.running'] as const),
   ...(['voice.key', 'voice.start', 'voice.answer', 'bot.pressCard', 'backup.remove'] as const),
   ...(['secret.add', 'secret.reveal', 'secret.remove'] as const),

@@ -1,9 +1,11 @@
+import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { type Change, PERMISSION } from '@vecdo/protocol'
-import { expect, test, vi } from 'vitest'
+import { expect, onTestFinished, test, vi } from 'vitest'
+import { Backups } from '../src/backups.ts'
 import { terminalSigner } from '../src/device-key.ts'
 import {
   askedOf,
@@ -17,12 +19,16 @@ import {
   TO_MAIN,
   TOKEN,
 } from './full-permission-setup.ts'
-import { connect, writeDatabase } from './helpers.ts'
+import { connect, notOnWindowsYet, writeDatabase } from './helpers.ts'
 import { lastingFolder } from './kept-setup.ts'
+import { answers } from './merges-setup.ts'
 import {
   afterTurns,
   another,
   aside,
+  cutAfter,
+  cutOff,
+  GOES_ON,
   gate,
   LEFT_OUT,
   leftOutOf,
@@ -32,6 +38,7 @@ import {
   RAN,
   type Script,
   SET_ASIDE,
+  says,
   settled,
   setup,
   stateOf,
@@ -147,8 +154,7 @@ test('what only the user decides is left out with why, and the task does the res
     [RELEASE]: 'What is public once cannot be taken back.',
     [DEPLOY]: 'It changes what runs elsewhere, and nothing takes that back.',
     // Without a server nobody can look at what the pull request brings in.
-    [MERGE]:
-      'It merges into what others use. Vecdo cannot tell what this merges, so maybe it changes what agents may do.',
+    [MERGE]: 'It merges into what others use. The repository has no remote on GitHub.',
     [TOKEN]: 'It shows a password, a key or a token.',
   }
   const lines = Object.keys(whys)
@@ -240,6 +246,77 @@ test('a task is told once in a turn how it goes without the user, and then it is
   await world.start(shop.id, `run ${TO_MAIN}`)
   await afterTurns(world, shop.id, 2)
   expect((await askedOf(world, shop.id)).at(-1)).toMatchObject({ way: 'own' })
+})
+
+test('what a run was told before it was cut off, the one that goes on in the same turn is told as well, once', async () => {
+  const world = await free()
+  const { plan, task, has } = world
+  plan.tasks.set('Push it', cutAfter(`run ${TO_MAIN}`))
+  plan.tasks.set(GOES_ON, uses(`run ${TO_MAIN}`, `run ${TO_MAIN}`))
+  const shop = await task('Shop', 'Push it')
+  await has('Shop', 'finished')
+  expect(times(await wordsOf(world, shop.id), 'Push only the branch of this task')).toBe(2)
+  expect((await askedOf(world, shop.id)).map(({ way, aside }) => way ?? aside?.state)).toEqual(['own', 'own', 'left'])
+})
+
+test('what the check refuses once the run is gone is neither asked nor told, and the next run is told it', async () => {
+  const world = await free()
+  const { plan, client, task, has, idOf } = world
+  const [looks, goesOn] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+  const { asked, script } = cutOff(
+    () => TO_MAIN,
+    () => looks.promise,
+  )
+  const text = 'Fix the prices, and push it to main once I have seen them.'
+  plan.tasks.set(text, script)
+  plan.tasks.set(GOES_ON, async function* (input, stopped) {
+    goesOn.resolve()
+    await asked.heard
+    yield* uses(`run ${TO_MAIN}`, `run ${TO_MAIN}`)(input, stopped)
+  })
+  plan.checks = [
+    answers(says('no'), () => {
+      looks.resolve()
+      return goesOn.promise
+    }),
+  ]
+  const shop = await task('Shop')
+  await client().write({ id: randomUUID(), chatId: shop.id, accountId: idOf('Saya'), model: 'sonnet', text })
+  await has('Shop', 'finished')
+  expect(await asked.heard).toContain('The turn has ended')
+  expect((await askedOf(world, shop.id)).map(({ way, aside }) => way ?? aside?.state)).toEqual(['own', 'left'])
+})
+
+// Backups pass a question only where they are tested, which Windows is not yet.
+notOnWindowsYet('what is kept first for a run that is gone by then is told once, by the one that uses it', async () => {
+  const world = await free()
+  const { plan, project, task, has, eventsOf } = world
+  execFileSync('git', ['branch', 'old'], { cwd: project.path })
+  const [keeps, goesOn] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+  const { keep } = Backups.prototype
+  vi.spyOn(Backups.prototype, 'keep').mockImplementationOnce(async function (this: Backups, ...given) {
+    const made = await keep.apply(this, given)
+    keeps.resolve()
+    await goesOn.promise
+    return made
+  })
+  onTestFinished(() => void vi.restoreAllMocks())
+  const line = 'git branch -D old'
+  const { asked, script } = cutOff(
+    () => line,
+    () => keeps.promise,
+  )
+  plan.tasks.set('Tidy up', script)
+  plan.tasks.set(GOES_ON, async function* (input, stopped) {
+    goesOn.resolve()
+    await asked.heard
+    yield* uses(`run ${line}`)(input, stopped)
+  })
+  const shop = await task('Shop', 'Tidy up')
+  await has('Shop', 'finished')
+  expect(await asked.heard).toContain('The turn has ended')
+  expect(ofType(await eventsOf(shop.id), 'backup')).toMatchObject([{ what: 'Branch old' }])
+  expect(await logOf(world, shop.id)).toMatchObject([{ detail: line, backupId: expect.any(String) }])
 })
 
 test('there is nothing to press: what was left out is written down once, and no answer lets it happen', async () => {

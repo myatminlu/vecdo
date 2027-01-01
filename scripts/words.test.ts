@@ -52,6 +52,10 @@ const ALLOWED: { why: string; in: Record<string, string[]> }[] = [
     },
   },
   {
+    why: 'What two models were measured with. Whoever changes a word of it measures them again first',
+    in: { 'apps/engine/src/line-reader-words.ts': ['the logins of a browser', 'a program that uses its own login'] },
+  },
+  {
     why: 'macOS calls it so',
     in: {
       'apps/engine/src/instructions.ts': ['crontab, at or a login item'],
@@ -71,9 +75,11 @@ const ALLOWED: { why: string; in: Record<string, string[]> }[] = [
     in: {
       'apps/engine/src/asks.ts': ['log in'],
       'apps/engine/src/full-permission.ts': ['login logout signin'],
-      'apps/engine/src/github.ts': ['author { login }'],
+      'apps/engine/src/github.ts': ['author { login }', '{id, login, name}'],
       'apps/engine/src/goes-live.ts': ['creator { login }', '.owner.login end', '.creator.login}'],
       'apps/engine/src/guard.ts': ['Login Data', 'logins\\\\.json'],
+      'apps/engine/src/line-runs.ts': ['--posix --login --verbose'],
+      'apps/engine/src/plain-lines.ts': ['hosts.yml logins.json key4.db'],
       'apps/engine/src/policy.ts': [
         'deprecate login logout config',
         'help login logout whoami',

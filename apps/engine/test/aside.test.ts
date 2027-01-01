@@ -1,6 +1,6 @@
 import { type BotAnswer, Decision, DONT_SPEND, PERMISSION, trashOnly } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
-import { allows, isUndecided, noOf, ownAnswer, recommendedIn } from '../src/aside.ts'
+import { allows, isUndecided, noOf, ownAnswer, recommendedIn, WaysTold } from '../src/aside.ts'
 import { answeredFor, CHECKS_STOP, checksStillFail, DECIDE_YOURSELF } from '../src/instructions.ts'
 import { brief, decisionLog, notTheirs } from '../src/reports.ts'
 
@@ -111,6 +111,16 @@ test('what answered a question is told as it was, and never as a word of the use
     expect(page).not.toContain(DECIDE_YOURSELF)
     expect(page.match(/not by the user/g)).toHaveLength(told - 1)
   }
+})
+
+test('how to do it so that nobody is asked is told once in a turn, and to the next run of its agent anew', () => {
+  const ways = new WaysTold()
+  const isNew = () => [ways.isNew('one', 'plain'), ways.isNew('one', 'alone'), ways.isNew('other', 'plain')]
+  expect(isNew()).toEqual([true, true, true])
+  expect(isNew()).toEqual([false, false, false])
+  ways.forget('one')
+  expect(ways.has('one', 'plain')).toBe(false)
+  expect(isNew()).toEqual([true, true, false])
 })
 
 test('only what Vecdo Bot could have allowed, and said nothing about, was decided by nobody', () => {

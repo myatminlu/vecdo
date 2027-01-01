@@ -28,6 +28,9 @@ import {
   CONTINUE,
   checksWaitFor,
   type Decision,
+  DOCS_ANSWERS,
+  DocsAnswer,
+  type DocsOffer,
   EFFORT_NAMES,
   Effort,
   FAMILY_NAMES,
@@ -46,6 +49,7 @@ import {
 } from '@vecdo/protocol'
 import { parseAnswer } from '../answer.ts'
 import { asideNote } from '../aside.ts'
+import { answeredDocs, describeOffer, offeredDocs } from '../docs.ts'
 import { editText } from '../edit.ts'
 import {
   botLooks,
@@ -69,8 +73,11 @@ import {
   createTask,
   cutOffTasks,
   defaultModel,
+  endTask,
+  goOnAsAsked,
   inSight,
   leftOf,
+  leftStopped,
   listTasks,
   needsOf,
   ONLY_KEYS,
@@ -223,6 +230,8 @@ class App {
   #doing = ''
   /** What the checks of the turn wait for, until they start, whatever comes in between, like a message. */
   #checksWait = ''
+  /** The offer about documents that stands here for the open task, by its time: only that one is answered. */
+  #offered: number | null = null
   #waiting: Decision[] = []
   /** The chats of the tasks that no list shows, because the user hid them (`inSight`): what waited in them then is known. */
   #away = new Set<string>()
@@ -620,6 +629,7 @@ class App {
     this.#turn = null
     this.#doing = ''
     this.#checksWait = ''
+    this.#offered = null
     this.#highlighted = 0
     this.#transcript.rule(taskName(task.workspace))
     this.#tui.terminal.setTitle(`${APP.name} · ${taskName(task.workspace)}`)
@@ -650,7 +660,26 @@ class App {
     const last = history.at(-1)
     if (last) this.#reading.shown(task.chat.id, last.seq, true)
     if (task.chat.lined) this.#transcript.say(linedWords(task.chat.lined, task.chat.status === 'running'))
+    // They stopped the work here, and something happened for which it would have to go on.
+    if (task.chat.goOn)
+      this.#transcript.say(`${task.chat.goOn.why} To go on: /continue · Done with it as it is: /enough`, amber)
+    if (task.chat.docs) this.#offer(task.chat.docs)
     history = null
+  }
+
+  /** The one question about documents that the work of the open task left behind. Nothing waits for it. */
+  #offer(offer: DocsOffer): void {
+    this.#offered = offer.at
+    const [question = '', ...rest] = describeOffer(offer, '/docs')
+    this.#transcript.say([question, ...rest.map(quiet)].join('\n'), (text) => text)
+    this.#tui.requestRender()
+  }
+
+  /** At the end of an answer, whether it asks about documents now, once for each time that it does. */
+  async #askDocs({ chat }: Task): Promise<void> {
+    const offer = await offeredDocs(this.#client, chat).catch(() => null)
+    const isHere = this.#task?.chat.id === chat.id && !this.#turn
+    if (offer && isHere && this.#offered !== offer.at) this.#offer(offer)
   }
 
   /** Something new in a task that was opened here. It may not be the open one any more. */
@@ -668,6 +697,7 @@ class App {
       this.#given = this.#picked()
     }
     if (!this.#turn && this.#account) this.#check(this.#account.id)
+    if (event.type === 'turn.finished') void this.#askDocs(this.#task)
     this.#tui.requestRender()
   }
 
@@ -853,6 +883,28 @@ class App {
     },
     { name: 'stop', description: 'stop the agent, like esc', run: () => this.#stop() },
     {
+      name: 'enough',
+      argument: '[undo]',
+      description: 'good as it is: checks, review and fixes end, and nothing goes on here by itself',
+      run: (word) => this.#enough(word?.trim() ?? ''),
+      // Only once some of it is typed: enter after "/enough " is no undo.
+      complete: (prefix) =>
+        prefix && 'undo'.startsWith(prefix)
+          ? [{ value: 'undo', label: 'undo', description: 'open the work here again' }]
+          : [],
+    },
+    {
+      name: 'docs',
+      argument: '[yes|no|always]',
+      description: 'answer whether documents like the README are brought up to date with the work here',
+      run: (word) => this.#docs(word?.trim() ?? ''),
+      // Never one that is not typed so: enter would take it, and a "yes" begins something.
+      complete: (prefix) =>
+        DocsAnswer.options
+          .filter((answer) => prefix && answer.startsWith(prefix))
+          .map((value) => ({ value, label: value, description: DOCS_ANSWERS[value].means })),
+    },
+    {
       name: 'pause',
       argument: '[all|anyway]',
       description: 'pause this task at a safe point, "/pause all" everything that works',
@@ -866,7 +918,7 @@ class App {
       // Not "/resume", which opens another task here, like in the CLIs of the agents.
       name: 'unpause',
       argument: '[key|anyway]',
-      description: 'go on with everything that is paused',
+      description: 'go on with this task, and after "/pause all" with everything',
       run: (word) => this.#unpause(word?.trim() ?? ''),
       complete: () => [
         {
@@ -1300,12 +1352,39 @@ class App {
     this.#tui.requestRender()
   }
 
-  /** Goes on with everything that is paused. */
+  /** Goes on with the open task by its name, where the user paused it by itself, and after "Pause all" with everything. */
   async #unpause(word: string): Promise<void> {
     const words = word.split(/\s+/)
     const how = { anyway: words.includes('anyway'), keys: words.includes('key'), screen: true }
-    this.#transcript.say((await resumeTasks(this.#client, null, how)).join('\n'))
+    const { all, own = [] } = await this.#client.request('pause.get', {})
+    const here = this.#task && own.includes(this.#task.chat.id) ? [this.#task] : null
+    const lines = here ? await resumeTasks(this.#client, here, how) : []
+    if (!here || all !== null) lines.push(...(await resumeTasks(this.#client, null, how)))
+    this.#transcript.say(lines.join('\n'))
     this.#tui.requestRender()
+  }
+
+  /** The user is satisfied with the open task, or takes that back. */
+  async #enough(word: string): Promise<void> {
+    if (!this.#task) return this.#transcript.say('Open a task first: /tasks')
+    if (word && word !== 'undo') throw new Error('Say "/enough", or "/enough undo"')
+    this.#transcript.say(await endTask(this.#client, this.#task, { on: word !== 'undo', screen: true }))
+    this.#tui.requestRender()
+  }
+
+  /** What the user says to the offer about documents that stands here. */
+  async #docs(word: string): Promise<void> {
+    if (!this.#task) return this.#transcript.say('Open a task first: /tasks')
+    const answer = DocsAnswer.safeParse(word)
+    if (word && !answer.success) throw new Error('Say "/docs yes", "/docs no" or "/docs always"')
+    const { chat } = this.#task
+    const offer = await offeredDocs(this.#client, chat)
+    if (!offer) return this.#transcript.say('This task asks about no documents now.')
+    // One that came since is shown first: nobody says yes to what they have not seen.
+    if (!answer.success || this.#offered !== offer.at) return this.#offer(offer)
+    await this.#client.request('chat.docs', { id: chat.id, answer: answer.data, asked: offer.at })
+    const said = answeredDocs(answer.data)
+    if (said) this.#transcript.say(said)
   }
 
   async #retry(): Promise<void> {
@@ -1364,12 +1443,17 @@ class App {
       const now = (await this.#client.request('chat.list', { workspaceId: workspace.id })).find(
         ({ id }) => id === chat.id,
       )
+      const asked = now && (await goOnAsAsked(this.#client, { chat: now, workspace }))
+      if (asked) return this.#transcript.say(asked)
       if (now?.status !== 'paused') return this.#send(CONTINUE)
       const lines = await resumeTasks(this.#client, [this.#task], { anyway: false, keys: false, screen: true })
       return this.#transcript.say(lines.join('\n'))
     }
-    const { cutOff, soon } = cutOffTasks(await listTasks(this.#client))
+    const { cutOff, soon, stopped } = cutOffTasks(await listTasks(this.#client))
+    const left = leftStopped(stopped, true)
+    if (left) this.#transcript.say(left)
     if (cutOff.length === 0) {
+      if (left && soon === 0) return
       const what = soon > 0 ? 'What was cut off goes on by itself.' : 'Nothing was cut off.'
       return this.#transcript.say(`${what} Open a task with /tasks to go on with it now.`)
     }

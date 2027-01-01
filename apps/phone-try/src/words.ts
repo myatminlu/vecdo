@@ -16,6 +16,7 @@ const STEPS: Record<string, [does: string, did: string]> = {
   message_task: ['Writes to a task', 'Wrote to a task'],
   do_left_step: ['Takes your answer to a step to its task', 'Took your answer to a step to its task'],
   stop_task: ['Stops a task', 'Stopped a task'],
+  user_stops_work: ['Looks whether you stopped a task', 'Looked whether you stopped a task'],
   open_docker: ['Has Docker opened on your computer', 'Had Docker opened on your computer'],
   manage_tasks: ['Changes who manages tasks', 'Changed who manages tasks'],
   answer_task: ['Answers a task', 'Answered a task'],

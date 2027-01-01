@@ -528,8 +528,8 @@ test('Full access for all, and merges of web frontends stay theirs: every other 
   const own = await task('Shop', together(...lines, ...outsideAgain('gh pr merge 4 --squash')))
   await has('Shop', 'finished')
   const why = `${YOU_KEEP} in web frontends, and “Shop” is one: package.json names next.`
-  // Of a merge it is told too that GitHub does not show what is in it.
-  const unseen = `${why} Vecdo cannot tell what this merges, so maybe it changes what agents may do.`
+  // Of a merge it is told too that there is no GitHub that shows what is in it.
+  const unseen = `${why} The repository has no remote on GitHub.`
   expect(await leftRows(world)).toMatchObject([
     { detail: MERGE, why: unseen },
     { detail: TO_MAIN, why: `Vecdo cannot tell that it stays off the main branch and what goes live. ${why}` },

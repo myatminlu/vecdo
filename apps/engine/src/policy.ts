@@ -38,9 +38,10 @@ import {
 } from './databases-taken.ts'
 import { isEnvFile } from './env-files.ts'
 import { blobId, gitObjects, treeEntries } from './git-objects.ts'
-import { hooksInSettings, pathInSettings, settingsFrom } from './git-settings.ts'
+import { gitSettings, hooksInSettings, pathInSettings, settingsFrom } from './git-settings.ts'
 import { programFolders } from './guard.ts'
 import { leavesClients } from './in-container.ts'
+import { hasOne, lettersOf, setOf } from './letters.ts'
 import { onlyReads } from './only-edits.ts'
 import { onlyLookedFor, onlyShown, readsOf, textsShown } from './only-shown.ts'
 import { askedOfSsh, isGitServer, isHost } from './over-ssh.ts'
@@ -61,6 +62,9 @@ import {
 import { readItself } from './own-files.ts'
 import type { Part } from './parts.ts'
 import { isInside as isWithin, realPath, SYSTEM_FOLDERS as SYSTEM_PLACES, withDrive } from './platform.ts'
+import { isRefName, type Push, pushWords, type Spec, type WrittenRef } from './pushes.ts'
+import { type GitFolders, writtenBy } from './refs.ts'
+import { isHarmless } from './repository-settings.ts'
 import { holdsSecrets, namesSecret, ROOT_CERTIFICATES, saysSecret, secretWords, USES_KEYS } from './secret-paths.ts'
 import {
   ASSIGNMENT,
@@ -158,6 +162,11 @@ export interface Concern {
    * in decisions.ts).
    */
   sends?: string
+  /**
+   * Where a push that is no push of the task's own branch goes, and what it writes there, for who compares that with the
+   * words of the user (their-pushes.ts). It lets nothing go by itself.
+   */
+  pushes?: Push
   /**
    * What the answer brings about, in exact words, where those of its category would be wrong, like what deleting
    * stashed changes or a worktree loses.
@@ -710,16 +719,19 @@ export const NOT_READ = 'Run this? Vecdo could not read it first.'
 export const TOO_DEEP = 'Run this? Its scripts call more scripts than Vecdo reads.'
 
 /** How long the engine's own thread has worked, in ms; of the process where Node has no time of a thread. */
-function worked(): number {
+export function worked(): number {
   const { user, system } = typeof process.threadCpuUsage === 'function' ? process.threadCpuUsage() : process.cpuUsage()
   return (user + system) / 1000
 }
+
+/** What the line judged now may take of `BUDGET_MS`, see `withFilesNow`. */
+let budget = BUDGET_MS
 
 /** Stops reading a line that takes longer than `BUDGET_MS` of work or `WAIT_MS` of the clock, which is then asked. */
 function inTime(): void {
   if (judging === null) return
   const { started } = judging
-  if (worked() - started.work > BUDGET_MS || Date.now() - started.clock > WAIT_MS)
+  if (worked() - started.work > budget || Date.now() - started.clock > WAIT_MS)
     throw new Error('The line took too long to read.')
 }
 
@@ -1606,6 +1618,10 @@ function goAlong(calls: readonly Call[], start: Place, before?: Along): Along {
 /** How often Vecdo goes along a line whose parts run again or later, before it cannot tell where they do. */
 const MANY_TIMES = 5
 
+/** How many times a line may go into another folder, and how long the path of one may be, to be looked for on the disk. */
+const MANY_MOVES = 100
+const LONGEST_PATH = 4_096
+
 /** A place of PowerShell that is no folder, like a key of the registry: programs run in the folder of before there. */
 const NO_FOLDER =
   /^(?:(?:[\w.]+\\)?(?:registry|environment|alias|function|variable|certificate|wsman)::|(?:hk\w+|env|alias|function|variable|cert|wsman):)/i
@@ -1669,6 +1685,8 @@ function placedIn(calls: Call[], start: Place): Placed[] {
   // For whoever is shown what runs, Vecdo does not tell for which calls another cd counts, as the hunt for this found
   // (cd scripts && ls); sh build.sh. Nor where a name goes from a folder that it cannot tell, or one that fails.
   const moves = calls.filter(({ words: [word = ''] }) => /^(cd|pushd|chdir)$/.test(word)).length
+  // Nor of a line that goes into more folders than anybody writes: to look for each of them could take minutes.
+  if (moves > MANY_MOVES) return calls.map((call) => ({ call, at: { ...start, unsure: true } }))
   const plainly = moves === 0 || movesPlainly(start.line ?? '', moves)
   let lost = false
   return calls.map((call, n) => {
@@ -1678,7 +1696,7 @@ function placedIn(calls: Call[], start: Place): Placed[] {
     if (move && !/^pop/.test(move.name) && !move.maybe) {
       const { at: next } = movedBy(move, { at, left: [] })
       const isWhole = /^[/~]/.test(move.rest.find((word) => !word.startsWith('-')) ?? '~')
-      const isThere = lstatOf(realOf(next.folder))?.isDirectory() === true
+      const isThere = next.folder.length <= LONGEST_PATH && lstatOf(realOf(next.folder))?.isDirectory() === true
       if (next !== at) lost = (at.unsure === true && !isWhole) || !plainly || !isThere
     } else if (move || movesFolder(call, at)) lost = true
     return { call, at }
@@ -2014,6 +2032,13 @@ function startsBesides(call: Call, lines: Jobs['lines']): void {
 
 /** The files that say what the lines judged now run, while they count as they are, see `withFilesNow`. */
 let standing: Set<string> | null = null
+/** What a package manager or the like runs: a script of a package.json, or a line in its words, and in which folder. */
+export interface Packaged {
+  line: string
+  folder: string
+}
+/** All of these in the lines that are judged now, see `withFilesNow`. */
+let packaged: Packaged[] | null = null
 /** Whether Vecdo cannot tell the folder of the call whose own lines are judged now, like sh -c after cd "$D". */
 let unsureOutside = false
 /** The line that is judged next begins in a folder that Vecdo cannot tell, like that of sh -c after cd "$D". */
@@ -2031,6 +2056,12 @@ function inFile<T>(judge: () => T): T {
   } finally {
     ofFile = outer
   }
+}
+
+/** Judges what a package manager or the like runs, of which whoever follows the line hears too, see `withFilesNow`. */
+function ofPackage<T>(line: string, folder: string, judge: () => T): T {
+  packaged?.push({ line, folder })
+  return judge()
 }
 
 /** Judges the text of another shell in a line, which begins where the line is. */
@@ -2051,17 +2082,23 @@ export const forgetProjects = (): void => projectsKept.clear()
  * it is now where only words of the line may change it first, like those of sed -i or after python3 - <<'EOF', because
  * they stand beside it. What gets its text in another way, like by curl, cp or git checkout, stays unread. `files`: all
  * that say what runs, also those of node, python and the like, which Vecdo does not read otherwise: one of these that
- * nobody can be shown is unread too.
+ * nobody can be shown is unread too. `scripts`: what package managers run of it. `most`: how many ms of work each line may
+ * take, after which it counts as not read.
  */
-export function withFilesNow<T>(judge: () => T): { judged: T; files: string[] } {
-  const outer = standing
+export function withFilesNow<T>(judge: () => T, most = BUDGET_MS): { judged: T; files: string[]; scripts: Packaged[] } {
+  const outer = { standing, packaged, budget }
   const files = new Set<string>()
+  const scripts: Packaged[] = []
   standing = files
+  packaged = scripts
+  budget = most
   unsureOutside = false
   try {
-    return { judged: judge(), files: [...files] }
+    return { judged: judge(), files: [...files], scripts }
   } finally {
-    standing = outer
+    standing = outer.standing
+    packaged = outer.packaged
+    budget = outer.budget
   }
 }
 
@@ -3041,7 +3078,9 @@ function concernsOfCallBody(call: Call, at: Place, depth: number, dialect: Diale
             const seen = new Set<string>()
             return (tasks.exec ?? [])
               .flatMap((line) =>
-                concernsOf(line, at.workspace, folder, depth + 1, at.computer, 'sh', doubt || doubtOf(at)),
+                ofPackage(line, folder, () =>
+                  concernsOf(line, at.workspace, folder, depth + 1, at.computer, 'sh', doubt || doubtOf(at)),
+                ),
               )
               .filter((concern) => {
                 const key = `${concern.category}\0${concern.title}\0${concern.told ?? ''}`
@@ -3051,8 +3090,10 @@ function concernsOfCallBody(call: Call, at: Place, depth: number, dialect: Diale
         : tasksIn(at.folder, tasks.names, tasks.filters).flatMap(({ folder, line, doubt }) =>
             line === null
               ? [unreadable(wordsShown(words))]
-              : inFile(() =>
-                  concernsOf(line, at.workspace, folder, depth + 1, at.computer, 'sh', doubt || doubtOf(at)),
+              : ofPackage(line, folder, () =>
+                  inFile(() =>
+                    concernsOf(line, at.workspace, folder, depth + 1, at.computer, 'sh', doubt || doubtOf(at)),
+                  ),
                 ),
           )
 
@@ -3380,7 +3421,9 @@ function concernsOfPackageItself(program: string, args: string[], at: Place, dep
   const run = packageRun(program, args, at)
   const { place, words, name, extra, ran, unread } = run
   const judged = (line: string) =>
-    concernsOf(line, place.workspace, place.folder, depth + 1, place.computer, 'sh', doubtOf(place))
+    ofPackage(line, place.folder, () =>
+      concernsOf(line, place.workspace, place.folder, depth + 1, place.computer, 'sh', doubtOf(place)),
+    )
   const judge = (line: string) => inFile(() => judged(line))
   // The scripts that it runs before and after, like pretest of npm test or prepare of npm install, as the review of
   // c8796fd found npm t and npm rum free with a script that pushes (B5); each concern once.
@@ -5489,8 +5532,13 @@ export const CHANGED_GIT = 'Run git with hooks or settings that the line changes
 
 /** The question about a script that Vecdo cannot read before it runs, like curl … | sh or bash <(curl …). */
 export const UNREADABLE = 'Run a script that Vecdo cannot read first?'
+/** The question about a push of the branch of its task alone, to a server that the repository knew before. */
+export const OWN_PUSH = 'Push its own branch?'
 /** The question about a push that reaches more than the branch of its task, or a server that Vecdo does not know. */
 export const PUSH_ELSEWHERE = 'Push to the server?'
+const PUSH_OVER = 'Push and overwrite what is on the server?'
+/** Whether it takes commits to a server, also where it writes over what that has. */
+export const isPush = ({ category, title }: Concern): boolean => category === 'push' || title === PUSH_OVER
 /** The questions of the rule of gh about the merge of a pull request, also in a script that the line runs. */
 export const MERGE_PULL = 'Merge the pull request?'
 export const MERGES: ReadonlySet<string> = new Set([MERGE_PULL, 'Merge the pull request and delete its branch?'])
@@ -9316,8 +9364,10 @@ function writeOf(
   // makes, like print $2 > $1.
   const prints = at.dialect === 'sh' && !standing ? onlyPrints({ call, at }, program, args, own) : false
   if (prints !== false) return prints ? undefined : { text: null, append: false }
-  // What a script or a program of npm run and pnpm vitest writes, their own lines tell.
-  if (standing && /^(npm|pnpm|yarn)$/.test(program) && isLineOfItsOwn(program, args, at)) return undefined
+  // What a script or a program of npm run and pnpm vitest writes, their own lines tell. Not asked while that is looked for
+  // for another one of them, whose package.json this one may write too: with each of them it took several times as long.
+  if (standing && findingWrites.size < 2 && /^(npm|pnpm|yarn)$/.test(program) && isLineOfItsOwn(program, args, at))
+    return undefined
   // Nor eval of what a tool prints to set up a shell, like eval "$(direnv export bash)", which only sets variables and
   // functions, as before npm test, whose package.json is then read (S-8).
   if (program === 'eval' && printsSetup(args.join(' ').trim(), at.line ?? '')) return undefined
@@ -11487,7 +11537,7 @@ const ofGit: Rule = (all, start) => {
         // Said in the question, so that it does not read as if Vecdo could not tell what goes.
         const shared = goes ? undefined : pushTargets(rest, ownBranch(at))?.find((target) => SHARED.test(target))
         return {
-          ...kept(data('Push and overwrite what is on the server?'), goes),
+          ...kept(data(PUSH_OVER), goes),
           ...(shared ? { never: sharedWhy(shared) } : {}),
         }
       }
@@ -11496,12 +11546,14 @@ const ofGit: Rule = (all, start) => {
       const targets = pushTargets(named, current)
       // Where Vecdo cannot tell that it goes to a server that the repository knows already, it is a push like any other,
       // and "Always" allows only this very command, not one to the same branch of another server.
-      if (!targets || !toKnownRemote(named, options, settings, at)) return push(PUSH_ELSEWHERE)
+      if (!targets || !toKnownRemote(named, options, settings, at))
+        return { ...push(PUSH_ELSEWHERE), pushes: pushOf(rest, options, settings, at) }
       if (current && targets.every((target) => target === current))
-        return { ...push('Push its own branch?'), own: true, rule: 'git push of its own branch' }
+        return { ...push(OWN_PUSH), own: true, rule: 'git push of its own branch' }
       return {
         ...push(PUSH_ELSEWHERE),
         rule: `git push to ${targets.join(' ')}`,
+        pushes: pushOf(rest, options, settings, at),
         ...(reachesNoMain(named, targets, at.folder) ? { apart: true as const } : {}),
       }
     }
@@ -12098,7 +12150,7 @@ function replacesFolders(call: Call): boolean {
 }
 
 /** The git folder of the checkout or worktree that a folder is in, the folder with its settings, and its top folder. */
-function gitFolders(folder: string): { gitDir: string; common: string; top: string } | null {
+export function gitFolders(folder: string): (GitFolders & { top: string }) | null {
   const found = dotGitOf(folder)
   if (found === null) return null
   const { place, dotGit } = found
@@ -12151,12 +12203,22 @@ function branchExists(folder: string, name: string): boolean {
   return (read('packed-refs', found.common) ?? '').split('\n').some((line) => line.endsWith(` refs/heads/${name}`))
 }
 
-/** The branch that a checkout is on, or null when it is on no branch. */
+/** The branch that a checkout is on, or null when it is on no branch, or on one that may stand for another. */
 function currentBranch(folder: string): string | null {
   const found = gitFolders(folder)
   if (!found) return null
-  return /^ref: refs\/heads\/(.+)$/m.exec(read('HEAD', found.gitDir) ?? '')?.[1]?.trim() ?? null
+  const branch = /^ref: refs\/heads\/(.+)$/m.exec(read('HEAD', found.gitDir) ?? '')?.[1]?.trim()
+  return branch !== undefined && isItself(branch, found) ? branch : null
 }
+
+/** What a push of a name writes, see `writtenBy`. */
+const kindOfName = (name: string, { gitDir, common }: GitFolders) =>
+  once('what a push of a name writes', JSON.stringify([gitDir, common, name]), () =>
+    writtenBy(name, { gitDir, common }),
+  )
+
+/** Whether that is what is called so, and nothing for which the name only stands here. */
+const isItself = (name: string, at: GitFolders): boolean => kindOfName(name, at) !== null
 
 /** Why a branch that others work on too is never kept first and passed: it is always asked. */
 export const sharedWhy = (name: string) =>
@@ -12189,8 +12251,10 @@ function mainOf(folder: string, remote: string): string | null {
 function reachesNoMain(args: string[], targets: readonly string[], folder: string): boolean {
   const [remote, ...refspecs] = args.filter((arg) => !arg.startsWith('-'))
   const main = remote === undefined ? null : mainOf(folder, remote)
-  const common = gitFolders(folder)?.common
+  const found = gitFolders(folder)
+  const common = found?.common
   if (main === null || !common || refspecs.length !== targets.length || refspecs.includes('tag')) return false
+  if (!targets.every((name) => isItself(name, found))) return false
   const packed = read('packed-refs', common) ?? ''
   const isTag = (name: string) =>
     /^v?\d+(\.\d+)+/.test(name) ||
@@ -12212,6 +12276,7 @@ function ownBranch({ workspace, folder }: Place): string | null {
   const branch = /^ref: refs\/heads\/(.+)$/m.exec(read('HEAD', gitDir) ?? '')?.[1]?.trim()
   if (!branch || SHARED.test(branch) || GOES_LIVE.test(branch)) return null
   const common = resolve(gitDir, read('commondir', gitDir)?.trim() ?? '.')
+  if (!isItself(branch, { gitDir, common })) return null
   const defaults = /^ref: refs\/remotes\/[^/]+\/(.+)$/m
     .exec(read('refs/remotes/origin/HEAD', common) ?? '')?.[1]
     ?.trim()
@@ -12335,11 +12400,20 @@ function serversOf(folder: string): Map<string, string> {
  * a program of the project changes by itself Vecdo does not see.
  */
 function asItStands(at: Place): boolean {
+  if (at.unsure || !existsSync(at.folder)) return false
+  const task = at.workspace.find((path) => isWithin(real(path), real(at.folder)))
+  if (!task || real(dotGitOf(at.folder)?.place ?? '') !== real(task)) return false
+  return isSteady(at, real(at.folder) !== real(task))
+}
+
+/**
+ * The same of a repository that lies anywhere: nothing in the line changes to which one it goes, and with which settings.
+ * `below`: the line may also put another repository into the place of this one, but with a call that is `harmless`.
+ */
+function isSteady(at: Place, below: boolean, harmless: (call: Call, at: Place) => boolean = () => false): boolean {
   const context = judgedNow()
   const running = context?.running.at(-1)
   if (!context || !running || at.unsure || at.fed !== undefined || !existsSync(at.folder)) return false
-  const task = at.workspace.find((path) => isWithin(real(path), real(at.folder)))
-  if (!task || real(dotGitOf(at.folder)?.place ?? '') !== real(task)) return false
   if (Object.keys(at.env ?? {}).some((name) => STEERS.test(name))) return false
   const lines = [at.line ?? '', ...context.lines]
   if (lines.some((line) => buildsNames(line) || OWN_GIT.test(line)) || changesWhatGitRuns(running, at)) return false
@@ -12349,8 +12423,24 @@ function asItStands(at: Place): boolean {
     return CONTAINER_PROGRAMS.has(program) || words.some((word) => /^-(execdir|okdir)$/.test(word))
   }
   if (context.running.some(elsewhere)) return false
-  const below = real(at.folder) !== real(task)
-  return !context.calls.some(({ call, at: there }) => call !== running && steersGit(call, there, below))
+  return !context.calls.some(
+    ({ call, at: there }) => call !== running && steersGit(call, there, below && !harmless(call, there)),
+  )
+}
+
+/** What gh only asks GitHub or tells it, with nothing that it brings here. */
+const TALKS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  ['pr', setOf('checks comment create diff edit list ready status view')],
+  ['run', setOf('list view watch')],
+  ['issue', setOf('comment create list view')],
+  ['workflow', setOf('list view')],
+  ['release', setOf('list view')],
+  ['repo', setOf('view')],
+  ['auth', setOf('status')],
+])
+const onlyTalks = (call: Call, at: Place): boolean => {
+  const { path, args } = runs(call.words)
+  return nameOfProgram(path, at.dialect) === 'gh' && TALKS.get(args[0] ?? '')?.has(args[1] ?? '') === true
 }
 
 /** A function of the line's own by the name of git or gh, as sh, fish and PowerShell write one. */
@@ -12385,6 +12475,8 @@ function steersGit(call: Call, at: Place, below: boolean): boolean {
       const key = configKey(rest)
       return key !== null && (key === '' || /[$`%]/.test(key) || STEERS_PUSH.test(key))
     }
+    // With a second name the first one stands for that from then on, and a push of it writes what that is.
+    if (command === 'symbolic-ref') return rest.filter((arg) => !arg.startsWith('-')).length > 1
     return below && (command === 'clone' || command === 'init' || command === 'worktree')
   }
   // The git folder itself, but for a lock that is left, like rm -f .git/index.lock.
@@ -12434,6 +12526,165 @@ function toKnownRemote(rest: string[], options: string[], settings: string[], at
     const [, unless] = PUSHES_MORE.find(([more]) => more.test(key)) ?? []
     return !unless || values.every((value) => unless.test(value))
   })
+}
+
+/** The options and the settings of git before `push` that say nothing of where it goes or what it writes. */
+const PLAIN_OF_GIT = new Set(['-C', '-c', '-P', '--no-pager', '--no-optional-locks'])
+const PLAIN_SECTIONS = setOf('advice author color column commit committer credential gc gpg pack protocol user')
+const PLAIN_SETTINGS = setOf(
+  `core.autocrlf core.editor core.eol core.filemode core.longpaths core.pager core.quotepath http.extraheader
+  http.lowspeedlimit http.lowspeedtime http.postbuffer http.version push.autosetupremote`,
+)
+const isPlainSetting = (key: string): boolean => {
+  const name = key.toLowerCase()
+  return PLAIN_SETTINGS.has(name) || PLAIN_SECTIONS.has(name.split('.')[0] ?? '')
+}
+/** What git takes for no. */
+const OFF = new Set(['', 'false', 'no', 'off', '0'])
+const isOff = (value: string) => OFF.has(value.toLowerCase())
+/** The settings by which a push takes more along than its line says, unless they say no. */
+const TAKES_MORE = ['push.followtags', 'push.pushoption', 'push.recursesubmodules', 'submodule.recurse']
+const takesMore = (key: string, value: string) =>
+  TAKES_MORE.includes(key) && !isOff(value) && !(key === 'push.recursesubmodules' && value === 'check')
+/** What a way to a commit has that no name has, like HEAD~1 or main@{1}. */
+const OF_WAYS = lettersOf('~^{')
+/** With these a branch goes to the one that it follows, whatever that is called. */
+const TO_UPSTREAM = new Set(['upstream', 'tracking'])
+/** And with these to one of the same name, or nowhere. */
+const TO_ITSELF = new Set(['simple', 'current'])
+
+/**
+ * Where a push goes, and what it writes there: by its own words (`pushWords`), and by what the settings of its repository
+ * add to them. In another repository than the one of the task an agent may have written these, so there each of them has to
+ * be known as one that changes nothing.
+ */
+function pushOf(rest: string[], options: string[], settings: string[], at: Place): Push {
+  // Where git finds itself, also behind a link.
+  const folder = real(at.folder)
+  const found = gitFolders(folder)
+  const top = found ? real(found.top) : null
+  const isOfTask = at.workspace.some((path) => real(path) === top)
+  const unread = { folder, isOfTask, to: null, writes: null }
+  const words = pushWords(rest)
+  const isPlain = options.every((option) => PLAIN_OF_GIT.has(option)) && settings.every(isPlainSetting)
+  if (!words || !found || top === null || !isPlain) return unread
+  if (!isSteady(withoutPlainSsh(at), !isOfTask || folder !== top, onlyTalks)) return unread
+  const own = isOfTask ? [] : ownSettings(found)
+  if (own === null || own.some(([key, value]) => !isPlainOfRepository(key, value))) return unread
+  const set = gitSettingsOf(folder)
+  const last = (key: string) => set.get(key)?.at(-1)
+  const names = isTable(set) ? null : found
+  const current = switchesBranch(at) ? null : currentBranch(folder)
+  const servers = new Set([...set.keys()].flatMap((key) => ofRemote(key)?.server ?? []))
+  const ofBranch = (name: string) => (current === null ? undefined : last(`branch.${current}.${name}`))
+  const usual = () => (servers.size === 1 ? ([...servers][0] ?? 'origin') : 'origin')
+  const server = words.server ?? ofBranch('pushremote') ?? last('remote.pushdefault') ?? ofBranch('remote') ?? usual()
+  const to = words.server === null && current === null ? null : addressesOf(server, set, top)
+  const remotes = [...servers].flatMap((name) => addressesOf(name, set, top) ?? [])
+  const more = [...set].flatMap(([key, values]) => (values.some((value) => takesMore(key, value)) ? [key] : []))
+  const how = last('push.default')?.toLowerCase() ?? 'simple'
+  /** What a branch without another name beside it is called there. */
+  const there = (name: string): string | null => {
+    const follows = set.get(`branch.${name}.merge`)
+    if (!TO_UPSTREAM.has(how) || !follows) return name
+    const [one = ''] = follows
+    const branch = one.startsWith('refs/heads/') ? one.slice('refs/heads/'.length) : ''
+    return follows.length === 1 && isRefName(branch) ? branch : null
+  }
+  /** What a name is here, or some way to a commit, like HEAD~1, which is no name. */
+  const kindOf = (name: string) =>
+    isRefName(name) ? names && kindOfName(name, names) : hasOne(name, OF_WAYS) ? 'nothing' : null
+  let isUnsaid = words.specs.length === 0
+  const written = (spec: Spec): WrittenRef | null => {
+    const name = spec.to ?? current
+    if (name === null || !isRefName(name)) return null
+    if (spec.from !== undefined) {
+      const from = spec.from ?? current ?? 'HEAD'
+      const kind = spec.isShort && spec.from !== null ? kindOf(spec.from) : 'branch'
+      if (kind === null || kind === 'tag') return null
+      return { name, ...(from === name ? {} : { from }), ...(spec.isTag ? { isTag: true } : {}) }
+    }
+    // Only its own name says what it writes, so that has to be one of a branch or a tag here, and of nothing else.
+    if (spec.isTag) return { name, isTag: true }
+    const kind = kindOf(name)
+    if (kind === null) return null
+    if (kind === 'tag') return { name, isTag: true }
+    const other = spec.to === null && words.specs.length > 0 ? name : there(name)
+    if (spec.to === null || other !== name) isUnsaid = true
+    return other === null ? null : { name: other, ...(other === name ? {} : { from: name }) }
+  }
+  const isMapped = set.has(`remote.${server}.push`) && words.specs.every(({ from }) => from === undefined)
+  const isMirror = set.get(`remote.${server}.mirror`)?.some((value) => !isOff(value)) === true
+  const isBySettings = words.specs.length === 0 && !TO_ITSELF.has(how) && !TO_UPSTREAM.has(how)
+  const all = (words.specs.length === 0 ? [{ to: null }] : words.specs).map(written)
+  const writes = all.flatMap((one) => one ?? [])
+  const isRead = to !== null && !isMapped && !isMirror && !isBySettings && writes.length === all.length
+  return {
+    ...{ folder, isOfTask, to, writes: isRead ? writes : null },
+    ...(to !== null && servers.has(server) ? { by: server } : {}),
+    ...(remotes.length > 0 ? { remotes } : {}),
+    ...(isUnsaid ? { isUnsaid } : {}),
+    ...(more.length > 0 ? { more } : {}),
+  }
+}
+
+/** A call without the ssh that it gives itself, where that is ssh with a key and nothing that leads elsewhere. */
+function withoutPlainSsh(at: Place): Place {
+  const { GIT_SSH_COMMAND: ssh, ...env } = at.env ?? {}
+  return ssh !== undefined && isHarmless('core.sshcommand', ssh) ? { ...at, env } : at
+}
+
+/** The own settings of a repository, of each worktree too. `null`: a file of them is there that Vecdo cannot read. */
+function ownSettings({ gitDir, common }: GitFolders): [string, string][] | null {
+  const files = [join(common, 'config'), join(gitDir, 'config.worktree')].filter((file) => existsSync(file))
+  const texts = files.map((file) => readSmall(file))
+  return texts.includes(null) ? null : texts.flatMap((text) => gitSettings(text ?? ''))
+}
+
+/** Whether a setting of a repository says nothing of where a push goes besides the address of a server that it names. */
+function isPlainOfRepository(key: string, value: string): boolean {
+  if (key.startsWith('credential.')) return true
+  const steers = takesMore(key, value) || ofRemote(key)?.name === 'push' || ofRemote(key)?.name === 'mirror'
+  return !steers && isHarmless(key, value)
+}
+
+/** The server and the setting in the key of one of a server, like origin and url of remote.origin.url. */
+function ofRemote(key: string): { server: string; name: string } | null {
+  const [first, last] = [key.indexOf('.'), key.lastIndexOf('.')]
+  return key.startsWith('remote.') && last > first
+    ? { server: key.slice(first + 1, last), name: key.slice(last + 1) }
+    : null
+}
+
+/** Whether a repository keeps its names in a table, which only git reads. */
+const isTable = (set: ReadonlyMap<string, string[]>): boolean =>
+  (set.get('extensions.refstorage') ?? []).some((value) => value.toLowerCase() !== 'files')
+
+/** With one of these a word for a server is an address, or the way to a folder. */
+const OF_ADDRESS = lettersOf('/:')
+/**
+ * The addresses to which a push goes by the word that git gets for its server: those of the settings, where they know it,
+ * also for a word that is an address itself, or else that address. `null`: nobody can tell.
+ */
+function addressesOf(server: string, set: ReadonlyMap<string, string[]>, top: string): string[] | null {
+  const own = [...set].flatMap(([key, values]) => {
+    const one = ofRemote(key)
+    return one?.server === server ? [{ name: one.name, values }] : []
+  })
+  const valuesOf = (name: string) => own.find((one) => one.name === name)?.values ?? []
+  if (own.some(({ name }) => name === 'vcs')) return null
+  const known = valuesOf('pushurl').length > 0 ? valuesOf('pushurl') : valuesOf('url')
+  // A name that the settings do not have may be a folder, or stand in one of the old files of git.
+  const all = own.length > 0 ? known : hasOne(server, OF_ADDRESS) ? [server] : []
+  const found = all.map((address) => {
+    if (address === '' || address.startsWith('-') || address.includes('::')) return null
+    const [slash, colon] = [address.indexOf('/'), address.indexOf(':')]
+    const isHere = isAbsolute(address) || colon < 0 || (slash >= 0 && slash < colon)
+    if (!isHere || address.startsWith('~')) return address
+    // Another working folder than the one in which its .git lies counts there.
+    return isAbsolute(address) ? address : set.has('core.worktree') ? null : resolve(top, address)
+  })
+  return found.length === 0 || found.includes(null) ? null : found.flatMap((address) => address ?? [])
 }
 
 /** The address of a repository on a server, as git gets to it encrypted, with no login or port of its own. */
@@ -13650,11 +13901,14 @@ const RULES: Record<string, Rule> = {
 
   // `vecdo` in a command of an agent talks to the engine as the user: an answer to a question, also to its own, and the
   // settings of what agents, the Decider and Vecdo may do are the user's. Asked like a key, also with Full access, and
-  // never answered by the Decider. This catches what an agent forgets, not what it hides.
+  // never answered by the Decider. So is writing to a task, stopping one and letting one go on, because nobody does that in
+  // their place where they stopped the work (enough.ts): agents have tools for it, which say who it was. This catches what
+  // an agent forgets, not what it hides.
   vecdo: keys(
     'Answer or decide as you, through vecdo?',
-    /^(answer|edit)\b/,
+    /^(answer|edit|say|continue|resume|pause|stop|enough)\b/,
     /^(ask|decider|review|checks|ci|nonstop|automations|auto-switch)\s+(?!log\b)\S/,
+    /^docs\s+\S/,
     /^aside\s+(do|drop)\b/,
     /^allowed\s+remove\b/,
     /^accounts\s+(add|budget|key|login|pause|resume|separate|remove)\b/,

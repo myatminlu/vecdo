@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { hideSecrets, maskedIn, safeJson, withoutSecrets } from '../src/masking.ts'
+import { hideSecrets, maskedIn, safeJson, secretsOf, withoutSecrets } from '../src/masking.ts'
 
 test('keys with a known format are hidden wherever they are', () => {
   const keys = [
@@ -155,6 +155,23 @@ test('a password after what names it is hidden, in English and Burmese', () => {
   expect(withoutSecrets('curl -H "Authorization: Bearer abcdefghijklmnop1234"')).toBe(
     'curl -H "Authorization: Bearer [hidden key]"',
   )
+})
+
+test('the passwords and keys of a text are given as they stand there, so that the same ones are found elsewhere', () => {
+  const key = `ghp_${'A1b2C3d4'.repeat(5)}`
+  const tail = 'MIIEowIBAAKCAQEAu1SU1LfVLPHCozMxH2Mo4lgOEePzNm0t\nIzW7yWR7QkrmBL7jTKEn5u\n-----END RSA PRIVATE KEY-----'
+  const found: [string, string[]][] = [
+    [`Use ${key} here, and password: Hunter2! there`, [key, 'Hunter2']],
+    ['db_password = "correct horse 1"\nport = 5432', ['correct horse 1']],
+    ['DATABASE_URL=postgres://admin:pa55@db.example.com/app', ['pa55']],
+    ['staging ရဲ့ password က hunter-two!ပါ', ['hunter-two']],
+    [`output: ${tail}\ndone`, [tail]],
+    ['The password is wrong, and password: <yours>', []],
+  ]
+  for (const [text, values] of found) {
+    expect(secretsOf(text), text).toEqual(values)
+    expect(values.filter((value) => !text.includes(value))).toEqual([])
+  }
 })
 
 test('a login in a link, in an .env file and after an email address is hidden', () => {
