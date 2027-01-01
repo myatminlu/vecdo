@@ -13,9 +13,10 @@ import {
 } from '@vecdo/protocol'
 import type { GoalsKnown } from './bot-goals.ts'
 import { LONGEST_MS, type Wait, type WaitFor } from './bot-waits.ts'
+import { PullMoves, pullWords } from './pull-moves.ts'
 import type { KnownPull, KnownStep, Store } from './store.ts'
 import { inLine, lowerFirst, upperFirst } from './vecdo-bot-lines.ts'
-import { endOf, isOver, nameOf } from './vecdo-bot-pulls.ts'
+import { nameOf } from './vecdo-bot-pulls.ts'
 import {
   botRules,
   closedFor,
@@ -87,7 +88,7 @@ export class StandsLook {
   readonly #waitedFor = new Map<string, StepStands | null>()
   #unasked: ReadonlySet<string> | null = null
   #logins: LoginRules | null = null
-  #seen: readonly KnownPull[] | null = null
+  readonly #moves: PullMoves
   #own: { stands: StepStands | null } | null = null
 
   constructor(store: Store, known: GoalsKnown, now: number, ofAnother: StandsOfTask) {
@@ -95,6 +96,7 @@ export class StandsLook {
     this.#known = known
     this.#now = now
     this.#ofAnother = ofAnother
+    this.#moves = new PullMoves(store, known.pulls, now)
   }
 
   // ---- A task ----
@@ -157,8 +159,10 @@ export class StandsLook {
     const wrong = isWrong(own)
     // The user stopped it, and is asked once whether it goes on (enough.ts).
     if (is === 'needs' && chat.goOn) return as('needs', `Say whether it goes on: ${lowerFirst(chat.goOn.why)}`)
-    // What goes on at a time also without an answer holds nothing up.
-    if (is === 'needs' && state.until === undefined) return as('needs', ...asksOf(state, wrong ? own.what : null))
+    // What goes on at a time also without an answer holds nothing up, and a pull request says itself who brings it on.
+    const isOfPull = waitsFor === 'pull' && pull !== undefined
+    if (is === 'needs' && state.until === undefined && !isOfPull)
+      return as('needs', ...asksOf(state, wrong ? own.what : null))
     // One with conflicts does not go in, whatever its checks still come to.
     if (own.is === 'checks' && is !== 'problem')
       return as('waits', (waitsFor === 'checks' && what) || own.what, { at: own.at })
@@ -171,7 +175,7 @@ export class StandsLook {
     if (wrong && !isLimit) return as('look', own.what, { at: own.at, detail: is === 'problem' ? detail : null })
     if (is === 'stopped') return as('paused', own.what)
     if (is === 'paused') return as('paused', what ?? own.what)
-    if (waitsFor === 'pull' && pull) return this.#goesIn(pull, !this.#isUnasked(chat.id))
+    if (isOfPull) return this.#goesIn(pull, !this.#isUnasked(chat.id))
     if (is === 'watches' || is === 'needs' || own.is === 'waits') {
       const until = state.until ?? own.until
       if (until === null || until <= this.#now) return as('waits', what ?? own.what)
@@ -244,58 +248,22 @@ export class StandsLook {
   // ---- A pull request ----
 
   /**
-   * What an open pull request still needs to go in. `isAsked`: the user is asked there, so its merge is theirs. Else the
-   * bot has a while for it.
+   * What an open pull request still needs to go in, by the same rule as its task (pull-moves.ts). `isAsked`: the user is
+   * asked there, so its merge is theirs. Else the bot has a while for it, as for all that its task can still do.
    */
   #goesIn(pull: KnownPull, isAsked: boolean): StepStands {
-    const { state, conflicts, draft, since: at } = pull
-    const name = nameOf(pull)
-    const as = (is: StandsIs, what: string, since = at): StepStands => ({
-      ...{ is, what, detail: null, at: since, until: null, opens: opensPull(pull) },
+    // Of two that wait for each other, the one goes in first for which the other one is looked at now.
+    const moves = this.#moves.of(pull, (other) => this.#waitedFor.get(other.url) === null)
+    const { is, what, since, after, isMerge } = moves
+    const as = (now: StandsIs, words: string): StepStands => ({
+      ...{ is: now, what: words, detail: null, at: since, until: null, opens: opensPull(pull) },
     })
-    if (state === 'red') return as('look', `Checks failed on ${name}`)
-    if (conflicts) return as('look', `${name} has conflicts`)
-    if (state === 'running') return as('waits', `Checks run on ${name}`)
-    if (draft) return as('next', `${name} is a draft`)
-    const under = this.#under(pull)
-    if (under && isOver(under)) {
-      const since = Math.max(at, under.since)
-      // GitHub may still change by itself where it goes, and what goes into that branch now nobody gets.
-      const is = this.#now - since < this.#known.stuckMs ? 'next' : 'look'
-      return as(is, `${name} still goes into the branch of ${nameOf(under)}, which was ${under.state}`, since)
-    }
-    // What a task adds to that of its main chat goes in first, and so does this one where the other one waits for it too.
-    const isFirst = under && (this.#isBelow(pull, under) || this.#waitedFor.get(under.url) === null)
-    if (under && !isFirst) return this.#after(under, `${name} goes in after ${nameOf(under)}`)
-    const stood = this.#now - Math.max(at, this.#known.awakeSince)
-    if (isAsked || stood >= this.#known.stuckMs)
-      return as('needs', `Merge ${name}${under ? ` into ${nameOf(under)}` : ''}`)
-    return as('next', state === 'green' ? `${name} is green, not merged yet` : `${name} is open, without checks`)
-  }
-
-  /**
-   * The pull request into whose branch another one goes: the open one, else the last that ended. Only where that branch was
-   * made for its task: into one that stays, like `develop`, others go whatever becomes of its own pull request.
-   */
-  #under({ repo, base }: KnownPull): KnownPull | undefined {
-    const isMade = ({ workspaceId, branch = '' }: KnownPull) =>
-      branch.startsWith('vecdo/') || this.#store.ownBranches(workspaceId).some((one) => one.branch === branch)
-    const isIt = (one: KnownPull) => one.repo === repo && one.branch !== undefined && one.branch === base && isMade(one)
-    const all = this.#pulls().filter(isIt)
-    return all.find((one) => !isOver(one)) ?? all.toSorted((a, b) => endOf(b) - endOf(a))[0]
-  }
-
-  /** Whether the task of a pull request was split off by that of another one, or by a task below that. */
-  #isBelow({ workspaceId }: KnownPull, main: KnownPull): boolean {
-    const seen = new Set<string>()
-    let task = this.#store.findWorkspace(workspaceId)
-    while (task?.leadChatId && !seen.has(task.id)) {
-      seen.add(task.id)
-      const above = this.#store.taskOf(task.leadChatId)
-      if (above === main.workspaceId) return true
-      task = above === undefined ? undefined : this.#store.findWorkspace(above)
-    }
-    return false
+    if (is === 'problem') return as('look', what)
+    if (after) return this.#after(after, what)
+    if (is === 'waits') return as('waits', what)
+    if (!isMerge) return as('next', what)
+    const stood = this.#now - Math.max(since, this.#known.awakeSince)
+    return isAsked || stood >= this.#known.stuckMs ? as('needs', what) : as('next', pullWords(pull))
   }
 
   /**
@@ -326,14 +294,6 @@ export class StandsLook {
     return stands
   }
 
-  /** Those that ended, and those that GitHub is still asked about: of a task that was put away nobody asks any more. */
-  #pulls(): readonly KnownPull[] {
-    const { list, others = [] } = this.#known.pulls
-    const isAsked = ({ workspaceId }: KnownPull) => this.#store.findWorkspace(workspaceId)?.archivedAt === null
-    this.#seen ??= [...list, ...others].filter((pull) => isOver(pull) || isAsked(pull))
-    return this.#seen
-  }
-
   /**
    * How a step stands that waits for a pull request. `by`: only the bot wrote so, so nothing in Vecdo looks for one that is
    * of none of its tasks. `green`: it waits for its checks alone.
@@ -345,7 +305,7 @@ export class StandsLook {
     const as = (is: StandsIs, what: string, more: Partial<StepStands> = {}): Written =>
       written({ ...{ is, what, detail: null, at, until: null, opens: null }, ...more })
     const isIt = (one: KnownPull) => one.number === number && (repo === null || same(one.repo ?? '') === same(repo))
-    const found = new Map(this.#pulls().flatMap((one) => (isIt(one) ? [[one.url, one]] : [])))
+    const found = new Map(this.#moves.all().flatMap((one) => (isIt(one) ? [[one.url, one]] : [])))
     const [pull] = found.values()
     // Two repositories can have the same number, and then nobody can tell which one is meant.
     if (!pull || found.size > 1) {
@@ -701,8 +661,8 @@ function asksOf(
   wrong: string | null,
 ): [what: string, more: Pick<StepStands, 'detail'>] {
   const says = what ?? 'Waits for your answer'
-  // Its chat says what is in the way and what to press.
-  if (detail === null || (waitsFor === 'you' && !asks)) return [says, { detail: null }]
+  // Its chat says what is in the way and what to press, and a pull request what it needs.
+  if (detail === null || waitsFor === 'pull' || (waitsFor === 'you' && !asks)) return [says, { detail: null }]
   if (wrong !== null) return [`${wrong}, and asks you`, { detail }]
   if (waitsFor === 'step') return ['Say yes or no to', { detail }]
   if (waitsFor === 'you') return ['Do', { detail }]

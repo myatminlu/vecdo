@@ -3911,6 +3911,11 @@ export const Rests = z.object({
   seq: z.int(),
   /** How many commands it waits for. */
   jobs: z.int(),
+  /** The first few of them, as their agent named them, and since when each runs. Older engines do not say it. */
+  runs: z
+    .array(Job.pick({ title: true, since: true }))
+    .optional()
+    .catch(undefined),
   /**
    * What that answer asks the user (`asksIn`): the first point, and how many there are. `at`: since when it has asked
    * this, also when it went on in between and asks the same again. `null`: nothing, or nothing that waits for the user,

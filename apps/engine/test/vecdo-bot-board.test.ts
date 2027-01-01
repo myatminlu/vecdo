@@ -758,6 +758,46 @@ test('that GitHub gives no answer is told, also while another task has nothing t
   expect([pulls.known().silent, pulls.isOnGitHub('w')]).toEqual([null, true])
 })
 
+test('while GitHub gives no answer the folders say which tasks pushed something, and nobody asks GitHub for it', async () => {
+  const { workspace, logs, github, open } = pullOfOne()
+  Object.assign(github, { hasFirst: false, fails: true })
+  const pulls = open()
+  await pulls.look(['c'], 9_000)
+  expect([pulls.known().silent, pulls.hasPushed('w')]).toEqual([9_000, false])
+  const { asked } = github
+  await pulls.lookAt('c', 10_000)
+  expect(pulls.hasPushed('w')).toBe(false)
+  // Its agent made a branch and pushed it meanwhile, as git wrote down in the folder.
+  logs.of[workspace.path] = [{ branch: 'fix', since: 9_500, tip: 'two' }]
+  await pulls.lookAt('c', 11_000)
+  expect([pulls.hasPushed('w'), github.asked - asked]).toEqual([true, 0])
+  // No answer is none about its pull request either.
+  expect(pulls.askedAt('w')).toBeNull()
+  // And once the engine ends, no git begins for it.
+  await pulls.close()
+  const { read } = logs
+  await pulls.lookAt('c', 12_000)
+  expect(logs.read).toBe(read)
+})
+
+test('that GitHub could not run the checks of an open one is told apart from one that has none', async () => {
+  const { github, open } = pullOfOne()
+  const pulls = open()
+  const says = async (checks: string, at: number) => {
+    Object.assign(github, { checks })
+    await pulls.look(['c'], at)
+    const [known] = pulls.known().list
+    return [known?.state, known?.notRun ?? false]
+  }
+  expect(await says('not-run', 2_000)).toEqual(['none', true])
+  expect(await says('pass', 3_000)).toEqual(['green', false])
+  expect(await says('not-run', 4_000)).toEqual(['none', true])
+  // None of it is for clients, which hear what it means for the task.
+  expect(pulls.list(0)[0]).not.toHaveProperty('notRun')
+  github.state = 'MERGED'
+  expect(await says('not-run', 5_000)).toEqual(['merged', false])
+})
+
 test('when GitHub was asked never goes back, also when a round that began before ends after it', async () => {
   const { chat, other, folder, open } = pullOfOne()
   const waits = gate()

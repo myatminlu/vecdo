@@ -50,6 +50,10 @@ export const isOver = ({ state }: Pick<BotPull, 'state'>): boolean => state === 
 /** How it is named in words: with its repository, where that is another one than the task's own folder has. */
 export const nameOf = ({ number, beside }: Pick<KnownPull, 'number' | 'beside'>): string => `${beside ?? ''}#${number}`
 
+/** What Vecdo Bot is told of one whose checks ended, by its id in the queue: once for each commit and each end. */
+export const pullWake = ({ workspaceId, sha, state }: Pick<BotPull, 'workspaceId' | 'sha' | 'state'>): string =>
+  `pull:${workspaceId}:${sha}:${state}`
+
 /** How much an open one holds up its task, the most first: its checks failed, it has conflicts, they still run, or none. */
 const holdsUp = ({ state, conflicts }: BotPull): number =>
   state === 'red' ? 0 : conflicts ? 1 : state === 'running' ? 2 : 3
@@ -136,6 +140,8 @@ export class BotPulls {
   readonly #lookingAt = new Map<string, Promise<unknown>>()
   /** The repositories on GitHub in which a task has a folder, its own first, by its workspace. */
   readonly #repositories = new Map<string, readonly string[]>()
+  /** Which tasks pushed a branch that they made, as git in their folders said last. */
+  readonly #pushed = new Map<string, boolean>()
   /** What git reads now in the folders of tasks. */
   readonly #reading = new Set<Promise<unknown>>()
   #looking: Promise<void> | null = null
@@ -220,6 +226,7 @@ export class BotPulls {
           endedAt: _endedAt,
           mergesItself: _mergesItself,
           review: _review,
+          notRun: _notRun,
           byLog: _byLog,
           ...is
         } = pull
@@ -258,17 +265,29 @@ export class BotPulls {
     return known ? known.length > 0 : null
   }
 
+  /** Whether a task pushed a branch that it made, so that GitHub may have a pull request of it. */
+  hasPushed(workspaceId: string): boolean {
+    return this.#pushed.get(workspaceId) === true
+  }
+
   /** Finds out where the repositories of a task are, which asks GitHub nothing. */
   async finds(chatId: string): Promise<void> {
     const id = this.#store.findChat(chatId)?.workspaceId
     if (id && !this.#repositories.has(id)) await this.repositories(id).catch(() => [])
   }
 
-  /** Looks at the pull requests of one task at once, like when its turn has ended. Nothing while GitHub gives no answer. */
+  /**
+   * Looks at the pull requests of one task at once, like when its turn has ended. While GitHub gives no answer only its
+   * folders are read, by which it is known whether there may be one.
+   */
   async lookAt(chatId: string, now: number): Promise<void> {
     const chat = this.#store.findChat(chatId)
     const workspace = chat && this.#store.findWorkspace(chat.workspaceId)
-    if (this.#silent !== null || !workspace || workspace.archivedAt !== null || isElsewhere(workspace)) return
+    if (this.#closed || !workspace || workspace.archivedAt !== null || isElsewhere(workspace)) return
+    if (this.#silent !== null) {
+      await this.#placesOf(workspace).catch(() => [])
+      return
+    }
     // One that began before that may have asked too soon.
     await this.#lookingAt.get(workspace.id)?.catch(() => {})
     if (this.#closed || this.#lookingAt.has(workspace.id)) return
@@ -312,7 +331,13 @@ export class BotPulls {
       const known = places.get(repo) ?? { repo, ...beside, branches: [] }
       places.set(repo, { ...known, branches: [...known.branches, ...branches.values()] })
     }
-    if (!this.#closed) this.#repositories.set(id, [...places.keys()])
+    if (!this.#closed) {
+      this.#repositories.set(id, [...places.keys()])
+      this.#pushed.set(
+        id,
+        [...places.values()].some(({ branches }) => branches.some(({ made }) => made !== undefined)),
+      )
+    }
     return [...places.values()]
   }
 
@@ -578,12 +603,8 @@ export class BotPulls {
     before: KnownPull | undefined,
     now: number,
   ): Promise<Omit<KnownPull, 'since'> & { passed: boolean }> {
-    const state =
-      found.state === 'MERGED'
-        ? 'merged'
-        : found.state === 'CLOSED'
-          ? 'closed'
-          : stateOf(await this.#github.ci(repo, found.headRefOid))
+    const running = found.state === 'OPEN' ? await this.#github.ci(repo, found.headRefOid) : []
+    const state = found.state === 'MERGED' ? 'merged' : found.state === 'CLOSED' ? 'closed' : stateOf(running)
     const { number, title, url, headRefOid: sha, isDraft: draft, mergeable, baseRefName: base } = found
     // Merged before Vecdo saw that its checks passed: that is asked, and not known when GitHub does not say it.
     const wasGreen = before?.sha === sha && (before.state === 'green' || before.passed === true)
@@ -595,7 +616,10 @@ export class BotPulls {
       mergeable === 'UNKNOWN' ? before?.sha === sha && before.conflicts === true : mergeable === 'CONFLICTING'
     const { name: project } = this.#store.getProject(projectId)
     const { mergesItself, review, byLog } = found
-    const moves = { ...(mergesItself ? { mergesItself } : {}), ...(review ? { review } : {}) }
+    const moves = {
+      ...{ ...(mergesItself ? { mergesItself } : {}), ...(review ? { review } : {}) },
+      ...(running.some((one) => one.state === 'not-run') ? { notRun: true } : {}),
+    }
     const is = isOver({ state }) ? {} : { ...(conflicts ? { conflicts } : {}), ...(draft ? { draft } : {}), ...moves }
     const files = isOver({ state }) ? undefined : await this.#files(repo, found, before)
     return {

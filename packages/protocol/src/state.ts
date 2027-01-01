@@ -76,6 +76,11 @@ export const TaskState = z.object({
   stays: WaitsYours.optional().catch(undefined),
   /** How many things its answer only mentions, which nobody has to do. */
   notes: z.int().positive().optional(),
+  /**
+   * Of one that `watches`: what it waits for does not come by itself either, like a task of it that needs the user. So
+   * nothing goes on in it until somebody does something there, and it stands with what rests, not with what is watched.
+   */
+  rests: z.literal(true).optional().catch(undefined),
 })
 export type TaskState = z.infer<typeof TaskState>
 

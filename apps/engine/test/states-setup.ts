@@ -75,6 +75,7 @@ export function setup() {
     list: [] as KnownPull[],
     silent: null as number | null,
     onGitHub: false,
+    pushed: false,
     asked: new Map<string, number>(),
   }
   /** As the engine has them: one is shown for each task, the one that holds it up most, and the others beside. */
@@ -99,9 +100,10 @@ export function setup() {
       store,
       pulls: {
         known: knownPulls,
-        of: (id) => github.list.filter(({ workspaceId }) => workspaceId === id),
+        of: (id) => inOrder(github.list.filter(({ workspaceId }) => workspaceId === id)),
         askedAt: (id) => github.asked.get(id) ?? null,
         isOnGitHub: () => github.onGitHub,
+        hasPushed: () => github.pushed,
         ...{ finds: async () => {}, lookAt: async () => {} },
       },
       ...{ stands: () => null, goesOn: () => 'no' as const },

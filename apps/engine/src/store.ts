@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { accessSync, constants } from 'node:fs'
 import { isAbsolute } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { isDeepStrictEqual } from 'node:util'
 import {
   type About,
   type Account,
@@ -36,6 +37,7 @@ import {
   type ChatStatus,
   type Check,
   type CiCommand,
+  CONTINUE,
   canonical,
   DECIDER_DEFAULTS,
   type DeciderLesson,
@@ -537,7 +539,8 @@ const awaySince = (from: number, since = from, between: AwayTime['between'] = []
  * of the task then had exactly this commit and nothing besides, so that the word of GitHub is about all that it did.
  * `repo` and `branch`: where it is and from what branch. `beside`: the name of its repository, where that is another one
  * than the task's own folder has. `files`: what it changes (bot-pull-line.ts). `endedAt`: when it was merged or closed, as
- * GitHub says. `mergesItself` and `review`: who brings on an open one, as in `PullRequest` (pull-moves.ts).
+ * GitHub says. `mergesItself` and `review`: who brings on an open one, as in `PullRequest` (pull-moves.ts). `notRun`: it
+ * has checks, and GitHub could not run them.
  * `byLog`: only the log of git in the folder of its task says that it is its own (made-here.ts), which an agent can write
  * too. So it is shown, and nothing that decides something goes by it.
  */
@@ -546,6 +549,7 @@ export type KnownPull = BotPull & {
   endedAt?: number
   mergesItself?: boolean
   review?: PullRequest['review']
+  notRun?: boolean
   byLog?: boolean
   passed?: boolean
   covers?: string
@@ -719,6 +723,9 @@ export function pointsOf(answer: string | null, kinds: readonly StatusKind[]): s
   const sections = json === null ? null : readStatus(json)
   return (sections ?? []).flatMap(({ kind, items }) => (kinds.includes(kind) ? items : []))
 }
+
+/** So many of the commands for which an agent waits are told by their names. */
+const MOST_RUNS = 5
 
 /** A turn that only waits for commands of its agent, or did before in this turn. */
 interface Resting {
@@ -3421,10 +3428,12 @@ export class Store {
     const before = known?.turnId === turnId ? known : undefined
     if (event.type === 'jobs' && event.waiting && event.jobs.length > 0) {
       const jobs = event.jobs.length
-      // Another of its commands ended, and the agent has said nothing new.
+      const runs = event.jobs.slice(0, MOST_RUNS).map(({ title, since }) => ({ title, since }))
+      // Another of its commands ended or began, and the agent has said nothing new.
       if (before?.rests) {
-        if (before.rests.jobs === jobs) return false
-        this.#resting.set(chatId, { ...before, rests: { ...before.rests, jobs } })
+        const { rests } = before
+        if (rests.jobs === jobs && isDeepStrictEqual(rests.runs, runs)) return false
+        this.#resting.set(chatId, { ...before, rests: { ...rests, jobs, runs } })
         return true
       }
       const now = Date.now()
@@ -3432,7 +3441,7 @@ export class Store {
       const left = this.#todoOf(chatId, turnId, asks)
       const todo = left && { ...left, at: before?.asked?.text === left.text ? before.asked.at : now }
       const unasked = todo !== null && this.withoutAsking(chatId)
-      this.#resting.set(chatId, { turnId, rests: { since: now, seq, jobs, todo }, asked: todo, asks, unasked })
+      this.#resting.set(chatId, { turnId, rests: { since: now, seq, jobs, runs, todo }, asked: todo, asks, unasked })
       return true
     }
     const ended = endStatus(event) !== undefined
@@ -6191,6 +6200,10 @@ export class Store {
     if (ids.length > 0) this.#db.update(wakes).set(changes).where(inArray(wakes.id, ids)).run()
   }
 
+  findWake(id: string): Wake | undefined {
+    return this.#db.select().from(wakes).where(eq(wakes.id, id)).get()
+  }
+
   /** What any chat was told about a turn, or is to be told. */
   wakesAbout(turnId: string): Wake[] {
     const about = eq(sql`json_extract(${wakes.about}, '$.turnId')`, turnId)
@@ -6232,6 +6245,31 @@ export class Store {
   /** The same anywhere in a chat. */
   userWroteTo(chatId: string): number | null {
     return this.#userWroteLast(eq(events.chatId, chatId))
+  }
+
+  /**
+   * When somebody last asked for something in a chat: the user, an agent, an automation or a plan, in whatever words. Not
+   * that it goes on with what was cut off, which Vecdo or the user says with "Continue", nor what Vecdo tells a main chat
+   * of its tasks. `null`: never.
+   */
+  askedLast(chatId: string): number | null {
+    const flag = (name: string) => sql`json_extract(${events.event}, ${`$.${name}`})`
+    const goesOn = sql`(${flag('byVecdo')} is 1 or ${flag('resumed')} is 1 or ${flag('text')} = ${CONTINUE})`
+    const isNew = sql`(${flag('letDo')} is not null or ${flag('wentOn')} is not null)`
+    const row = this.#db
+      .select({ at: max(events.at) })
+      .from(events)
+      .where(
+        and(
+          eq(events.chatId, chatId),
+          or(
+            sql`${events.event} like ${'{"type":"message.added"%'}`,
+            and(sql`${events.event} like ${'{"type":"turn.started"%'}`, sql`(not ${goesOn} or ${isNew})`),
+          ),
+        ),
+      )
+      .get()
+    return row?.at ?? null
   }
 
   /** With what each of these tasks began, by its workspace: the beginning of what it was asked first. */

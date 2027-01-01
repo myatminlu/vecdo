@@ -148,6 +148,7 @@ import { VoiceTools } from './voice-tools.ts'
 import { type WakeDelays, Wakes } from './wakes.ts'
 import { Widens } from './widens.ts'
 import { sealClosed, sealPrivate } from './windows-helper.ts'
+import { WorkLeft } from './work-left.ts'
 import { isMadeAgain, Workspaces } from './workspaces.ts'
 
 export interface Engine extends EngineInfo {
@@ -671,9 +672,14 @@ export async function startEngine(
     stateBy: (chat, pull) => states.by(chat, pull),
     ...{ delays: options.vecdoBot, now: options.vecdoBot?.now },
   })
+  // What did not go in of the work of a task whose pull requests are all over.
+  const left = new WorkLeft({
+    ...{ store, read: (id, shas) => pulls.read(() => workspaces.workLeft(id, shas)) },
+    ...{ changed: () => states.lookSoon(), now: options.vecdoBot?.now },
+  })
   // How each task stands, for all that shows it (task-states.ts).
   const states: TaskStates = new TaskStates({
-    ...{ store, pulls, ended: endedPulls, stands: (turnId) => vecdoBot.stands(turnId) },
+    ...{ store, pulls, left, ended: endedPulls, stands: (turnId) => vecdoBot.stands(turnId) },
     goesOn: (chatId) => goingOn.goesOn(chatId),
     ...{ late: (chat, log) => lateAsks.stands(chat, log), delays: options.states, now: options.vecdoBot?.now },
   })

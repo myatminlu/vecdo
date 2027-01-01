@@ -98,7 +98,7 @@ import {
 import { computerLine } from './vecdo-bot-computer.ts'
 import { addedShort } from './vecdo-bot-files.ts'
 import { count, inLine, shortId, upperFirst } from './vecdo-bot-lines.ts'
-import type { BotPulls } from './vecdo-bot-pulls.ts'
+import { type BotPulls, pullWake } from './vecdo-bot-pulls.ts'
 import {
   botOpensAgainAt,
   botRules,
@@ -1969,11 +1969,10 @@ export class VecdoBot implements BotWakes {
     if (pull.state === 'merged' && repo && base && this.#looksAround() && this.#now() - since <= JUST_MERGED_MS)
       this.#after.merged(repo, base, { number: pull.number, chatId }, this.#now())
     if (pull.state !== 'red' && pull.state !== 'green') return
-    const { number, title, url, sha, state } = pull
+    const { number, title, url, state } = pull
     // Green ones gather like tasks that finish. A red one waits for someone.
     const inMs = state === 'red' ? this.#delays.soonMs : 12 * this.#delays.soonMs
-    const id = `pull:${pull.workspaceId}:${sha}:${state}`
-    this.#wake(`pull.${state}`, id, chatId, { pull: { number, title, url } }, this.#now() + inMs)
+    this.#wake(`pull.${state}`, pullWake(pull), chatId, { pull: { number, title, url } }, this.#now() + inMs)
   }
 
   /** Puts something of its own kinds into the queue of the bot. `again`: also when it was dropped before. */

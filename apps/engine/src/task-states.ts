@@ -20,13 +20,15 @@ import {
   type WaitsFor,
   type Workspace,
 } from '@vecdo/protocol'
-import { asksLeft, isLooked, LOOKS_MS, type Standing, standing, withoutChoices } from './asks.ts'
+import { asksLeft, isLooked, isLookedAt, LOOKS_MS, type Standing, standing, withoutChoices } from './asks.ts'
 import type { EndedPulls } from './ended-pulls.ts'
 import type { Late } from './late-asks.ts'
+import { firstOfMoves, type Moves, PullMoves, pullWords } from './pull-moves.ts'
 import type { KnownPull, Store, Wake } from './store.ts'
 import { count, inLine, lowerFirst, upperFirst, withoutUnseen } from './vecdo-bot-lines.ts'
-import { type BotPulls, isOver, nameOf } from './vecdo-bot-pulls.ts'
+import { type BotPulls, endOf, isOver, nameOf, pullWake } from './vecdo-bot-pulls.ts'
 import { against, endedAs, GOES_ON_CHOSEN, readBy, WAITS_AT_LIMIT } from './while-away.ts'
+import { isAllIn, type Left, leftWords, type WorkLeft } from './work-left.ts'
 
 // How each task stands (`TaskState` in the protocol), in one place for all that shows it, as the owner asked on
 // 2026-12-30: "Done" only said that the turn of an agent had ended. A task is done only when nothing in it is open, by what
@@ -43,6 +45,13 @@ const STILL_MS = 2 * 60 * 60_000
 const LATE_MS = 10 * 60_000
 /** So long GitHub may take to say what became of the pull request of a turn that ended. Then what is known counts. */
 const ASKS_GITHUB_MS = 2 * 60_000
+/**
+ * While GitHub gives no answer, what became of work that was pushed meanwhile is not known. For so long its task waits for
+ * that: then nobody knows when it answers again, and what is known counts.
+ */
+const SILENT_MS = 24 * 60 * 60_000
+/** A turn that ended so shortly before the first round without an answer may not have been asked about either. */
+const ROUND_MS = 10 * 60_000
 /** What GitHub said longer ago than this is told with when it said so. */
 const OLD_MS = 60 * 60_000
 /**
@@ -61,9 +70,11 @@ const DETAIL_LETTERS = 300
 /** What only the engine that runs knows of its tasks. */
 export interface StatesParts {
   store: Store
-  pulls: Pick<BotPulls, 'known' | 'of' | 'askedAt' | 'isOnGitHub' | 'finds' | 'lookAt'>
+  pulls: Pick<BotPulls, 'known' | 'of' | 'askedAt' | 'isOnGitHub' | 'hasPushed' | 'finds' | 'lookAt'>
   /** What became of the pull requests that ended, for the chats that still link to them. */
   ended?: Pick<EndedPulls, 'of'> | undefined
+  /** What did not go in of the work of a task whose pull requests are all over (work-left.ts). */
+  left?: Pick<WorkLeft, 'of'> | undefined
   /** When something moved last in a turn that works, once that is too long ago. `null`: it moves (vecdo-bot.ts). */
   stands: (turnId: string) => number | null
   /** Whether Vecdo goes on with a task by itself, or still finds that out (going-on.ts). */
@@ -228,6 +239,9 @@ export class TaskStates {
         : null
       return pull ? `${nameOf(pull)} is not merged` : null
     }
+    // What there is to do with it is said where that can be done. Here it is why the task is not done.
+    const pull = open.is === 'needs' && open.waitsFor === 'pull' ? look.openPull(workspaceId) : undefined
+    if (pull) return lowerFirst(pullWords(pull))
     const words = open.what ?? (open.is === 'stopped' ? 'It was stopped' : STATE_NAMES[open.is])
     return words.startsWith('Vecdo') ? words : lowerFirst(words)
   }
@@ -375,13 +389,8 @@ class Look {
   readonly #asking = once(() => this.#store.askingBot())
   readonly #led = once(() => this.#store.ledChats(this.#facts.now))
   readonly #stops = once(() => this.#store.stoppedByAgent(this.#facts.chats))
-  readonly #github = once(() => {
-    const { list, silent } = this.#facts.pulls.known()
-    const pulls = new Map(list.map((pull) => [pull.workspaceId, pull]))
-    const { shown } = this.#facts
-    if (shown) pulls.set(shown.workspaceId, shown)
-    return { silent, pulls }
-  })
+  readonly #github = once(() => this.#facts.pulls.known())
+  readonly #moves = once(() => new PullMoves(this.#store, this.#github(), this.#facts.now))
   readonly #steps = once(() => byChat<Decision>(this.#store.listAside(1_000)))
   readonly #plans = once(() => byChat<FollowUp>(this.#store.listFollowUps()))
   readonly #wakes = once(() => byChat<Wake>(this.#store.listWakes({ status: ['waiting'] })))
@@ -395,6 +404,23 @@ class Look {
     this.#store = facts.store
     this.#chats = new Map(facts.chats.map((chat) => [chat.id, chat]))
     this.#ends = once(facts.ends)
+  }
+
+  /** The pull requests of a task, the one that is shown for it first. */
+  #pullsOf(workspaceId: string): readonly KnownPull[] {
+    const { shown, pulls } = this.#facts
+    return shown?.workspaceId === workspaceId ? [shown] : pulls.of(workspaceId)
+  }
+
+  /** The open ones of a task by who brings them on: the one that counts first. `undefined`: none is open. */
+  #openOf(pulls: readonly KnownPull[]): { pull: KnownPull; moves: Moves } | undefined {
+    const open = pulls.filter((pull) => !isOver(pull))
+    return firstOfMoves(open.map((pull) => ({ pull, moves: this.#moves().of(pull) })))
+  }
+
+  /** The one by which a task stands that waits for somebody who does something with it. */
+  openPull(workspaceId: string): KnownPull | undefined {
+    return this.#openOf(this.#pullsOf(workspaceId))?.pull
   }
 
   of(chat: Chat): TaskState {
@@ -417,6 +443,9 @@ class Look {
       })
       if (this.#asking().has(id) && !asked)
         return this.#is('works', updatedAt, 'Vecdo Bot looks at what it asks', { waitsFor: 'bot', detail: own.detail })
+      // They hear of it only once it leaves that to them.
+      if (waitingFor && !asked && this.#decides(id, waitingFor.decisionId, updatedAt))
+        return this.#said(id, { ...own, is: 'works', what: 'The Decider looks at what it asks', waitsFor: 'decider' })
       return this.#said(id, own)
     }
     if (asked) return asked
@@ -428,10 +457,7 @@ class Look {
     const ended = this.#endedHere(chat)
     if (ended) return ended
     const at = turn.endedAt ?? updatedAt
-    if (status === 'stopped') {
-      const by = this.#stops().get(id)
-      return this.#is('stopped', at, by ? stoppedBy({ byTask: true, byBot: by === 'bot' }) : null)
-    }
+    if (status === 'stopped') return this.#stopped(chat, at)
     const state = status === 'finished' ? this.#finished(chat, turn, at) : this.#cutShort(chat, turn, at)
     return this.#restsHere(chat, state)
   }
@@ -473,10 +499,53 @@ class Look {
     const still = this.#facts.stands(turn.id)
     if (still !== null && this.#facts.now - Math.max(still, this.#facts.awakeSince) >= STILL_MS) {
       const what = rests ? 'Its command says nothing any more' : 'Nothing moves in it any more'
-      return this.#is('problem', still, what)
+      return this.#said(chat.id, this.#is('problem', still, what, { detail: commandsOf(rests) }))
     }
-    if (rests) return this.#is('watches', rests.since, 'A command still runs', { waitsFor: 'command' })
+    if (rests) {
+      const what = rests.jobs > 1 ? `${rests.jobs} commands still run` : 'A command still runs'
+      const how = { waitsFor: 'command' as const, detail: commandsOf(rests) }
+      return this.#said(chat.id, this.#is('watches', rests.since, what, how))
+    }
     return this.#is('works', turn.createdAt, still === null ? null : 'Nothing moved in it for a while')
+  }
+
+  /** Whether the Decider thinks now about a question with which an agent waits, and answers it where it can. */
+  #decides(chatId: string, decisionId: string, at: number): boolean {
+    const [run] = this.#store.listDeciderRuns({ chatId, limit: 1 })
+    const isOn = run?.decisionId === decisionId && run.status === 'thinking' && run.mode === 'on'
+    return isOn && this.#facts.now - at <= LOOKS_MS
+  }
+
+  /**
+   * One that somebody stopped. It stays that, with what of its work did not go in, until all of it did: then nothing is
+   * left that anybody could go on with.
+   */
+  #stopped(chat: Chat, at: number): TaskState {
+    const isIn = this.#wentIn(chat, at)
+    if (isIn) return isIn
+    const by = this.#stops().get(chat.id)
+    const pulls = this.#pullsOf(chat.workspaceId)
+    const pull = this.#openOf(pulls)?.pull ?? pulls[0]
+    const detail = pull ? leftWords(pull, this.#leftOf(chat, pulls)) : null
+    return this.#is('stopped', at, by ? stoppedBy({ byTask: true, byBot: by === 'bot' }) : null, { detail })
+  }
+
+  #leftOf(chat: Chat, pulls: readonly KnownPull[]): Left | null {
+    return this.#facts.left?.of(chat, pulls) ?? null
+  }
+
+  /**
+   * One whose turn did not end well, and whose work went in all the same, as GitHub and the git of its folders say
+   * (work-left.ts). `from`: only where its last pull request ended after that. `null`: something is left, or nobody knows.
+   */
+  #wentIn(chat: Chat, at: number, from = 0): TaskState | null {
+    const pulls = this.#pullsOf(chat.workspaceId)
+    const [last] = pulls
+    if (!last || !isOver(last) || endOf(last) < from) return null
+    const left = this.#leftOf(chat, pulls)
+    // Work that somebody asked for after that is not in it, and nobody sees in the folder that it was not begun.
+    if (!left || !isAllIn(left) || left.asked) return null
+    return this.#is('done', Math.max(at, endOf(last)), leftWords(last, left))
   }
 
   /**
@@ -491,8 +560,8 @@ class Look {
 
   /** What is open where the user let the work rest after its turn had ended rests with it. What is done stays done. */
   #restsHere({ enough }: Chat, state: TaskState): TaskState {
-    const { is, what, detail, waitsFor } = state
-    const isBelow = is === 'watches' && waitsFor === 'tasks'
+    const { is, what, detail, waitsFor, rests } = state
+    const isBelow = is === 'watches' && waitsFor === 'tasks' && !rests
     if (!enough?.now || is === 'done' || is === 'paused' || isBelow) return state
     return this.#is('paused', enough.at, RESTS_HERE, { detail: what ?? detail })
   }
@@ -508,10 +577,11 @@ class Look {
     // Its tasks were not meant with it, so they go on, or need the user.
     const below = this.#below(chat, enough.at, {})
     if (below?.is === 'watches') return below
-    const { pulls, silent } = this.#github()
-    const pull = pulls.get(workspaceId)
-    if (pull?.state === 'red' && pull.since > enough.at)
-      return this.#is('problem', pull.since, `Checks failed on ${nameOf(pull)}`, asOf(pull, silent, this.#facts.now))
+    const pull = this.#pullsOf(workspaceId).find((one) => one.state === 'red' && one.since > enough.at)
+    if (pull) {
+      const old = asOf(pull, this.#github().silent, this.#facts.now)
+      return this.#is('problem', pull.since, `Checks failed on ${nameOf(pull)}`, old)
+    }
     return this.#said(id, this.#is('done', enough.at, ENDED_HERE, { detail: enough.left.join('; ') || null }))
   }
 
@@ -536,7 +606,9 @@ class Look {
     const state = this.#said(chat.id, this.#is(is, at, why, { ...waits, detail, ...(until ? { until } : {}) }))
     // What it asked before stands also when its turn did not end well.
     const asks = is === 'paused' ? null : this.#asks(chat)
-    return asks?.is === 'needs' ? { ...asks, what: `${what}, and asks you something` } : state
+    if (asks?.is === 'needs') return { ...asks, what: `${what}, and asks you something` }
+    // Somebody let its work in after that.
+    return (is === 'problem' && this.#wentIn(chat, at, at)) || state
   }
 
   /** Why nothing here goes on by itself now. */
@@ -557,31 +629,70 @@ class Look {
       const since = step.aside?.at ?? step.createdAt
       return this.#said(id, this.#is('needs', since, what, { waitsFor: 'step', detail: step.title, ...more }))
     }
-    if (this.#asksGitHub(workspaceId, at))
-      return this.#is('watches', at, 'Vecdo asks GitHub about it', { waitsFor: 'github', ...more })
-    const { pulls, silent } = this.#github()
-    const pull = pulls.get(workspaceId)
-    const open = pull && !isOver(pull) ? pull : undefined
+    const asked = this.#asksGitHub(workspaceId, at)
+    if (asked) return { ...asked, ...more }
+    const pulls = this.#pullsOf(workspaceId)
+    const open = this.#openOf(pulls)
+    const [last] = pulls
     // Who let it in after the turn had ended saw what spoke against it, and who did that before could not.
-    const isLetIn = pull && !open && (pull.endedAt ?? pull.since) >= at
-    const wrong = isLetIn ? [] : against(this.#ends()(chat), pull)
+    const isLetIn = last && !open && endOf(last) >= at
+    const wrong = isLetIn ? [] : against(this.#ends()(chat), open?.pull ?? last)
     const [first] = wrong.filter(({ isOpen }) => isOpen)
-    const said = { ...(open ? asOf(open, silent, this.#facts.now) : {}), ...more }
-    if (open?.state === 'red') return this.#is('problem', open.since, `Checks failed on ${nameOf(open)}`, said)
+    const said = { ...(open ? asOf(open.pull, this.#github().silent, this.#facts.now) : {}), ...more }
+    const ofPull = open && this.#ofPull(chat, turn, at, open, said)
+    if (ofPull && open.pull.state === 'red') return ofPull
     if (first) return this.#is('problem', at, upperFirst(first.what), said)
-    if (open?.conflicts) return this.#is('problem', open.since, `${nameOf(open)} has conflicts`, said)
+    if (ofPull?.is === 'problem') return ofPull
     const planned = this.#planned(chat, turn, more)
     if (planned?.is === 'problem') return planned
     const below = this.#below(chat, at, more)
-    if (below) return below
+    // What they have to do with its own pull request is hidden only by what really goes on below it.
+    if (below && (ofPull?.is !== 'needs' || (below.is === 'watches' && !below.rests))) return below
     if (planned) return planned
-    if (open) {
-      const waitsFor: WaitsFor = open.state === 'running' ? 'checks' : 'pull'
-      return this.#is('watches', open.since, pullWords(open), { waitsFor, ...said })
-    }
+    if (ofPull) return ofPull
     const [unseen] = wrong
-    if (!pull) return this.#is('done', at, unseen ? upperFirst(unseen.what) : null, more)
-    return this.#is('done', Math.max(at, pull.endedAt ?? pull.since), pullWords(pull), more)
+    if (!last) return this.#is('done', at, unseen ? upperFirst(unseen.what) : null, more)
+    const left = last.state === 'closed' ? this.#leftOf(chat, pulls) : null
+    return this.#is('done', Math.max(at, endOf(last)), leftWords(last, left), more)
+  }
+
+  /**
+   * How a task whose turn ended well stands by the open pull request of it that counts first: it goes on by itself, or is
+   * the user's, once those had a while for it who look at it before them.
+   */
+  #ofPull(
+    chat: Chat,
+    turn: Turn,
+    at: number,
+    { pull, moves }: { pull: KnownPull; moves: Moves },
+    said: Partial<TaskState>,
+  ): TaskState {
+    const { is, what, detail, since, waitsFor, rests } = moves
+    if (is === 'problem') return this.#is('problem', since, what, said)
+    if (is === 'waits') {
+      // While GitHub says nothing for so long, nobody looks any more whether it went on.
+      const { silent } = this.#github()
+      const isUnseen = silent !== null && this.#facts.now - silent > SILENT_MS
+      const quiet = rests || isUnseen ? { rests: true as const } : {}
+      return this.#is('watches', since, what, { waitsFor, ...quiet, ...said, detail })
+    }
+    const from = Math.max(at, since)
+    const who = this.#seesPull(chat, turn.id, from, pull)
+    const more = { waitsFor: 'pull' as const, ...said }
+    if (who) return this.#is('watches', from, pullWords(pull), { ...more, detail: LOOKS_FIRST[who] })
+    return this.#is('needs', from, what, { ...more, detail })
+  }
+
+  /** Who looks at an open pull request before the user does, for a while at most. `null`: nobody. */
+  #seesPull(chat: Chat, turnId: string, from: number, pull: KnownPull): keyof typeof LOOKS_FIRST | null {
+    const [run] = this.#store.listDeciderRuns({ chatId: chat.id, limit: 1 })
+    // It looks at all of it itself before it merges, and waits for GitHub as long as that takes (merging.ts).
+    if (run?.turnId === turnId && run.merge?.state === 'checking') return 'decider'
+    const who = this.#looksFirst(chat, turnId, from)
+    if (who && who !== 'passed') return who
+    const { chatId: botId, stopped } = this.#bot()
+    if (!botId || stopped || this.#isHeld() || this.#facts.now - from > LOOKS_MS) return null
+    return this.#led().has(chat.id) && isLookedAt(this.#store, pullWake(pull)) ? 'bot' : null
   }
 
   /** What it planned for later, or could not do then. */
@@ -613,22 +724,34 @@ class Look {
 
   /**
    * What is open in the tasks of a main chat that has ended its own turn, which `waitsFor` says, also where one of them is
-   * stopped by a problem. `null`: nothing.
+   * stopped by a problem. It rests where nothing goes on in any of them until the user does something there. `null`:
+   * nothing is open.
    */
   #below(chat: Chat, at: number, more: Partial<TaskState>): TaskState | null {
     const tasks = this.#tasksOf(chat)
-    const of = (...is: TaskIs[]) => tasks.filter((task) => is.includes(task.is)).length
-    const [goOn, need, problem, paused] = [of('works', 'watches'), of('needs'), of('problem'), of('paused')]
-    if (goOn + need + problem + paused === 0) return null
+    const goesOn = ({ is, rests }: TaskState) => is === 'works' || (is === 'watches' && !rests)
+    const open = {
+      goOn: tasks.filter(goesOn),
+      need: tasks.filter(({ is, rests }) => is === 'needs' || (is === 'watches' && rests)),
+      problem: tasks.filter(({ is }) => is === 'problem'),
+      paused: tasks.filter(({ is }) => is === 'paused'),
+    }
+    const all = Object.values(open).flat()
+    if (all.length === 0) return null
+    const [goOn, need, problem, paused] = [open.goOn, open.need, open.problem, open.paused].map((some) => some.length)
+    const of = count(tasks.length, 'task')
     const what = [
-      goOn > 0 && `${goOn} of its ${count(tasks.length, 'task')} ${goOn === 1 ? 'goes' : 'go'} on`,
-      need > 0 && `${need} ${need === 1 ? 'needs' : 'need'} you`,
-      problem > 0 && `${problem} stopped by a problem`,
-      paused > 0 && `${paused} paused`,
-    ].filter((part) => part !== false)
-    const words = `${goOn > 0 ? '' : `Of its ${count(tasks.length, 'task')}, `}${what.join(', ')}`
-    const is = goOn + need > 0 ? 'watches' : problem > 0 ? 'problem' : 'paused'
-    return this.#is(is, at, words, { waitsFor: 'tasks', ...more })
+      goOn && `${goOn} of its ${of} ${goOn === 1 ? 'goes' : 'go'} on`,
+      need && `${need} ${need === 1 ? 'needs' : 'need'} you`,
+      problem && `${problem} stopped by a problem`,
+      paused && `${paused} paused`,
+    ].filter((part) => typeof part === 'string')
+    const words = `${goOn ? '' : `Of its ${of}, `}${what.join(', ')}`
+    const is = goOn || need ? 'watches' : problem ? 'problem' : 'paused'
+    const rests = is === 'watches' && !goOn ? { rests: true as const } : {}
+    // Since the last of them stands so, or it has ended its own turn after that.
+    const since = Math.max(at, ...(goOn ? open.goOn : all).map((task) => task.at))
+    return this.#is(is, since, words, { waitsFor: 'tasks', ...rests, ...more })
   }
 
   /**
@@ -685,13 +808,25 @@ class Look {
   }
 
   /**
-   * Whether GitHub is still asked what became of the pull request of a turn that ended a moment ago. Of one that ended
-   * before the engine began, what is known counts, so that nobody hears once more after a restart that it is done.
+   * Whether GitHub still has to say what became of the pull request of a turn that ended: a moment ago, or while it gives
+   * no answer. Of one that ended before the engine began, what is known counts, so that nobody hears once more after a
+   * restart that it is done. `null`: it was asked, or there is nothing to ask.
    */
-  #asksGitHub(workspaceId: string, endedAt: number): boolean {
+  #asksGitHub(workspaceId: string, endedAt: number): TaskState | null {
     const { pulls, now, beganAt } = this.#facts
-    if (endedAt < beganAt || now - endedAt > ASKS_GITHUB_MS || this.#github().silent !== null) return false
-    return pulls.isOnGitHub(workspaceId) !== false && (pulls.askedAt(workspaceId) ?? 0) < endedAt
+    if (pulls.isOnGitHub(workspaceId) === false || (pulls.askedAt(workspaceId) ?? 0) >= endedAt) return null
+    const { silent, list } = this.#github()
+    if (silent === null) {
+      if (endedAt < beganAt || now - endedAt > ASKS_GITHUB_MS) return null
+      return this.#is('watches', endedAt, 'Vecdo asks GitHub about it', { waitsFor: 'github' })
+    }
+    // Where it never answered, like without a sign-in, nobody waits for it. Nor for a task that pushed nothing, and of one
+    // that is open what is known is told with its time.
+    const isWaitedFor = endedAt > silent - ROUND_MS && now - endedAt <= SILENT_MS
+    if (!isWaitedFor || list.length === 0 || !pulls.hasPushed(workspaceId)) return null
+    if (!this.#pullsOf(workspaceId).every(isOver)) return null
+    const detail = 'What became of what it pushed is not known yet'
+    return this.#is('watches', endedAt, 'GitHub gives no answer', { waitsFor: 'github', detail })
   }
 }
 
@@ -707,20 +842,13 @@ const LOOKS_FIRST = {
   main: 'Its main chat looks at it first',
 }
 
+/** The commands for which an agent waits, as it named them: what they are says more than that they run. */
+const commandsOf = (rests: Chat['rests']): string | null =>
+  rests?.runs?.map(({ title }) => title.trim()).join('; ') || null
+
 /** When GitHub said how a pull request is, where that was a while ago or it does not answer now. One that ended stays so. */
 function asOf(pull: KnownPull, silent: number | null, now: number): Pick<TaskPull, 'asOf'> {
   return !isOver(pull) && (now - pull.at > OLD_MS || silent !== null) ? { asOf: pull.at } : {}
-}
-
-/** What is told of a pull request, by what GitHub says of it. */
-function pullWords(pull: KnownPull): string {
-  const { state, draft } = pull
-  const name = nameOf(pull)
-  if (state === 'merged') return `${name} was merged`
-  if (state === 'closed') return `${name} was closed without being merged`
-  if (state === 'running') return `Checks run on ${name}`
-  if (draft) return `${name} is a draft`
-  return state === 'green' ? `${name} is green, not merged yet` : `${name} is open, without checks`
 }
 
 function byChat<T extends { chatId: string }>(rows: readonly T[]): Map<string, T[]> {

@@ -41,7 +41,13 @@ function setup(first = '') {
     pulls: {
       known: () => known.pulls,
       of: (id) => known.pulls.list.filter(({ workspaceId }) => workspaceId === id),
-      ...{ askedAt: () => now, isOnGitHub: () => false, finds: async () => {}, lookAt: async () => {} },
+      ...{
+        askedAt: () => now,
+        isOnGitHub: () => false,
+        hasPushed: () => false,
+        finds: async () => {},
+        lookAt: async () => {},
+      },
     },
     ...{ stands: (id) => known.stands(id), goesOn: () => 'no' },
   })
