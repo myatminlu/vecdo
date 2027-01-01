@@ -37,7 +37,6 @@ import {
 // to the clock, the engine and the login meanwhile. The provider is pretended: it refuses a login for as long as one of
 // its windows is full by the clock of the test, as the real ones do, and its CLI says what is left.
 
-vi.setConfig({ testTimeout: 60_000 })
 const left = timeLeft()
 const PATIENTLY = {
   interval: 20,
