@@ -2270,11 +2270,11 @@ test('a line that makes more of its words than it says is written out first, wha
     world,
     'Hides',
     'Now deploy it.',
-    lines.map((line) => `run ${line}`),
+    [...lines, lines[0]].map((line) => `run ${line}`),
   )
-  // Its agent is told so once in a turn, and nobody asks whether the words mean such a line.
-  expect((await askedOf(world, hides.id)).map(({ way }) => way ?? null)).toEqual(['plain', null, null])
-  expect((await leftRows(world)).map(({ detail }) => detail)).toEqual(lines.slice(1))
+  // Its agent is told so of each of them, once, and nobody asks whether the words mean such a line.
+  expect((await askedOf(world, hides.id)).map(({ way }) => way ?? null)).toEqual(['plain', 'plain', 'plain', null])
+  expect((await leftRows(world)).map(({ detail }) => detail)).toEqual(lines.slice(0, 1))
   expect(checks()).toEqual([])
   // What only stands between quotes, or has no more than one word in it, is as it is written.
   const plain = [`${DEPLOY} --meta "a={x,y} | xargs z"`, `${DEPLOY} --meta parallel={0}`]

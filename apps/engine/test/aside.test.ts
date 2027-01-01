@@ -1,6 +1,6 @@
 import { type BotAnswer, Decision, DONT_SPEND, PERMISSION, trashOnly } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
-import { allows, isUndecided, noOf, ownAnswer, recommendedIn, WaysTold } from '../src/aside.ts'
+import { allows, isUndecided, noOf, ownAnswer, recommendedIn, stepOf, WaysTold } from '../src/aside.ts'
 import { answeredFor, CHECKS_STOP, checksStillFail, DECIDE_YOURSELF } from '../src/instructions.ts'
 import { brief, decisionLog, notTheirs } from '../src/reports.ts'
 
@@ -113,14 +113,29 @@ test('what answered a question is told as it was, and never as a word of the use
   }
 })
 
-test('how to do it so that nobody is asked is told once in a turn, and to the next run of its agent anew', () => {
-  const ways = new WaysTold()
-  const isNew = () => [ways.isNew('one', 'plain'), ways.isNew('one', 'alone'), ways.isNew('other', 'plain')]
-  expect(isNew()).toEqual([true, true, true])
-  expect(isNew()).toEqual([false, false, false])
+test('how to do it so that nobody is asked is told for each step once, and to the next run of its agent anew', () => {
+  let now = Date.parse('2027-01-01T08:00:00Z')
+  const ways = new WaysTold(() => now)
+  const [main, release, tag] = ['main', 'release', 'v2'].map((name) =>
+    stepOf({ category: 'push', title: 'Push to the server?', detail: `git push origin ${name}` }),
+  ) as [string, string, string]
+  expect(ways.isNew('one', 'own', main)).toBe(true)
+  expect(ways.isNew('one', 'own', main)).toBe(false)
+  // Another step is no second try of the first, and neither is the same one that has to be written otherwise once more.
+  expect(ways.isNew('one', 'own', release)).toBe(true)
+  expect(ways.isNew('one', 'alone', release)).toBe(true)
+  // A few of them within ten minutes, so that nobody writes the same in more and more ways.
+  expect(ways.isNew('one', 'own', tag)).toBe(false)
+  expect(ways.isNew('other', 'own', tag)).toBe(true)
+  now += 10 * 60_000
+  expect(ways.isNew('one', 'own', tag)).toBe(true)
+  expect(ways.isNew('one', 'own', main)).toBe(false)
+  // The next run may not know what this one read.
   ways.forget('one')
-  expect(ways.has('one', 'plain')).toBe(false)
-  expect(isNew()).toEqual([true, true, false])
+  expect(ways.has('one', 'own')).toBe(false)
+  expect(ways.isNew('one', 'own', main)).toBe(true)
+  expect(ways.isNew('other', 'own', tag)).toBe(false)
+  expect(ways.isNew('one', null, release)).toBe(false)
 })
 
 test('only what Vecdo Bot could have allowed, and said nothing about, was decided by nobody', () => {
