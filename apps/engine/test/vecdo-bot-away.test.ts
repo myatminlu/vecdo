@@ -45,8 +45,9 @@ test('once a day in the morning the user is told what happened, never twice, and
 
   time.ahead += 12 * HOUR + MINUTE
   await vi.waitFor(() => expect(summedOf(chat.events)).toHaveLength(1), PATIENTLY)
+  // A name is told in plain words, whatever was written in it (`asName`).
   expect(summedOf(chat.events)[0]).toMatch(
-    /^What happened in the last 21 h while you were not asked, from .+ 12:\d\d to .+ 09:\d\d: 1 failed, 1 task finished\. “Broke \*\*it\*\*”: Failed\.$/,
+    /^What happened in the last 21 h while you were not asked, from .+ 12:\d\d to .+ 09:\d\d: 1 failed, 1 task finished\. “Broke it”: Failed\.$/,
   )
   // What an app shows as a notification has no word of a task.
   const { told } = await get()
@@ -64,7 +65,7 @@ test('once a day in the morning the user is told what happened, never twice, and
   await has('Later', 'finished')
   time.ahead += DAY
   await vi.waitFor(() => expect(summedOf(chat.events)).toHaveLength(2), PATIENTLY)
-  expect(summedOf(chat.events)[1]).toContain(': 1 failed, 1 task finished. “Broke **it**”: Failed.')
+  expect(summedOf(chat.events)[1]).toContain(': 1 failed, 1 task finished. “Broke it”: Failed.')
   expect((await get()).told?.at).toBeGreaterThan(told?.at ?? 0)
 })
 
