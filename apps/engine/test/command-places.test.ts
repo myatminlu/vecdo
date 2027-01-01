@@ -144,6 +144,38 @@ test('no place is kept for good: after twenty minutes others begin, and the agen
   expect(a.places.isBusy).toBe(false)
 })
 
+test('where its agent has only a moment left, what waits does not run any more, and what it still runs waits for nobody', async () => {
+  const queue = new CheckQueue({ places: 1 })
+  const [a, b, c] = [run(queue, 'a'), run(queue, 'b'), run(queue, 'c')]
+  await a.asks('1', 'pnpm exec vitest run')
+  await b.asks('2', 'pytest')
+  await c.asks('3', 'jest')
+  b.places.hurries()
+  await vi.advanceTimersByTimeAsync(0)
+  expect([b.ended, b.told1(), b.places.isWaiting]).toEqual([['2'], null, false])
+  // What is half done may need one more of them to be taken back.
+  await b.asks('4', 'pnpm build')
+  expect(b.began).toEqual(['4'])
+  a.places.ended('1')
+  await vi.advanceTimersByTimeAsync(0)
+  expect(c.began).toEqual([]) // it has a place like any other
+  b.places.close()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(c.began).toEqual(['3'])
+})
+
+test('a command that cannot be looked at runs at once, as one of which nothing is known', async () => {
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+  const queue = new CheckQueue({ places: 1 })
+  const [a, b] = [run(queue, 'a'), run(queue, 'b')]
+  await a.asks('1', 'pnpm exec vitest run')
+  // Every object has something of this name, over which the words of a line stumbled.
+  await b.asks('2', 'constructor && npx jest')
+  expect(b.began).toEqual(['2'])
+  expect(log).toHaveBeenCalledOnce()
+  log.mockRestore()
+})
+
 test('what builds first and then stays, like a server, has its place for as long as most builds take', async () => {
   const queue = new CheckQueue({ places: 1 })
   const [a, b] = [run(queue, 'a'), run(queue, 'b')]

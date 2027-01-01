@@ -1,19 +1,28 @@
+import { randomUUID } from 'node:crypto'
 import { CONTINUE, PERMISSION } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { quiet, Run } from './played.ts'
-import { isLeft, looks, PATIENTLY, type Script, setup, tool, waits } from './vecdo-bot-setup.ts'
+import { does, isLeft, looks, PATIENTLY, type Script, setup, tool, waits } from './vecdo-bot-setup.ts'
 
 // Of the agents that Vecdo Bot leads only those count that really work, as the owner asked on 2027-01-01: that day seven
 // worked and eight only waited, and nothing new could begin because as many as they allowed were fifteen. What they
-// allowed is never passed by that (agent-places.ts).
+// allowed is never passed by that (bot-places.ts).
 
 const newTask = (project: { name: string }, name: string) =>
   tool('new_task', { project: project.name, name, task: `${name} now` })
 
+/** The agent of this run uses a tool of Vecdo. Gives what that says. */
+async function uses({ input }: Run, name: string, args: object): Promise<string> {
+  let said = ''
+  for await (const event of does(tool(name, args))(input, new Promise(() => {})))
+    if (event.type === 'text.delta') said += event.text
+  return said
+}
+
 /** The bot may have so many agents work at once, which do what the test says, each by the name of its task. */
-async function world(agents: number, more: Parameters<typeof setup>[0] = {}) {
+async function world(agents: number | null, more: Parameters<typeof setup>[0] = {}) {
   const made = await setup({
-    ...{ bot: { agents }, agentPlaces: { givesUpMs: 50, lookMs: 20 }, checkQueue: { places: 1, lookMs: 20 } },
+    ...{ bot: { agents }, botPlaces: { givesUpMs: 50, lookMs: 20 }, checkQueue: { places: 1, lookMs: 20 } },
     ...more,
   })
   const runs: Run[] = []
@@ -41,6 +50,9 @@ async function world(agents: number, more: Parameters<typeof setup>[0] = {}) {
     /** What the bot is told when it wants to start one more. */
     wants: (name: string) => made.tell('Go', newTask(made.project, name)),
     used: async () => (await made.get()).board.brakes.agents.used,
+    /** What the bot was woken with because there is room. */
+    room: () =>
+      made.botInputs().flatMap(({ text }) => text.split('\n').filter((line) => line.startsWith('- There is room for'))),
     heldOf: async (name: string) => (await made.chatNamed(name))?.held,
   }
 }
@@ -126,6 +138,21 @@ test('one that waits for the user makes room, and goes on at once when they answ
   three.ends()
 })
 
+test('a command that runs beside an open question counts, and not the question alone', async () => {
+  const { begins, used, decided, wants } = await world(1)
+  const one = await begins('Task 1')
+  const works = one.command('git status')
+  await works.runs()
+  one.asks('Which colour?', 'Red', 'Blue')
+  await decided('Which colour?', waits)
+  await quiet()
+  expect(await used()).toBe(1)
+  expect(await wants('Task 2')).toContain('the owner allows 1 at once')
+  works.ends()
+  await vi.waitFor(async () => expect(await used()).toBe(0), PATIENTLY)
+  await begins('Task 2')
+})
+
 test('what the bot looks at first is soon answered, so only what it leaves to the user makes room', async () => {
   const { begins, used, decided, busy } = await world(1, { answers: true })
   const one = await begins('Task 1')
@@ -159,6 +186,105 @@ test('a permission that waits for the user makes room too, and a stop ends the w
   expect(waiting.is.now).toBe('over')
   expect(await heldOf('Task 2')).toBeUndefined()
   three.ends()
+})
+
+test('a pause counts at once also while a tool of Vecdo waits for the place of its agent', async () => {
+  const { begins, used, client, has, heldOf } = await world(1)
+  const one = await begins('Task 1')
+  one.rests('watches')
+  await vi.waitFor(async () => expect(await used()).toBe(0), PATIENTLY)
+  await begins('Task 2')
+  one.rests()
+  one.play({ type: 'tool.started', id: 'outside', kind: 'other', title: 'run_outside_guard' })
+  uses(one, 'run_outside_guard', { command: 'git log', why: 'The guard blocks it.' }).catch(() => {})
+  await vi.waitFor(async () => expect(await heldOf('Task 1')).toBeDefined(), PATIENTLY)
+  const from = performance.now()
+  await client().request('pause.start', { id: randomUUID(), chatIds: [(await has('Task 1', 'running')).id] })
+  await has('Task 1', 'paused')
+  // Else the pause would have waited a minute for the end of that step (`pauseGraceMs`).
+  expect(performance.now() - from).toBeLessThan(30_000)
+  expect(await heldOf('Task 1')).toBeUndefined()
+})
+
+test('one that waits for the internet makes room, and has no command run after that before it has a place again', async () => {
+  const internet = { isThere: true }
+  const { begins, used, heldOf, next, runs } = await world(1, { online: async () => internet.isThere })
+  const one = await begins('Task 1')
+  internet.isThere = false
+  one.play({ type: 'turn.failed', reason: 'network', message: 'It lost its connection' }, null)
+  await vi.waitFor(async () => expect(await used()).toBe(0), PATIENTLY)
+  const two = await begins('Task 2')
+  await two.command('git status').runs()
+  const before = runs.length
+  internet.isThere = true
+  const waiting = (await next(before)).command('git log')
+  await vi.waitFor(async () => expect(await heldOf('Task 1')).toMatchObject({ waitsFor: 'agents' }), PATIENTLY)
+  two.ends()
+  await waiting.runs()
+})
+
+// Each of the two has what the other one waits for: the budget is held for the one that gave its place away.
+test.each([1, null])(
+  'a key with little left holds nobody up who waits for a place, with the number %s',
+  async (agents) => {
+    const { key, led, start, runs, next, eventsOf } = await world(agents)
+    await key('Key', 10)
+    const [one, two] = [await led('One'), await led('Two')]
+    await start(one.id, 'Task 1 now', 'Key')
+    const first = await next(0)
+    for (let step = 0; step < 7; step++) first.play({ type: 'text.delta', text: 'step ' }, { type: 'cost', usd: 1 })
+    const before = first.command('git status')
+    await before.runs()
+    before.ends()
+    first.rests('watches')
+    await quiet()
+    await start(two.id, 'Task 2 now', 'Key')
+    const says = async () =>
+      (await eventsOf(two.id)).flatMap(({ event }) => (event.type === 'notice' ? [event.text] : [])).join()
+    await vi.waitFor(async () => expect(await says()).toContain('The task waits'), PATIENTLY)
+    first.rests()
+    await first.command('git log').runs()
+    expect(runs).toHaveLength(1)
+    first.ends()
+    await next(1)
+  },
+)
+
+test('a main chat that was refused is told of again only once there is room for it and for what it starts', async () => {
+  const { begins, client, room, used, has, tell } = await world(2)
+  const main = await begins('Task 1')
+  const tasks = ['Task 2', 'Task 3'].map((name) => ({ name, task: `${name} now` }))
+  expect(await uses(main, 'new_tasks', { tasks })).toContain(
+    '1 agents work now, and the owner allows 2 at once. One that only waits does not count. There is room for 1 more, not for 2. Start 1 and put the rest into the todo list: you are woken when there is room for one more.',
+  )
+  main.ends()
+  const { id } = await has('Task 1', 'finished')
+  await vi.waitFor(async () => expect(await used()).toBe(0), PATIENTLY)
+  // It would need one of the two itself, so it would hear the same once more, and again at each of its ends.
+  await quiet()
+  await quiet()
+  await tell('Anything new?', 'say No.')
+  expect(room()).toEqual([])
+  await client().request('settings.set', { vecdoBot: { agents: 3 } })
+  await vi.waitFor(() => expect(room()).toHaveLength(1), PATIENTLY)
+  expect(room()[0]).toContain(`It was wanted by the task ${id.slice(0, 8)} "Task 1": tell it.`)
+})
+
+test('of several that a main chat wants the rest is told of once one more may begin, and not before', async () => {
+  const { begins, room, next, runs } = await world(2, { settings: { fullPermission: true } })
+  const main = await begins('Task 1')
+  const tasks = ['Task 2', 'Task 3'].map((name) => ({ name, task: `${name} now` }))
+  expect(await uses(main, 'new_tasks', { tasks })).toContain('Start 1 and put the rest into the todo list')
+  const before = runs.length
+  expect(await uses(main, 'new_task', { name: 'Task 2', task: 'Task 2 now' })).toContain('Started the task')
+  const two = await next(before)
+  await quiet()
+  expect(room()).toEqual([])
+  two.rests('watches')
+  await vi.waitFor(() => expect(room()).toHaveLength(1), PATIENTLY)
+  expect(await uses(main, 'new_task', { name: 'Task 3', task: 'Task 3 now' })).toContain('Started the task')
+  await quiet()
+  expect(room()).toHaveLength(1)
 })
 
 test('tests that the CLI takes back while their agent waits for its place leave nothing behind', async () => {

@@ -78,20 +78,18 @@ export class Run {
     }
   }
 
-  /** It asks the user something, with its own tool for that. */
+  /**
+   * It asks the user something. No CLI says a step for that: Claude and Antigravity leave their tool for it out, and Codex
+   * asks in a message and may go on without the answer.
+   */
   asks(title: string, ...options: string[]) {
-    const id = randomUUID()
-    this.play({ type: 'tool.started', id, kind: 'other', title: 'A question' })
     const question = {
       ...{ title, detail: null, multiple: false },
       options: options.map((label) => ({ label, description: '' })),
     }
     const is = { answer: null as string | null }
     this.input.ask(question).then(
-      (answer) => {
-        is.answer = answer
-        this.play({ type: 'tool.finished', id, ok: true })
-      },
+      (answer) => (is.answer = answer),
       () => (is.answer = 'over'),
     )
     return is

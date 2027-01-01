@@ -453,7 +453,7 @@ export const workingForBot = (store: Store): string[] => turnsForBot(store).map(
 /**
  * Those of them that count where the user allows only so many at once, as the owner asked on 2027-01-01: not one that does
  * nothing now but wait (`Store.isIdle`), for which others work meanwhile. One that has something to do again counts, also
- * while it waits for its place (agent-places.ts), so that nothing new begins in front of it.
+ * while it waits for its place (bot-places.ts), so that nothing new begins in front of it.
  */
 export const atWorkForBot = (store: Store): Chat[] =>
   turnsForBot(store).filter(({ lastTurn }) => lastTurn === null || !store.isIdle(lastTurn.id))

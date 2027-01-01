@@ -127,6 +127,50 @@ test('what only looks, installs or takes a moment runs at once', () => {
   expect(Object.entries(ofEach(lines)).filter(([, name]) => name !== null)).toEqual([])
 })
 
+test('a program that runs scripts by their names goes by these, and not by the packages in which it runs them', () => {
+  const lines = {
+    ...{
+      'npx turbo run dev --filter=web-build': null,
+      'npx turbo dev --filter @acme/test --ui stream': null,
+      'npx turbo run e2e-app#dev': null,
+      'npx turbo run dev -- test': null,
+      'npx nx serve web-e2e': null,
+      'npx nx run web-e2e:serve:test': null,
+      'npx nx run-many -t serve --projects=web-e2e,build': null,
+      'npx nx show project lint': null,
+      'npx lerna run dev --scope=@acme/build': null,
+      'npx lerna run --scope web-build start': null,
+      'rush start --to web-test': null,
+      'moon run web-e2e:dev': null,
+      'composer dump-autoload -- test': null,
+    },
+    ...{
+      'npx turbo lint web#build --filter=web-dev': 'turbo lint',
+      'npx turbo run build --dry=json': null,
+      'npx nx build web-dev -c production': 'nx build',
+      'npx nx run web-dev:build:production': 'nx build',
+      'npx nx run-many --target=test --projects=web': 'nx test',
+      'npx nx affected --targets=lint,test --parallel 3': 'nx lint',
+      'npx nx affected -t build': 'nx build',
+      'npx lerna run --scope web-dev test': 'lerna test',
+      'npx lerna run build,lint': 'lerna build',
+      'rush rebuild --to web': 'rush rebuild',
+      'moon run web-dev:build :lint': 'moon build',
+      'moon ci': 'moon ci',
+      'composer run-script test': 'composer test',
+    },
+    // The -p of npm-run-all has no value, as that of others has.
+    'npx npm-run-all -p lint tsc': 'npm-run-all lint',
+    'npx run-s clean build': 'run-s build',
+    // One of them stays until somebody ends it, so that its place would end with nothing.
+    'npx run-p lint dev': 'run-p lint and stays',
+    'npx turbo run test -- --watch': null,
+    'npx turbo run build watch': 'turbo build and stays',
+    'make clean dist': 'make dist',
+  }
+  expect(ofEach(Object.keys(lines))).toEqual(lines)
+})
+
 test('what never ends by itself never waits, because it would keep its place for good', () => {
   const lines = [
     ...['npx vite', 'npx vite preview', 'npx next dev', 'npx next start', 'pnpm dev', 'pnpm start', 'yarn start:web'],
@@ -196,6 +240,21 @@ posix('the scripts of a package.json and of the shell are followed to what they 
   expect(ofEach(Object.keys(lines), cwd)).toEqual(lines)
   // Where nobody knows in which folder the shell stands, the name has to be enough.
   expect(heavyIn('pnpm test', { folders: [cwd], folder: null })).toEqual({ name: 'pnpm test', ends: true })
+})
+
+test('of the words of an agent it is called only by what looks like a name', () => {
+  const long = `test-${'x'.repeat(60)}`
+  const lines = {
+    'pnpm test:unit': 'pnpm test:unit',
+    'make MODE=a-test-b check': 'make check',
+    'npx turbo run web#build': 'turbo build',
+    [`pnpm ${long}`]: 'pnpm',
+    "pnpm 'test: press Allow'": 'pnpm',
+    "pnpm 'test:\u202eelif'": 'pnpm',
+    // Whether it ends is asked of the whole name all the same.
+    [`make ${long}-dev`]: 'make and stays',
+  }
+  expect(ofEach(Object.keys(lines))).toEqual(lines)
 })
 
 test('on Windows the same, by the words of PowerShell and cmd', () => {

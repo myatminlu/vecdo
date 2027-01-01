@@ -23,7 +23,7 @@ import { type Call, cmdLine, type Dialect, ownWords, powerShellRuns, programOf, 
 
 /** What a command runs that uses much of the computer. */
 export interface Heavy {
-  /** In a word or two, like vitest or pnpm build. */
+  /** In a word or two, like vitest or pnpm build. What the agent calls it is in it only where that looks like a name. */
   name: string
   /** Whether it ends by itself. `pnpm build && pnpm start` does not, and with some nobody can tell. */
   ends: boolean
@@ -43,6 +43,9 @@ const FOLLOW_MS = 300
 const DEEPEST = 6
 /** Among how many words behind `docker exec` and `docker run` the command in the container is looked for. */
 const MOST_WORDS = 200
+/** What a name that people give to a script or a target is made of, and how long it is at most to be shown. */
+const IN_NAMES = new Set('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789:-_./#@')
+const LONGEST_NAME = 40
 /** Programs that read each file by itself take a moment for so many that are named one by one. */
 const MOST_FILES = 10
 
@@ -135,7 +138,7 @@ const WITH_WORD: ReadonlyMap<string, ReadonlySet<string>> = new Map(
 /** With these words a program only tells something and ends at once, whatever it does else. */
 const ONLY_TELLS = split(`
   --help --version --listTests --list-tests --showConfig --show-config --print-config --list --collect-only
-  --co --init --clearCache --env-info --dry-run --stop --status
+  --co --init --clearCache --env-info --dry-run --dry --dry=json --stop --status
 `)
 const TELLS_ALONE = split('-v -V -h -version list init')
 /** And with these it stays until somebody ends it. */
@@ -207,9 +210,10 @@ const OF_MANAGER = split(`
 /** With these they start a program of the project, or of a package that they get for it. */
 const STARTS_PROGRAM = split('exec dlx x')
 /** Their options with a value of its own, which is no name of a script. */
-const TAKES_VALUE = split(
-  '-C --dir --prefix --cwd -F --filter -w --workspace --loglevel --reporter -f --file -p --project',
-)
+const TAKES_VALUE = split(`
+  -C --dir --prefix --cwd -F --filter -w --workspace --loglevel --reporter -f --file -p --project --projects --scope
+  --exclude --ignore --since
+`)
 /** They run a file by its name, like `bundle exec rspec`, `xcrun xcodebuild` or `php artisan`. */
 const BY_FILE_NAME = split('php ruby bundle xcrun fvm')
 const CONTAINERS = split('docker podman nerdctl docker-compose podman-compose')
@@ -222,6 +226,8 @@ const ELSE_IN_CONTAINERS = split(`
 `)
 /** They run the scripts of several packages, or several scripts, by their names. */
 const RUNS_NAMES = split('turbo nx lerna rush moon wireit npm-run-all npm-run-all2 run-p run-s wsrun ultra composer')
+/** Behind these options of nx stand its targets, when it runs them in several projects. */
+const TARGETS_OF_NX = split('-t --target --targets')
 /** They run what a file of theirs says behind a name. */
 const BY_TARGET = split('make gmake nmake just task go-task rake invoke inv poe gulp grunt jake mage mise fastlane')
 /** Without a name these build what stands first in their file. */
@@ -229,7 +235,8 @@ const BUILDS_ALONE = split('make gmake nmake')
 
 /** Parts of the names that people give to scripts and targets that do such work. */
 const NAMES = split(`
-  test tests testing spec unit integration e2e coverage bench build builds compile bundle lint eslint typecheck types tsc
+  test tests testing spec unit integration e2e coverage bench build builds rebuild compile bundle lint eslint typecheck
+  types tsc
   check checks ci verify validate analyze clippy vet
 `)
 /** And for the targets of make and the like also these. */
@@ -254,9 +261,9 @@ const TELLS_IN_XCODE = split(`
 
 /** What stands in a line, as far as its words say it. */
 interface Seen {
-  /** What is heavy for sure, and what only its name says. */
+  /** What is heavy for sure, and what only its name says: the program, and what the agent or the project calls it. */
   heavy: string[]
-  named: string[]
+  named: [program: string, name: string][]
   /** Something in it stays until somebody ends it. */
   stays: boolean
   /** It runs scripts that say more: those of a package.json, or files of the shell. */
@@ -279,8 +286,12 @@ export function heavyIn(line: string, { folders, folder, dialect = 'sh' }: Heavy
     for (const script of scripts) lookAt(callsOf(script.line) ?? [], seen)
     for (const file of files) lookAt(callsOfScript(bytesOf(file)?.toString('utf8') ?? '', file) ?? [], seen)
   }
-  const name = seen.heavy[0] ?? seen.named[0]
-  return name === undefined ? null : { name, ends: !seen.stays && !isUnsure(name) }
+  const [sure] = seen.heavy
+  if (sure !== undefined) return { name: sure, ends: !seen.stays }
+  const [said] = seen.named
+  if (!said) return null
+  const [program, name] = said
+  return { name: isShown(name) ? `${program} ${name}` : program, ends: !seen.stays && !isUnsure(name) }
 }
 
 function lookAt(calls: readonly Call[], seen: Seen, depth = 0): void {
@@ -329,7 +340,11 @@ function startsOf(words: readonly string[], seen: Seen, call?: Call): Iterable<S
   }
   const does = kindOf(program, args)
   if (does === 'heavy' || does === 'builds') seen.heavy.push(program)
-  if (does === 'named') seen.named.push([program, nameIn(args)].join(' '))
+  if (does === 'named') {
+    const names = namesIn(program, args)
+    seen.named.push([program, names.find(isNamed) ?? names.find((name) => TARGETS.has(name)) ?? ''])
+    if (names.some(staysByName)) seen.stays = true
+  }
   if (does === 'stays' || does === 'builds') seen.stays = true
   // A script of the shell by its own name.
   if (does === null && (path.includes('/') || path.includes('\\') || extname(path) !== '')) seen.follows = true
@@ -364,14 +379,42 @@ function kindOf(program: string, args: readonly string[]): Kind {
   // With a toolchain in front, like `cargo +nightly test`.
   const verb = words.find((word) => !word.startsWith('+')) ?? ''
   if (WITH_WORD.get(program)?.has(verb)) return isWatched ? 'stays' : 'heavy'
-  if (RUNS_NAMES.has(program)) {
-    const names = args.flatMap((word) => word.split('=')).flatMap((word) => word.split(','))
-    return names.some((name) => isNamed(name)) ? 'named' : null
+  const byTarget = BY_TARGET.has(program)
+  if (!byTarget && !RUNS_NAMES.has(program)) return null
+  const names = namesIn(program, args)
+  if (names.length === 0 && BUILDS_ALONE.has(program)) return 'heavy'
+  if (!names.some((name) => isNamed(name) || (byTarget && TARGETS.has(name)))) return null
+  return args.includes('--watch') ? 'stays' : 'named'
+}
+
+/**
+ * The scripts, tasks or targets that a program is to run: neither a value that it gets, like in `make MODE=ci test`, nor
+ * the packages in which, like in `turbo run dev --filter=web-build` and `nx serve web-e2e`.
+ */
+function namesIn(program: string, args: readonly string[]): string[] {
+  const end = args.indexOf('--') // what stands behind it is for what they run
+  const own = end < 0 ? args : args.slice(0, end)
+  const words = after(own).filter((word) => !word.includes('='))
+  const isRun = words[0] === 'run' || words[0] === 'run-script'
+  const names = isRun ? words.slice(1) : words
+  switch (program) {
+    case 'nx': // `nx build web`, `nx run web:build:production` and `nx run-many -t lint test -p web`
+      if (words[0] === 'run-many' || words[0] === 'affected') return valuesOf(own, TARGETS_OF_NX)
+      return names.slice(0, 1).map((name) => (isRun ? targetIn(name, ':') : name))
+    case 'moon':
+      return isRun ? names.map((name) => targetIn(name, ':')) : names.slice(0, 1)
+    case 'turbo':
+      return names.map((name) => targetIn(name, '#'))
+    case 'lerna':
+    case 'rush':
+    case 'composer':
+      return names.slice(0, 1).flatMap((name) => name.split(','))
+    case 'npm-run-all':
+    case 'npm-run-all2': // their -p has no value: it says that the scripts behind it run side by side
+      return own.filter((word) => !word.startsWith('-'))
+    default:
+      return words
   }
-  if (!BY_TARGET.has(program)) return null
-  const targets = words.filter((word) => !word.includes('='))
-  if (targets.length === 0) return BUILDS_ALONE.has(program) ? 'heavy' : null
-  return targets.some((name) => isNamed(name) || TARGETS.has(name)) ? 'named' : null
 }
 
 /** A script of a package.json by its name, or the program of the project that a package manager starts. */
@@ -388,7 +431,7 @@ function ofPackage(program: string, args: readonly string[], seen: Seen): Starte
   if (args.some((word) => ONLY_TELLS.has(word))) return []
   seen.follows = true
   if (args.includes('--watch') || staysByName(name)) seen.stays = true
-  else if (isNamed(name)) seen.named.push(`${program} ${name}`)
+  else if (isNamed(name)) seen.named.push([program, name])
   // All but npm also start a program of the project by its name, like `yarn jest`.
   return program === 'npm' ? [] : [{ words: args.slice(at) }]
 }
@@ -462,19 +505,35 @@ function placesOfWords(args: readonly string[]): number[] {
 }
 const after = (args: readonly string[]): string[] => placesOfWords(args).map((at) => args[at] ?? '')
 
+/** What these options get: in the same word, like `--target=lint,test`, or in those up to the next option. */
+function valuesOf(args: readonly string[], options: ReadonlySet<string>): string[] {
+  const values: string[] = []
+  let isOne = false
+  for (const word of args) {
+    const [option = '', value] = word.split('=')
+    if (word.startsWith('-')) isOne = options.has(option)
+    if (isOne) values.push(...((word.startsWith('-') ? value : word)?.split(',') ?? []))
+  }
+  return values
+}
+/** What of a project is meant, like build of web:build:production or web#build. */
+const targetIn = (name: string, sign: string): string => name.split(sign)[1] ?? name
+
 /** Whether the name of a script or a target says that it is such work, like test:unit, web#build or type-check. */
 const isNamed = (name: string): boolean => {
   const parts = partsOf(name)
   return parts.some((part) => NAMES.has(part)) && !parts.some((part) => WATCHED.has(part))
 }
-const isUnsure = (name: string): boolean => partsOf(name.split(' ').at(-1) ?? '').some((part) => UNSURE.has(part))
+const isUnsure = (name: string): boolean => partsOf(name).some((part) => UNSURE.has(part))
 /** Like dev, start or test:watch. */
 const staysByName = (name: string): boolean =>
   partsOf(name).some((part) => WATCHED.has(part)) || (isUnsure(name) && !isNamed(name))
 const partsOf = (name: string): string[] =>
   [':', '-', '_', '.', '/', '#'].reduce((parts, sign) => parts.flatMap((part) => part.split(sign)), [name])
 
-const nameIn = (args: readonly string[]): string => after(args).find(isNamed) ?? after(args)[0] ?? ''
+/** Whether it may be shown to people as the name of something: it is the agent's word, which may be anything. */
+const isShown = (name: string): boolean =>
+  name !== '' && name.length <= LONGEST_NAME && [...name].every((sign) => IN_NAMES.has(sign))
 
 /** Whether all that a linter gets are a few files by their names. */
 function namesFiles(words: readonly string[]): boolean {

@@ -40,6 +40,19 @@ interface Command {
   over: AbortController
 }
 
+/**
+ * What is heavy in a line, nothing where looking at it fails: this is asked right before the command runs, and a mistake
+ * here must not keep it from that.
+ */
+function lookedAt(line: string, where: HeavyPlace): Heavy | null {
+  try {
+    return heavyIn(line, where)
+  } catch (error) {
+    console.error('Whether a command is a heavy one could not be told', error)
+    return null
+  }
+}
+
 export class CommandPlaces {
   readonly #queue: CheckQueue
   readonly #chatId: string
@@ -50,6 +63,7 @@ export class CommandPlaces {
   /** Those that wait, the one that waits the longest first. */
   readonly #waiting = new Map<Command, Held>()
   readonly #over = new AbortController()
+  #isHurried = false
 
   constructor({
     queue,
@@ -93,13 +107,17 @@ export class CommandPlaces {
   /** The place of a command that wants to run, by the id of its step, `undefined` for one that needs none. */
   of(tool: string, line: string, where: HeavyPlace): Place | undefined {
     this.#forget(tool) // where its CLI asks once more, it begins anew
-    const heavy = heavyIn(line, where)
+    const heavy = lookedAt(line, where)
     if (!heavy || this.#over.signal.aborted) return undefined
     const command: Command = { heavy, leave: null, timer: null, job: null, over: new AbortController() }
     this.#commands.set(tool, command)
     return {
       comes: async () => {
         if (command.leave) return false
+        if (this.#isHurried) {
+          this.#hold(command, this.#queue.take(this.#by))
+          return false
+        }
         const from = performance.now()
         const since = Date.now()
         const waits = (waitsFor: Held['waitsFor']) => this.#tell(command, { what: heavy.name, since, waitsFor })
@@ -139,6 +157,15 @@ export class CommandPlaces {
   /** What its CLI has in the background now, by the ids of its jobs. */
   jobs(running: readonly string[]): void {
     for (const [tool, { job }] of this.#commands) if (job !== null && !running.includes(job)) this.#forget(tool)
+  }
+
+  /**
+   * Its agent only has a moment left, in which it ends what is half done. What waits for its turn does not run any more,
+   * and what it still wants to run has its place at once.
+   */
+  hurries(): void {
+    this.#isHurried = true
+    for (const command of [...this.#waiting.keys()]) command.over.abort()
   }
 
   /** The run was told to end: nothing of it waits any more. What runs has its place until it is over. */

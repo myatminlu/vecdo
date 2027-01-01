@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Held } from '@vecdo/protocol'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import { AgentPlaces } from '../src/agent-places.ts'
+import { BotPlaces } from '../src/bot-places.ts'
 import { TurnEnded } from '../src/decisions.ts'
 import type { Store } from '../src/store.ts'
 
@@ -28,7 +28,7 @@ function setup(agents: number | null = 2) {
     setIdle: (turnId: string, isIdle: boolean) => void (isIdle ? idle.add(turnId) : idle.delete(turnId)),
     setHeld: (chatId: string, what: Held | null) => void (what ? held.set(chatId, what) : held.delete(chatId)),
   }
-  const places = new AgentPlaces(store as unknown as Store)
+  const places = new BotPlaces(store as unknown as Store)
   const runs: string[] = []
   const ended: string[] = []
   const overs = new Map<string, AbortController>()
@@ -107,6 +107,28 @@ test('a short wait costs nothing, so that no place goes back and forth', async (
   }
   await asks('a')
   expect([runs, idle.size]).toEqual([['a'], 0])
+})
+
+test('a command waits in line whatever its agent seems to do, and that place ends like any other', async () => {
+  const { begins, asks, places, runs, idle } = setup(1)
+  begins('a')
+  places.waits('a', true)
+  await vi.advanceTimersByTimeAsync(11 * SECOND)
+  expect([...idle]).toEqual(['a'])
+  begins('b')
+  // By all that is known of it, it still waits for an answer, and it wants to run something all the same.
+  await asks('a')
+  expect([runs, places.lacks('a')]).toEqual([[], true])
+  begins('c')
+  await asks('c')
+  places.ends('b')
+  await vi.advanceTimersByTimeAsync(0)
+  expect([runs, [...idle], places.lacks('a')]).toEqual([['a'], [], false])
+  // Nothing more is heard of it, so it makes room like any other that only waits.
+  await vi.advanceTimersByTimeAsync(9 * SECOND)
+  expect(runs).toEqual(['a'])
+  await vi.advanceTimersByTimeAsync(2 * SECOND)
+  expect([runs, [...idle]]).toEqual([['a', 'c'], ['a']])
 })
 
 test('what the user starts, writes or answers never waits, and counts all the same', async () => {

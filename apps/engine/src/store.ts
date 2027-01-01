@@ -3466,7 +3466,7 @@ export class Store {
   }
 
   /**
-   * What of the agent of a chat waits for its turn to begin (command-places.ts, agent-places.ts), `null` when nothing does
+   * What of the agent of a chat waits for its turn to begin (command-places.ts, bot-places.ts), `null` when nothing does
    * any more.
    */
   setHeld(id: string, held: Held | null): void {

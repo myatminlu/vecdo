@@ -44,6 +44,7 @@ async function setup({ settings = {} }: { settings?: object } = {}) {
       {
         ...{ secrets: memorySecrets(), guard, retryWait: () => 1 },
         ...{ checkQueue: { places: 1, lookMs: 20 }, startLine: { gapMs: 0, lookMs: 20 }, pauseGraceMs: 60_000 },
+        botPlaces: { givesUpMs: 50, lookMs: 20 },
       },
     )
   let engine = await open()
@@ -132,6 +133,20 @@ test('what goes on in the background keeps its place until it ends, and the agen
   expect(second.is.now).toBe('asks')
   a.run.rests()
   await second.runs()
+})
+
+test('an agent that asked something and works on without the answer runs its commands, however long that takes', async () => {
+  const { begins, until, now } = await setup()
+  const { run } = await begins('a')
+  const first = run.command('git status')
+  await first.runs()
+  run.asks('Which currency?', 'USD', 'EUR')
+  await until('a', ({ status }) => expect(status).toBe('waiting'))
+  first.ends()
+  await quiet()
+  await run.command('git log').runs()
+  expect(await now('a')).toMatchObject({ status: 'waiting' })
+  expect((await now('a')).held).toBeUndefined()
 })
 
 test('claude: what its agent leaves in the background has its place until its CLI says that it has ended', async () => {

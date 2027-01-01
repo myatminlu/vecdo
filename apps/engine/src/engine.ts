@@ -14,12 +14,12 @@ import {
   type Turn,
 } from '@vecdo/protocol'
 import { AccountPauses } from './account-pauses.ts'
-import { AgentPlaces, type PlaceTimes } from './agent-places.ts'
 import { Attachments } from './attachments.ts'
 import { Authority } from './authority.ts'
 import { Automations } from './automations.ts'
 import { Backups, type Keeping } from './backups.ts'
 import { BotApp } from './bot-app.ts'
+import { BotPlaces, type PlaceTimes } from './bot-places.ts'
 import { Browser, BrowserTools } from './browser.ts'
 import type { AnyCardKind } from './cards/kind.ts'
 import { CARD_KINDS } from './cards/kinds.ts'
@@ -222,7 +222,7 @@ interface Options {
    */
   checkQueue?: { crowded?: Crowded; places?: number; patienceMs?: number; lookMs?: number }
   /** How long an agent of Vecdo Bot only waits before it counts no more as one that works. Shorter in tests. */
-  agentPlaces?: PlaceTimes
+  botPlaces?: PlaceTimes
   /**
    * How long tasks that go on by themselves wait for each other (`start-line.ts`). Whether the computer is very busy
    * they ask as the checks do, with the `crowded` of `checkQueue`. The times are shorter in tests.
@@ -580,7 +580,7 @@ export async function startEngine(
     },
   })
   const ownBranches = new OwnBranches(store)
-  const places = new AgentPlaces(store, options.agentPlaces)
+  const places = new BotPlaces(store, options.botPlaces)
   const runner = new Runner({
     attachments,
     store,

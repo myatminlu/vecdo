@@ -864,7 +864,7 @@ export class TaskTools {
 
   async #newTask(caller: Caller, asked: Asked): Promise<string> {
     const plan = this.#plan(caller, asked)
-    if (this.#isLed(caller)) this.#bot.mayStart(1, 1)
+    if (this.#isLed(caller)) this.#bot.mayStart(1, 1, caller.turn.chatId)
     const text = asked.task + this.#handed(caller, asked.artifacts) + this.#asides(caller)
     const what = `"${plan.name}" in ${plan.project.name}${plan.create.from ? `, from ${plan.create.from}` : ''}`
     await this.#allow(
@@ -904,7 +904,7 @@ export class TaskTools {
         throw error instanceof Refused ? new Refused(`Task ${n + 1}: ${error.message}`) : error
       }
     })
-    if (this.#isLed(caller)) this.#bot.mayStart(plans.length, plans.length)
+    if (this.#isLed(caller)) this.#bot.mayStart(plans.length, plans.length, caller.turn.chatId)
     const texts = asked.map((one) => one.task + this.#handed(caller, one.artifacts) + this.#asides(caller))
     /** Each in a line, with `by`: who works on it. */
     const lines = (by: (plan: Plan) => string) => {
@@ -1045,7 +1045,7 @@ export class TaskTools {
   async #begin(caller: Caller, plan: Plan, text: string): Promise<string> {
     const { account, model, effort, name, create, modelName, project } = plan
     this.#stillWorks(caller)
-    const free = this.#isLed(caller) ? this.#bot.reserve(1, 1) : null
+    const free = this.#isLed(caller) ? this.#bot.reserve(1, 1, caller.turn.chatId) : null
     let branch: string
     const chatId = randomUUID()
     try {
@@ -1097,7 +1097,7 @@ export class TaskTools {
     const led = this.#isLed(caller)
     const again = turn?.status !== 'running'
     if (led) {
-      if (again) this.#bot.mayStart(agentsMore(this.#store, chat.id), 0)
+      if (again) this.#bot.mayStart(agentsMore(this.#store, chat.id), 0, caller.turn.chatId)
       // Like Vecdo Bot itself: an agent that the user lets work without a guard takes nothing from it.
       if (turn && this.#runner.isUnguarded(turn.id))
         throw new Refused(
@@ -1118,7 +1118,7 @@ export class TaskTools {
     // The user may have chosen another login for that task while they were asked.
     const { accountId, model, effort } = chat.lastTurn && !instead ? this.#store.goesOnAs(chat.lastTurn) : by
     const params = { id: randomUUID(), chatId: chat.id, accountId, model, text: message }
-    const free = led && again ? this.#bot.reserve(agentsMore(this.#store, chat.id), 0) : null
+    const free = led && again ? this.#bot.reserve(agentsMore(this.#store, chat.id), 0, caller.turn.chatId) : null
     const fails = led && again ? this.#bot.failsNote(chat.id) : ''
     let started: Turn
     try {
@@ -1334,7 +1334,7 @@ export class TaskTools {
     if (!command) throw new Refused('Say which command to run.')
     if (!why) throw new Refused('Say why it has to run outside the data guard.')
     const isThere = this.#decisions.whileThere(caller.turn)
-    await this.#runner.untilPlace(caller.turn)
+    await this.#runner.untilPlace(caller.turn, true)
     if (!isThere()) throw new TurnEnded()
     const project = this.#store.getProject(caller.projectId)
     const workspaceId = this.#store.getChat(caller.turn.chatId).workspaceId
