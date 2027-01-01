@@ -441,7 +441,10 @@ test('a task whose turn ended is told on the board by what is still open in it, 
   // What an answer that ended asks holds no agent up, so it has the other mark for that, as in every list.
   const asks = { is: 'needs' as const, what: null, detail: null, at: AT, asks: { count: 1, at: AT } }
   expect(taskWord({ status: 'finished', state: asks })).toEqual({ is: 'asks', text: 'Needs you' })
-  expect(taskWord({ status: 'finished', state: asks, asksBot: true }).is).toBe('works')
+  // What only the bot is asked holds its agent up, so nothing may look as if it worked meanwhile.
+  expect(taskWord({ status: 'finished', state: asks, asksBot: true })).toEqual({
+    ...{ is: 'looks', text: 'Vecdo Bot looks at what it asks' },
+  })
   // The mark is the one that the same task has in every other list, also of one that only waits for a yes to a step.
   const states: TaskState[] = [
     ...(['new', 'works', 'needs', 'watches', 'problem', 'paused', 'stopped', 'done'] as const).map((is) => stands(is)),

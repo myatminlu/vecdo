@@ -419,6 +419,8 @@ test('the card for everything comes once for what the owner wrote, with their ti
   await handEverything(true, until)
   const longer = await tell('Two more days.', asksForAll({ until: clock(until + 2 * DAY) }))
   expect(longer).toContain(`You lead everything already, until ${clock(until)}, and the owner is not asked. Only they`)
+  // Where that is in the app: no line stands over the chat any more.
+  expect(longer).toContain('beside this chat under "Vecdo Bot", or in Settings › Vecdo Bot')
   expect(cards()).toHaveLength(3)
   expect((await get()).everything).toMatchObject({ until })
 })

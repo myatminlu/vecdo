@@ -9,9 +9,9 @@ import type { BotActions } from '../src/renderer/bot/actions.tsx'
 import {
   allOfIt,
   answersAsked,
-  bannerWords,
   Everything,
   everythingNow,
+  farWords,
   firstOfAll,
   fullWords,
   HAND,
@@ -32,8 +32,9 @@ import { type EngineData, EngineState, NO_DATA } from '../src/renderer/state/eng
 import type { Block } from '../src/renderer/task/transcript.ts'
 
 // "Hand over everything, and stop asking me", as the owner chose it on 2026-12-24: the card in the chat of Vecdo Bot, the
-// same as a dialog, the banner while it is so, and where else the user sees it. It is the most that they can hand over, so
-// only their own press begins it or makes it longer, and what is shown is how the engine has it, by the clock of now.
+// same as a dialog, and where the user sees while it is so and takes it back: beside that chat and in the settings, and since
+// 2027-01-01 not over the chat any more. It is the most that they can hand over, so only their own press begins it or makes
+// it longer, and what is shown is how the engine has it, by the clock of now.
 
 const HOUR = 60 * 60_000
 const DAY = 24 * HOUR
@@ -140,6 +141,8 @@ async function open(
     paused?: boolean
     /** They let the Decider merge. */
     deciderMerges?: boolean
+    /** The tasks that the bot leads, of which those stay with it that it started. */
+    led?: string[]
     /** Why the engine refuses, when it does, and how long it takes to answer. */
     fails?: () => string | null | Promise<null>
   } = {},
@@ -165,7 +168,7 @@ async function open(
   const show = (more: Partial<VecdoBot>) => {
     bot = { ...bot, ...more }
     const of = {
-      ...{ client, bot, led: new Set<string>(), projects: given.projects ?? PROJECTS },
+      ...{ client, bot, led: new Set(given.led), projects: given.projects ?? PROJECTS },
       ...{ workspaces: given.workspaces ?? PLACES, paused: given.paused ?? false, onProblem: () => {} },
       deciderMerges: given.deciderMerges ?? false,
     }
@@ -676,159 +679,180 @@ test('the page of a task says who answers its questions, by how the engine treat
 })
 
 const DATA: EngineData = { ...NO_DATA, loaded: true, projects: PROJECTS, workspaces: PLACES }
-const banner =
-  (more: Partial<EngineData> = {}, led: string[] = ['a', 'b', 'c']) =>
-  (bot: VecdoBot) =>
-    createElement(app.EverythingBanner, { bot, data: { ...DATA, ...more }, led: new Set(led) })
+const OFFER = 'Hand over everything…'
+const STOPPED = { at: EVENING, by: 'user' as const, tasks: 2, kept: 0, events: 0 }
 
-test('while it is so, a banner over the chat says how long still, and "Take everything back" works at once', async () => {
-  const { said, says, asked, holder } = await open(banner({}, ['own']), { workspaces: PLACES })
-  expect(said()).toBe('')
-  await says({ everything: handed(EVENING + 26 * HOUR + 12 * 60_000) })
-  const buttons = 'Change how long…Take everything back'
-  const leads = 'Vecdo Bot leads everything and does not ask you'
-  expect(said()).toBe(`${leads} 26 h 12 min left, until Dec 25, 1:02 am${buttons}`)
-  // Without anything new from the engine, it is drawn again every minute.
-  await pass(61_000)
-  expect(said()).toContain('26 h 11 min left')
-  await says({ everything: handed(null) })
-  expect(said()).toBe(`${leads} until you take it back${buttons}`)
-  // One press, and nothing is asked before it, also right after the banner came.
-  await press('Take everything back')
-  expect(asked).toEqual([{ to: false }])
-  expect(holder.querySelector('[data-bot="everything"]')).toBeNull()
-  expect(said()).toBe('You took everything back. Tasks work on as your own, and ask you again.OK')
-  await press('OK')
-  expect(said()).toBe('')
-})
-
-test('after everything was taken back it says what the bot still leads, and nothing of it once it is handed over anew', async () => {
-  const started = [place('one', 'Shop', { leadChatId: 'bot' }), place('gone', 'Shop', { archivedAt: 1 })]
-  const { said, says } = await open(banner({ workspaces: started }, ['one', 'gone']), {
-    bot: { everything: handed(null) },
-  })
-  await press('Take everything back')
-  expect(said()).toContain('and ask you again. It still leads the one that it started itself.')
-  await says({ everything: handed(MORNING, { at: 2 }) })
-  expect(said()).toContain('until Dec 24, 8:00 am')
-  // Over by itself: the chat says so, and what was taken back before is long past.
-  await pass(MORNING - EVENING + 60)
-  expect(said()).toBe('')
-})
-
-test('once something is handed over again, the banner of what was taken back is gone, and paused tasks stay paused', async () => {
-  const bot = { everything: handed(null) }
-  const stopped = { at: EVENING, by: 'user' as const, tasks: 2, kept: 0, events: 0 }
-  const halted = await open(banner(), { bot: { ...bot, stopped } })
-  await press('Take everything back')
-  expect(halted.said()).toContain('Tasks are yours again, and stay paused until you resume them. It still leads the 3')
-  await act(async () => unmounts.pop()?.())
-
-  let projects = PROJECTS
-  const { said, says } = await open((now) => banner({ projects }, [])(now), { bot })
-  await press('Take everything back')
-  expect(said()).toContain('You took everything back. Tasks work on as your own')
-  projects = [project('Shop', { handedAt: 5 }), ...PROJECTS.slice(1)]
-  await says({})
-  expect(said()).toBe('')
-})
-
-test('the banner is true when the bot is stopped, paused, answers nothing any more or cannot work', async () => {
-  const { said, says } = await open(banner(), { bot: { everything: handed(EVENING + 2 * HOUR) } })
-  const left = '2 h left, until Dec 24, 12:50 am'
-  const stopped = { at: EVENING, by: 'user' as const, tasks: 2, kept: 0, events: 0 }
-  await says({ stopped })
-  expect(said()).toContain(
-    `Everything is still handed over While the bot is stopped, its tasks ask you as always · ${left}`,
-  )
-  // A trip wire: the banner under it says why, and that Vecdo itself answers.
-  await says({ stopped: null, halted: { at: EVENING, why: 'It allowed 15 things within 10 minutes.' } })
-  expect(said()).toContain(`Everything is still handed over ${left}`)
-  expect(said()).not.toContain('does not ask you')
-  await says({ halted: null, problem: 'No Claude account is ticked for it.' })
-  expect(said()).toContain(
-    'Vecdo Bot leads everything, but cannot work now You are not asked: Vecdo answers what its tasks ask, or leaves it undone',
-  )
-  // In each of them it can be taken back.
-  expect(find('Take everything back')).toBeDefined()
-  await says({ problem: null, on: false })
-  expect(said()).toBe('')
-  await act(async () => unmounts.pop()?.())
-
-  const pause = { all: { at: EVENING }, pausing: [], kept: 0 } as unknown as EngineData['pause']
-  const paused = await open(banner({ pause }), { bot: { everything: handed(null) } })
-  expect(paused.said()).toContain('While all is paused, what its tasks ask is kept for you · until you take it back')
-})
-
-test('it goes right when the time is over, also when the engine has not said so, like after the computer slept', async () => {
-  const { said, says } = await open(banner(), { bot: { everything: handed(EVENING + HOUR) } })
-  await pass(HOUR - 1_000)
-  expect(said()).toContain('until 11:50 pm')
-  await pass(1_100)
-  expect(said()).toBe('')
-  // Nor does a window that opens with old words of the engine show it.
-  await says({ everything: handed(EVENING - 1) })
-  expect(said()).toBe('')
-})
-
-test('taking it back that did not work is said beside the button, and it still counts as handed over', async () => {
-  let why: string | null = 'The engine is not there.'
-  const { said, asked } = await open(banner(), { bot: { everything: handed(null) }, fails: () => why })
-  await press('Take everything back')
-  expect(said()).toContain('leads everything and does not ask you until you take it back')
-  expect(said()).toContain('It is not taken back: The engine is not there.')
-  why = null
-  await press('Try again')
-  expect(asked).toEqual([{ to: false }, { to: false }])
-  expect(said()).toContain('You took everything back.')
-})
-
-test('what the user took back meanwhile stands in the banner, because it asks them', () => {
-  const taken = (kept: string[]) => takenWords({ kept }, PROJECTS, PLACES)
-  expect([taken([]), taken(['old', 'forgotten'])]).toEqual([null, null])
-  expect(taken(['a'])).toBe('1 task that you took back asks you as before')
-  expect(taken(['a', 'Web'])).toBe('1 project and 1 task that you took back ask you as before')
-  const now = { paused: false, taken: taken(['a']), now: EVENING }
-  const { rest } = bannerWords({ stopped: null, halted: null, problem: null }, handed(null), now)
-  expect(rest).toBe('until you take it back · 1 task that you took back asks you as before')
-})
-
-test('the banner says that it merges, deploys and releases too while the user told it to finish everything', () => {
-  const now = { paused: false, taken: null, now: EVENING }
-  const bot = { stopped: null, halted: null, problem: null }
-  const words = (more: object) => bannerWords({ ...bot, ...more }, handed(null), now)
-  expect(words({ order: EVENING })).toEqual({
-    strong: 'Vecdo Bot finishes everything and does not ask you',
-    rest: 'It merges, deploys and releases too · until you take it back',
-  })
-  // Not without it, with an engine from before it, or while the bot is stopped.
-  for (const more of [{}, { order: null }, { order: EVENING, stopped: { at: EVENING } }])
-    expect(words(more as object).strong).not.toContain('finishes')
-})
-
-test('beside its chat the user begins it and takes it back too, with until when', async () => {
-  // It stands in what is about the bot itself, which is one line until they open it.
+/** What is about the bot itself beside its chat, which is one line until the user opens it, as here. */
+async function beside(given: Parameters<typeof open>[1] = {}) {
   setSideView({ open: ['bot'], groups: {} })
-  const beside = (bot: VecdoBot) =>
+  const board = (bot: VecdoBot) =>
     createElement(app.Board, {
       ...{ bot, own: { keep: 20 } as never, picker: null, notes: [], handed: [] },
       ...{ onOpenTask: () => {}, onOpenProject: () => {}, onManage: () => {} },
     })
-  const { holder, asked, says } = await open(beside)
-  const part = () => holder.querySelector<HTMLElement>('section[aria-label="Handed over"]')
-  expect(part()?.textContent).toBe('Handed overHand over everything…')
-  await press('Hand over everything…', part() as HTMLElement)
+  const opened = await open(board, given)
+  const part = () => opened.holder.querySelector<HTMLElement>('section[aria-label="Handed over"]')
+  /** What stands there under its name. */
+  const tells = () => part()?.textContent?.replace(/^Handed over/, '')
+  /** What its name says while it is folded, for the pointer and for who hears the screen. */
+  const mark = () => {
+    const found = opened.holder.querySelector('[data-part="bot"] h3 [role="img"][title^="Everything"]')
+    return found && [found.getAttribute('title'), found.getAttribute('aria-label'), found.textContent]
+  }
+  return { ...opened, part, tells, mark }
+}
+
+test('while it is so, it stands beside the chat with until when, and "Take back" works at once', async () => {
+  const { part, tells, says, asked } = await beside()
+  expect(tells()).toBe(OFFER)
+  await press(OFFER, part() as HTMLElement)
   expect(dialog()?.getAttribute('aria-label')).toBe(TITLE)
   await press('Not now')
   await says({ everything: handed(MORNING) })
-  expect(part()?.textContent).toBe('Handed overEverythinguntil Dec 24, 8:00 amTake back')
-  await press('Take back', part() as HTMLElement)
+  expect(tells()).toBe('Everythinguntil Dec 24, 8:00 amTake back')
+  // How long is changed there too.
+  await act(async () => part()?.querySelector<HTMLElement>('[title="Change how long…"]')?.click())
+  expect(dialog()?.textContent).toContain('How long does Vecdo Bot lead everything?')
+  await press('Cancel')
+  await says({ everything: handed(null) })
+  expect(tells()).toBe('Everythinguntil you take it backTake back')
+  // One press, and nothing is asked before it, also right after it came.
+  named('Take back').focus()
+  await press('Take back')
   expect(asked).toEqual([{ to: false }])
+  expect(tells()).toBe(`${OFFER}You took everything back. Tasks work on as your own, and ask you again.`)
+  expect(part()?.querySelector('[role="status"]')?.textContent).toMatch(/^You took everything back\./)
+  // Its button went with it, so the keys are on the one in its place.
+  expect(document.activeElement).toBe(named(OFFER))
   await says({ on: false })
   expect(part()).toBeNull()
   // An engine from before it has nothing to hand over at once.
   await says({ on: true, everything: undefined })
   expect(part()).toBeNull()
+})
+
+test('folded, the name of what is about the bot has a mark for it, with until when in words', async () => {
+  const { says, mark, part } = await beside()
+  await act(async () => setSideView(DEFAULT_SIDE))
+  expect([part(), mark()]).toEqual([null, null])
+  const is = (words: string) => [words, words, '']
+  await says({ everything: handed(MORNING) })
+  expect(mark()).toEqual(is('Everything is handed over until Dec 24, 8:00 am'))
+  await says({ order: EVENING })
+  expect(mark()).toEqual(
+    is(
+      'Everything is handed over until Dec 24, 8:00 am. You told it to finish everything, so it merges, deploys and releases too',
+    ),
+  )
+  await says({ stopped: STOPPED })
+  expect(mark()).toEqual(
+    is('Everything is handed over until Dec 24, 8:00 am. While the bot is stopped, its tasks ask you as always'),
+  )
+  await says({ stopped: null, everything: null })
+  expect(mark()).toBeNull()
+})
+
+test('after everything was taken back it says what the bot still leads, and nothing of it once it is handed over anew', async () => {
+  const started = [place('one', 'Shop', { leadChatId: 'bot' }), place('gone', 'Shop', { archivedAt: 1 })]
+  const { tells, says } = await beside({
+    ...{ bot: { everything: handed(null) }, workspaces: started, led: ['one', 'gone'] },
+  })
+  await press('Take back')
+  expect(tells()).toContain('and ask you again. It still leads the one that it started itself.')
+  await says({ everything: handed(MORNING, { at: 2 }) })
+  expect(tells()).toBe('Everythinguntil Dec 24, 8:00 amTake back')
+  // Over by itself: the chat says so, and what was taken back before is long past.
+  await pass(MORNING - EVENING + 60)
+  expect(tells()).toBe(OFFER)
+})
+
+test('once something is handed over again, nothing says any more that all was taken back, and paused tasks stay paused', async () => {
+  const bot = { everything: handed(null) }
+  const stopped = await beside({ bot: { ...bot, stopped: STOPPED }, led: ['a', 'b', 'c'] })
+  await press('Take back')
+  expect(stopped.tells()).toContain(
+    'Tasks are yours again, and stay paused until you resume them. It still leads the 3',
+  )
+  await act(async () => unmounts.pop()?.())
+
+  const projects = [...PROJECTS]
+  const { tells, says } = await beside({ bot, projects })
+  await press('Take back')
+  expect(tells()).toContain('You took everything back. Tasks work on as your own')
+  projects.splice(0, 1, project('Shop', { handedAt: 5 }))
+  await says({})
+  expect(tells()).toBe(OFFER)
+})
+
+test('it is true when the bot is stopped, paused, answers nothing any more or cannot work', async () => {
+  const { tells, says } = await beside({ bot: { everything: handed(EVENING + 2 * HOUR) } })
+  const until = 'Everythinguntil Dec 24, 12:50 amTake back'
+  expect(tells()).toBe(until)
+  await says({ stopped: STOPPED })
+  expect(tells()).toBe(`${until}While the bot is stopped, its tasks ask you as always.`)
+  // A trip wire: what stands over the chat says why, and that Vecdo itself answers.
+  await says({ stopped: null, halted: { at: EVENING, why: 'It allowed 15 things within 10 minutes.' } })
+  expect(tells()).toBe(until)
+  // In each of them it can be taken back.
+  await says({ halted: null, problem: 'No Claude account is ticked for it.' })
+  expect(tells()).toBe(`${until}It cannot work now: Vecdo answers what its tasks ask, or leaves it undone.`)
+  await act(async () => unmounts.pop()?.())
+
+  const paused = await beside({ bot: { everything: handed(null) }, paused: true })
+  expect(paused.tells()).toBe(
+    'Everythinguntil you take it backTake backWhile all is paused, what its tasks ask is kept for you.',
+  )
+})
+
+test('it goes right when the time is over, also when the engine has not said so, like after the computer slept', async () => {
+  const { tells, mark, says } = await beside({ bot: { everything: handed(EVENING + HOUR) } })
+  await pass(HOUR - 1_000)
+  expect(tells()).toContain('until 11:50 pm')
+  await pass(1_100)
+  expect([tells(), mark()]).toEqual([OFFER, null])
+  // Nor does a window that opens with old words of the engine show it.
+  await says({ everything: handed(EVENING - 1) })
+  expect([tells(), mark()]).toEqual([OFFER, null])
+})
+
+test('taking it back that did not work is said under the button, and it still counts as handed over', async () => {
+  let why: string | null = 'The engine is not there.'
+  const { part, tells, asked } = await beside({ bot: { everything: handed(null) }, fails: () => why })
+  named('Take back').focus()
+  await press('Take back')
+  expect(tells()).toBe('Everythinguntil you take it backTry againIt is not taken back: The engine is not there.')
+  expect(part()?.querySelector('[role="alert"]')?.textContent).toContain('It is not taken back')
+  expect(document.activeElement).toBe(named('Try again'))
+  why = null
+  await press('Try again')
+  expect(asked).toEqual([{ to: false }, { to: false }])
+  expect(tells()).toContain('You took everything back.')
+})
+
+test('what the user took back meanwhile stands there too, because it asks them', async () => {
+  const taken = (kept: string[]) => takenWords({ kept }, PROJECTS, PLACES)
+  expect([taken([]), taken(['old', 'forgotten'])]).toEqual([null, null])
+  expect(taken(['a'])).toBe('1 task that you took back asks you as before')
+  expect(taken(['a', 'Web'])).toBe('1 project and 1 task that you took back ask you as before')
+  const { tells } = await beside({ bot: { everything: handed(null, { kept: ['a'] }) } })
+  expect(tells()).toBe('Everythinguntil you take it backTake back1 task that you took back asks you as before.')
+})
+
+test('wherever it stands it says that it merges, deploys and releases too while the user told it to finish everything', async () => {
+  const bot = { stopped: null, halted: null, problem: null }
+  const far = 'You told it to finish everything, so it merges, deploys and releases too'
+  const words = (more: object, paused = false) => farWords({ ...bot, ...more } as VecdoBot, paused)
+  expect(words({ order: EVENING })).toBe(far)
+  // Not without it, with an engine from before it, or while it does nothing of it.
+  expect([{}, { order: null }, { order: EVENING, stopped: STOPPED }].map((more) => words(more))).toEqual([
+    ...[null, null, null],
+  ])
+  expect([words({ order: EVENING }, true), words({ order: EVENING, halted: { at: 1, why: '' } })]).toEqual([null, null])
+  const { tells } = await beside({ bot: { everything: handed(null), order: EVENING } })
+  expect(tells()).toBe(`Everythinguntil you take it backTake back${far}.`)
+  await act(async () => unmounts.pop()?.())
+  const row = await open(() => createElement(app.BotEverything), { bot: { everything: handed(null), order: EVENING } })
+  expect(row.said()).toContain(`and you are not asked. ${far}.`)
 })
 
 test('the settings begin it and take it back, and say that the bot answers while it is so', async () => {
@@ -866,9 +890,13 @@ test('the settings begin it and take it back, and say that the bot answers while
     expect(said()).not.toContain('It answers while everything')
     await says({ halted: null, problem: null })
   }
+  named('Take everything back').focus()
   await press('Take everything back')
   expect(asked).toEqual([{ to: false }])
   expect(answers()?.getAttribute('aria-checked')).toBe('false')
+  // What is so now stands where it was taken back, and the keys are on the button in its place.
+  expect(said()).toContain('You took everything back. Tasks work on as your own, and ask you again.')
+  expect(document.activeElement).toBe(named('Hand over everything…'))
   await says({ on: false })
   expect([named('Hand over everything…').disabled, named('Hand over everything…').title]).toEqual([
     true,

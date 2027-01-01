@@ -1,37 +1,27 @@
 /*
- * While everything is handed over, over the chat of Vecdo Bot. It is as it should be, so it has not the colour of what
- * waits for the user, like the banners of a bot that stopped: only the mark of the bot says who leads.
+ * Everything that the user handed over at once, in its place beside the chat of Vecdo Bot (Board.tsx). Before that it is the
+ * one button of that part, whose words start like its lines.
  */
-.banner {
-  composes: meta from "../type.module.css";
-  flex: none;
+.offer {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 8px;
-  padding: 8px 12px 8px 16px;
-  border-bottom: 1px solid var(--line-card);
-  background: var(--bg-raised);
+  margin-left: -6px;
 }
 
-.words {
-  flex: 1 1 200px;
-  min-width: 0;
-  color: var(--text-soft);
-}
-
-.strong {
-  font-weight: 600;
-  color: var(--text-main);
+/* What it does then besides, or what is so after it was taken back. */
+.also {
+  composes: meta quiet from "../type.module.css";
+  margin: 4px 0;
+  padding: 0 6px;
 }
 
 /* Taking it back did not work, so it is still handed over. */
 .problem {
+  composes: also;
   color: var(--status-danger);
 }
 
-/* On the board, before anything is handed over at once: the one button of that part, whose words start like its lines. */
-.offer {
-  display: flex;
-  margin-left: -6px;
+/* That it is so, at the name of the part, which may be folded. */
+.mark {
+  flex: none;
+  display: grid;
 }

@@ -30,8 +30,8 @@ import { NO_PAGES } from '../src/renderer/panel/pages.ts'
 import { type EngineData, EngineState, NO_DATA } from '../src/renderer/state/engine-state.ts'
 
 // How this computer is, beside the chat of Vecdo Bot and in its tab Computer, as the owner chose on 2026-12-23 (B1): the
-// numbers first in what is about the bot itself, what uses the computer behind a click, and measured only while somebody
-// looks. All that is about the bot is one line until the user opens it, so here it is open.
+// numbers in one line over all tasks, as they asked on 2027-01-01, because nobody saw them in what is about the bot itself,
+// which is folded at first. What uses the computer is behind a click, and it is measured only while somebody looks.
 
 let BotPage: typeof import('../src/renderer/bot/BotPage.tsx').BotPage
 let visible: DocumentVisibilityState = 'visible'
@@ -217,8 +217,17 @@ async function shown(
     [...holder.querySelectorAll('[role="tab"]')].map((tab) =>
       tab.getAttribute('aria-selected') === 'true' ? `[${tab.textContent}]` : tab.textContent,
     )
+  /** The line over all tasks, and what each part of the computer shows in it, with the colour of what needs a look. */
+  const line = () => holder.querySelector<HTMLButtonElement>('button[aria-label^="Computer."]')
+  const measures = () =>
+    [...(line()?.querySelectorAll<HTMLElement>('[data-measure]') ?? [])].map(({ dataset, textContent }) => [
+      ...[dataset.measure, textContent, dataset.tone ?? null],
+    ])
+  /** Opens its tab, by a press on that line. */
+  const openTab = () => click(line() as HTMLButtonElement)
   return {
     holder,
+    ...{ line, measures, openTab },
     button,
     click,
     rows,
@@ -230,30 +239,61 @@ async function shown(
   }
 }
 
-test('beside the chat stands how the computer is, first of all about the bot, in the colour of what needs a look', async () => {
-  const { holder, asked, after } = await shown()
+test('over all tasks stands how the computer is, by an icon and a number each, in the colour of what needs a look', async () => {
+  const { holder, line, measures, asked, after } = await shown()
+  expect(measures()).toEqual([
+    ['cpu', '95%', 'warn'],
+    ['memory', '88%', 'warn'],
+    // How full it is, like the others: what is free is a word for the pointer.
+    ['disk', '97%', 'warn'],
+    // A Mac says how hot it is only in words, so here the colour does.
+    ['heat', '', 'warn'],
+  ])
+  expect(line()?.querySelectorAll('[data-measure] > span:first-child')).toHaveLength(4)
+  // In words it is there for who hears the screen and for the pointer, first what needs a look.
+  const says =
+    'Very busy. The processors are 95% busy, and macOS slows them down because the Mac is hot. 13.6 GB of the memory had to go to the disk.'
+  const words = ['CPU: 95% · load 75', 'Memory: 42 of 48 GB', 'Disk: 35 GB free', 'Heat: High']
+  expect(line()?.getAttribute('aria-label')).toBe(`Computer. ${says} ${words.join('. ')}.`)
+  expect(line()?.title.split('\n')).toEqual([says, ...words, 'Shows what uses this computer'])
+  // It stands still over the list, which scrolls under it, and nowhere a second time.
+  const list = holder.querySelector('aside') as HTMLElement
+  expect(list.contains(line())).toBe(false)
+  expect(line() && list.compareDocumentPosition(line() as Node)).toBe(Node.DOCUMENT_POSITION_PRECEDING)
   const parts = [...holder.querySelectorAll('[data-part="bot"] section')].map((part) => part.getAttribute('aria-label'))
-  expect(parts).toEqual(['Computer · 18 cores, 48 GB', 'Accounts · kept for you 20%', 'Today'])
-  const part = holder.querySelector('section[aria-label^="Computer"]')
-  const lines = [...(part?.querySelectorAll('button') ?? [])]
-  expect(lines.map((line) => line.textContent)).toEqual([
-    ...['CPU95% · load 75', 'Memory42 of 48 GB', 'Disk35 GB free', 'HeatHigh'],
-  ])
-  expect(lines.map((line) => line.querySelector('[data-tone]')?.getAttribute('data-tone'))).toEqual([
-    ...['warn', 'warn', 'warn', 'warn'],
-  ])
+  expect(parts).toEqual(['Accounts · kept for you 20%', 'Today'])
   // What uses it takes a look at all programs, which nobody asked for yet.
   expect(asked).toEqual(['computer.now'])
-  // Folded, it is not looked at any more.
+  // Also while all that is about the bot is folded, as it is at first.
   await act(async () => setSideView(DEFAULT_SIDE))
-  await after(60_000)
-  expect(holder.querySelector('section[aria-label^="Computer"]')).toBeNull()
-  expect(asked).toEqual(['computer.now'])
+  await after(15_000)
+  expect(measures()).toHaveLength(4)
+  expect(asked).toEqual(['computer.now', 'computer.now'])
+})
+
+test('with nothing that needs a look it is quiet, and says only the numbers', async () => {
+  const calm: ComputerNow = {
+    ...{ at: 1, system: 'linux', cpu: { cores: 18, busy: 12, load: 2 } },
+    memory: { total: 48 * GB, used: 20 * GB, swapped: 0, short: false },
+    ...{ disk: { total: 1000e9, free: 400e9 }, heat: { level: 'normal', celsius: 51 } },
+  }
+  const { line, measures } = await shown({ now: calm })
+  expect(measures()).toEqual([
+    ...[
+      ['cpu', '12%', null],
+      ['memory', '42%', null],
+    ],
+    ...[
+      ['disk', '60%', null],
+      ['heat', '51 °C', null],
+    ],
+  ])
+  expect(line()?.getAttribute('aria-label')).toMatch(/^Computer\. CPU: 12% · load 2\. /)
 })
 
 test('a click opens its tab beside the chat, with what uses it by task and by app, and a task opens from there', async () => {
-  const { holder, button, click, rows, tabs, opened, asked } = await shown()
-  await click(button('Memory'))
+  const { holder, button, click, rows, tabs, opened, asked, openTab } = await shown()
+  await openTab()
   expect(tabs()).toEqual(['Tasks', '[Computer]'])
   expect(asked).toEqual(['computer.now', 'computer.look'])
   const text = holder.textContent
@@ -293,12 +333,30 @@ test('a click opens its tab beside the chat, with what uses it by task and by ap
   expect(opened).toEqual([LOOK.left?.[0]?.workspaceId])
 })
 
-test('what the bot itself works on stands under it, and what there is to know of that is never out of sight', async () => {
-  // However much is handed over, the computer keeps its place.
+test('with the keys alone its tab opens, closes and gives them back to the line that opened it', async () => {
+  const { holder, line, tabs, openTab, click } = await shown()
+  // The line goes while the tab is there, and would take the keys along.
+  line()?.focus()
+  await openTab()
+  expect(tabs()).toEqual(['Tasks', '[Computer]'])
+  expect(document.activeElement?.textContent).toBe('Computer')
+  const close = holder.querySelector('button[aria-label="Close Computer"]') as HTMLButtonElement
+  close.focus()
+  await click(close)
+  expect(tabs()).toEqual([])
+  expect(document.activeElement).toBe(line())
+  // Who has the keys elsewhere meanwhile, like in the message box, keeps them.
+  const box = holder.querySelector('[contenteditable], textarea') as HTMLElement
+  box.focus()
+  await openTab()
+  expect(document.activeElement).toBe(box)
+})
+
+test('what the bot itself works on stands beside it, and what there is to know of that is never out of sight', async () => {
   const handed = { ...project('ဆိုင်'), handedAt: 1 }
-  const { holder, button, click } = await shown({ held: 'Saya is paused.', handed })
+  const { holder, button, click, openTab } = await shown({ held: 'Saya is paused.', handed })
   const parts = [...holder.querySelectorAll('[data-part="bot"] section')].map((part) => part.getAttribute('aria-label'))
-  expect(parts.slice(0, 3)).toEqual(['Computer · 18 cores, 48 GB', 'Handed over', 'Works on'])
+  expect(parts.slice(0, 2)).toEqual(['Handed over', 'Works on'])
   expect(holder.querySelector('aside')?.textContent).toContain('Saya is paused.')
   const atMessageBox = () =>
     [...holder.querySelectorAll('[role="status"]')].some(
@@ -306,7 +364,7 @@ test('what the bot itself works on stands under it, and what there is to know of
     )
   expect(atMessageBox()).toBe(false)
   // Behind another tab, and when the user folds all that is about the bot.
-  await click(button('CPU'))
+  await openTab()
   expect(atMessageBox()).toBe(true)
   await click(holder.querySelector('[role="tab"]') as HTMLElement)
   expect(atMessageBox()).toBe(false)
@@ -315,9 +373,10 @@ test('what the bot itself works on stands under it, and what there is to know of
 })
 
 test('it is measured again only while it is shown, and a look at all programs takes a tenth of the time at most', async () => {
-  const { button, click, after, asked, setBoard } = await shown()
+  const { button, click, after, asked, setBoard, openTab } = await shown()
   const count = (method: string) => asked.filter((one) => one === method).length
-  await after(10_000)
+  // It shows as long as the tasks do, so four times a minute is enough.
+  await after(30_000)
   expect(count('computer.now')).toBe(3)
   // A window that nobody sees, and once it is seen again, at once.
   visible = 'hidden'
@@ -333,7 +392,7 @@ test('it is measured again only while it is shown, and a look at all programs ta
   await setBoard(true)
   expect(count('computer.now')).toBe(5)
   // With the tab before it only the tab is measured: that look took three seconds, so the next one is 30 s later.
-  await click(button('CPU'))
+  await openTab()
   await after(29_000)
   expect([count('computer.now'), count('computer.look')]).toEqual([5, 1])
   await after(1_000)
@@ -343,29 +402,38 @@ test('it is measured again only while it is shown, and a look at all programs ta
   expect([count('computer.now'), count('computer.look')]).toEqual([6, 2])
 })
 
-test('an engine that does not look has no such part, and what fails later leaves the last numbers with why', async () => {
+test('an engine that does not look has no such line, and what fails later leaves the last numbers with why', async () => {
   const none = await shown({ now: new Error('This engine does not look at its computer') })
-  expect(none.holder.textContent).not.toContain('Computer')
+  expect(none.line()).toBeNull()
   expect(none.holder.textContent).toContain('Accounts')
 
-  const { holder, button, click } = await shown({ look: new Error('The disk is gone') })
-  await click(button('CPU'))
+  const { holder, openTab } = await shown({ look: new Error('The disk is gone') })
+  await openTab()
   // The numbers from beside the chat are there, and why the rest is not.
   expect(holder.textContent).toContain('load 75 on 18 cores')
   expect(holder.textContent).toContain('The disk is gone')
   expect(holder.textContent).not.toContain('WHAT USES IT')
 })
 
-test('before the first numbers its lines are there already, so that nothing under them jumps', async () => {
-  const { holder } = await shown({ now: new Promise(() => {}) as never })
-  const lines = [...holder.querySelectorAll('section[aria-label="Computer"] button')].map((line) => line.textContent)
-  expect(lines).toEqual(['CPU…', 'Memory…', 'Disk…', 'Heat…'])
+test('before the first numbers their places are there already, so that nothing under them jumps', async () => {
+  const { line, measures } = await shown({ now: new Promise(() => {}) as never })
+  expect(measures().map(([is, words]) => [is, words])).toEqual([
+    ...[
+      ['cpu', '…'],
+      ['memory', '…'],
+    ],
+    ...[
+      ['disk', '…'],
+      ['heat', ''],
+    ],
+  ])
+  expect(line()?.getAttribute('aria-label')).toBe('Computer. Looking at this computer.')
 })
 
 test('of many rows the first ones show, until the user asks for all', async () => {
   const tasks = Array.from({ length: 30 }, (_, n) => task(`Task ${n}`, use({ node: 1 }, 30 - n, 1)))
-  const { button, click, rows } = await shown({ look: { ...LOOK, tasks } })
-  await click(button('CPU'))
+  const { button, click, rows, openTab } = await shown({ look: { ...LOOK, tasks } })
+  await openTab()
   expect(rows('What uses it')).toHaveLength(12)
   await click(button('Show all 30'))
   expect(rows('What uses it')).toHaveLength(30)
@@ -378,17 +446,20 @@ test('what a system does not say is left out or told, and never shown as nothing
     ...{ at: 1, system: 'windows', cpu: { cores: 8, busy: 12, load: null }, disk: null, heat: null },
     memory: { total: 16 * GB, used: 6.4 * GB, swapped: null, short: false },
   }
-  expect(partsOf(windows).map(({ name, word, note, tone }) => [name, word, note, tone])).toEqual([
-    ['CPU', '12%', '8 cores', null],
-    ['Memory', '6.4 of 16 GB', 'of 16 GB', null],
+  expect(partsOf(windows).map(({ name, short, word, note, tone }) => [name, short, word, note, tone])).toEqual([
+    ['CPU', '12%', '12%', '8 cores', null],
+    ['Memory', '40%', '6.4 of 16 GB', 'of 16 GB', null],
   ])
   const linux: ComputerNow = { ...NOW, system: 'linux', heat: { level: 'high', celsius: 88 } }
-  expect(partsOf(linux).at(-1)).toMatchObject({ word: '88 °C', value: '88 °C', note: 'runs slower', tone: 'warn' })
+  expect(partsOf(linux).at(-1)).toMatchObject({
+    ...{ short: '88 °C', word: '88 °C', value: '88 °C', note: 'runs slower', tone: 'warn' },
+  })
   // A little that went to the disk long ago is no news, and a disk with room for something is not full.
   const calm: ComputerNow = { ...NOW, memory: { ...NOW.memory, swapped: 0.1 * GB }, disk: { total: 1000e9, free: 1e9 } }
   expect(partsOf(calm).map(({ note }) => note)).toEqual([
     ...['load 75 on 18 cores', 'of 48 GB', 'free · 99% full', 'slowed down by macOS'],
   ])
+  expect(partsOf(calm)[2]?.short).toBe('99%')
 
   const quiet = { ...LOOK, battery: null, online: null, graphics: null, tasks: null, apps: null, left: null }
   expect(factsText(quiet)).toBe('Up 6 days')
@@ -398,10 +469,10 @@ test('what a system does not say is left out or told, and never shown as nothing
   expect([taskRows(quiet), appRows(quiet), leftRows(quiet)]).toEqual([null, null, null])
   expect(sortedBy(taskRows(LOOK) ?? [], 'memory').map(({ name }) => name)).toEqual(['ဖုန်း', 'Checkout'])
 
-  const { holder, button, click, rows } = await shown({
+  const { holder, rows, openTab } = await shown({
     look: { ...quiet, simulators: null, docker: { memory: null, containers: null } },
   })
-  await click(button('CPU'))
+  await openTab()
   // The tasks and what they left behind, and which simulators run.
   expect(holder.textContent?.split(UNKNOWN)).toHaveLength(4)
   const machines = 'Simulators and containers'
@@ -413,8 +484,8 @@ test('what a system does not say is left out or told, and never shown as nothing
 test('that no simulator and no container runs is said only when both are known', async () => {
   const none = { memory: 0, containers: [] }
   expect(machineRows({ ...LOOK, simulators: [], docker: none })).toEqual([])
-  const { holder, button, click } = await shown({ look: { ...LOOK, simulators: [], docker: none } })
-  await click(button('CPU'))
+  const { holder, openTab } = await shown({ look: { ...LOOK, simulators: [], docker: none } })
+  await openTab()
   expect(holder.textContent).toContain('None run now.')
   // One of them is known, and what the machine takes in which the containers run is there too.
   const wordsOf = (look: ComputerLook) => machineRows(look).map(({ name, word }) => [name, word])
@@ -428,17 +499,19 @@ test('that no simulator and no container runs is said only when both are known',
   ])
 })
 
-test('numbers that did not come are told as not known, on the board and in the tab', async () => {
+test('numbers that did not come are told as not known, over the tasks and in the tab', async () => {
   const memory = { total: 48 * GB, used: null, swapped: null, short: null }
   const tasks = [checkout, phone].map((one) => ({ ...one, cores: null, ports: null }))
-  const { holder, button, click, rows } = await shown({
+  const { holder, line, measures, rows, openTab } = await shown({
     now: { ...NOW, memory },
     look: { ...LOOK, memory, tasks },
   })
-  expect(button('Memory').textContent).toBe('Memorynot known')
+  expect(measures()[1]).toEqual(['memory', '–', null])
+  expect(line()?.title).toContain('Memory: not known')
+  await openTab()
   // Without a number there is no bar, which would say that nothing is used.
-  expect(button('Memory').querySelector('[aria-hidden]')).toBeNull()
-  await click(button('Memory'))
+  const tile = [...holder.querySelectorAll('[class*="tile"]')].find((one) => one.textContent?.startsWith('Memory–'))
+  expect([tile !== undefined, tile?.querySelector('[class*="meter"]')]).toEqual([true, null])
   expect(holder.textContent).toContain('Memory–not known, of 48 GB')
   // By memory then, because that is known.
   expect(rows('What uses it')).toEqual([

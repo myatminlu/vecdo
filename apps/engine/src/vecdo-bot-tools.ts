@@ -865,7 +865,7 @@ export class BotTools {
     const everything = this.#store.handedEverything(this.#now())
     if (everything) {
       const ends = everything.until === null ? 'they take it back' : clock(everything.until)
-      return `You lead everything already, until ${ends}, and the owner is not asked. Only they change how long, or take it back: with the buttons above this chat. Tell them that.`
+      return `You lead everything already, until ${ends}, and the owner is not asked. Only they change how long, or take it back: beside this chat under "Vecdo Bot", or in Settings › Vecdo Bot. Tell them that.`
     }
     const until = when ? this.#untilOf(when) : null
     const long = until !== null && until > this.#now() + MOST_HANDED_MS
@@ -875,7 +875,7 @@ export class BotTools {
     const known = until === null ? [A_DAY] : []
     const handed = long ? null : await this.#atOnce(() => this.#place.do(turn, 'bot.handEverything', params, { known }))
     if (handed !== null)
-      return `The owner handed you everything until ${clock(till)}, and is not asked meanwhile.${until === null ? ' They said no time, so it is a day.' : ''} Say so in a sentence, and that "Take everything back" above this chat ends it.`
+      return `The owner handed you everything until ${clock(till)}, and is not asked meanwhile.${until === null ? ' They said no time, so it is a day.' : ''} Say so in a sentence, and that "Take everything back" ends it, beside this chat under "Vecdo Bot" or in Settings › Vecdo Bot.`
     this.#afterOwner(turn, 'lead.asked')
     const ends = until === null ? '' : long ? ', for at most seven days' : ` until ${clock(until)}`
     this.#store.append(turn, {

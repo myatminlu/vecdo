@@ -470,8 +470,8 @@ export const mayDo = (allowed: Allowed): readonly MayDo[] => (allowed.full ? inF
 
 /** The mark of a task of a main chat, the one that it has in every other list, and what that says in words. */
 export function taskWord(task: Pick<BotTask, 'status' | 'state' | 'asksBot' | 'lined'>): { is: MarkIs; text: string } {
-  // What only the bot is asked waits for nobody yet.
-  if (task.asksBot) return { is: 'works', text: NAME_OF_MARK.works }
+  // What only the bot is asked waits for nobody else yet.
+  if (task.asksBot) return { is: 'looks', text: NAME_OF_MARK.looks }
   // Also one that a turn runs in already, whose agent waits until this computer has room for it.
   if (task.lined) return { is: 'next', text: NAME_OF_MARK.next }
   // An older engine says only how its turn is.
@@ -481,7 +481,7 @@ export function taskWord(task: Pick<BotTask, 'status' | 'state' | 'asksBot' | 'l
 
 /** Which mark of a main chat and its tasks shows for all of them: what needs someone first. */
 const FIRST: readonly MarkIs[] = [
-  ...(['needs', 'asks', 'later', 'problem', 'works', 'next', 'watches', 'paused', 'stopped', 'new'] as const),
+  ...(['needs', 'asks', 'later', 'problem', 'works', 'looks', 'next', 'watches', 'paused', 'stopped', 'new'] as const),
 ]
 
 /** How a main chat stands with all of its tasks: like "1 / 3 done", with the mark of what needs someone first. */
