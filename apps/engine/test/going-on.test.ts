@@ -520,7 +520,8 @@ test('when a limit resets, those that wait for it go on one after the other', as
 
 test('one marked as done while it waits for its limit goes on at no reset, also when that is taken back after it', async () => {
   const plan = newPlan()
-  plan.resetsAt = Date.now() + 2 * SOON
+  // Its CLI names no time, so the limit is over when this test says so, however long a slow computer takes until then.
+  plan.resetsAt = null
   const { client, chats, turnsOf, held } = await several(['before', 'after'], { plan })
   const waits = () => [...held].filter((key) => key.startsWith('wait:'))
   await vi.waitFor(() => expect(waits()).toHaveLength(2), { timeout: 10_000 })
