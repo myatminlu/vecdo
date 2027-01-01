@@ -373,8 +373,7 @@ test('a login, a key, money or a folder in a question of the engine is told on t
 
   const secrets = ['Saya', 'YEC', 'Firm key', '$', 'nothing left', 'Sonnet', data, 'workspaces', dirname(project.path)]
   expect(secrets.filter((secret) => tells(line.frames, secret))).toEqual([])
-  // Many turns one after the other: a busy computer needs more than the 60 s of a test.
-}, 180_000)
+})
 
 test('which page of a site an agent wants to open is told on the computer, because its address may name the user', async () => {
   const { comes, client, task, asked, answer } = await botWithPhone()

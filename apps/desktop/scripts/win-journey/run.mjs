@@ -96,7 +96,7 @@ copyFileSync(join(here, 'fake.mjs'), join(JOURNEY, 'fakes', 'fake.mjs'))
 // The journey uses no tool of the hub, whose client is a package that is not there.
 writeFileSync(
   join(JOURNEY, 'fakes', 'agent-tools.mjs'),
-  "export const hubTools = async () => 'not in the journey'\nexport const callHub = hubTools\nexport const skillsIn = () => ''\n",
+  "export { askedFor } from './asked-for.mjs'\nexport const hubTools = async () => 'not in the journey'\nexport const callHub = hubTools\nexport const skillsIn = () => ''\n",
 )
 
 // A project with Git, made while Git is still here.

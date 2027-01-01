@@ -29,6 +29,7 @@ public static class Desk {
   [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Rect rect);
   [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr window, IntPtr dc, uint flags);
   [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
+  [DllImport("user32.dll")] static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr more);
   [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr window, IntPtr after, int left, int top, int width, int height, uint flags);
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] static extern int GetDlgCtrlID(IntPtr window);
@@ -39,6 +40,8 @@ public static class Desk {
   // Neither its place nor its size changes.
   const uint SWP_STAYS = 0x0001 | 0x0002;
   static readonly IntPtr HWND_TOPMOST = new IntPtr(-1), HWND_NOTOPMOST = new IntPtr(-2);
+  const byte ALT = 0x12;
+  const uint KEY_UP = 0x0002;
 
   static string TextOf(IntPtr window) {
     var text = new StringBuilder(8192);
@@ -178,10 +181,16 @@ public static class Desk {
       case "browsers": said = Browsers(long.Parse(args[1])); break;
       case "click": PostMessage(window, BM_CLICK, IntPtr.Zero, IntPtr.Zero); break;
       case "text": SendMessageTimeout(window, WM_SETTEXT, IntPtr.Zero, args[2], ABORT_IF_HUNG, 5000, out result); break;
-      // Over all others, as after a click on the taskbar, also where Windows lets no program take the front by itself.
+      // Over all others and in use, as after a click on the taskbar. Windows lets a program take the front only after the
+      // user pressed Alt. Without that the window lies over the others and nobody tells Chromium, which draws nothing
+      // then for a minute and longer, as it happened on 2027-01-01.
       case "front":
         foreach (var after in new[] { HWND_TOPMOST, HWND_NOTOPMOST }) SetWindowPos(window, after, 0, 0, 0, 0, SWP_STAYS);
+        foreach (var how in new uint[] { 0, KEY_UP }) keybd_event(ALT, 0, how, UIntPtr.Zero);
+        Thread.Sleep(100);
         SetForegroundWindow(window);
+        Thread.Sleep(100);
+        said = new { front = GetForegroundWindow() == window };
         break;
       case "close": PostMessage(window, WM_CLOSE, IntPtr.Zero, IntPtr.Zero); break;
       case "keys":
