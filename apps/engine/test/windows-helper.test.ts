@@ -547,16 +547,19 @@ test.runIf(guarded)(
     const home = temporaryFolder()
     const secret = {
       aws: '.aws/credentials',
+      awsRole: '.aws/cli/cache/0123.json',
       gcloud: 'AppData/Roaming/gcloud/credentials.db',
       netrc: '_netrc',
       git: '.git-credentials',
       chrome: 'AppData/Local/Google/Chrome/User Data/Default/Network/Cookies',
       logins: 'AppData/Local/Google/Chrome/User Data/Profile 1/Login Data',
+      accountLogins: 'AppData/Local/Google/Chrome/User Data/Profile 1/Login Data For Account',
       cookieKey: 'AppData/Local/Google/Chrome/User Data/Local State',
       edge: 'AppData/Local/Microsoft/Edge/User Data/Default/Network/Cookies',
       opera: 'AppData/Roaming/Opera Software/Opera Stable/Login Data',
       vecdo: 'AppData/Roaming/Vecdo/Partitions/vecdo-browser/Network/Cookies',
       firefox: 'AppData/Roaming/Mozilla/Firefox/Profiles/abcd.default-release/logins.json',
+      firefoxBackup: 'AppData/Roaming/Mozilla/Firefox/Profiles/abcd.default-release/logins-backup.json',
     }
     const open = {
       // The Credential Manager stays open, as the CLIs and git sign in with it, like the keychain on macOS.

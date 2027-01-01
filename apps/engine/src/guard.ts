@@ -18,6 +18,7 @@ import { hooksInSettings, settingsFrom } from './git-settings.ts'
 import { readItself, wayIsClear } from './own-files.ts'
 import { cliFolders, gitProgram, inAnyCapitals, isInside, realPath, samePath, systemProgram } from './platform.ts'
 import { execFile, execFileSync } from './processes.ts'
+import type { HeldKeys } from './ssh-keys.ts'
 import { cachesIn, cachesOf } from './task-caches.ts'
 import { sealClosed } from './windows-helper.ts'
 
@@ -570,7 +571,11 @@ function closedPlaces(): string {
  */
 const SECRET_READS = [
   '.aws/credentials',
+  // What the command line of AWS and its libraries got for a role or a sign-in, which works by itself until it ends.
   '.aws/sso/cache',
+  '.aws/cli/cache',
+  '.aws/login/cache',
+  '.aws/boto/cache',
   '.config/gcloud/credentials.db',
   '.config/gcloud/access_tokens.db',
   '.config/gcloud/application_default_credentials.json',
@@ -594,10 +599,16 @@ const SECRET_READS = [
   'Library/Containers/com.apple.Safari/Data/Library/Cookies',
 ]
 
+/**
+ * The files in which Chromium keeps passwords, cookies and cards, with what it writes beside them, like a journal. Also
+ * those of the account that is signed in to the browser, like `Login Data For Account`, by how their names begin.
+ */
+const CHROMIUM_STORES = '(Login Data|(Account )?Web Data|Cookies)([ -][^/]*)?$'
+
 /** The passwords and cookies of browsers, also of Vecdo's own, by a pattern in the home folder. */
 const SECRET_READ_PATTERNS = [
-  '^Library/Application Support/(Google/Chrome[^/]*|Chromium|BraveSoftware/[^/]+|Microsoft Edge[^/]*|Arc/User Data|Vivaldi|com\\.operasoftware\\.Opera[^/]*|Vecdo)/(.*/)?(Login Data|Cookies|Web Data)(-journal)?$',
-  '^Library/Application Support/Firefox/Profiles/[^/]+/(logins\\.json|key4\\.db|cookies\\.sqlite)(-wal|-shm)?$',
+  `^Library/Application Support/(Google/Chrome[^/]*|Chromium|BraveSoftware/[^/]+|Microsoft Edge[^/]*|Arc/User Data|Vivaldi|com\\.operasoftware\\.Opera[^/]*|Vecdo)/(.*/)?${CHROMIUM_STORES}`,
+  '^Library/Application Support/Firefox/Profiles/[^/]+/(logins\\.json|logins-backup\\.json|key4\\.db|cookies\\.sqlite)(-wal|-shm)?$',
 ]
 
 /** The ssh-add of the system, on Windows the one of its OpenSSH, which talks to the ssh-agent of Windows. */
@@ -624,12 +635,15 @@ export const sshAgent = {
       return [] // no agent, or no keys in it
     }
   },
+  /** The keys without a passphrase that an agent of Vecdo holds for the guard of macOS (ssh-keys.ts), `null` for none. */
+  own: (): HeldKeys | null => null,
 }
 let held: { at: number; keys: Set<string>; from: () => string[] } | null = null
 
 /**
  * The files of the keys of ssh in the home folder that ssh-agent holds, found by their public halves next to them: git
- * and ssh sign with the agent and never read them. Any other key stays open, or git over ssh would break with it.
+ * and ssh sign with the agent and never read them. Any other key stays open, or git over ssh would break with it, like
+ * one with a passphrase that is in no agent yet. Those without a passphrase an agent of Vecdo holds (`sshAgent.own`).
  */
 function keysInAgent(home: string): string[] {
   if (!held || held.from !== sshAgent.keys || Date.now() - held.at > 60_000) {
@@ -659,8 +673,8 @@ function keysInAgent(home: string): string[] {
 }
 
 /**
- * The rules of a profile that keep files with secrets from being read. The keys of ssh only those that ssh-agent holds,
- * since git and ssh would read the others; their public halves stay open.
+ * The rules of a profile that keep files with secrets from being read. The keys of ssh only those that an agent holds,
+ * the user's or that of Vecdo, since git and ssh would read the others; their public halves stay open.
  */
 function closedSecrets(home = homedir()): string {
   // Not the real path of what lies in the container of another app, like Safari's: looking there may ask the user.
@@ -680,7 +694,8 @@ function closedSecrets(home = homedir()): string {
       ...patterns.map((pattern) => `(regex ${JSON.stringify(pattern)})`),
     ].join(' ')})`,
   ]
-  const keys = [...new Set(keysInAgent(home).flatMap((key) => [key, real(key)]))]
+  const held = [...keysInAgent(home), ...(sshAgent.own()?.files ?? [])]
+  const keys = [...new Set(held.flatMap((key) => [key, real(key)]))]
   if (keys.length > 0)
     rules.push(`(deny file-read* ${keys.map((key) => `(literal ${JSON.stringify(key)})`).join(' ')})`)
   return rules.join('\n')
@@ -723,7 +738,7 @@ const WINDOWS_SECRET_READS = [
   // file in it open, also once the browser ended (`named` in `windowsGuardThrough`).
   ...WINDOWS_CHROMIUM.flatMap((data) => [
     `${data}/Local State`,
-    ...['Login Data*', 'Web Data*', 'Cookies*', 'Network'].flatMap((file) => [
+    ...['Login Data*', 'Web Data*', 'Account Web Data*', 'Cookies*', 'Network'].flatMap((file) => [
       `${data}/${file}`,
       `${data}/*/${file}`,
       `${data}/Partitions/*/${file}`,
@@ -1270,7 +1285,8 @@ const DATABASE_SOCKETS = `^/private/tmp/(\\.s\\.PGSQL\\.[0-9]+|mysql[^/]*\\.sock
 /**
  * The agents of ssh keys of apps, where they keep their socket, which `IdentityAgent` in ~/.ssh/config names: 1Password,
  * Secretive and Bitwarden, from its site and from the App Store. Never looked at, because they are in the folders of
- * other apps, where macOS may ask the user whether Vecdo may see their data; nor is ~/.ssh/config read.
+ * other apps, where macOS may ask the user whether Vecdo may see their data. Where the settings of ssh name one, the
+ * files of the keys stay open as they are (ssh-keys.ts).
  */
 const AGENTS_OF_APPS = [
   'Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock',
@@ -1289,6 +1305,8 @@ function keySockets(home: string): string[] {
   const gnupg = process.env.GNUPGHOME
   const named = [
     process.env.SSH_AUTH_SOCK ?? '',
+    // Behind it are the user's own agent and that of Vecdo, and nothing but signing (ssh-keys.ts).
+    sshAgent.own()?.socket ?? '',
     ...[...new Set([join(home, '.gnupg'), gnupg ?? ''])].flatMap((folder) =>
       ['S.gpg-agent', 'S.gpg-agent.ssh', 'S.keyboxd'].map((name) => (isAbsolute(folder) ? join(folder, name) : '')),
     ),
@@ -1605,7 +1623,11 @@ export const macGuard: Guard = (
     // The places through which programs of the user take orders: last, so that no open folder lets anything through.
     keptOut(),
   ].join('\n')
-  const run = withTemporary(command, temporary?.named ?? null, docker, withoutUpkeep())
+  const agent = sshAgent.own()
+  const run = withTemporary(command, temporary?.named ?? null, docker, {
+    ...withoutUpkeep(),
+    ...(agent === null ? {} : { SSH_AUTH_SOCK: agent.socket }),
+  })
   return ['/usr/bin/sandbox-exec', '-p', profile, ...run]
 }
 
@@ -2942,7 +2964,7 @@ export const minimumGuard: Guard = (command, writable, more = [], logins = [], _
     ownFilesKept(logins),
     // The cookies of the app's own browser, with the sign-ins of the user: the other secrets of tools stay open, as in
     // the user's own terminal, where reading them is asked in commands.
-    `(deny file-read* (regex ${JSON.stringify(`^${escaped(real(home))}/Library/Application Support/Vecdo[^/]*/(.*/)?(Login Data|Cookies|Web Data)(-journal)?$`)}))`,
+    `(deny file-read* (regex ${JSON.stringify(`^${escaped(real(home))}/Library/Application Support/Vecdo[^/]*/(.*/)?${CHROMIUM_STORES}`)}))`,
     closedLogins(logins),
     // Nor the folders of the other accounts and the secrets of other tasks, as in the data guard.
     privateFolders([...open, ...readable.flatMap((path) => asFound(path))]),
