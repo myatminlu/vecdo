@@ -4,6 +4,8 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 const phone = vi.hoisted(() => ({
   ...{ lock: true, state: 'active', since: { opened: null as number | null, left: null } },
   told: [] as { title: string; press: (button?: number) => void; dismiss: () => void }[],
+  /** Covers the page that is there. */
+  shield: vi.fn<() => void>(),
 }))
 vi.mock('react-native', () => ({
   Alert: {
@@ -19,6 +21,7 @@ vi.mock('react-native', () => ({
 }))
 vi.mock('@/data/kept', () => ({ kept: () => ({ lock: phone.lock }) }))
 vi.mock('@/lock/ask', () => ({ since: phone.since }))
+vi.mock('@/parts/shield', () => ({ shield: phone.shield }))
 
 interface Telling {
   ask(question: { title: string; why: string; cancel: string; yes: string; stops?: boolean; act: () => void }): void
@@ -123,6 +126,13 @@ test('a question stands there once for a double tap, and again for the next pres
   read()
   ask(stop)
   expect(titles()).toHaveLength(2)
+})
+
+test('until a question is there, the page below takes no press that was meant for its answer', async () => {
+  const { ask } = await on('android')
+  phone.shield.mockClear()
+  ask(stop)
+  expect(phone.shield).toHaveBeenCalledTimes(1)
 })
 
 test('who is in a hurry to stop everything is heard as soon as they can have read the question', async () => {
