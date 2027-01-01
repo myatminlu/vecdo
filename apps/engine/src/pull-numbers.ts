@@ -134,6 +134,9 @@ export function namesPull(text: string, number: number): boolean {
   )
 }
 
+/** Whether words name any pull request by its number. */
+export const namesAnyPull = (text: string): boolean => numbersIn(asRead(text)).size > 0
+
 /**
  * Whether words that name other pull requests have this number too, and do not say what it is, like 13 in "merge PR 12, and
  * when that is done 13". It may be one of them, or anything else.

@@ -1444,6 +1444,16 @@ test('words that only say "merge these" mean each pull request of theirs that st
   const ofApi = 'your words do not name pull request #12 of me/api.'
   expect((await mergedBy(wrote, replied(LIST), api)).why).toContain(ofApi)
   expect((await mergedBy(wrote, replied('Of the api PR #12 is green.'), api)).goes).toBe(true)
+  // What they only picked in a card is about what the question and that choice name, and not about what stands beside it.
+  const picks = async (asks: string, choice: string, number: number) => {
+    const card = withPoint({ text: asks, options: [choice, 'Not yet'] }, LIST)
+    const picked = [word(`${asks} — ${choice}`, NOW - HOUR, { seq: 1 })]
+    return await mergedBy(picked, { said: { [BOT]: [{ text: card, at: NOW - 2 * HOUR }] } }, { ...THEIRS, number })
+  }
+  expect((await picks('Merge PR #11?', 'Yes, merge it', 11)).goes).toBe(true)
+  expect(await picks('Merge PR #11?', 'Yes, merge it', 12)).toMatchObject({ isAsked: false })
+  expect(await picks('What about these?', 'PR #11 ကို merge လုပ်ပါ', 12)).toMatchObject({ isAsked: false })
+  expect(await picks('ဒါတွေကို ဘယ်လိုလုပ်မလဲ', 'အကုန် main ထဲ ထည့်ပေးပါ', 12)).toMatchObject({ goes: true })
   // What they picked out of a message is all that they replied to, and what another task wrote is about that one.
   expect(await mergedBy(wrote, replied('- PR #11 the prices', { part: true }))).toMatchObject(refused)
   const toPrices = { [MAIN]: inReplyTo(LIST, { chatId: 'prices', who: 'task', task: 'Prices' }) }

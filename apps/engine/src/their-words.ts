@@ -24,7 +24,7 @@ import {
   textBefore,
   toThis,
 } from './pointed-at.ts'
-import { namesPull, standsAlone, standsBesidePulls } from './pull-numbers.ts'
+import { namesAnyPull, namesPull, standsAlone, standsBesidePulls } from './pull-numbers.ts'
 import { type Push, unsaidOf } from './pushes.ts'
 import { taskGoesBy } from './references.ts'
 import { isOnlyTheirs, ownRepository, remotesOf, repositoriesOf, repositoryNamed } from './remotes.ts'
@@ -852,10 +852,13 @@ export class TheirWords {
   /**
    * A message that answers or replies to what names a pull request of theirs, which "merge these" may mean (pointed-at.ts).
    * Not one that an agent wrote in the moment in which they wrote theirs, because nobody knows whether they had read it.
+   * What they only picked in a card is about the pull requests that its question and that choice name, where these name any,
+   * and about none that stands elsewhere in the same answer.
    */
   #withPoints(one: Said, named: NamedPull): Said {
-    const { chatId, seq, at, onlyBack, heard, isToAnother: another } = one
+    const { chatId, seq, at, onlyBack, heard, isToAnother: another, picks, byHand, seen } = one
     if (seq === undefined || onlyBack || heard !== null || another) return one
+    if (picks.length > 0 && byHand.trim() === '' && namesAnyPull(seen.join('\n'))) return one
     const said = textBefore(this.#store, { chatId, seq, at })
     const isRead = said?.isQuote || (said?.at !== undefined && at - said.at >= READ_MS)
     const found = said?.text !== undefined && isRead ? namesOurs(said.text, named) : null
