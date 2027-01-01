@@ -7,6 +7,7 @@ import {
   type FollowUp,
   GOES_ON_SOON,
   goesOnWithAll,
+  MARKED_DONE,
   notesIn,
   pullIs,
   RESTS_HERE,
@@ -422,7 +423,7 @@ class Look {
     if (asked) return asked
     if (!turn) return this.#is('new', createdAt)
     if (lined) return this.#is('works', lined.since, GOES_ON_SOON)
-    if (status === 'running') return this.#running(chat, turn)
+    if (status === 'running') return this.#markedHere(chat) ?? this.#running(chat, turn)
     const asks = this.#asksWhetherOn(chat)
     if (asks) return asks
     const ended = this.#endedHere(chat)
@@ -497,22 +498,30 @@ class Look {
     return this.#is('paused', enough.at, RESTS_HERE, { detail: what ?? detail })
   }
 
+  /** One that the user marked as done is that at once, also while its agent or its checks still end by it. */
+  #markedHere(chat: Chat): TaskState | null {
+    return this.#store.enoughOf(chat.id)?.pressed ? this.#endedHere(chat) : null
+  }
+
   /**
    * One in which the user ended the work (enough.ts): it is over as it is, however its turn ended, and nobody is asked
-   * about what was left. What goes on or breaks after that is still seen. `null`: they did not.
+   * about what was left. What goes on in its tasks is still seen, and that its pull request failed after that, but not
+   * where they marked it as done themselves: then only the mark of that pull request says so. `null`: they did not.
    */
   #endedHere(chat: Chat): TaskState | null {
     const { id, workspaceId } = chat
     const enough = this.#store.isAtRest(id) ? chat.enough : undefined
     if (!enough) return null
+    const isMarked = this.#store.enoughOf(id)?.pressed === true
     // Its tasks were not meant with it, so they go on, or need the user.
     const below = this.#below(chat, enough.at, {})
     if (below?.is === 'watches') return below
     const { pulls, silent } = this.#github()
     const pull = pulls.get(workspaceId)
-    if (pull?.state === 'red' && pull.since > enough.at)
+    if (pull?.state === 'red' && pull.since > enough.at && !isMarked)
       return this.#is('problem', pull.since, `Checks failed on ${nameOf(pull)}`, asOf(pull, silent, this.#facts.now))
-    return this.#said(id, this.#is('done', enough.at, ENDED_HERE, { detail: enough.left.join('; ') || null }))
+    const what = isMarked ? MARKED_DONE : ENDED_HERE
+    return this.#said(id, this.#is('done', enough.at, what, { detail: enough.left.join('; ') || null, byUser: true }))
   }
 
   /** One that failed, was cut off or is paused. */

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { CONTINUE, type FollowUp, PERMISSION, type Turn, type TurnEvent, withNote } from '@vecdo/protocol'
+import { CONTINUE, type FollowUp, MARKED_DONE, PERMISSION, type Turn, type TurnEvent, withNote } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { dropLeft, leftToThem } from '../src/asks.ts'
 import type { AskedCheck, EndsCheck } from '../src/checker.ts'
@@ -111,7 +111,7 @@ function world() {
         },
       },
       workspaces: {
-        ...{ trees, head: async () => 'h', hasWork: async () => false },
+        ...{ trees, head: async () => 'h', hasWork: async () => false, openFiles: async () => 0 },
         saved: async (_id, turnId) => new Map([['', files.get(turnId) ?? '']]),
       },
       pulls: { of: (id) => made.github.list.filter(({ workspaceId }) => workspaceId === id) },
@@ -119,8 +119,9 @@ function world() {
         waiting: (id) => store.listFollowUps().filter(({ chatId, status }) => chatId === id && status === 'waiting'),
         change: ({ id }) => store.changeFollowUp(id, { status: 'cancelled' }),
       },
-      letDo: { closeAll: () => [] },
-      waits: { list: () => [], drop: () => {} },
+      letDo: { closeAll: () => [], openAgain: () => {} },
+      lateAsks: { again: () => {} },
+      waits: { list: () => [], drop: () => {}, back: () => {} },
       goingOn: { ended: () => {}, paused: () => {} },
       decider: { ended: () => {} },
       wakes: { passOn: () => {} },
@@ -1497,9 +1498,8 @@ test('something for which it would have to go on asks them once, and it stays st
   expect(enough().wants(chatId, 'It broke.')).toBeNull()
   // Red already when they stopped it: that they knew, or could see.
   enough().pullEnded(pull(workspaceId, 12, 'red'), chatId)
-  clock.now += MINUTE
-  enough().press(chatId, true)
-  enough().pullEnded(pull(workspaceId, 12, 'red', { since: clock.now - MINUTE }), chatId)
+  await inItsChat(made, chatId, good)
+  enough().pullEnded(pull(workspaceId, 12, 'red', { since: clock.now - 2 * MINUTE }), chatId)
   expect(goOn()).toBeUndefined()
 
   clock.now += MINUTE
@@ -1529,7 +1529,7 @@ test('something for which it would have to go on asks them once, and it stays st
   github.list = []
   says.asked.push({ says: 'yes' })
   await answers(chatId, 'Repair it', { does: true })
-  enough().press(chatId, true)
+  await inItsChat(made, chatId, good)
   expect(enough().asksUser(chatId, 'Vecdo Bot', 'The shop is down')).toContain('Vecdo asks the user once')
   expect(goOn()?.why).toBe('Vecdo Bot says that it has to go on: “The shop is down”')
   // Its agent hears why, when they let it.
@@ -1537,6 +1537,40 @@ test('something for which it would have to go on asks them once, and it stays st
   expect(enough().note(chatId, 'resume', { text: '' })).toContain('The shop is down')
   await answers(chatId, 'Go on')
   expect(enough().note(chatId, 'user', { text: 'And more' })).toBe('')
+})
+
+test('one that they marked as done comes back with no question of its own, whatever becomes of its pull request', async () => {
+  const { worked, enough, pull, store, clock, stands, github, lines, settled, mayBegin } = world()
+  const { chatId, workspaceId } = await worked()
+  const becomes = (state: 'running' | 'red') => {
+    clock.now += MINUTE
+    const now = pull(workspaceId, 12, state)
+    github.list = [now]
+    enough().pullEnded(now, chatId)
+  }
+  becomes('running')
+  enough().press(chatId, true)
+  await settled()
+  expect(lines(chatId)).toEqual([
+    'You marked this as done. Left as it is: what changed last was not reviewed; #12 is not merged, and its checks still run. It goes on only when you write here what you want.',
+  ])
+  // That it failed after that is at the pull request itself. Nobody is asked, and the task stays where they put it.
+  becomes('red')
+  expect(store.getChat(chatId)).not.toHaveProperty('goOn')
+  expect(stands(chatId)).toMatchObject({ is: 'done', what: MARKED_DONE, byUser: true })
+  expect(mayBegin(chatId)).toEqual([])
+  // Only an agent that says why has them asked, and "Mark as done" answers that too: it does not go on.
+  enough().asksUser(chatId, 'Vecdo Bot', 'The shop is down')
+  expect(stands(chatId)).toMatchObject({ is: 'needs', what: 'You stopped it. Does it go on?' })
+  clock.now += MINUTE
+  enough().press(chatId, true)
+  await settled()
+  expect(stands(chatId)).toMatchObject({ is: 'done', byUser: true })
+  expect(lines(chatId)).toHaveLength(1)
+  // Taken back, it asks that once more, because that is how it stood.
+  enough().press(chatId, false)
+  expect(stands(chatId)).toMatchObject({ is: 'needs', what: 'You stopped it. Does it go on?' })
+  expect(mayBegin(chatId)).toEqual([])
 })
 
 test('they are asked once its agent has ended its step, because until then nothing rests that could go on', async () => {

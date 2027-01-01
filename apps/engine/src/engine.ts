@@ -91,6 +91,7 @@ import { LinesRead } from './lines-read.ts'
 import { type LocalEyes, serviceFiles } from './local-look.ts'
 import { LocalSetup } from './local-setup.ts'
 import { Many } from './many.ts'
+import { MarkedByUser } from './marked-done.ts'
 import { McpServers } from './mcp-servers.ts'
 import { Merging } from './merging.ts'
 import { Moves } from './moves.ts'
@@ -692,6 +693,7 @@ export async function startEngine(
     },
     goesOn: (chatId) => (goingOn.waitsForUser(chatId) ? 'no' : goingOn.goesOn(chatId)),
     held: (chatId) => store.held(chatId) || options.wakes?.held?.(chatId) === true,
+    isQuiet: (turnId) => enough.isQuiet(turnId),
     ...{ delays: options.wakes, now: options.wakes?.now, bot: vecdoBot },
   })
   vecdoBot.useWakes(wakes)
@@ -775,9 +777,11 @@ export async function startEngine(
   })
   // What the user stopped goes on only when they let it (enough.ts).
   const enough: SaidEnough = new SaidEnough({
-    ...{ store, checker, runner, workspaces, pulls, followUps, letDo, goingOn, decider, wakes },
+    ...{ store, checker, runner, workspaces, pulls, followUps, letDo, lateAsks, goingOn, decider, wakes },
     ...{ bot: vecdoBot, waits: vecdoBot.waits },
   })
+  // What they mark as done themselves, one task or many at once (marked-done.ts).
+  const marked = new MarkedByUser({ store, enough, runner, stateOf: (chat) => states.of(chat) })
   runner.useEnough(enough)
   pauses.useEnough(enough)
   followUps.useEnough(enough)
@@ -817,7 +821,7 @@ export async function startEngine(
       place: inTheirPlace,
       ...{ order, services, enough },
       steps: leftSteps,
-      app: new BotApp({ store, place: inTheirPlace, pauses, runner, bot: vecdoBot }),
+      app: new BotApp({ store, place: inTheirPlace, pauses, runner, bot: vecdoBot, marked }),
       now: options.vecdoBot?.now,
     }),
   })
@@ -1301,6 +1305,7 @@ export async function startEngine(
       many,
       inTheirPlace,
       enough,
+      marked,
       docs,
       computer,
       pauses,

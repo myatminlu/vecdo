@@ -1,6 +1,6 @@
 import { type Chat, type Turn, type TurnEvent, TurnReviews } from '@vecdo/protocol'
 import type { KnownPull, Store } from './store.ts'
-import { inLine } from './vecdo-bot-lines.ts'
+import { count, inLine } from './vecdo-bot-lines.ts'
 import { isOver, nameOf } from './vecdo-bot-pulls.ts'
 import type { Trees } from './workspaces.ts'
 
@@ -17,8 +17,9 @@ export interface LeftParts {
   /** Its files before a turn and now, `null` when nobody knows. */
   before(workspaceId: string, turnId: string): Promise<Trees | null>
   now(workspaceId: string): Promise<Trees | null>
-  /** Whether it has commits or changes of its own in its folders. */
+  /** Whether it has commits or changes of its own in its folders, and how many files there are not committed. */
   hasWork(workspaceId: string): Promise<boolean>
+  openFiles(workspaceId: string): Promise<number>
   /** Whether Vecdo has something to check in it by itself. */
   hasChecks(workspaceId: string): boolean
 }
@@ -120,12 +121,14 @@ function looks(events: readonly TurnEvent[]): Looks {
   return { checks: is ?? (checks.size > 0 ? 'passed' : null), review: reviewed !== null, said, serious }
 }
 
-/** What is not in the branch that it is for. */
+/** What is not in the branch that it is for, or in no commit at all. */
 async function unmerged(parts: LeftParts, workspaceId: string): Promise<string[]> {
   const pulls = parts.pullsOf(workspaceId)
+  const files = await parts.openFiles(workspaceId)
+  const notCommitted = files > 0 ? [`${count(files, 'file')} ${files === 1 ? 'is' : 'are'} not committed`] : []
   const open = pulls.filter((pull) => !isOver(pull))
-  if (open.length > 0)
-    return open.map((pull) => {
+  if (open.length > 0) {
+    const said = open.map((pull) => {
       const { state, conflicts } = pull
       const has = [
         ...(state === 'red' ? ['its checks failed'] : state === 'running' ? ['its checks still run'] : []),
@@ -133,7 +136,9 @@ async function unmerged(parts: LeftParts, workspaceId: string): Promise<string[]
       ]
       return [`${nameOf(pull)} is not merged`, ...has].join(', and ')
     })
+    return [...said, ...notCommitted]
+  }
   // What came after one that was merged nobody can tell from here without asking GitHub.
-  if (pulls.some(({ state }) => state === 'merged') || !(await parts.hasWork(workspaceId))) return []
-  return ['its changes are only in its branch']
+  const isIn = pulls.some(({ state }) => state === 'merged') || !(await parts.hasWork(workspaceId))
+  return [...(isIn ? [] : ['its changes are only in its branch']), ...notCommitted]
 }

@@ -104,6 +104,7 @@ export class Wakes {
   readonly #start: (params: TurnParams, woke: Woke) => void
   readonly #goesOn: (chatId: string) => GoesOn
   readonly #held: (chatId: string) => boolean
+  readonly #isQuiet: (turnId: string) => boolean
   readonly #delays: WakeDelays
   readonly #now: () => number
   readonly #bot: BotWakes | null
@@ -121,6 +122,8 @@ export class Wakes {
      * the queue meanwhile, and `begin` tells it when that is over.
      */
     held?: ((chatId: string) => boolean) | undefined
+    /** Whether a turn ends because the user marked its task as done: then there is nothing that anybody has to be told. */
+    isQuiet?: ((turnId: string) => boolean) | undefined
     delays?: Partial<WakeDelays> | undefined
     now?: (() => number) | undefined
     bot?: BotWakes | undefined
@@ -130,6 +133,7 @@ export class Wakes {
     this.#start = parts.start
     this.#goesOn = parts.goesOn
     this.#held = parts.held ?? (() => false)
+    this.#isQuiet = parts.isQuiet ?? (() => false)
     this.#delays = {
       ...{ soonMs: SOON_MS, finishedMs: FINISHED_MS, unsolvedMs: UNSOLVED_MS, againMs: AGAIN_MS, laterMs: LATER_MS },
       ...parts.delays,
@@ -176,7 +180,7 @@ export class Wakes {
     if (event.type === 'turn.failed' || event.type === 'turn.paused') this.#unread(turnId)
     // A chat that is told may rest now.
     if (isEnd(event)) this.plan(chatId)
-    const what = this.#happened(turnId, event)
+    const what = this.#isQuiet(turnId) ? null : this.#happened(turnId, event)
     if (what) this.#put(chatId, turnId, what)
     if (event.type === 'jobs' && event.waiting) this.leaves(chatId)
   }

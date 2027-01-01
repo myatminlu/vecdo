@@ -64,6 +64,16 @@ const WRITES_README: Does = {
   say: answer('README tells it now.'),
 }
 
+/** What it says to words that end the work, and the same where it tells Vecdo of them with its tool. */
+const ALL_RIGHT: Does = { say: 'ဟုတ်ကဲ့၊ ဒီမှာပဲ ရပ်ထားလိုက်ပါပြီ။' }
+const STOPS_HERE: Does = {
+  ...ALL_RIGHT,
+  does: async (input) => {
+    for await (const event of echoes(tool('user_stops_work'))(input, new Promise(() => {})))
+      if (event.type === 'turn.failed') throw new Error(event.message)
+  },
+}
+
 /** `runs`: what each run of the agent does, one after the other. `reviews`: how often a reviewer looked. */
 async function world(
   runs: (Does | ((input: TurnInput) => Does))[],
@@ -503,13 +513,13 @@ test('a key that stood there before the turn is not taken for one of its agent',
 })
 
 test('a key goes back to the agent also in work that the user had ended, where nothing else is looked at', async () => {
-  const shop = await world([FEATURE, LEAKS, CLEANS])
+  const shop = await world([FEATURE, STOPS_HERE, LEAKS, CLEANS], { reads: [endsWith('ဒီမှာပဲ ရပ်တော့')] })
   await shop.asks('Export the orders as CSV.')
-  await shop.client().request('chat.enough', { id: shop.chatId, on: true })
+  await shop.asks('ကောင်းပြီ၊ ဒီမှာပဲ ရပ်တော့။')
   await shop.replies('yes')
   await shop.over()
-  expect(shop.told[2]?.text).toContain(TAKE_OUT)
-  expect(shop.told).toHaveLength(3)
+  expect(shop.told[3]?.text).toContain(TAKE_OUT)
+  expect(shop.told).toHaveLength(4)
   expect((await shop.now()).enough).toBeDefined()
   expect(shop.notices().filter((text) => text.includes(KEEPS))).toEqual([])
 })
@@ -723,10 +733,9 @@ test('its agent is told in which documents it is, whatever signs their names hav
 // ---- Beside the end of the work ----
 
 test('after the user ended the work it is the only question, and a yes to it does only that', async () => {
-  const shop = await world([FEATURE, WRITES_README])
+  const shop = await world([FEATURE, STOPS_HERE, WRITES_README], { reads: [endsWith('ဒီမှာပဲ ရပ်တော့')] })
   await shop.asks('Export the orders as CSV.')
-  await shop.client().request('chat.enough', { id: shop.chatId, on: true })
-  const ended = await shop.now()
+  const ended = await shop.asks('ကောင်းပြီ၊ ဒီမှာပဲ ရပ်တော့။')
   expect(ended.enough).toBeDefined()
   expect(ended.docs).toMatchObject({ files: ['README.md'] })
   expect(ended.goOn).toBeUndefined()
@@ -736,12 +745,25 @@ test('after the user ended the work it is the only question, and a yes to it doe
   // They stopped the work, and that stays so.
   expect(after.enough).toBeDefined()
   expect(after.docs).toBeUndefined()
-  expect(shop.told).toHaveLength(2)
+  expect(shop.told).toHaveLength(3)
   expect(readFileSync(join(shop.cwd, 'README.md'), 'utf8')).toContain('Exports orders as CSV')
 })
 
+test('one that they marked as done asks nothing more, also not this, and an Undo brings it back', async () => {
+  const shop = await world([FEATURE])
+  const { docs } = await shop.asks('Export the orders as CSV.')
+  expect(docs).toMatchObject({ files: ['README.md'] })
+  const marked = await shop.client().request('chat.done', { chatIds: [shop.chatId] })
+  expect((await shop.now()).docs).toBeUndefined()
+  // A yes that was on its way to it starts nobody.
+  await expect(shop.replies('yes')).rejects.toThrow('not offered any more')
+  await shop.client().request('chat.notDone', { chats: marked.done })
+  expect((await shop.now()).docs).toEqual(docs)
+  expect(shop.told).toHaveLength(1)
+})
+
 test('words that end the work, to which the agent says no more than "all right", leave the offer there', async () => {
-  const shop = await world([FEATURE, { say: 'ဟုတ်ကဲ့၊ ဒီမှာပဲ ရပ်ထားလိုက်ပါပြီ။' }], { reads: [endsWith('ဒီမှာပဲ ရပ်တော့')] })
+  const shop = await world([FEATURE, ALL_RIGHT], { reads: [endsWith('ဒီမှာပဲ ရပ်တော့')] })
   const { docs } = await shop.asks('Export the orders as CSV.')
   const chat = await shop.asks('ကောင်းပြီ၊ ဒီမှာပဲ ရပ်တော့။')
   expect(docs).toBeDefined()

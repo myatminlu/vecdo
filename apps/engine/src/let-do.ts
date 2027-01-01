@@ -262,6 +262,23 @@ export class LetDo {
     return this.#store.listOpenSteps(chatId).map((decision) => this.#close(decision, why))
   }
 
+  /**
+   * They took that back, so what it closed waits for them again as it did (`before`: how it stood). A yes of theirs to one
+   * does not come back: the end was a no to all that they had allowed before it. One that changed since stays as it is.
+   */
+  openAgain(closed: readonly { id: string; aside: Aside }[]): void {
+    for (const { id, aside: before } of closed) {
+      const decision = this.#store.findDecision(id)
+      if (decision?.aside?.state !== 'closed') continue
+      this.#store.changeAside(id, { ...before, state: 'open', why: before.why, until: undefined })
+      this.#note(
+        'openAgain',
+        (name) => `On your list again, as you took back the end of the work, from ${name}`,
+        decision,
+      )
+    }
+  }
+
   /** Whether a task has such a step, so that its agent gets the tool for that. */
   hasOpen(chatId: string): boolean {
     return this.#store.listOpenSteps(chatId).length > 0

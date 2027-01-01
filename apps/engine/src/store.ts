@@ -366,9 +366,19 @@ export interface EnoughKept {
   no?: number | undefined
   /** Their words, short and without secrets, `undefined` for a press. */
   words?: string | undefined
+  /** They pressed that it is done, so nothing of theirs is read for it, and nobody is started by it. */
+  pressed?: true | undefined
+  /** How they had stopped it for now before that press, which it is again when they take it back. */
+  before?: EnoughKept | undefined
+  /** There was something in the chat that they had not read when they pressed it, as there is when they take it back. */
+  unread?: true | undefined
   left: string[]
   /** The follow-ups that it cancelled, which come back when the user takes it back. */
   followUps: string[]
+  /** What else comes back then: the steps that waited for their yes, what a pause had kept, and what the bot waited for. */
+  steps?: { id: string; aside: Aside }[] | undefined
+  held?: string[] | undefined
+  waits?: Wait[] | undefined
   /** The history of the chat does not say it yet, because its turn still ends. */
   untold?: true | undefined
   /** They had ended it before and say it once more: what the history says of that already, which counts if nothing was done. */
@@ -3035,6 +3045,14 @@ export class Store {
       .map((row) => this.#asGranted(row))
   }
 
+  /** The tasks that a main chat split off and that are not archived, in the order in which they were made. */
+  listMembers(leadChatId: string): Workspace[] {
+    return this.#workspaces(and(eq(workspaces.leadChatId, leadChatId), isNull(workspaces.archivedAt)))
+      .orderBy(asc(workspaces.createdAt))
+      .all()
+      .map((row) => this.#asGranted(row))
+  }
+
   #asGranted(row: Workspace): Workspace {
     return !row.handedAt || this.#isHanded(row, Date.now()) ? row : { ...row, handedAt: null, handedUntil: null }
   }
@@ -3790,9 +3808,12 @@ export class Store {
     return stop.goOn ? stop : { ...stop, ...this.#docsFor(chat, status) }
   }
 
-  /** The offer that stands under the last answer of a chat, while its work is finished and its project lets one stand. */
+  /**
+   * The offer that stands under the last answer of a chat, while its work is finished and its project lets one stand. Not
+   * where they marked it as done: that is the end of it.
+   */
   #docsFor({ id, workspaceId }: { id: string; workspaceId: string }, status: ChatStatus): Pick<Chat, 'docs'> {
-    const { offer, no } = status === 'finished' ? this.docsKept(id) : {}
+    const { offer, no } = status === 'finished' && !this.enoughOf(id)?.pressed ? this.docsKept(id) : {}
     if (!offer || no !== undefined || this.docsOf(this.getWorkspace(workspaceId).projectId) !== 'ask') return {}
     return { docs: offer }
   }
@@ -4392,17 +4413,35 @@ export class Store {
     return true
   }
 
-  /** What a chat kept is dropped, like when the user writes something new instead of resuming it. */
-  dropHeld(chatId: string, ids?: readonly string[]): void {
+  /** What a chat kept is dropped, like when the user writes something new instead of resuming it. Gives what was. */
+  dropHeld(chatId: string, ids?: readonly string[]): string[] {
     const held = this.heldDecisions(chatId).filter(({ id }) => !ids || ids.includes(id))
-    for (const { id } of held) {
-      this.#db.update(decisions).set({ status: 'dropped' }).where(eq(decisions.id, id)).run()
+    return this.#holds(
+      chatId,
+      held.map(({ id }) => id),
+      'dropped',
+    )
+  }
+
+  /** What was dropped there is kept again, for when its task goes on: the user took back why it was dropped. */
+  holdAgain(chatId: string, ids: readonly string[]): string[] {
+    const dropped = ids.filter((id) => {
+      const decision = this.findDecision(id)
+      return decision?.chatId === chatId && decision.status === 'dropped'
+    })
+    return this.#holds(chatId, dropped, 'held')
+  }
+
+  #holds(chatId: string, ids: string[], status: 'held' | 'dropped'): string[] {
+    for (const id of ids) {
+      this.#db.update(decisions).set({ status }).where(eq(decisions.id, id)).run()
       this.#publishDecision(id)
     }
-    if (held.length > 0) {
+    if (ids.length > 0) {
       this.#chatChanged(chatId)
       this.pauseChanged()
     }
+    return ids
   }
 
   /**
@@ -6501,8 +6540,8 @@ export class Store {
   }
 
   /**
-   * What says how these turns ended besides their status: their checks, their reviews, how a pause or a limit goes on, and
-   * the notes that it does not (`stays`).
+   * What says how these turns ended besides their status: their checks, their reviews, how a pause or a limit goes on, what
+   * of them was cut off (`cut`), and the notes that it does not go on (`stays`).
    */
   endsOf(turnIds: readonly string[]): Map<string, TurnEvent[]> {
     const ends = new Map<string, TurnEvent[]>(turnIds.map((id) => [id, []]))
@@ -6513,6 +6552,7 @@ export class Store {
       'review.',
       'turn.paused"',
       'turn.waits"',
+      'turn.finished","cut"',
       'notice"%"stays":true',
     ]
     const isEnd = or(...kinds.map((kind) => sql`${events.event} like ${`{"type":"${kind}%`}`))

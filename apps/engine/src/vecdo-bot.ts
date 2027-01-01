@@ -1409,7 +1409,7 @@ export class VecdoBot implements BotWakes {
   }
 
   /** What it waits for (bot-waits.ts), for its tool. */
-  get waits(): Pick<BotWaits, 'list' | 'add' | 'drop'> {
+  get waits(): Pick<BotWaits, 'list' | 'add' | 'drop' | 'back'> {
     return this.#waits
   }
 

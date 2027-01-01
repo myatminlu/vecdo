@@ -6,7 +6,7 @@ import { MOST_DELIVERED } from './delivered.ts'
 import { ClientKind, Confirmation, Device, Level, Proof, Subject, Unproven } from './devices.ts'
 import { DockerSettings, ServiceNote } from './docker.ts'
 import { DocsAnswer, DocsOffer, DocsSetting, docsNames } from './docs.ts'
-import { Enough, EnoughNote, GoOn } from './enough.ts'
+import { Enough, EnoughNote, GoOn, MarkedDone, TakenBackDone } from './enough.ts'
 import { FullAccess } from './full-access.ts'
 import { type GoalStands, goalStandsWords, type SaysWhen, type StepStands, stepStandsWords } from './goal-stands.ts'
 import { GoalNow, GoalReport, StepNow } from './goals.ts'
@@ -430,7 +430,15 @@ export const AgentEvent = z.discriminatedUnion('type', [
   // newest last; empty when nothing runs any more. `waiting`: the agent has ended its answer, and the turn waits for
   // these, because the agent goes on when one of them ends.
   z.object({ type: z.literal('jobs'), jobs: z.array(Job), waiting: z.boolean() }),
-  z.object({ type: z.literal('turn.finished') }),
+  /**
+   * `cut`: what went on after its agent had answered when the user ended the work there, and nobody finished: a command for
+   * which it waited, its checks, its review, or what was fixed for these. So it is not taken for done once they take that
+   * back.
+   */
+  z.object({
+    type: z.literal('turn.finished'),
+    cut: z.enum(['rests', 'checks', 'review', 'fixes']).optional().catch(undefined),
+  }),
   /**
    * `kept`: its agent did not begin, because its login had less by then than the user keeps of it for themselves. It goes
    * on when that limit resets, like after any other. `resetsAt`: when the limit resets that stopped it, where its CLI
@@ -5897,6 +5905,33 @@ export const methods = {
    * the answer "Leave it as it is" to the question of that time (`Chat.goOn`), which changes nothing else.
    */
   'chat.enough': { params: z.object({ id: Id, on: z.boolean(), asked: z.int().optional() }), result: Chat },
+  /**
+   * The user marks chats as done, each as `chat.enough` does: nobody goes on there, whatever is left or asked, and no agent
+   * starts for it. What no Undo brings back they are told first, in `asks` of the answer, and then nothing is done yet: the
+   * same request again says what they were told. `ends`: the turns that may end with it. `goOnChatIds`: those of tasks below
+   * that go on without their main chat. One that is marked already stays so and is in no list of the answer.
+   */
+  'chat.done': {
+    params: z.object({
+      chatIds: z.array(Id).min(1).max(1_000),
+      ends: z.array(Id).max(1_000).optional(),
+      goOnChatIds: z.array(Id).max(1_000).optional(),
+    }),
+    result: MarkedDone,
+  },
+  /**
+   * Takes that back, and nothing begins by it: what they were asked stands there again, and what had ended stays so until
+   * they write. `at`: when it was ended, so that a late Undo never takes back what they did after that.
+   */
+  'chat.notDone': {
+    params: z.object({
+      chats: z
+        .array(z.object({ id: Id, at: z.int() }))
+        .min(1)
+        .max(1_000),
+    }),
+    result: TakenBackDone,
+  },
   /**
    * What the user says to the offer of a chat (`Chat.docs`), with the time of that offer. `yes` and `always` begin a turn
    * that does only that, `no` ends the offers in this chat, and `always` is kept for its project as well (`project.docs`).

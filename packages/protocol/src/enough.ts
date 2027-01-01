@@ -1,5 +1,7 @@
 import { z } from 'zod'
 
+const Id = z.uuid()
+
 // Nobody goes on with what the user stopped but the user, as the owner asked on 2026-12-31. They stop the work in a chat
 // with Stop, with Pause, or in words, there or to Vecdo Bot, and in one of two ways:
 //
@@ -21,8 +23,14 @@ export const Enough = z.object({
 })
 export type Enough = z.infer<typeof Enough>
 
-/** The same in the history of the chat. `on`: false where the user took it back, and it goes on as before. */
-export const EnoughNote = Enough.pick({ left: true, now: true }).extend({ on: z.boolean() })
+/**
+ * The same in the history of the chat. `on`: false where the user took it back, and it goes on as before. `pressed`: they
+ * marked it as done, or took back that.
+ */
+export const EnoughNote = Enough.pick({ left: true, now: true }).extend({
+  on: z.boolean(),
+  pressed: z.literal(true).optional().catch(undefined),
+})
 export type EnoughNote = z.infer<typeof EnoughNote>
 
 /**
@@ -55,3 +63,39 @@ export const RESTS_HERE = 'You paused it, until you go on with it'
 
 /** What the two answers to such a question are called (`GoOn`). */
 export const GO_ON_ANSWERS = { goOn: 'Go on', leave: 'Leave it as it is' } as const
+
+// ---- "Done", which the user says themselves (`chat.done`) ----
+
+/** What that is called wherever they do it, and how a task stands that they marked so with a press. */
+export const MARK_DONE = 'Mark as done'
+export const MARKED_DONE = 'You marked it as done'
+
+/**
+ * What the user is told of a task before it is marked as done, because no Undo brings it back or they may not have meant
+ * it: what ends there now, or that it is open below a main chat that they marked, and goes on unless they mark it too.
+ */
+export const DoneAsk = z.object({
+  /** The chat of the task. */
+  id: Id,
+  /** What ends there, each in a few words of Vecdo, like "Its checks". Empty: nothing runs in it. */
+  ends: z.array(z.string()),
+  /** The turn that ends with it, by which they say yes to just that one (`ends` of `chat.done`). */
+  turnId: Id.nullable(),
+  /** The main chat in the request to which it belongs, where they did not choose this one themselves. */
+  below: Id.optional(),
+})
+export type DoneAsk = z.infer<typeof DoneAsk>
+
+/** What `chat.done` did. Where it `asks`, it did nothing at all, and says what the user has to be told first. */
+export const MarkedDone = z.object({
+  /** Those that it ended, with when: an Undo takes back exactly this (`chat.notDone`). Not those that were ended before. */
+  done: z.array(z.object({ id: Id, at: z.int() })),
+  /** Those that stay as they are, each with why, as a sentence without the name of the task. */
+  left: z.array(z.object({ id: Id, why: z.string() })),
+  asks: z.array(DoneAsk),
+})
+export type MarkedDone = z.infer<typeof MarkedDone>
+
+/** What `chat.notDone` took back, and what stays as it is, with why. */
+export const TakenBackDone = MarkedDone.pick({ left: true }).extend({ done: z.array(Id) })
+export type TakenBackDone = z.infer<typeof TakenBackDone>

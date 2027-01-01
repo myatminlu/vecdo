@@ -1,7 +1,15 @@
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { APP_PLACES, type Idea, methods, type SharedFolder } from '@vecdo/protocol'
+import {
+  APP_PLACES,
+  type DoneAsk,
+  type Idea,
+  type MarkedDone,
+  methods,
+  type Params,
+  type SharedFolder,
+} from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { BotApp, INSTEAD, PLACES, withoutFiles } from '../src/bot-app.ts'
 import { type IdeaAddition, sumOf } from '../src/idea-additions.ts'
@@ -79,6 +87,9 @@ function tools({
   /** What else the idea that is there has, and what was added to it. */
   idea = {} as Partial<Idea>,
   additions = [] as Partial<IdeaAddition>[],
+  /** What the user has to be told before tasks are marked as done, and what became of it. */
+  asks = (() => []) as (params: Params<'chat.done'>) => DoneAsk[],
+  marked = { done: [], left: [] } as Omit<MarkedDone, 'asks'>,
 } = {}) {
   interface Did {
     does: string
@@ -101,6 +112,8 @@ function tools({
     findAutomation: () => NIGHTLY,
     findWorkspace: () => ({ ...TASK.workspace, path: folder }),
     findChat: () => ({ ...TASK.chat, title: 'Fix the login' }),
+    getChat: (one: string) => ({ id: one, workspaceId: one === NEW.chat.id ? NEW.workspace.id : TASK.workspace.id }),
+    getWorkspace: (one: string) => (one === NEW.workspace.id ? NEW : TASK).workspace,
     findIdea: (one: string) => (one === IDEA ? { ...SAID, ...idea } : undefined),
     additionsTo: () => additions,
     listPreferences: () => [],
@@ -121,7 +134,8 @@ function tools({
       ) => {
         if (refuses) throw refuses
         did.push({ does, params, before: with_.before, known: with_.known, hasWork: with_.work !== undefined })
-        const result = typeof with_.work === 'function' && does === 'pause.resume' ? await with_.work(because) : {}
+        const isReal = does === 'pause.resume' || does === 'chat.done'
+        const result = typeof with_.work === 'function' && isReal ? await with_.work(because) : {}
         return { result, because } as never
       },
       may: async () => ({ how: 'now', because: { by: 'itself' } }) as never,
@@ -133,6 +147,7 @@ function tools({
     pauses: { start: vi.fn(), resume } as never,
     runner: { notice: vi.fn() } as never,
     bot: { stop: vi.fn(), leftIn: (chatId: string) => (chatId === TASK.chat.id ? left : undefined) } as never,
+    marked: { asks, mark: (params) => ({ ...marked, asks: asks(params) }) },
   })
   const task = (which: string) => {
     if (which === 'Fix the login') return TASK as never
@@ -334,6 +349,53 @@ test('of what "Drop" takes from the list the check hears each question, as the w
   })
   await many.does('bot.dropLeft', { chatId: 'Fix the login', at })
   expect(many.did[0]?.known?.[0]).toMatch(/“Q20\?”, and 3 more that are not shown here$/)
+})
+
+test('many tasks are marked as done with one request, and it hears in short which ones are and which are not', async () => {
+  const at = Date.now()
+  const { does, did } = tools({
+    marked: { done: [{ id: TASK.chat.id, at }], left: [{ id: NEW.chat.id, why: 'Nothing was done here yet' }] },
+  })
+  // By their names, and by the beginning of an id, as it has them everywhere.
+  const said = await does('chat.done', { chatIds: ['Fix the login', 'New'] })
+  expect(did).toMatchObject([{ does: 'chat.done', params: { chatIds: [TASK.chat.id, NEW.chat.id] } }])
+  const [done, not] = [TASK, NEW].map(({ chat }) => chat.id.slice(0, 8))
+  expect(said).toContain(JSON.stringify({ done: [done], at, not: [{ id: not, why: 'Nothing was done here yet' }] }))
+  // With that time it can take just this back.
+  await does('chat.notDone', { chats: [{ id: 'Fix the login', at }] })
+  expect(did[1]).toMatchObject({ does: 'chat.notDone', params: { chats: [{ id: TASK.chat.id, at }] } })
+  await expect(does('chat.done', { chatIds: [] })).rejects.toThrow('do not fit "chat.done"')
+  await expect(does('chat.done', { chatIds: null })).rejects.toThrow('do not fit "chat.done"')
+})
+
+test('what ends for good with a task that is marked as done it has to tell first, and then only that ends', async () => {
+  const turnId = id(22)
+  const runs = { id: TASK.chat.id, ends: ['Its checks'], turnId }
+  const below = { id: id(70), ends: [], turnId: null, below: NEW.chat.id }
+  const asks = ({ chatIds, ends = [], goOnChatIds = [] }: Params<'chat.done'>) => [
+    ...(chatIds.includes(runs.id) && !ends.includes(turnId) ? [runs] : []),
+    ...(chatIds.includes(NEW.chat.id) && !goOnChatIds.includes(below.id) ? [below] : []),
+  ]
+  const { does, did } = tools({ asks, marked: { done: [{ id: TASK.chat.id, at: 1 }], left: [] } })
+  const all = ['Fix the login', 'New', id(80)]
+  const why = await does('chat.done', { chatIds: all }).catch((error: Error) => error.message)
+  const named = (chatId: string, name: string) => `${chatId.slice(0, 8)} ${name}`
+  expect(why).toContain(`- ${named(TASK.chat.id, 'Fix the login')}: this ends: Its checks (turn ${turnId})`)
+  expect(why).toContain(`is a task below ${named(NEW.chat.id, 'New')}, and goes on without it. In it something is open`)
+  // Only one of the three can be marked without a word.
+  expect(why).toContain('There is nothing of that in the other 1, so you can mark these now')
+  // Nobody was asked whether they want it, because they have not heard of this yet.
+  expect(did).toEqual([])
+  await expect(does('chat.done', { chatIds: all, ends: [turnId] })).rejects.toThrow('goes on without it')
+  await does('chat.done', { chatIds: all, ends: [turnId], goOnChatIds: [below.id] })
+  expect(did).toMatchObject([{ does: 'chat.done', params: { ends: [turnId], goOnChatIds: [below.id] } }])
+  // A turn is none that they were told of by the name of its task, because that is whatever runs there by then.
+  await expect(does('chat.done', { chatIds: all, ends: ['Fix the login'] })).rejects.toThrow('do not fit "chat.done"')
+
+  // What began while their words were read is not ended unseen either.
+  let looks = 0
+  const late = tools({ asks: (params) => (looks++ === 0 ? [] : asks(params)) })
+  await expect(late.does('chat.done', { chatIds: ['Fix the login'] })).rejects.toThrow('Nothing is marked as done yet')
 })
 
 test('tasks that cost money stay paused, and all others go on', async () => {
