@@ -1,0 +1,22 @@
+# The system asks over the whole screen, and what that covers is seen only after a no: on Android that is "back", and an
+# iPhone has to see the face of somebody else before it offers one.
+appId: dev.vecdo.phone
+---
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - extendedWaitUntil:
+          visible: Unlock Vecdo
+          timeout: 60000
+      - back
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - extendedWaitUntil:
+          visible: Face ID
+          timeout: 60000
+      - evalScript: ${http.get('http://localhost:8931/somebody-else')}
+      - takeScreenshot: 9-somebody-else
+      - tapOn: Cancel

@@ -1,0 +1,72 @@
+appId: dev.vecdo.phone
+name: An idea is written down at once, is changed in its place, and outlives the app
+---
+- runFlow: parts/demo.yaml
+# The keyboard is there without another press.
+- tapOn:
+    id: tab-ideas
+- waitForAnimationToEnd:
+    timeout: 1500
+- takeScreenshot: 2-ideas-keyboard
+- inputText: Print the order number on the box
+- tapOn:
+    id: send
+- extendedWaitUntil:
+    visible: Print the order number on the box.*
+    timeout: 5000
+- takeScreenshot: 2-ideas-kept
+- hideKeyboard
+- tapOn: Print the order number on the box.*
+- extendedWaitUntil:
+    visible:
+      id: idea-words
+    timeout: 10000
+- tapOn:
+    id: idea-words
+# It goes where the finger was, in the middle of the words.
+- inputText: " and the bag"
+- takeScreenshot: 2-idea
+- runFlow: parts/keyboard-down.yaml
+- runFlow: parts/back.yaml
+- extendedWaitUntil:
+    visible: .*and the bag.*
+    timeout: 5000
+- stopApp
+- launchApp:
+    stopApp: false
+- extendedWaitUntil:
+    visible:
+      id: sentence
+    timeout: 90000
+- tapOn:
+    id: tab-ideas
+- extendedWaitUntil:
+    visible: .*and the bag.*
+    timeout: 10000
+- hideKeyboard
+- tapOn: .*and the bag.*
+- extendedWaitUntil:
+    visible:
+      id: start-idea
+    timeout: 10000
+- assertVisible: Choose a project to start it.
+- takeScreenshot: 2-idea-again
+# What was an idea for a moment waits in the sheet for something new as well, whatever it became after that.
+- runFlow: parts/back.yaml
+- tapOn:
+    id: tab-home
+- tapOn: New
+- extendedWaitUntil:
+    visible:
+      id: make
+    timeout: 10000
+- tapOn: Idea
+- inputText: A card for a gift
+- tapOn: Task
+- takeScreenshot: 2-new
+- runFlow: parts/keyboard-down.yaml
+- runFlow: parts/back.yaml
+- tapOn: New
+- extendedWaitUntil:
+    visible: A card for a gift
+    timeout: 10000

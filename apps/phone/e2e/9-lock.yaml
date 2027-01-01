@@ -1,0 +1,95 @@
+appId: dev.vecdo.phone
+name: Vecdo locks itself, also over a sheet, and opens for the user alone
+---
+# On Android the phone needs a code for it: adb shell locksettings set-pin 1234
+- runFlow: parts/demo.yaml
+- tapOn:
+    id: tab-library
+- tapOn:
+    id: settings
+- scrollUntilVisible:
+    element: Open with .*
+    timeout: 20000
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - tapOn: Open with .*
+      - runFlow: parts/it-is-me.yaml
+# An iPhone turns it only where the switch is, at the end of the row. That has an id, and its words end long before. It
+# says that it could not ask when it takes longer than five seconds for that, as a slow simulator does at first.
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - retry:
+          maxRetries: 3
+          commands:
+            - tapOn:
+                id: Open with .*
+                point: 92%, 50%
+            # Only the first time: whether Vecdo may ask for a face at all.
+            - tapOn:
+                text: Allow|OK
+                optional: true
+            - runFlow: parts/it-is-me.yaml
+            - extendedWaitUntil:
+                visible:
+                  id: Open with .*
+                  checked: true
+                timeout: 5000
+- waitForAnimationToEnd:
+    timeout: 2000
+- takeScreenshot: 9-lock-on
+# It asks as soon as it is opened again.
+- stopApp
+- launchApp:
+    stopApp: false
+- runFlow: parts/not-me.yaml
+- extendedWaitUntil:
+    visible:
+      id: locked
+    timeout: 90000
+- takeScreenshot: 9-locked
+- assertNotVisible:
+    id: sentence
+- tapOn:
+    id: unlock
+- runFlow: parts/it-is-me.yaml
+- extendedWaitUntil:
+    visible:
+      id: sentence
+    timeout: 10000
+# A minute out of sight closes it too, with all that was open. What was written there is still there after that.
+- tapOn: New
+- extendedWaitUntil:
+    visible:
+      id: what
+    timeout: 10000
+- runFlow:
+    file: parts/write.yaml
+    env:
+      FIELD: what
+      WORDS: Add gift cards
+- pressKey: Home
+- extendedWaitUntil:
+    visible: Nothing says this
+    timeout: 62000
+    optional: true
+- launchApp:
+    stopApp: false
+- runFlow: parts/not-me.yaml
+- extendedWaitUntil:
+    visible:
+      id: locked
+    timeout: 20000
+- takeScreenshot: 9-locked-again
+- assertNotVisible: Add gift cards
+- tapOn:
+    id: unlock
+- runFlow: parts/it-is-me.yaml
+- extendedWaitUntil:
+    visible: Add gift cards
+    timeout: 10000
+- assertNotVisible:
+    id: locked

@@ -1,0 +1,90 @@
+appId: dev.vecdo.phone
+name: Taps after the first neither do the same once more nor undo it
+---
+- runFlow: parts/demo.yaml
+# What was picked is not taken back by it: it goes, and the next question comes. That it can be taken back is in 4-answer.
+- tapOn:
+    id: first-ask
+- extendedWaitUntil:
+    visible:
+      id: later
+    timeout: 10000
+- runFlow: parts/read.yaml
+- tapOn:
+    id: option
+    index: 0
+    repeat: 4
+    delay: 300
+- takeScreenshot: 10-answer
+- extendedWaitUntil:
+    visible: 1 of 2
+    timeout: 15000
+- runFlow: parts/back.yaml
+# "Go on" comes where "Stop" was, and who stops something in a hurry may go on tapping.
+- runFlow:
+    file: parts/task.yaml
+    env: { TASK: task-images, COLUMN: column-working }
+- runFlow: parts/read.yaml
+- tapOn:
+    text: Stop
+    repeat: 4
+    delay: 300
+- extendedWaitUntil:
+    visible:
+      id: go-on
+    timeout: 5000
+- waitForAnimationToEnd:
+    timeout: 1200
+- assertVisible:
+    id: go-on
+- takeScreenshot: 10-stopped
+- runFlow: parts/back.yaml
+# The bar of the system is below the button that closes the filter.
+- tapOn:
+    id: filter
+- extendedWaitUntil:
+    visible:
+      id: show
+    timeout: 10000
+- waitForAnimationToEnd:
+    timeout: 1200
+- doubleTapOn:
+    id: show
+    delay: 300
+- waitForAnimationToEnd:
+    timeout: 1200
+- assertVisible:
+    id: column-done
+# The button for a photo or a file comes where the doll was.
+- doubleTapOn:
+    id: open-bot
+    delay: 300
+- extendedWaitUntil:
+    visible:
+      id: say
+    timeout: 10000
+- waitForAnimationToEnd:
+    timeout: 1200
+- assertNotVisible: Photos
+- takeScreenshot: 10-chat
+- runFlow: parts/back.yaml
+# The button to speak comes where the one to send was, also on the page that opens then.
+- runFlow:
+    file: parts/write.yaml
+    env:
+      FIELD: tell-bot
+      WORDS: Add gift cards to the shop
+- doubleTapOn:
+    id: send
+    delay: 300
+- extendedWaitUntil:
+    visible:
+      id: say
+    timeout: 10000
+- assertVisible: Add gift cards to the shop
+- assertNotVisible:
+    text: Add gift cards to the shop
+    index: 1
+- assertNotVisible:
+    id: no-voice
+- takeScreenshot: 10-sent

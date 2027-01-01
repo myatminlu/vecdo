@@ -505,13 +505,14 @@ The same works without the screen, for scripts: `vecdo new "Fix the login error"
 ```bash
 pnpm check      # lint, types, tests
 pnpm check:all  # the same here and in a slow Linux container, like the computers of GitHub, needs Docker
+pnpm phone:check # types and tests of the app for phones, after `pnpm --dir apps/phone install`
 pnpm dev        # the engine, with its data in .data/
 pnpm app        # the desktop app, which downloads its Electron the first time
 pnpm phone:try  # a pretended phone in your browser, and the computer that it calls
 pnpm dmg        # Vecdo.dmg in apps/desktop/dist, for Apple silicon; VECDO_ARCH=x64 makes Vecdo-Intel.dmg
 ```
 
-`pnpm phone:try` shows what a phone of yours will do, before there is an app for it: a page on http://127.0.0.1:4390 (`PORT` for another port) with a pretended phone, and beside it the computer that it calls. That computer is the engine as it is, in a temporary folder with pretended agents and accounts: it knows nothing of your own Vecdo, and nothing runs or costs anything. On the phone you read what waits for you, write to Vecdo Bot and stop it. Beside it you add and remove the phone, let a task ask something and let the computer sleep. Ctrl+C ends it and leaves nothing behind.
+`pnpm phone:try` shows what a phone of yours will do once it can be connected: a page on http://127.0.0.1:4390 (`PORT` for another port) with a pretended phone, and beside it the computer that it calls. That computer is the engine as it is, in a temporary folder with pretended agents and accounts: it knows nothing of your own Vecdo, and nothing runs or costs anything. On the phone you read what waits for you, write to Vecdo Bot and stop it. Beside it you add and remove the phone, let a task ask something and let the computer sleep. Ctrl+C ends it and leaves nothing behind.
 
 The Linux container of `pnpm check:slow` and `pnpm check:linux` is named after its worktree and run, like `vecdo-check-ankara-4242`, with the label `vecdo.check.worktree`, and only the worktree that started it stops it: the script does, when the checks end, also after Ctrl+C or when it is stopped.
 
@@ -522,6 +523,8 @@ The version of Vecdo is the `version` of the root `package.json`, and a release 
 A release is made by the workflow Release of GitHub Actions (`.github/workflows/release.yml`), from main and only when the owner starts it: raise the `version` of the root `package.json` with a pull request first, then Actions › Release › Run workflow, or `gh workflow run release.yml`. It waits for the owner to approve the environment `release`, which holds the Developer ID certificate and the key of Apple that notarizes, as secrets. Then it tests an update with `update-test.mjs`, builds Vecdo for Apple silicon and Intel, signs and notarizes it, and makes a draft release with `Vecdo.dmg`, `Vecdo-Intel.dmg` and the files of the updates. Then a job on Windows makes `Vecdo-Setup-<version>.exe` of the same commit, like `pnpm win` and the workflow Windows setup do, tries it with `win-try.mjs`, checks its `latest.yml` with `win-release-files.mjs`, and adds the installer, `latest.yml` and the blockmap to the draft. The installer is not signed, so Windows shows "Windows protected your PC" the first time it is opened, with More info and Run anyway; an installed Vecdo for Windows finds the update in `latest.yml` of the newest release and checks its sha512. Opened by a person, the installer asks nothing, shows that it works, and ends with "Vecdo is installed", where **Open Vecdo** is ticked already. After **Finish** it stays until the window of Vecdo is there. When Vecdo is still open, the disk is full or files are missing at the end, it says so and what to do (`win-install.nsh`). For an update, the app runs the same installer without any window. `win-install-test.mjs` presses its way through all of that on a runner, also over earlier releases, and takes pictures. No Vecdo sees a draft. When the owner approves the environment `publish`, the release is published, and every Vecdo finds it within four hours.
 
 The desktop app is a client of the engine, like `vecdo`, and both use the same one. It starts the engine when it does not run: the packaged app with its own Node.js, `pnpm app` with the `node` in your `PATH`, and both with `VECDO_NODE` when it is set. `VECDO_HOME=/tmp/x pnpm app` shows the first launch with a new data folder. For tests and trying out, `VECDO_NET_PROBE=host:port` names what the engine connects to in order to know whether the internet is there (`off`: it always is), instead of the provider of each agent, `VECDO_SSH_AGENT=off` keeps the engine from holding the keys of `~/.ssh` in an agent of its own, which leaves their files [open to agents](docs/sandbox.md#what-it-does-not-block), and `VECDO_RETRY_MS` is the first wait before it tries again after an error, in milliseconds. To compare a screen with the design, `VECDO_CAPTURE=/tmp/screen.png` saves a picture of the window without showing it (after `VECDO_CAPTURE_WAIT` milliseconds, 4000 by default) and ends. `VECDO_CAPTURE_SCRIPT` runs JavaScript in the window before the picture, like a click that opens a menu: `document.querySelector('[aria-label^=Branch]').click()`. Words that it gives back are printed. During a capture, `VECDO_CAPTURE_FOLDER` is what the dialog to open a folder answers.
+
+`apps/phone` is the app for iPhone and Android, made with [Expo](https://expo.dev), and no release has it yet. It cannot be connected to a computer so far: **Try it first** shows all of it with projects, tasks and ideas that are made up, marked "Demo", and nothing leaves the phone. It has packages and a lockfile of its own, so that nobody has to install them for the rest: `pnpm --dir apps/phone install`, then `pnpm --dir apps/phone exec expo run:android` or `expo run:ios`. [Maestro](https://maestro.dev) presses its way through the app with the flows in `apps/phone/e2e`. The workflow Phone, which runs for a pull request that changes something in `apps/phone`, does that on an iPhone of GitHub, with pictures, and looks at what the APK asks of Android (`apps/phone/scripts/apk.mts`).
 
 `apps/engine/test/live.test.ts` runs real accounts. It explains how to start it. Do that after a CLI was updated.
 
@@ -536,6 +539,7 @@ The desktop app is a client of the engine, like `vecdo`, and both use the same o
 | `packages/protocol` | Messages between the engine and its clients, as Zod schemas. |
 | `packages/client` | Connects to an engine. Web APIs only, for desktop and mobile. |
 | `npm/vecdo` | The small package `vecdo` for npm, which opens the app or shows where to download it. On its own, outside the workspace. [More](docs/npm.md) |
+| `apps/phone` | The app for iPhone and Android: Expo and React Native. On its own, outside the workspace. No release has it yet. |
 
 The engine listens on this computer only. It writes its address and a one-time token to `engine.json` in its data folder (`~/vecdo`, or `VECDO_HOME`).
 
@@ -644,7 +648,7 @@ A task can also change some of those repositories itself. Choose them in the but
 
 Vecdo is free software under the [GNU Affero General Public License 3.0](LICENSE), only that version (`AGPL-3.0-only`). Copyright © 2026 Myat Min Lu.
 
-The AGPL covers Vecdo itself, not the code that you write with it, also not what its agents write for you. Who changes Vecdo and gives it to others, or lets people use a changed Vecdo over a network, like in a cloud service, shares the source of those changes under the AGPL as well.
+The AGPL covers Vecdo itself, not the code that you write with it, also not what its agents write for you. It does not cover the font with which the app for phones writes Burmese, in `apps/phone/assets/fonts`: that is VECTOR Myanmar Round of Myat Min Lu, all rights reserved, which may be used only in Vecdo. Who changes Vecdo and gives it to others, or lets people use a changed Vecdo over a network, like in a cloud service, shares the source of those changes under the AGPL as well.
 
 A company that cannot use software under the AGPL, or that wants to build Vecdo into a product of its own without sharing its changes, can get a commercial license: write to myatminlu@myvectorai.com.
 

@@ -1,0 +1,42 @@
+# A picture of each main page. NAME begins the names of the pictures.
+appId: dev.vecdo.phone
+---
+- tapOn:
+    id: tab-home
+- waitForAnimationToEnd:
+    timeout: 1500
+- takeScreenshot: ${NAME}-home
+- tapOn:
+    id: tab-library
+- waitForAnimationToEnd:
+    timeout: 1500
+- takeScreenshot: ${NAME}-library
+- tapOn:
+    id: tab-board
+- waitForAnimationToEnd:
+    timeout: 1500
+- takeScreenshot: ${NAME}-board
+- tapOn:
+    id: filter
+- extendedWaitUntil:
+    visible:
+      id: show
+    timeout: 10000
+- waitForAnimationToEnd:
+    timeout: 1500
+- takeScreenshot: ${NAME}-filter
+- tapOn:
+    id: show
+- tapOn:
+    id: tab-ideas
+- waitForAnimationToEnd:
+    timeout: 1500
+- takeScreenshot: ${NAME}-ideas
+- hideKeyboard
+- tapOn:
+    id: tab-home
+- tapOn:
+    id: open-bot
+- waitForAnimationToEnd:
+    timeout: 1500
+- takeScreenshot: ${NAME}-bot

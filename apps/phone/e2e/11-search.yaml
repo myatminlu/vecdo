@@ -1,0 +1,58 @@
+appId: dev.vecdo.phone
+name: The search finds a task, and whoever leaves it has all of them again
+---
+- runFlow: parts/demo.yaml
+- tapOn:
+    id: tab-board
+- extendedWaitUntil:
+    visible:
+      id: task-orders
+    timeout: 10000
+- runFlow:
+    file: parts/search.yaml
+    env: { WORDS: payment }
+- extendedWaitUntil:
+    notVisible:
+      id: task-orders
+    timeout: 5000
+- assertVisible:
+    id: task-pay
+- takeScreenshot: 11-search
+# Once nobody writes there any more, what was looked for stands over the tasks, and one press ends it.
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - hideKeyboard
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - pressKey: Enter
+- extendedWaitUntil:
+    visible: Remove “payment”
+    timeout: 5000
+- assertVisible:
+    id: task-pay
+- takeScreenshot: 11-search-rests
+- tapOn: Remove “payment”
+- extendedWaitUntil:
+    visible:
+      id: task-orders
+    timeout: 5000
+- takeScreenshot: 11-search-over
+# So does the button of the system beside the words: on an iPhone it closes the field, and on Android it empties it first.
+- runFlow:
+    file: parts/search.yaml
+    env: { WORDS: payment }
+- extendedWaitUntil:
+    notVisible:
+      id: task-orders
+    timeout: 5000
+- tapOn: Close|close|Cancel|Clear query
+- extendedWaitUntil:
+    visible:
+      id: task-orders
+    timeout: 5000
+- assertNotVisible: Remove “payment”
+- takeScreenshot: 11-search-closed
