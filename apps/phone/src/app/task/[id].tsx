@@ -182,9 +182,9 @@ export default function TaskPage() {
   const wrote = useRef(false)
   const writes = useRef(false)
   const question = useRef(0)
-  // Who stops something in a hurry may tap twice, and "Go on" comes where "Stop" was. Who taps twice on a task that is
-  // paused did not mean it either.
-  const isMeant = useMeant()
+  // "Go on" comes where "Stop" was, and the other way round: for who stops something in a hurry and taps twice, and also
+  // when the computer stops it in that moment. Who taps twice on a task that is paused did not mean "Go on" either.
+  const isMeant = useMeant(task?.state)
   const [isFirst] = useState(firstTaps)
   const { moves, toEnd, toPlace, fromTop } = useEnds(() => {
     if (wrote.current) toEnd()
@@ -204,7 +204,7 @@ export default function TaskPage() {
     source.goOn(task.id)
   }
   const stop = () => {
-    if (!isFirst()) return
+    if (!isMeant() || !isFirst()) return
     feel('stop')
     source.stopTask(task.id)
   }
