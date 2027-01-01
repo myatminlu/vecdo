@@ -2168,7 +2168,7 @@ test('a "yes" to what another task asked, in their main chat, lets that one do i
   await afterTurns(world, button.id, 3)
   expect(checks()[3]?.text).not.toContain(TO_ANOTHER)
   expect(await logOf(world, button.id)).toHaveLength(2)
-}, 120_000)
+})
 
 test('what they reply to another task asks for a step of this one only where it names it, or was written to it', async () => {
   const quote = { chatId: 'button', seq: 3, who: 'agent', at: NOW - 90, text: 'Shall I?' }

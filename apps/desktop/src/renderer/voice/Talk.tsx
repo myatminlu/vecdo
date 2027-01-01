@@ -16,6 +16,7 @@ import iconPause from '../assets/icon-pause-12.svg'
 import iconProblem from '../assets/icon-problem-12.svg'
 import iconWave from '../assets/icon-wave.svg'
 import { Icon } from '../parts/parts.tsx'
+import { useAtEnd } from '../task/at-end.ts'
 import { type Voice, VoiceContext } from './context.ts'
 import { Bars, Clock, Trouble } from './parts.tsx'
 import { aboutOf, pressOf, resultOf, secondsLeft, waitsFor } from './plan.ts'
@@ -153,14 +154,18 @@ function Head({ voice, talk }: { voice: Voice; talk: Talk }) {
 
 /** The last things that were said. */
 function Lines({ talk: { lines, phase } }: { talk: Talk }) {
-  const box = useRef<HTMLDivElement>(null)
-  // The end shows, which is what is said now.
+  const { end } = useAtEnd()
+  // The end shows, which is what is said now, unless the user reads further up.
   // biome-ignore lint/correctness/useExhaustiveDependencies: new words are what move it
-  useLayoutEffect(() => {
-    if (box.current) box.current.scrollTop = box.current.scrollHeight
-  }, [lines])
+  useLayoutEffect(() => void end.look(), [lines])
   return (
-    <div ref={box} className={styles.lines} role="log" aria-label="What was said">
+    <div
+      ref={end.box}
+      className={styles.lines}
+      role="log"
+      aria-label="What was said"
+      onScroll={(event) => void end.scrolled(event)}
+    >
       {lines.length === 0 && (
         <span className={styles.hint}>
           {phase === 'opening'

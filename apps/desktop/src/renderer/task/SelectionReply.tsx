@@ -22,6 +22,7 @@ export function SelectionReply({
   onReply: (key: string, words: string) => void
 }) {
   const [at, setAt] = useState<{ left: number; top: number } | null>(null)
+  const button = useRef<HTMLButtonElement>(null)
   const pressed = useRef(false)
   useEffect(() => {
     let frame = 0
@@ -33,8 +34,9 @@ export function SelectionReply({
       })
     }
     const press = ({ target }: PointerEvent) => {
-      // The button itself keeps the selection.
-      if (target instanceof Element && target.closest(`.${styles.reply}`)) return
+      // The button itself keeps the selection, and stays until it is clicked. It is known as itself and not by its class:
+      // that has several names in the app, and a selector of them found nothing, so the button went under each press.
+      if (target instanceof Node && button.current?.contains(target)) return
       pressed.current = true
       setAt(null)
     }
@@ -61,6 +63,7 @@ export function SelectionReply({
   if (!at) return null
   return createPortal(
     <button
+      ref={button}
       type="button"
       className={styles.reply}
       style={at}

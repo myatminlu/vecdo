@@ -220,8 +220,7 @@ test('a line that merges and does more, or names something else, never runs, wha
   expect(await does(`run ${MERGE} --match-head-commit ${'1'.repeat(40)}`)).toContain(`which is ${head}`)
   expect(merged()).toEqual([])
   expect(calls().filter(([, verb]) => verb === 'graphql')).toEqual([])
-  // Many turns, each with much git: a slow Mac of GitHub took up to 59 s for one of these tests, so they have their own time.
-}, 180_000)
+})
 
 test('nothing but its own pull request into the main branch of its project counts', async () => {
   const world = await shop()
@@ -240,7 +239,7 @@ test('nothing but its own pull request into the main branch of its project count
     expect(await why()).toContain(said)
   }
   expect([merged(), reviews()]).toEqual([[], []])
-}, 180_000)
+})
 
 /** A shop whose checks run a script, and how its task asks for a merge that is the user's. */
 async function shopWithScript() {
@@ -277,7 +276,7 @@ test('what changes its own checks is the user’s before anything runs for it', 
   expect(await asks({ files: { 'package.json': '{ "scripts": {} }' } })).toBe(its('package.json'))
   expect(await asks({ files: { 'scripts/test.mjs': '' } })).toBe(its('scripts/test.mjs'))
   expect([merged(), reviews(), checks()]).toEqual([[], [], []])
-}, 180_000)
+})
 
 test('what may go live is the user’s before anything runs for it', async () => {
   const { asks, repository, merged, reviews, checks } = await shopWithScript()
@@ -294,7 +293,7 @@ test('what may go live is the user’s before anything runs for it', async () =>
   })
   expect(await asks({})).toContain('the job "sync" of after.yml gets the secret KEY')
   expect([merged(), reviews(), checks()]).toEqual([[], [], []])
-}, 180_000)
+})
 
 test('a check that the user adds after the others passed runs before the same commit is merged', async () => {
   const { client, project, plan, does, whole, merged, cards } = await shop()
@@ -399,7 +398,7 @@ test('what changes while it is checked is looked at again, up to the moment of t
   expect(merged().map((call) => call.at(-1))).toEqual([git(path, 'rev-parse', 'HEAD')])
   expect(git(path, 'rev-parse', 'HEAD')).not.toBe(head)
   expect(await why()).toBeNull()
-}, 180_000)
+})
 
 test.each<[string, Plan | null, string]>([
   ['a deploy in the main branch', null, 'A merge into main goes live there: it has render.yaml'],
@@ -606,7 +605,7 @@ test('what the user lets its task do from their list is theirs, once, and what t
   await start(own.id, `run ${MERGE}`)
   expect(await afterTurns(world, own.id, 4)).toContain(DONE)
   expect(await listOf(world)).toEqual([])
-}, 180_000)
+})
 
 /** What the agent of a task was let to run, as it stands. */
 const ranIn = (said: string) => [...said.matchAll(/I would run it now: (gh pr merge.*)/g)].map(([, line]) => line ?? '')
@@ -723,7 +722,7 @@ test('what changes what agents may do is looked at once more, alone, and goes in
   expect(await does(`run ${MERGE}`)).toContain(DONE)
   expect(checks().map(({ instructions }) => instructions === WIDENS_INSTRUCTIONS)).toEqual([true, true, false])
   expect(stepsOf((await cards()).at(-1)).review).toBe('ok: found nothing, also for what agents may do')
-}, 60_000)
+})
 
 test('a merge that the user dropped is not on their list again for the next commit, until they write there', async () => {
   const world = await shop()
@@ -1115,7 +1114,7 @@ test('words that tie a merge to its checks are read with how GitHub says that th
   expect(await writes(now, `run ${whole()}`)).toContain(RAN)
   expect(asked()).toContain('Its checks on GitHub passed: check.')
   expect(await logOf(world, own.id)).toMatchObject([{ detail: whole(), by: 'words', words: now }])
-}, 180_000)
+})
 
 const NEXT = 'gh pr merge 13'
 

@@ -10,6 +10,7 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react'
+import type { AtEnd } from '../task/at-end.ts'
 import { showsAway, withoutAnswered } from './away.ts'
 
 /** Asked for again at most so often while much changes, because each answer counts through the database of the engine. */
@@ -21,15 +22,18 @@ const GONE_MS = 30 * 60_000
 
 /**
  * Whether the user is here, for this window as long as it is open: once they folded the card, put one away or wrote on in
- * the chat, it is only a line. When they come back it is open again. `opened` counts how often it was opened.
+ * the chat, it is only a line. When they come back it is open again. `opened` counts how often it was opened, and `asked`
+ * says whether they wanted to see it then.
  */
-let here = { folded: false, opened: 0 }
+let here = { folded: false, opened: 0, asked: false }
 const listeners = new Set<() => void>()
-function fold(folded: boolean): void {
+function change(folded: boolean, asked: boolean): void {
   if (folded && here.folded) return
-  here = { folded, opened: here.opened + (folded ? 0 : 1) }
+  here = { folded, opened: here.opened + (folded ? 0 : 1), asked }
   for (const listener of listeners) listener()
 }
+/** The user folds the card, or opens it. */
+const fold = (folded: boolean) => change(folded, true)
 
 /** Opens the card, like from the notification that is about it. */
 export const openAway = () => fold(false)
@@ -41,7 +45,7 @@ function moved(event: Event): void {
   if (event instanceof MouseEvent && event.type === 'pointermove' && !event.movementX && !event.movementY) return
   const before = movedAt
   movedAt = Date.now()
-  if (before !== null && movedAt - before >= GONE_MS) fold(false)
+  if (before !== null && movedAt - before >= GONE_MS) change(false, false)
 }
 
 function subscribe(listener: () => void): () => void {
@@ -64,6 +68,8 @@ export interface WhileAway {
   folded: boolean
   fold: (folded: boolean) => void
   opened: number
+  /** Whether the user asked for it when it was opened last, and did not only come back. */
+  asked: boolean
   /** "Got it": what happens after what stands there comes in a new card. */
   gotIt: () => Promise<void>
 }
@@ -80,7 +86,7 @@ export function useWhileAway(
 ): WhileAway {
   const [since, until] = [bot.away?.from ?? null, bot.away?.to]
   const [said, setSaid] = useState<BotAway | null>(null)
-  const { folded, opened } = useSyncExternalStore(subscribe, now)
+  const { folded, opened, asked } = useSyncExternalStore(subscribe, now)
   const again = useRef(() => {})
   // biome-ignore lint/correctness/useExhaustiveDependencies: once it is over, it is asked for at once
   useEffect(() => {
@@ -131,7 +137,7 @@ export function useWhileAway(
     setSaid(null)
     fold(true)
   }, [client, to])
-  return { away, folded, fold, opened, gotIt }
+  return { away, folded, fold, opened, asked, gotIt }
 }
 
 /** So far under the top of the chat its card begins. */
@@ -140,31 +146,27 @@ const OVER_PX = 14
 /**
  * A chat shows its end. Each time that its card is opened, like when the user comes back, it shows the card from its
  * beginning instead, because what went wrong stands there and the end would hide it. Then it follows nothing, until the
- * user goes to the end again. A first card that comes while they read further up moves nothing.
+ * user goes to the end again. What they read further up it moves only when they asked for the card.
  */
 export function useBeginsAt(
-  scroller: RefObject<HTMLElement | null>,
-  following: RefObject<boolean>,
+  end: AtEnd,
   card: RefObject<HTMLElement | null>,
-  { away, folded, opened, ready }: Pick<WhileAway, 'away' | 'folded' | 'opened'> & { ready: boolean },
+  { away, folded, opened, asked, ready }: Pick<WhileAway, 'away' | 'folded' | 'opened' | 'asked'> & { ready: boolean },
 ): void {
   /** Which opening of the card was shown last. */
   const shown = useRef<number | null>(null)
   // biome-ignore lint/correctness/useExhaustiveDependencies: with another count the card may be there first
   useLayoutEffect(() => {
-    const box = scroller.current
+    const box = end.scroller.current
     if (!box || !card.current || !ready || folded || shown.current === opened) return
-    const reads = shown.current === null && !following.current
     shown.current = opened
-    if (reads) return
+    if (!end.follows && !asked) return
     const top = card.current.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop - OVER_PX
     if (top >= box.scrollHeight - box.clientHeight) return
-    following.current = false
+    end.leave()
     box.scrollTop = top
-  }, [scroller, following, card, away, folded, opened, ready])
+  }, [end, card, away, folded, opened, asked, ready])
   // Another count can make it higher or lower, and so does folding it.
   // biome-ignore lint/correctness/useExhaustiveDependencies: these are what changes its height
-  useLayoutEffect(() => {
-    if (scroller.current && following.current) scroller.current.scrollTop = scroller.current.scrollHeight
-  }, [scroller, following, away, folded])
+  useLayoutEffect(() => void end.look(), [end, away, folded])
 }
