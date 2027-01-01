@@ -17,24 +17,26 @@ const SHAPE = IOS ? { width: 70, height: 70, borderRadius: 35 } : { width: 64, h
  */
 export function VoiceButton({ end, under, onPress }: { end: number | null; under: boolean; onPress: () => void }) {
   const look = useLook()
-  const light = useRef(new Animated.Value(1)).current
-  // The sheets of the iPhone are of glass like its keyboard, and the colour of the button would shine through both.
-  useEffect(() => {
-    if (IOS) Animated.timing(light, { toValue: under ? 0 : 1, duration: 150, useNativeDriver: true }).start()
-  }, [light, under])
   const { height } = useSafeAreaFrame()
   const { bottom } = useSafeAreaInsets()
   const writes = useKeyboard() > 0
+  // The sheets and the keyboard of the iPhone are of glass, and the colour of the button would shine through both. It only
+  // gets dark there and stays in its place: one that came anew when the keyboard goes would be bright below a sheet.
+  const dark = IOS && (under || writes)
+  const light = useRef(new Animated.Value(1)).current
+  useEffect(() => {
+    Animated.timing(light, { toValue: dark ? 0 : 1, duration: 150, useNativeDriver: true }).start()
+  }, [light, dark])
   // The bar of Android begins where the pages end. For a moment at first it leaves no room for the buttons of the phone.
   const isThere = end !== null && height - end - bottom >= SHAPE.height + 8
   // The one of the iPhone floats at one height over the end of the screen.
   const place = IOS
     ? { bottom: Math.max(bottom - 13, 4) - RING }
     : isThere && { top: end, bottom, justifyContent: 'center' as const }
-  if (!place || writes) return null
+  if (!place || (writes && !IOS)) return null
   return (
     <Animated.View
-      pointerEvents="box-none"
+      pointerEvents={dark ? 'none' : 'box-none'}
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"
       style={{ position: 'absolute', left: 0, right: 0, alignItems: 'center', opacity: light, ...place }}
