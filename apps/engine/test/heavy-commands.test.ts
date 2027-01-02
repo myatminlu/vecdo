@@ -78,6 +78,7 @@ test('tests, type checks, linters and builds are heavy, in whatever way they are
     'npx nx run-many -t lint test': 'nx lint',
     'docker build -t app .': 'docker build',
     'docker compose up -d --build': 'docker build',
+    'docker compose -f test.yml up --build --exit-code-from=app': 'docker build',
     'docker compose exec -T api pnpm test': 'pnpm test',
     'docker run --rm -v "$PWD":/w -w /w node:22 sh -c \'npm ci && npm test\'': 'npm test',
   }
@@ -225,6 +226,78 @@ test('a program that runs scripts by their names goes by these, and not by the p
   expect(ofEach(Object.keys(lines))).toEqual(lines)
 })
 
+test('the same word is something else for another program', () => {
+  const lines = {
+    // It says how the tests of Mocha are written, and that it ends by itself. For others it is what keeps them open.
+    'npx mocha --ui bdd': 'mocha',
+    'npx mocha --ui tdd --recursive test': 'mocha',
+    'npx mocha --no-exit': 'mocha',
+    'npx vitest --ui': null,
+    'npx cypress run --no-exit': null,
+    // An option that a project made for its own tests.
+    'pytest --ui': 'pytest',
+    // A folder, or a part of the names of the tests.
+    'pytest serve': 'pytest',
+    'mypy dev': 'mypy',
+    'npx jest watch': 'jest',
+    'npx vitest dev': null,
+    'npx webpack serve': null,
+    'ginkgo watch ./...': null,
+    // All of their work, and more said of it, where others say their version.
+    'pytest -v': 'pytest',
+    'python3 -m pytest -v': 'pytest',
+    'python3 -m unittest -v': 'unittest',
+    'tox -v': 'tox',
+    'ninja -v': 'ninja',
+    'ctest -V': 'ctest',
+    'npx jest -v': null,
+    'make -v': null,
+    // Until the first that fails, without a change of a file, and only after all of it was built.
+    'behave --stop': 'behave',
+    'vendor/bin/php-cs-fixer fix --dry-run --diff': 'php-cs-fixer',
+    'cargo test -- --list': 'cargo',
+    'dotnet test --list-tests': 'dotnet',
+    './gradlew --stop': null,
+    'npx turbo run build --dry-run': null,
+    'npx jest --listTests': null,
+    // To watch, to write, how many at once, which workspace, its first folder, and to say in which folder it is.
+    'npx tsdown -w': null,
+    'npx pyright -w': null,
+    'npx vite build -w': null,
+    'npx prettier -w src/a.ts': null,
+    'npx prettier -w src': 'prettier',
+    'npx jest -w 4 a.test.ts': 'jest',
+    'npm -w web test': 'npm test',
+    'npx -w web jest': 'jest',
+    'pnpm -w test': 'pnpm test',
+    'pnpm -w exec tsc -p .': 'tsc',
+    'pnpm -w exec eslint a.ts': null,
+    'make -w test': 'make test',
+    // The file of the targets, and to do them once more.
+    'make -f web.mk test': 'make test',
+    'task -f test': 'task test',
+    'npm -f run build': 'npm build',
+  }
+  expect(ofEach(Object.keys(lines))).toEqual(lines)
+})
+
+test('a number is the value of an option, and neither a target, a script nor a file', () => {
+  const lines = {
+    'make -j 8': 'make',
+    'make -j $(nproc)': 'make',
+    'make -j 4 test': 'make test',
+    'make -j 4 clean': null,
+    'pnpm -r --workspace-concurrency 1 test': 'pnpm test',
+    'npx eslint --max-warnings 0 src/a.ts': null,
+    'npx eslint --max-warnings 0 src': 'eslint',
+    'black -l 100 a.py': null,
+    'npx c8 --lines 80 mocha': 'mocha',
+    './gradlew --max-workers 4 tasks': null,
+    './gradlew --max-workers 4 test': 'gradlew',
+  }
+  expect(ofEach(Object.keys(lines))).toEqual(lines)
+})
+
 test('what never ends by itself never waits, because it would keep its place for good', () => {
   const lines = [
     ...['npx vite', 'npx vite preview', 'npx next dev', 'npx next start', 'pnpm dev', 'pnpm start', 'yarn start:web'],
@@ -239,6 +312,7 @@ test('what never ends by itself never waits, because it would keep its place for
     ...['emulator -avd Pixel -no-window', 'npx expo start', 'python manage.py runserver', 'flask run', 'nodemon a.js'],
     ...['docker compose up', './gradlew bootRun', 'ng serve', 'npx storybook dev', 'node --watch server.js'],
     ...['npx serve dist', 'uvicorn app:app --reload', 'hugo server', 'npx nx serve web', 'npx playwright show-report'],
+    ...['npx nest start', 'npx testcafe chrome tests -L', 'npx karma start --no-single-run', './gradlew build -t'],
   ]
   expect(Object.entries(ofEach(lines)).filter(([, name]) => name !== null)).toEqual([])
 })
@@ -247,6 +321,7 @@ test('what builds first and then stays says so', () => {
   const lines = {
     'pnpm build && pnpm start': 'pnpm build and stays',
     'npx next build && npx next start -p 4000': 'next and stays',
+    'npx nest build && npx nest start': 'nest and stays',
     'npx expo run:ios': 'expo and stays',
     'cargo run --release': 'cargo and stays',
     'docker compose up --build': 'docker build and stays',
@@ -285,7 +360,7 @@ posix('the scripts of a package.json and of the shell are followed to what they 
           all: 'npm run unit && npm run look',
           ship: 'bash scripts/ship.sh',
         },
-        ...{ go: 'next dev', verify: 'echo nothing', watch: 'vitest', lint: 'eslint .' },
+        ...{ go: 'next dev', verify: 'echo nothing', watch: 'vitest', lint: 'eslint .', spec: 'mocha --ui tdd' },
       },
     }),
     'scripts/ship.sh': '#!/bin/sh\nset -e\npnpm exec tsc -p .\n',
@@ -306,6 +381,8 @@ posix('the scripts of a package.json and of the shell are followed to what they 
     // The name alone says it here, and a name that says too much costs a moment.
     'npm run verify': 'npm verify',
     'pnpm lint': 'eslint',
+    // Its place is kept until its tests are done, and not only for as long as most builds take.
+    'pnpm spec': 'mocha',
     // It runs them all first.
     'pnpm watch': 'vitest and stays',
   }
