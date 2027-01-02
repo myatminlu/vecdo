@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { BotMemory, NoteKind, Project } from '@vecdo/protocol'
+import type { BotMemory, NoteKind, NoteTwin, Project } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import { BotMemories } from '../src/bot-memory.ts'
 import { BotNotes } from '../src/bot-notes.ts'
@@ -278,6 +278,128 @@ test('a step keeps its box, its task and what it waits for, and a goal its sign'
   )
 })
 
+test('a step that was ticked meanwhile stays ticked, and what they did not see is not written over', () => {
+  const { memories, notes, textOf } = memoryWith({ todo: '# Shop\n- [ ] The cart\n  - [ ] on a phone\n- [ ] The form' })
+  const ticks = (old: string) => {
+    notes.told('t', (todo) => todo)
+    notes.change({ turnId: 't', askedAt: null }, 'todo', [{ old, new: old.replace('[ ]', '[x]'), under: '' }])
+  }
+  const change = (was: string, now: string | null) => memories.change({ note: 'todo', under: 'Shop', was, now })
+  ticks('- [ ] The form')
+  change('- [ ] The form', 'The form of the web')
+  expect(textOf('todo')).toContain('\n- [x] The form of the web')
+  ticks('- [ ] The cart')
+  const cart = '- [ ] The cart\n  - [ ] on a phone'
+  change(cart, 'The basket\n- [ ] on a phone')
+  expect(textOf('todo')).toContain('# Shop\n- [x] The basket\n  - [ ] on a phone')
+  // A tick of what belongs to it stands among the words that they saw.
+  ticks('  - [ ] on a phone')
+  const basket = '- [x] The basket\n  - [ ] on a phone'
+  expect(() => change(basket, 'The basket')).toThrow('changed since you saw it')
+  expect(textOf('todo')).toContain('- [x] The basket\n  - [x] on a phone')
+  change(basket, null)
+  expect(textOf('todo')).toBe('# Shop\n- [x] The form of the web')
+})
+
+test('a goal keeps all of its words, however long, and what stands behind them', () => {
+  const long = `The new shop ${'with all that it needs '.repeat(20).trim()}`
+  const { memories, textOf, all } = memoryWith({ todo: `# ${long} (a1b2c3d4)\n- [ ] The form` })
+  const [goal] = all().todo
+  expect(goal?.goal?.words).toBe(long)
+  memories.change({ note: 'todo', under: '', was: goal?.goal?.text ?? '', now: `${long}\n# and more` })
+  expect(textOf('todo')).toBe(`# ${long} and more (a1b2c3d4)\n- [ ] The form`)
+  // Another step goes below it by all of its name.
+  const under = `${long} and more (a1b2c3d4)`
+  memories.change({ note: 'todo', under, was: null, now: 'The cart' })
+  expect(textOf('todo')).toBe(`# ${under}\n- [ ] The form\n- [ ] The cart`)
+  // One that a hand set further in is a goal like any other.
+  const other = memoryWith({ todo: 'By hand\n\n  # Shop\n- [ ] The form' })
+  const ids = other.memories.change({ note: 'todo', under: '', was: '# Shop', now: 'The new shop' })
+  expect(other.textOf('todo')).toBe('By hand\n\n# The new shop\n- [ ] The form')
+  other.notes.undo(ids)
+  expect(other.textOf('todo')).toBe('By hand\n\n# Shop\n- [ ] The form')
+})
+
+test('what they write never becomes a heading, which would take it out of its list', () => {
+  const { memories, textOf, kind } = memoryWith({
+    memory: '# Facts\nThe shop opens at nine\n\nThe bakery is next door',
+    orders: 'No deploys on Friday',
+  })
+  memories.change({ note: 'memory', under: 'Facts', was: 'The shop opens at nine', now: '# 9 is the door of the shop' })
+  expect(textOf('memory')).toBe('# Facts\n- # 9 is the door of the shop\n\nThe bakery is next door')
+  expect(kind('facts').entries.map(({ words }) => words)).toEqual([
+    '# 9 is the door of the shop',
+    'The bakery is next door',
+  ])
+  memories.order({ was: 'No deploys on Friday', now: '## Friday: no deploys' })
+  expect(kind('orders').entries.map(({ words }) => words)).toEqual(['## Friday: no deploys'])
+  memories.change({ note: 'todo', under: 'Shop', was: null, now: '# The form' })
+  expect(textOf('todo')).toBe('# Shop\n- [ ] # The form')
+})
+
+test('a day that stands in front of a fact or an order stays, whatever else they change', () => {
+  const { memories, clock, textOf, kind } = memoryWith({
+    memory: '# Facts\n- 2026-12-20: The shop moved to the new servr\n- 2030-01-01: The lease ends',
+    orders: '- 2027-01-10: no deploys\n- 2027-01-02: the accounts are closed',
+  })
+  const change = (was: string, now: string) => memories.change({ note: 'memory', under: 'Facts', was, now })
+  expect(kind('facts').entries.map(({ words }) => words)).toEqual([
+    'The shop moved to the new servr',
+    '2030-01-01: The lease ends',
+  ])
+  change('- 2026-12-20: The shop moved to the new servr', 'The shop moved to the new server')
+  change('- 2030-01-01: The lease ends', '2031-01-01: The lease ends')
+  expect(textOf('memory')).toBe('# Facts\n- 2026-12-20: The shop moved to the new server\n- 2031-01-01: The lease ends')
+  // They read all of it, so what they leave out is gone.
+  change('- 2031-01-01: The lease ends', 'The lease ends')
+  expect(textOf('memory')).toBe('# Facts\n- 2026-12-20: The shop moved to the new server\n- The lease ends')
+
+  // Vecdo writes no time in front of an order, so each that stands there is theirs, also the one of that day.
+  const orders = () => kind('orders').entries.map(({ words }) => words)
+  expect(orders()).toEqual(['2027-01-10: no deploys', '2027-01-02: the accounts are closed'])
+  clock.now += 20 * DAY
+  memories.order({ was: '- 2027-01-02: the accounts are closed', now: '2027-01-02: the books are closed' })
+  memories.order({ was: '- 2027-01-10: no deploys', now: 'no deploys' })
+  expect(orders()).toEqual(['no deploys', '2027-01-02: the books are closed'])
+  expect(textOf('orders')).toBe('- no deploys\n- 2027-01-02: the books are closed')
+})
+
+test('the same asked twice stands there once, also where a minute has passed', () => {
+  const { memories, clock, textOf } = memoryWith({ memory: '# The owner decided\n- Burmese' })
+  const change = (was: string | null, now: string) =>
+    memories.change({ note: 'memory', under: 'The owner decided', was, now })
+  expect(change(null, 'No releases')).toHaveLength(1)
+  clock.now += MINUTE
+  expect(change(null, 'No releases')).toEqual([])
+  expect(textOf('memory')).toBe('# The owner decided\n- 2027-01-02 18:05: No releases\n- Burmese')
+  expect(change('- 2027-01-02 18:05: No releases', 'No releases on Sunday')).toHaveLength(1)
+  clock.now += MINUTE
+  expect(change('- 2027-01-02 18:05: No releases', 'No releases on Sunday')).toEqual([])
+  expect(() => change('- 2027-01-02 18:05: No releases', 'Never')).toThrow('changed since you saw it')
+  expect(textOf('memory')).toBe('# The owner decided\n- 2027-01-02 18:06: No releases on Sunday\n- Burmese')
+  memories.order({ was: null, now: 'Burmese' })
+  expect(memories.order({ was: null, now: 'Burmese' })).toEqual([])
+})
+
+test('of two that read the same each is changed by itself', () => {
+  const { memories, all, textOf } = memoryWith({
+    todo: '# Shop\n- [ ] Try it\n\n# Shop\n- [ ] Try it',
+    orders: '- Burmese\n- Burmese',
+  })
+  const [, second] = all().todo
+  const step = second?.steps[0]
+  expect([second?.goal?.twin, step?.twin]).toEqual(Array(2).fill({ nth: 1, of: 2 }))
+  const change = (one: { under: string; text: string; twin: NoteTwin | null }, now: string | null) =>
+    memories.change({ note: 'todo', under: one.under, was: one.text, now, twin: one.twin })
+  if (!second?.goal || !step) throw new Error('There are two goals, each with a step')
+  change(step, 'Try it again')
+  change(second.goal, 'The second shop')
+  expect(textOf('todo')).toBe('# Shop\n- [ ] Try it\n\n# The second shop\n- [ ] Try it again')
+  expect(() => memories.order({ was: '- Burmese', now: null })).toThrow('changed since you saw it')
+  memories.order({ was: '- Burmese', now: 'English', twin: { nth: 1, of: 2 } })
+  expect(textOf('orders')).toBe('- Burmese\n- English')
+})
+
 test('an order is written, worded anew and taken back, each by itself', () => {
   const { memories, notes, first, kind, textOf } = memoryWith({})
   memories.order({ was: null, now: 'Answer in two sentences.' })
@@ -334,5 +456,21 @@ test('what changed lately says what it was, in which kind and who did it', () =>
     '# The order form\n- [ ] The API\n- [ ] The mail',
     'The form.',
     '',
+  ])
+})
+
+test('what is another one only in what they do not read of it else shows all of that', () => {
+  const { notes, all, clock } = memoryWith({
+    memory: '# Facts\n- 2026-12-20: The shop moved',
+    todo: '# Shop\n- [ ] The form (a1b2c3d4)',
+  })
+  const by = { turnId: 't', askedAt: null }
+  notes.told('t', (todo) => todo)
+  notes.change(by, 'memory', [{ old: '2026-12-20', new: '2026-12-21', under: '' }])
+  clock.now += MINUTE
+  notes.edit('todo', { under: 'Shop', was: '- [ ] The form (a1b2c3d4)', now: '- [ ] The form (b2c3d4e5)' })
+  expect(all().lately.map(({ was, now }) => [was, now])).toEqual([
+    ['The form (a1b2c3d4)', 'The form (b2c3d4e5)'],
+    ['2026-12-20: The shop moved', '2026-12-21: The shop moved'],
   ])
 })

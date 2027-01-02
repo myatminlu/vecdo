@@ -6,7 +6,8 @@ import { placesWith } from './letters.ts'
 import { withoutSecrets } from './masking.ts'
 import {
   ALONE,
-  aboveOf,
+  asBefore,
+  asTitle,
   changesOf,
   type Entry,
   entriesOf,
@@ -15,6 +16,7 @@ import {
   HEADING,
   isBare,
   isDone,
+  keyOf,
   type Lines,
   likeness,
   linesOf,
@@ -24,17 +26,21 @@ import {
   POINT,
   pairsIn,
   placeOf,
+  placesOf,
   plain,
   REWORDED,
   SIGN,
   sameAs,
   sectionsOf,
   sharedBy,
+  type Twin,
   textOf,
   tidied,
   UNKNOWN,
+  whereOf,
   withMore,
   withoutEngine,
+  writersOf,
 } from './note-entries.ts'
 import { isOwnFolder, makeOwnFolder, readOwn, writeOwn } from './own-files.ts'
 import type { NoteChangeRow, Store } from './store.ts'
@@ -82,8 +88,10 @@ const KEPT_MS = 30 * 24 * 60 * 60_000
 const DAY_MS = 24 * 60 * 60_000
 /** Of what went so many are looked at for some words. */
 const GONE = 500
-/** So much of what became of the notes the user sees at once. */
+/** So much of what became of the notes the user sees at once, besides what they did and what was done to words of theirs. */
 const LATELY = 100
+/** How long the name of a plan can be, in letters. */
+const PLAN_NAME = 60
 /** What one line that says how many entries are missing takes, in tokens. */
 const MISSING = 16
 /** How much of an entry a refusal quotes, and of how many. */
@@ -131,6 +139,8 @@ export interface StandingEntry {
   text: string
   /** `null`: it stood there before Vecdo kept that. */
   from: Origin | null
+  /** Which one it is of those that read the same there. `null`: it is the only one. */
+  twin: Twin | null
 }
 
 /** What became of an entry lately and can be taken back, or of a goal with its steps. */
@@ -140,6 +150,8 @@ export interface Lately extends NoteChange {
   at: number
   byUser: boolean
   note: string
+  /** Where it was from before, and where what stands there now is from. */
+  from: { was: Origin | null; now: Origin | null }
   /** How many steps went along with a goal. */
   steps: number
 }
@@ -357,7 +369,49 @@ function asEntry(kind: Kind, fresh: string): string {
 // ---- What the user takes back ----
 
 /** In words for the user: what they saw is another one by now. */
-const ANOTHER = 'This has changed since you saw it, so nothing was done. The list has what stands there now.'
+export const ANOTHER = 'This has changed since you saw it, so nothing was done. The list has what stands there now.'
+
+/** An entry as it stands there, and a heading without the room before it, as `entriesOf` has both. */
+function standingAt(lines: readonly string[], place: Lines): string {
+  const text = textOf(lines, place)
+  return HEADING.test(text) ? text.trim() : text
+}
+
+/** The one that the user saw of those that read the same. `null`: there are more or fewer of them by now, so nobody can tell. */
+function placeAs(lines: readonly string[], entry: Entry, twin: Twin | null): Lines | null {
+  const alike = placesOf(lines, entry)
+  return alike.length === (twin?.of ?? 1) ? (alike[twin?.nth ?? 0] ?? null) : null
+}
+
+/** What goes when the user takes an entry out: that alone, and with a heading what stands right below it, no other heading. */
+function takenOut(lines: readonly string[], place: Lines): { to: number; changes: NoteChange[] } {
+  const sections = sectionsOf(lines)
+  const at = sections.findIndex(({ head }) => head === place.from)
+  const to = at < 0 ? place.to : (sections[at + 1]?.head ?? lines.length)
+  const changes = sections.flatMap(({ title, entries }) =>
+    entries
+      .filter(({ from }) => from >= place.from && from < to)
+      .map((one): NoteChange => ({ under: title, was: textOf(lines, one), now: null, line: one.from })),
+  )
+  const head: NoteChange = { under: '', was: standingAt(lines, place), now: null, line: place.from }
+  return { to, changes: at < 0 ? changes : [head, ...changes] }
+}
+
+/** Where the entries are from that stand in a note, by the changes that wrote them, the newest first. */
+function originsIn(
+  text: string,
+  changes: Iterable<NoteChange & { about: NoteAbout | null }>,
+): ReadonlyMap<string, Origin> {
+  const wrote = [...writersOf(text, changes)]
+  return new Map(wrote.flatMap(([key, { about }]) => (about?.now ? [[key, about.now] as const] : [])))
+}
+
+/** The same the other way round: what is known of entries, as if each had just been written there. */
+const asWritten = (origins: ReadonlyMap<string, Origin>): (NoteChange & { about: NoteAbout })[] =>
+  [...origins].map(([key, now]) => {
+    const end = key.indexOf('\n')
+    return { under: key.slice(0, end), was: null, now: key.slice(end + 1), about: { was: null, now } }
+  })
 
 /** So much of a message of the user is compared with an entry, in letters. */
 const COMPARED = 4_000
@@ -376,11 +430,11 @@ function writtenIn(by: OfTurn | null, at: number, back?: ReadonlyMap<string, Ori
       .toSorted((a, b) => b.has - a.has)
     return best ? { chatId: best.one.chatId, seq: best.one.seq } : null
   }
-  return (entry: string, isNew: boolean, before: Origin | null): Origin => {
-    if (back) return { ...(back.get(sameAs(entry)) ?? UNKNOWN), theirs: at }
+  return (entry: Entry, isNew: boolean, before: Origin | null): Origin => {
+    if (back) return { ...(back.get(keyOf(entry)) ?? UNKNOWN), theirs: at }
     const times = isNew ? { noted: at, changed: null } : { noted: before?.noted ?? null, changed: at }
     if (!by) return { ...times, by: 'user', said: before?.said ?? null, theirs: at }
-    const said = saidFor(entry)
+    const said = saidFor(entry.text)
     return { ...times, by: said ? 'said' : 'bot', said: said ?? before?.said ?? null, theirs: null }
   }
 }
@@ -393,13 +447,16 @@ interface Back {
   isAnother: boolean
 }
 
-/** Only all of a plan comes back: nobody can tell where a part of one belongs by now. */
+/**
+ * Only all of a plan comes back: nobody can tell where a part of one belongs by now. One as the user wrote it comes back also
+ * once the bot has written it anew several times. What stands there then is kept like all that goes.
+ */
 function planBack(text: string, rows: readonly NoteChangeRow[]): Back {
   const row = rows.find(({ about }) => about?.whole)
   const was = row?.was ?? ''
   if (row && text === was) return { text, changes: [], isAnother: false }
-  if (!row || text !== (row.now ?? '')) return { text, changes: [], isAnother: true }
-  return { text: was, changes: [{ under: '', was: row.now, now: row.was }], isAnother: false }
+  if (!row || (text !== (row.now ?? '') && !row.about?.was?.theirs)) return { text, changes: [], isAnother: true }
+  return { text: was, changes: [{ under: '', was: text || null, now: row.was }], isAnother: false }
 }
 
 function entriesBack(
@@ -418,21 +475,24 @@ function entriesBack(
   const changes: NoteChange[] = []
   let [text, isAnother] = [given, false]
   for (const row of ordered) {
-    const { under, was, now } = row
+    const { under, was, now, about } = row
     const lines = linesOf(text)
     const place = now === null ? null : placeOf(lines, { under, text: now })
-    if (was !== null && placeOf(lines, { under, text: was })) continue
+    // It stands there again, as often as it did.
+    if (was !== null && placesOf(lines, { under, text: was }).length >= (about?.twin?.of ?? 1)) continue
     if (now !== null && !place) {
       isAnother ||= was !== null || isReworded(now)
       continue
     }
-    if (place) text = tidied(lines.toSpliced(place.from, place.to - place.from, ...(was === null ? [] : [was])))
+    const stands = place && standingAt(lines, place)
+    const before = was !== null && now !== null && stands !== null ? asBefore(was, now, stands) : was
+    if (place) text = tidied(lines.toSpliced(place.from, place.to - place.from, ...(before === null ? [] : [before])))
     else if (was !== null) {
       const back = putBack(kind, lines, { ...row, was })
       if (back.head) changes.push({ under: '', was: null, now: back.head })
       text = back.text
     }
-    changes.push({ under, was: now, now: was })
+    changes.push({ under, was: stands, now: before })
   }
   return { text, changes, isAnother }
 }
@@ -451,9 +511,10 @@ function putBack(
     const next = above === '' ? heads[0] : upper < 0 ? undefined : heads[upper + 1]
     return { text: tidied(lines.toSpliced(next ?? lines.length, 0, '', was, '')) }
   }
-  const there = sections.find(({ title, head }) =>
+  const named = sections.filter(({ title, head }) =>
     under ? head !== null && plain(title) === plain(under) : head === null,
   )
+  const there = named[about?.section ?? 0] ?? named[0]
   if (!there) {
     const head = `# ${under}`
     return { text: tidied([...lines, '', head, was]), head }
@@ -492,13 +553,15 @@ function noteOf(name: string): Note {
 
 /** A name that is a file name and nothing more: no path, no dots, so that a plan never leaves its folder. */
 function planName(name: string): string {
-  const own = name
-    .trim()
+  const said = name.trim()
+  const own = said
     .toLowerCase()
     .replace(/[^\p{L}\p{M}\p{N}]+/gu, '-')
     .replace(/^-+|-+$/g, '')
   if (!own) throw invalid('Give the plan a name')
-  return [...own].slice(0, 60).join('')
+  // One that was cut can end with a dash. That is what its file is called, so it is found by it.
+  if ([...said].length === PLAN_NAME && said.replace(/-$/, '') === own) return said
+  return [...own].slice(0, PLAN_NAME).join('')
 }
 
 /**
@@ -515,8 +578,8 @@ export class BotNotes {
   /** What it has read of them in its turn: of each line, with the heading above it, how many of its letters. */
   #read: { turnId: string; upTo: Map<string, number> } = { turnId: '', upTo: new Map() }
   #tidied = 0
-  /** Of each note, where its entries are from that stand there, by their words (`sameAs`). */
-  readonly #origins = new Map<string, Map<string, Origin>>()
+  /** Of each note, where its entries are from that stand there, by their headings and words (`keyOf`). */
+  readonly #origins = new Map<string, ReadonlyMap<string, Origin>>()
   #rev: number
 
   constructor(root: string, history: History, now: () => number = Date.now) {
@@ -585,17 +648,35 @@ export class BotNotes {
     const text = this.#textOf(note)
     const lines = linesOf(text)
     const known = this.#originsOf(note, text)
-    const as = (one: string): StandingEntry => ({ text: one, from: known.get(sameAs(one)) ?? null })
+    const alike = Map.groupBy(entriesOf(text), keyOf)
+    const passed = new Map<string, number>()
+    const as = (entry: Entry): StandingEntry => {
+      const key = keyOf(entry)
+      const [nth, of] = [passed.get(key) ?? 0, alike.get(key)?.length ?? 1]
+      passed.set(key, nth + 1)
+      return { text: entry.text, from: known.get(key) ?? null, twin: of > 1 ? { nth, of } : null }
+    }
     return sectionsOf(lines).flatMap(({ title, head, entries }) =>
       head === null && entries.length === 0
         ? []
         : [
             {
               title,
-              head: head === null ? null : as((lines[head] ?? '').trim()),
-              entries: entries.map((one) => as(textOf(lines, one))),
+              head: head === null ? null : as({ under: '', text: (lines[head] ?? '').trim() }),
+              entries: entries.map((one) => as({ under: title, text: textOf(lines, one) })),
             },
           ],
+    )
+  }
+
+  /** An entry as it stands there by now, by what the user saw of it. `null`: it does not, or nobody can tell which one it is. */
+  nowOf(name: 'memory' | 'todo' | 'orders', entry: Entry, twin: Twin | null): StandingEntry | null {
+    const note = noteOf(name)
+    const text = this.#textOf(note)
+    const lines = linesOf(text)
+    const place = placeAs(lines, entry, twin)
+    return (
+      place && { text: standingAt(lines, place), from: this.#originsOf(note, text).get(keyOf(entry)) ?? null, twin }
     )
   }
 
@@ -608,10 +689,10 @@ export class BotNotes {
 
   /**
    * The user adds one entry (`was` is null), gives one other words or takes one out (`now` is null), and all else stays as it
-   * is. Of a plan these are all of it. What was done already is not done again. It throws in words for them, and returns the
-   * ids of what became of it, which `undo` takes.
+   * is. Of a plan these are all of it. `twin`: which one they saw of those that read the same. What was done already is not
+   * done again. It throws in words for them, and returns the ids of what became of it, which `undo` takes.
    */
-  edit(name: string, { under, was, now }: NoteChange): string[] {
+  edit(name: string, { under, was, now }: NoteChange, twin: Twin | null = null): string[] {
     const note = noteOf(name)
     const text = this.#textOf(note)
     const fresh = now === null ? null : withoutSecrets(given(now))
@@ -624,30 +705,34 @@ export class BotNotes {
     }
     const lines = linesOf(text)
     if (was === null) return fresh === null ? [] : this.#add(note, lines, under, fresh)
-    const place = placeOf(lines, { under, text: was })
+    const place = placeAs(lines, { under, text: was }, twin)
     const isThere = fresh !== null && fresh !== was && placeOf(lines, { under, text: fresh }) !== null
     if (!place) {
       // Asked twice, like over another connection: it is as they wanted it.
-      if (fresh === null ? !this.#isReworded(name, was) : isThere) return []
+      const isGone = placeOf(lines, { under, text: was }) === null
+      if (fresh === null ? isGone && !this.#isReworded(name, was) : isThere) return []
       throw invalid(ANOTHER)
     }
     if (isThere && sameAs(fresh) !== sameAs(was)) throw invalid('That stands there already.')
-    const end = fresh === null ? withItsOwn(lines, place) : place.to
-    const next = tidied(lines.toSpliced(place.from, end - place.from, ...(fresh === null ? [] : [fresh])))
-    return this.#put(note, text, next, null, fresh === null ? changesOf(text, next) : [{ under, was, now: fresh }]).ids
+    if (fresh === null) {
+      const { to, changes } = takenOut(lines, place)
+      return this.#put(note, text, tidied(lines.toSpliced(place.from, to - place.from)), null, changes).ids
+    }
+    const next = tidied(lines.toSpliced(place.from, place.to - place.from, fresh))
+    const change = { under, was: standingAt(lines, place), now: fresh, line: place.from }
+    return this.#put(note, text, next, null, [change]).ids
   }
 
   /** One entry more of the user: the newest first, as the bot writes them, and in the todo list at the end of its goal. */
   #add(note: Note, lines: readonly string[], under: string, entry: string): string[] {
     const sections = sectionsOf(lines)
-    const there = under
-      ? sections.find(({ head, title }) => head !== null && plain(title) === plain(under))
-      : sections[0]
+    const title = withoutSecrets(asTitle(given(under)))
+    const there = title ? sections.find((one) => one.head !== null && plain(one.title) === plain(title)) : sections[0]
     if (there?.entries.some((one) => plain(textOf(lines, one)) === plain(entry))) return []
     const text = lines.join('\n')
-    const added = { under: there?.title ?? under, was: null, now: entry }
+    const added = { under: there?.title ?? title, was: null, now: entry }
     if (!there) {
-      const head = `# ${inLine(under, 120)}`
+      const head = `# ${title}`
       const next = tidied([...lines, '', head, entry])
       return this.#put(note, text, next, null, [{ under: '', was: null, now: head }, added]).ids
     }
@@ -681,7 +766,9 @@ export class BotNotes {
         return []
       }
       const from = new Map(
-        some.flatMap(({ was, about }) => (was === null ? [] : [[sameAs(was), about?.was ?? UNKNOWN]])),
+        some.flatMap(({ under, was, about }) =>
+          was === null ? [] : [[keyOf({ under, text: was }), about?.was ?? UNKNOWN]],
+        ),
       )
       return this.#put(note, text, back.text, null, back.changes, from).ids
     })
@@ -690,30 +777,45 @@ export class BotNotes {
 
   /**
    * What became of the notes in the last 30 days and can be taken back as they are now, the newest first. Of the todo list and
-   * the plans, which the bot words anew in many of its turns, only what it took out before it was done.
+   * the plans, which the bot words anew in many of its turns, only what it took out before it was done, and what was of the
+   * user.
    */
   lately(): Lately[] {
     const rows = this.#history.noteChangesToShow(this.#now() - KEPT_MS)
-    const there = new Map<string, Set<string>>()
-    /** The same short step can be one of two goals. */
-    const keyIn = (note: string, { under, text }: Entry) => `${note === 'todo' ? under : ''}\n${sameAs(text)}`
-    const stands = (note: string, entry: Entry): boolean => {
-      const all = there.get(note) ?? new Set(entriesOf(this.#textOf(noteOf(note))).map((one) => keyIn(note, one)))
+    const there = new Map<string, Map<string, number>>()
+    /** How often an entry stands in its note, under its heading. */
+    const times = (note: string, entry: Entry): number => {
+      const all = there.get(note) ?? new Map<string, number>()
+      if (!there.has(note))
+        for (const key of entriesOf(this.#textOf(noteOf(note))).map(keyOf)) all.set(key, (all.get(key) ?? 0) + 1)
       there.set(note, all)
-      return all.has(keyIn(note, entry))
+      return all.get(keyOf(entry)) ?? 0
     }
-    const isBack = ({ note, under, was, now, about }: NoteChangeRow): boolean => {
-      if (about?.whole) return was !== null && this.#textOf(noteOf(note)) === (now ?? '')
+    /** What it was before stands there again, as often as it did. */
+    const isAgain = ({ note, under, was, about }: NoteChangeRow): boolean =>
+      was !== null && times(note, { under, text: was }) >= (about?.twin?.of ?? 1)
+    /** The plans of the user that the bot wrote anew. The last time is enough, because all before it goes by that too. */
+    const theirs = new Set<string>()
+    const isBack = (row: NoteChangeRow): boolean => {
+      const { note, under, was, now, about } = row
+      if (about?.whole) {
+        const text = this.#textOf(noteOf(note))
+        if (was === null || text === was) return false
+        const isNewest = Boolean(about.was?.theirs) && !theirs.has(note)
+        if (isNewest) theirs.add(note)
+        return isNewest || text === (now ?? '')
+      }
       if (note.startsWith('plans/')) return false
-      if (now === null) return was !== null && !stands(note, { under, text: was })
+      if (now === null) return was !== null && !isAgain(row)
+      const stands = times(note, { under, text: now }) > 0
       // A heading comes and goes with its entries, and what an Undo brought back is no news.
-      if (HEADING.test(now) || (was === null && about?.undo))
-        return note === 'todo' && was !== null && stands(note, { under, text: now })
-      return stands(note, { under, text: now }) && (was === null || !stands(note, { under, text: was }))
+      if (HEADING.test(now) || (was === null && about?.undo)) return note === 'todo' && was !== null && stands
+      return stands && !isAgain(row)
     }
     const as = (row: NoteChangeRow, along: readonly NoteChangeRow[] = []): Lately => ({
       ...{ ids: [row, ...along].map(({ id }) => id), at: row.at, byUser: row.turnId === null, note: row.note },
       ...{ under: row.under, was: row.was, now: row.now, steps: along.length },
+      from: { was: row.about?.was ?? null, now: row.about?.now ?? null },
     })
     const all = [...Map.groupBy(rows, ({ at, turnId, note }) => `${at} ${turnId} ${note}`).values()].flatMap(
       (written) => {
@@ -737,21 +839,22 @@ export class BotNotes {
         })
       },
     )
-    return all.slice(0, LATELY)
+    // However much the bot wrote since, nothing that they did themselves or that was of theirs is missing.
+    let others = 0
+    return all.filter(({ byUser, from }) => byUser || Boolean(from.was?.theirs) || ++others <= LATELY)
   }
 
   /** Where the entries of a note are from that stand there, as far as Vecdo kept it. Only this class writes the notes. */
-  #originsOf(note: Note, text: string): Map<string, Origin> {
-    const known = this.#origins.get(note.name)
-    if (known) return known
-    const left = new Set(entriesOf(text).map((one) => sameAs(one.text)))
-    const found = new Map<string, Origin>()
-    for (const { now, about } of left.size > 0 ? this.#history.noteChanges({ note: note.name }) : []) {
-      if (now !== null && about?.now && left.delete(sameAs(now))) found.set(sameAs(now), about.now)
-      if (left.size === 0) break
-    }
-    this.#origins.set(note.name, found)
-    return found
+  #originsOf(note: Note, text: string): ReadonlyMap<string, Origin> {
+    const known = this.#origins.get(note.name) ?? originsIn(text, this.#history.noteChanges({ note: note.name }))
+    this.#origins.set(note.name, known)
+    return known
+  }
+
+  /** Of a plan as the user wrote it last, and the bot did not since: where it is from. */
+  #planOf(name: string): Origin | null {
+    const [last] = this.#history.noteChanges({ note: name })
+    return last?.turnId === null ? { ...UNKNOWN, changed: last.at, by: 'user', theirs: last.at } : null
   }
 
   // ---- What the bot reads ----
@@ -911,12 +1014,13 @@ export class BotNotes {
         throw invalid(`Nothing was written, because of change ${at + 1}: ${error.message}`)
       }
     }
-    const now = text.replace(/\n{3,}/g, '\n\n').trim()
+    const kept = withNewHidden(text, from)
+    const now = kept.text.replace(/\n{3,}/g, '\n\n').trim()
     this.#turn(by.turnId)
     this.#mayGo(note, was, now, knows)
     const went = this.#write(by, note, was, now)
     // What it left as it was it knows no better than before, also below another heading.
-    const own = linesOf(text).flatMap((line, n) => (line.trim() ? [from[n] ?? null] : []))
+    const own = linesOf(kept.text).flatMap((line, n) => (line.trim() ? [kept.from[n] ?? null] : []))
     for (const [n, { key, line }] of keysOf(note, now)
       .filter((one) => one.line.trim())
       .entries()) {
@@ -970,9 +1074,11 @@ export class BotNotes {
     const rows = this.#history.noteChanges({ note: note.name, since: this.#now() - KEPT_MS, by: 'user' })
     if (rows.length === 0) return
     const fresh = [...changes, { under: '', was: null, now }]
+    // A step that they took out is the same one with a tick.
+    const words = (text: string) => plain(sameAs(text))
     for (const { under, was, now: text } of fresh) {
-      if (text === null || (was !== null && plain(was) === plain(text))) continue
-      const isIt = (said: string | null) => said !== null && plain(said) === plain(text)
+      if (text === null || (was !== null && words(was) === words(text))) continue
+      const isIt = (said: string | null) => said !== null && words(said) === words(text)
       // The same short step can be one of two goals.
       const about = rows.filter((one) => note.kind !== 'todo' || one.under === under)
       const last = about.find((one) => isIt(one.was) || isIt(one.now))
@@ -990,8 +1096,8 @@ export class BotNotes {
   #theirs({ askedAt }: OfTurn, note: Note, changes: readonly NoteChange[], text: string): void {
     if (note.kind !== 'memory') return
     const known = this.#originsOf(note, text)
-    for (const { was } of changes) {
-      const since = was !== null && !HEADING.test(was) && known.get(sameAs(was))?.theirs
+    for (const { under, was } of changes) {
+      const since = was !== null && !HEADING.test(was) && known.get(keyOf({ under, text: was }))?.theirs
       if (!since || (askedAt !== null && askedAt > since)) continue
       throw invalid(
         `Nothing was written: the owner wrote this in your ${note.what} themselves on ${personTime(since)}: ${quoted(was)}. Leave it as it stands there, unless they ask you for another one.`,
@@ -1032,24 +1138,29 @@ export class BotNotes {
       ...{ was: one.was && withoutSecrets(one.was), now: one.now && withoutSecrets(one.now) },
     })
     const whole = (name: string, before: string, after = ''): NoteChangeRow[] => {
-      const about: NoteAbout = { was: null, now: null, whole: true, ...(back && { undo: true }) }
+      const theirs = by && before ? this.#planOf(name) : null
+      const about: NoteAbout = { was: theirs, now: null, whole: true, ...(back && { undo: true }) }
       return before || after ? [row(name, { under: '', was: before || null, now: after || null }, about)] : []
     }
     const origins = this.#originsOf(note, was)
     const written = writtenIn(by, at, back)
     const its = (one: NoteChange): NoteAbout => {
-      const before = one.was === null ? null : (origins.get(sameAs(one.was)) ?? null)
-      const above = one.was !== null && one.now === null && aboveOf(was, { under: one.under, text: one.was })
+      const old = one.was === null ? null : { under: one.under, text: one.was }
+      const before = old && (origins.get(keyOf(old)) ?? null)
+      const { above = '', ...which } = old ? whereOf(was, old, one.line) : {}
       return {
-        ...{ was: before, now: one.now === null ? null : written(one.now, one.was === null, before) },
-        ...(above !== false && { above: withoutSecrets(above) }),
+        was: before,
+        now: one.now === null ? null : written({ under: one.under, text: one.now }, one.was === null, before),
+        ...which,
+        ...(one.now === null && { above: withoutSecrets(above) }),
         ...(back && { undo: true }),
       }
     }
     const isPlan = note.kind === 'plan'
     const rows = [
-      // Of a plan that the bot writes anew only what went is needed: its file says when it was changed.
-      ...(isPlan && by && now
+      // Of a plan that the bot writes anew only what went is needed, because its file says when it was changed. One that the
+      // user wrote is kept whole, so that they can have theirs back.
+      ...(isPlan && by && now && !(was && this.#planOf(note.name))
         ? changes.filter((one) => one.was !== null).map((one) => row(note.name, one, null))
         : isPlan
           ? whole(note.name, was, now)
@@ -1067,11 +1178,7 @@ export class BotNotes {
       throw error
     }
     this.#rev = Math.max(this.#rev + 1, at)
-    if (!isPlan) {
-      for (const { now: text, about } of rows) if (text !== null && about?.now) origins.set(sameAs(text), about.now)
-      const stand = new Set(entriesOf(now).map((one) => sameAs(one.text)))
-      for (const key of [...origins.keys()]) if (!stand.has(key)) origins.delete(key)
-    }
+    if (!isPlan) this.#origins.set(note.name, originsIn(now, [...rows, ...asWritten(origins)]))
     if (at - this.#tidied > DAY_MS) this.tidy()
     return { ids: rows.map(({ id }) => id), went: oldest }
   }
@@ -1080,18 +1187,12 @@ export class BotNotes {
   tidy(): void {
     this.#tidied = this.#now()
     const from = this.#tidied - KEPT_MS
-    const keyOf = (name: string, text: string) => `${name}\n${sameAs(text)}`
-    const timeless = new Set(
-      ['memory', 'todo', ORDERS].flatMap((name) =>
-        entriesOf(this.#textOf(noteOf(name))).map(({ text }) => keyOf(name, text)),
-      ),
-    )
-    // The newest first, so that each entry has the last time at which it was written.
-    for (const { id, at, note, was, now } of this.#history.noteChanges({})) {
-      const isTime = now !== null && timeless.delete(keyOf(note, now))
-      if (at >= from) continue
-      if (!isTime) this.#history.dropNoteChanges([id])
-      else if (was !== null) this.#history.emptyNoteChange(id)
+    for (const [name, rows] of Map.groupBy(this.#history.noteChanges({}), ({ note }) => note)) {
+      const isPlan = name.startsWith('plans/')
+      const wrote = new Set(isPlan ? [] : writersOf(this.#textOf(noteOf(name)), rows).values())
+      const old = rows.filter(({ at }) => at < from)
+      this.#history.dropNoteChanges(old.filter((row) => !wrote.has(row)).map(({ id }) => id))
+      for (const { id, was } of old.filter((row) => wrote.has(row))) if (was !== null) this.#history.emptyNoteChange(id)
     }
   }
 
@@ -1187,6 +1288,27 @@ function placesIn(was: readonly string[], now: readonly string[]): (number | nul
     if (at < first) return at
     return at < now.length - last ? null : at - now.length + was.length
   })
+}
+
+/**
+ * A note without what looks like a secret in the entries that are new or other ones (`from` has nothing for a line of them).
+ * Each is read whole, because a word that says nothing by itself may be a password beside what stood there before.
+ */
+function withNewHidden(text: string, from: readonly (Keyed | null)[]): { text: string; from: (Keyed | null)[] } {
+  const [lines, known] = [linesOf(text), [...from]]
+  const all = sectionsOf(lines).flatMap(({ head, entries }) => [
+    ...(head === null ? [] : [{ from: head, to: head + 1 }]),
+    ...entries,
+  ])
+  // From the last one on, so that the places of those above it stay.
+  for (const { from: at, to } of all.toReversed()) {
+    const [own, its] = [lines.slice(at, to), known.slice(at, to)]
+    if (!its.includes(null)) continue
+    const clean = linesOf(withoutSecrets(own.join('\n')))
+    lines.splice(at, to - at, ...clean)
+    known.splice(at, to - at, ...placesIn(own, clean).map((place) => (place === null ? null : (its[place] ?? null))))
+  }
+  return { text: lines.join('\n'), from: known }
 }
 
 /** The entries of a text that say something, with their heading, which counts as said by each of them. */

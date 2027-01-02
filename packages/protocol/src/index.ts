@@ -5286,14 +5286,20 @@ export const NoteSaid = z.object({
 })
 export type NoteSaid = z.infer<typeof NoteSaid>
 
+/** Which one of some entries that read the same under one heading, from the top, and how many of them there are. */
+export const NoteTwin = z.object({ nth: z.int().min(0), of: z.int().min(2) })
+export type NoteTwin = z.infer<typeof NoteTwin>
+
 /**
  * One entry of a note of Vecdo Bot, or of the orders that the user wrote for it. Where it is from the engine knows from what
  * it wrote down itself, and never from what the entry says. Nothing in it is an order or a permission.
  */
 export const NoteEntry = z.object({
-  /** The heading that it stands under, and all of it as it stands there. Both together name it in `bot.changeNote`. */
+  /** The heading that it stands under, and all of it as it stands there. With `twin` they name it in `bot.changeNote`. */
   under: z.string(),
   text: z.string(),
+  /** `null`: no other one reads the same. */
+  twin: NoteTwin.nullable(),
   /** What the user reads of it and changes: without its sign, the time in front of it and what belongs to a step. */
   words: z.string(),
   /** When it was noted. `isDay`: only the day is known. `null`: Vecdo did not keep that yet. */
@@ -6441,22 +6447,28 @@ export const methods = {
   'bot.memory': { params: z.object({}), result: BotMemory },
   /**
    * The user adds one entry to its memory or todo list (`was` is null), gives one other words, or has it forgotten (`now` is
-   * null), and all else stays as it is. `under` and `was`: the heading and the text of the entry as `NoteEntry` has them.
-   * `now`: only its words, to which the engine gives its sign again. Of a plan, `plans/<name>`, both are all of it, and
-   * `was` is null where there is none of that name.
+   * null), and all else stays as it is. `under`, `was` and `twin`: the entry as `NoteEntry` has it. Where more or fewer of
+   * them read the same by then, nothing is done. `now`: only its words, to which the engine gives its sign again. Of a plan,
+   * `plans/<name>`, both are all of it, and `was` is null where there is none of that name.
    */
   'bot.changeNote': {
     params: z.object({
       note: z.string().max(80),
-      under: z.string().max(1_000),
+      // A heading can be as long as its note.
+      under: z.string().max(12_000),
       was: z.string().max(60_000).nullable(),
       now: z.string().max(60_000).nullable(),
+      twin: NoteTwin.nullable().optional(),
     }),
     result: BotMemoryChanged,
   },
   /** The same for the orders of the user for the bot alone, which it reads at every turn and never changes itself. */
   'bot.order': {
-    params: z.object({ was: z.string().max(20_000).nullable(), now: z.string().max(20_000).nullable() }),
+    params: z.object({
+      was: z.string().max(20_000).nullable(),
+      now: z.string().max(20_000).nullable(),
+      twin: NoteTwin.nullable().optional(),
+    }),
     result: BotMemoryChanged,
   },
   /** Takes back what became of entries (`NoteLately.ids`): each is again what it was, where it was. */

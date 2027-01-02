@@ -441,9 +441,12 @@ test('what was typed and not saved is never lost: one press brings it back, also
   await key('Escape')
   expect([foot(), keys(), field()]).toEqual(['What you wrote is not saved.Bring it back', 'bar', null])
   expect(all$('article p')[0]?.textContent).toBe('Node 26 is needed')
-  // The way back leads on past it.
+  // The way back leads on past it, and it is there all the way, also in another list.
   await key('Escape')
   expect([shows(), foot()]).toEqual(['Facts', 'What you wrote is not saved.Bring it back'])
+  await key('Escape')
+  await press(row('You decided'))
+  expect([shows(), foot()]).toEqual(['You decided', 'What you wrote is not saved.Bring it back'])
   await press(button('Bring it back'))
   expect([field()?.value, keys(), foot()]).toEqual(['Node 27 is needed', 'words', null])
   await press(button('Cancel'))
@@ -452,6 +455,19 @@ test('what was typed and not saved is never lost: one press brings it back, also
   await type('Node 26 is needed')
   await press(button('Save'))
   expect([engine.asked, foot(), field()]).toEqual([[], null, null])
+})
+
+test('what they do not need any more they let go, and the line goes with it', async () => {
+  const { row, press, button, key, keys, type, foot, shows } = await open()
+  await press(row('Facts'))
+  await press(button('Add'))
+  await type('Something half')
+  await key('Escape')
+  expect([shows(), foot()]).toEqual(['Facts', 'What you wrote is not saved.Bring it back'])
+  await press(button('Let it go'))
+  expect([shows(), foot(), keys()]).toEqual(['Facts', null, 'all'])
+  await press(row('Node 26'))
+  expect(foot()).toBeNull()
 })
 
 test('a letter that is still being put together is not done with Esc or saved with Enter', async () => {

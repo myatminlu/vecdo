@@ -246,6 +246,8 @@ const MIGRATIONS = fileURLToPath(new URL('../drizzle', import.meta.url))
 const DAY_MS = 24 * 60 * 60_000
 /** How long what the CLIs said about limits is kept, for the lines of weeks and months. */
 const LIMIT_CHECKS_MS = 60 * DAY_MS
+/** So many of the newest changes that Vecdo Bot made in its notes are looked at for those that the user may take back. */
+const NOTES_LOOKED_AT = 1_000
 
 export type StoredMcpServer = typeof mcpServers.$inferSelect
 /** A device with how it came: the signature of the key of the terminal for an app that came with it. */
@@ -1396,12 +1398,29 @@ export class Store {
   }
 
   /**
-   * What the user may want to see of it since a time, the newest first: all that became of the memory and of what they wrote
-   * themselves, and of the todo list and the plans, which the bot words anew all the time, only what went.
+   * What the user may want to see of it since a time, the newest first: all that they did themselves and that became of words
+   * of theirs. Of the rest what became of the memory, and of the todo list and the plans, which the bot words anew all the
+   * time, only what went, and as much of that as is ever looked at.
    */
   noteChangesToShow(since: number): NoteChangeRow[] {
-    const some = or(eq(botNoteChanges.note, 'memory'), isNull(botNoteChanges.turnId), isNull(botNoteChanges.now))
-    const those = and(gte(botNoteChanges.at, since), some)
+    const isTheirs = or(
+      isNull(botNoteChanges.turnId),
+      sql`json_extract(${botNoteChanges.about}, '$.was.theirs') is not null`,
+    )
+    const isOther = or(eq(botNoteChanges.note, 'memory'), isNull(botNoteChanges.now))
+    // By its time and not by its row, so that what was written at once is there whole, like a goal with its steps.
+    const last = this.#db
+      .select({ at: botNoteChanges.at })
+      .from(botNoteChanges)
+      .where(and(gte(botNoteChanges.at, since), isOther))
+      .orderBy(desc(botNoteChanges.at))
+      .limit(1)
+      .offset(NOTES_LOOKED_AT - 1)
+      .get()
+    const those = and(
+      gte(botNoteChanges.at, since),
+      or(isTheirs, and(gte(botNoteChanges.at, last?.at ?? since), isOther)),
+    )
     return this.#db.select().from(botNoteChanges).where(those).orderBy(desc(botNoteChanges.at), desc(sql`rowid`)).all()
   }
 

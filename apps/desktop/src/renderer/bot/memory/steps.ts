@@ -3,7 +3,7 @@ import { besidesOf, foundIn, foundRows, LATELY, PLANS, type Row } from './memory
 
 // Where the user is in what Vecdo Bot remembers, one step after the other, and what they were doing there: no React here, so
 // that tests can check it. What they typed and did not save is not gone with a step away from it: the line at the foot brings
-// it back, until they go on to something else.
+// it back, wherever they go there, until they write something else or let it go.
 
 /** What shows. */
 export type Place =
@@ -23,10 +23,22 @@ export interface Writes {
   was: string
 }
 
-/** The line at the foot: what was done, with the way to take it back, or what was typed and not saved. */
-export type Bar =
-  | { is: 'done'; words: string; ids: string[]; to: Place; row: string | null }
-  | { is: 'typed'; writes: Writes; to: Place }
+/** What was done, with the way to take it back. */
+export interface Done {
+  is: 'done'
+  words: string
+  ids: string[]
+  to: Place
+  row: string | null
+}
+/** What was typed and not saved, and for what. */
+export interface Left {
+  is: 'typed'
+  writes: Writes
+  to: Place
+}
+/** The line at the foot. */
+export type Bar = Done | Left
 
 export interface View {
   place: Place
@@ -37,7 +49,9 @@ export interface View {
   /** `null`: they only read. */
   writes: Writes | null
   problem: string | null
-  bar: Bar | null
+  /** What they did a moment ago, where they did it. */
+  bar: Done | null
+  left: Left | null
 }
 
 /** Where the keys go then: to a row by its key, to a part by its name, or to all of it. */
@@ -49,7 +63,10 @@ export interface Step {
   keys: Keys | null
 }
 
-export const START: View = { place: { is: 'kinds' }, find: '', unfolded: [], writes: null, problem: null, bar: null }
+export const START: View = {
+  ...{ place: { is: 'kinds' }, find: '', unfolded: [], writes: null },
+  ...{ problem: null, bar: null, left: null },
+}
 
 /** The row that begins a new entry, for the keys. */
 export const ADD = '+'
@@ -85,9 +102,21 @@ export function besides(
   return at < 0 || places.length < 2 || !before || !next ? null : { at, of: places.length, before, next }
 }
 
-/** Goes on to something that the user pressed. What the line at the foot said was about where they were. */
+/** What they wrote and did not save: where they write now, or before that. */
+function unsaved({ place, writes, left }: View): Left | null {
+  const typed = writes?.typed.trim()
+  return writes && typed && typed !== writes.was.trim() ? { is: 'typed', writes, to: place } : left
+}
+
+/** What stands at the foot. While they write it is not about something else that they wrote before. */
+export const footOf = ({ bar, writes, left }: View): Bar | null => bar ?? (writes ? null : left)
+
+/** Goes on to something that the user pressed. What was done stands at the foot only where it was done. */
 export const opens = (view: View, place: Place): Step => ({
-  view: { ...view, place, writes: place.is === 'new' ? { typed: '', was: '' } : null, problem: null, bar: null },
+  view: {
+    ...{ ...view, place, writes: place.is === 'new' ? { typed: '', was: '' } : null },
+    ...{ problem: null, bar: null, left: unsaved(view) },
+  },
   keys: place.is === 'new' ? 'words' : 'all',
 })
 
@@ -118,12 +147,6 @@ export const types = (view: View, typed: string): Step => ({
   keys: null,
 })
 
-/** The line that brings back what they wrote and did not save. */
-function unsaved({ place, writes }: View): Bar | null {
-  const typed = writes?.typed.trim()
-  return writes && typed && typed !== writes.was.trim() ? { is: 'typed', writes, to: place } : null
-}
-
 const listOf = (place: Place): { place: Place; row: string } => {
   if (place.is === 'new') return { place: { is: 'list', kind: place.kind }, row: ADD }
   if (place.is === 'plan')
@@ -140,35 +163,42 @@ export function back(view: View): Step | null {
     return find === '' ? null : { view: { ...view, find: '', problem: null, bar: null }, keys: 'find' }
   const { place: to, row } = listOf(place)
   // What was done to one of a list is still to be seen in that list, and no further.
-  const bar = unsaved(view) ?? (place.is === 'one' || place.is === 'plan' ? view.bar : null)
-  return { view: { ...view, place: to, writes: null, problem: null, bar }, keys: { row } }
+  const bar = place.is === 'one' || place.is === 'plan' ? view.bar : null
+  return { view: { ...view, place: to, writes: null, problem: null, bar, left: unsaved(view) }, keys: { row } }
 }
 
 /** They write no more. An entry shows again as it was, and one that has no words yet was nothing. */
 export function stopsWriting(view: View): Step {
   if (view.place.is === 'new') return back(view) ?? { view, keys: 'all' }
-  const bar = unsaved(view)
-  return { view: { ...view, writes: null, problem: null, bar }, keys: bar ? 'bar' : 'edit' }
+  const left = unsaved(view)
+  return { view: { ...view, writes: null, problem: null, bar: null, left }, keys: left === view.left ? 'edit' : 'bar' }
 }
 
 /** What they wrote and did not save is in the field again. */
-export const bringsBack = (view: View, { writes, to }: Extract<Bar, { is: 'typed' }>): Step => ({
-  view: { ...view, place: to, writes, problem: null, bar: null },
+export const bringsBack = (view: View, { writes, to }: Left): Step => ({
+  view: { ...view, place: to, writes, problem: null, bar: null, left: null },
   keys: 'words',
 })
 
-const done = (words: string, ids: string[], to: Place, row: string | null): Bar | null =>
+/** They do not need it any more. */
+export const letsGo = (view: View): Step => ({ view: { ...view, left: null }, keys: 'all' })
+
+const done = (words: string, ids: string[], to: Place, row: string | null): Done | null =>
   ids.length > 0 ? { is: 'done', words, ids, to, row } : null
 
-/** The engine has what they wrote. `row`: as it stands there now. No `ids`: it stood there so already. */
+/**
+ * The engine has what they wrote. `row`: as it stands there now. No `ids`: it stood there so already. What they had written for
+ * the same one before and did not save is over with it.
+ */
 export function saved(view: View, ids: string[], row: Row | null, words: string): Step {
   const { place } = view
+  const left = view.left && placeKey(view.left.to) === placeKey(place) ? null : view.left
   const list: Place | null = place.is === 'new' ? { is: 'list', kind: place.kind } : null
   const to: Place = row
     ? { is: 'one', row, ...(place.is === 'one' && place.found ? { found: true } : {}) }
     : (list ?? place)
   return {
-    view: { ...view, place: to, writes: null, problem: null, bar: done(words, ids, list ?? place, null) },
+    view: { ...view, place: to, writes: null, problem: null, bar: done(words, ids, list ?? place, null), left },
     keys: to.is === 'list' ? { row: ADD } : 'edit',
   }
 }
@@ -191,7 +221,7 @@ export function restored(view: View, ids: string[], words: string): Step {
 }
 
 /** It is as it was before, where it was. */
-export const undid = (view: View, { to, row }: Extract<Bar, { is: 'done' }>): Step => ({
+export const undid = (view: View, { to, row }: Done): Step => ({
   view: { ...view, place: to, writes: null, problem: null, bar: null },
   keys: row === null ? (to.is === 'one' || to.is === 'plan' ? 'edit' : 'all') : { row },
 })
@@ -200,16 +230,22 @@ export const undid = (view: View, { to, row }: Extract<Bar, { is: 'done' }>): St
  * It was not done, and the engine says why. What they wrote stays in its field. What the line at the foot says of an earlier
  * change would read as if this one was done, so it goes, but not where it is this that was pressed (`pressed`).
  */
-export function failed(view: View, problem: string, pressed: Bar | null = null): Step {
-  return { view: { ...view, problem, bar: pressed ?? (view.bar?.is === 'typed' ? view.bar : null) }, keys: null }
-}
+export const failed = (view: View, problem: string, pressed: Done | null = null): Step => ({
+  view: { ...view, problem, bar: pressed },
+  keys: null,
+})
 
 /**
  * What became of a press is known a moment later than it. Who went on meanwhile, from the view in which they pressed
  * (`pressed`) to another one (`now`), stays there, and only reads what was done.
  */
-export const landed = (now: View, pressed: View, step: Step): Step =>
-  now === pressed ? step : { view: { ...now, problem: step.view.problem, bar: step.view.bar ?? now.bar }, keys: null }
+export function landed(now: View, pressed: View, step: Step): Step {
+  if (now === pressed) return step
+  const { problem, bar, writes } = step.view
+  // They went away from words that are saved by now.
+  const isSaved = problem === null && writes === null && pressed.writes !== null && now.left?.writes === pressed.writes
+  return { view: { ...now, problem, bar: bar ?? now.bar, left: isSaved ? null : now.left }, keys: null }
+}
 
 // ---- Where they were ----
 
@@ -230,10 +266,14 @@ export function keepScrolled(where: Where, place: Place, top: number): void {
   scrolled.set(where, its.set(placeKey(place), top))
 }
 
-/** They open it from its line: at the beginning, unless they are still writing something there. The keys go into it. */
+/**
+ * They open it from its line: at the beginning, with what they had not saved, or where they are still writing something. The
+ * keys go into it.
+ */
 export function beginsAnew(where: Where): void {
-  if (keptView(where).writes === null) {
-    kept.delete(where)
+  const { writes, left } = keptView(where)
+  if (writes === null) {
+    keepView(where, { ...START, left })
     scrolled.delete(where)
   }
   fresh.add(where)

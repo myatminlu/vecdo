@@ -12,18 +12,21 @@ import {
 import { LATELY, PLANS, type Row, rowsOf, TODO } from '../src/renderer/bot/memory/memory.ts'
 import {
   ADD,
-  type Bar,
   back,
   beginsAnew,
   besides,
   bringsBack,
+  type Done,
   edits,
   failed,
+  footOf,
   forgot,
   keepScrolled,
   keepView,
   keptView,
+  type Left,
   landed,
+  letsGo,
   looksFor,
   opens,
   type Place,
@@ -153,16 +156,49 @@ test('what they unfolded in the todo list stays so until they fold it', () => {
 test('what they typed and did not save is never lost by going away, and comes back into its field', () => {
   const writes = types(edits(at(one('facts')), 'Port 4010').view, 'Port 4020').view
   expect(writes.writes).toEqual({ typed: 'Port 4020', was: 'Port 4010' })
-  const left = back(writes)
-  expect(left?.view).toMatchObject({ place: { is: 'list', kind: 'facts' }, writes: null })
-  expect(left?.view.bar).toEqual({ is: 'typed', writes: writes.writes, to: one('facts') })
+  const away = back(writes)
+  expect(away?.view).toMatchObject({ place: { is: 'list', kind: 'facts' }, writes: null })
+  expect(away?.view.left).toEqual({ is: 'typed', writes: writes.writes, to: one('facts') })
   // With Cancel or Esc the entry shows again, and the keys are on the way back to what they typed.
   const stopped = stopsWriting(writes)
-  expect(stopped.view).toMatchObject({ place: one('facts'), writes: null, bar: { is: 'typed' } })
+  expect(stopped.view).toMatchObject({ place: one('facts'), writes: null, left: { is: 'typed' } })
   expect(stopped.keys).toBe('bar')
-  const { bar } = stopped.view
-  const again = bar?.is === 'typed' ? bringsBack(stopped.view, bar) : null
-  expect(again).toEqual({ view: writes, keys: 'words' })
+  const { left } = stopped.view
+  expect(left && bringsBack(stopped.view, left)).toEqual({ view: writes, keys: 'words' })
+})
+
+test('what was typed is still there after going elsewhere, until they write something else or let it go', () => {
+  const writes = types(opens(START, { is: 'new', kind: 'orders' }).view, 'A long order').view
+  const typed: Left = { is: 'typed', writes: { typed: 'A long order', was: '' }, to: { is: 'new', kind: 'orders' } }
+  // Two steps back, another list, one of it, the next one, a search, and something else that was done there.
+  const list = back(writes) as Step
+  const kinds = back(list.view) as Step
+  const other = opens(looksFor(kinds.view, 'port').view, one('facts'))
+  const next = turns(other.view, one('facts', 1))
+  const gone = forgot(next.view, one('facts', 1), ['1'], 'Forgotten.')
+  const undone = undid(gone.view, gone.view.bar as Done)
+  for (const { view } of [list, kinds, other, next, gone, undone]) expect(view.left).toEqual(typed)
+  // What was just done stands at the foot first, and then what is not saved again.
+  expect([footOf(kinds.view), footOf(gone.view), footOf(undone.view)]).toEqual([typed, gone.view.bar, typed])
+
+  // While they write something else the line is not in their way. What they leave then takes its place.
+  const editing = edits(undone.view, 'Node 26')
+  expect([footOf(editing.view), editing.view.left]).toEqual([null, typed])
+  expect(stopsWriting(editing.view)).toMatchObject({ view: { left: typed }, keys: 'edit' })
+  const second = stopsWriting(types(editing.view, 'Node 27').view)
+  expect(second).toMatchObject({ view: { left: { writes: { typed: 'Node 27' } } }, keys: 'bar' })
+  // To save that leaves what belongs to something else, and to save the same one anew is the end of it.
+  const saves = saved(types(editing.view, 'Node 27').view, ['1'], null, 'Saved.')
+  expect(saves.view.left).toEqual(typed)
+  const again = types(opens(saves.view, { is: 'new', kind: 'orders' }).view, 'A short one').view
+  expect([again.left, saved(again, ['1'], null, 'Saved.').view.left]).toEqual([typed, null])
+  expect(letsGo(saves.view)).toMatchObject({ view: { left: null, bar: saves.view.bar }, keys: 'all' })
+})
+
+test('what they write while they bring something back takes its place', () => {
+  const typed: Left = { is: 'typed', writes: { typed: 'x', was: '' }, to: { is: 'new', kind: 'facts' } }
+  const view = { ...types(edits(at(one('facts')), 'Port 4010').view, 'Port 4020').view, left: typed }
+  expect(bringsBack(view, typed).view).toMatchObject({ place: typed.to, writes: typed.writes, left: null })
 })
 
 test('words that are as they were leave nothing to bring back, and neither does an empty new one', () => {
@@ -175,7 +211,7 @@ test('words that are as they were leave nothing to bring back, and neither does 
   expect(stopsWriting(begins.view)).toEqual({ view: at({ is: 'list', kind: 'facts' }), keys: { row: ADD } })
   // With words in it, its list says that they are not saved.
   const stopped = stopsWriting(types(begins.view, 'A new one').view)
-  expect(stopped.view.bar).toMatchObject({ is: 'typed', to: { is: 'new', kind: 'facts' } })
+  expect(stopped.view.left).toMatchObject({ is: 'typed', to: { is: 'new', kind: 'facts' } })
   expect(stopped.keys).toEqual({ row: ADD })
 })
 
@@ -209,7 +245,7 @@ test('a new one shows once it is saved, and Undo leads to its list', () => {
   const { view: after, keys } = saved(view, ['1'], row('facts', 0, now), 'Saved.')
   expect([after.place, keys]).toEqual([one('facts', 0, now), 'edit'])
   expect(after.bar).toMatchObject({ to: { is: 'list', kind: 'facts' }, row: null })
-  const undone = after.bar?.is === 'done' ? undid(after, after.bar) : null
+  const undone = after.bar && undid(after, after.bar)
   expect(undone).toEqual({ view: at({ is: 'list', kind: 'facts' }), keys: 'all' })
   // Where nobody can say which one it is, its list shows.
   expect(saved(view, ['1'], null, 'Saved.')).toMatchObject({
@@ -224,7 +260,7 @@ test('after something was forgotten its list shows, and the way to take it back 
   expect(step.view).toEqual(
     at(list, { bar: { is: 'done', words: 'Forgotten.', ids: ['1'], to: list, row: row('facts', 1).key } }),
   )
-  const back = step.view.bar?.is === 'done' ? undid(step.view, step.view.bar) : null
+  const back = step.view.bar && undid(step.view, step.view.bar)
   expect(back).toEqual({ view: at(list), keys: { row: row('facts', 1).key } })
   // One that was found leads back to what they looked for.
   const found = { ...one('facts', 1), found: true }
@@ -255,11 +291,11 @@ test('what was not done says why, and what they wrote stays in its field', () =>
 
 test('no "Saved" of an earlier one stands below what was not done, but the way back that was pressed, and their words', () => {
   const list: Place = { is: 'list', kind: 'facts' }
-  const done: Bar = { is: 'done', words: 'Saved.', ids: ['1'], to: list, row: null }
-  expect(failed(at(list, { bar: done }), 'The disk is full').view.bar).toBeNull()
-  expect(failed(at(list, { bar: done }), 'The disk is full', done).view.bar).toBe(done)
-  const typed: Bar = { is: 'typed', writes: { typed: 'x', was: '' }, to: { is: 'new', kind: 'facts' } }
-  expect(failed(at(list, { bar: typed }), 'The disk is full').view.bar).toBe(typed)
+  const done: Done = { is: 'done', words: 'Saved.', ids: ['1'], to: list, row: null }
+  const typed: Left = { is: 'typed', writes: { typed: 'x', was: '' }, to: { is: 'new', kind: 'facts' } }
+  const view = at(list, { bar: done, left: typed })
+  expect(failed(view, 'The disk is full').view).toMatchObject({ bar: null, left: typed })
+  expect(failed(view, 'The disk is full', done).view).toMatchObject({ bar: done, left: typed })
 })
 
 test('who went on while it was done stays where they are and only reads what was done', () => {
@@ -268,9 +304,18 @@ test('who went on while it was done stays where they are and only reads what was
   expect(landed(pressed, pressed, step)).toBe(step)
   const now = types(opens(pressed, { is: 'new', kind: 'decided' }).view, 'Something').view
   expect(landed(now, pressed, step)).toEqual({ view: { ...now, bar: step.view.bar }, keys: null })
-  const other: View['bar'] = { is: 'typed', writes: { typed: 'x', was: '' }, to: { is: 'new', kind: 'facts' } }
-  const refused = landed({ ...now, bar: other }, pressed, failed(pressed, 'No.'))
-  expect(refused.view).toMatchObject({ place: now.place, bar: other, problem: 'No.' })
+  const other: Left = { is: 'typed', writes: { typed: 'x', was: '' }, to: { is: 'new', kind: 'facts' } }
+  const refused = landed({ ...now, left: other }, pressed, failed(pressed, 'No.'))
+  expect(refused.view).toMatchObject({ place: now.place, left: other, problem: 'No.' })
+})
+
+test('who goes on while it is saved is told that it is not saved only when it was not', () => {
+  const pressed = types(edits(at(one('facts')), 'Port 4010').view, 'Port 4020').view
+  const now = (back(pressed) as Step).view
+  expect(now.left?.writes.typed).toBe('Port 4020')
+  const done = landed(now, pressed, saved(pressed, ['1'], null, 'Saved.'))
+  expect(done.view).toMatchObject({ place: now.place, left: null, bar: { words: 'Saved.' } })
+  expect(landed(now, pressed, failed(pressed, 'No.')).view).toMatchObject({ left: now.left, problem: 'No.' })
 })
 
 // ---- Where they were ----
@@ -298,12 +343,17 @@ test('each place keeps where they were and how far that was scrolled, until it i
   expect([takesKeys('settings'), takesKeys('panel'), takesKeys('panel')]).toEqual([false, true, false])
 })
 
-test('opened anew it still has what they are writing there', () => {
+test('opened anew it still has what they are writing there, or did not save', () => {
   const view = types(opens(START, { is: 'new', kind: 'orders' }).view, 'Half an order').view
   keepView('panel', view)
   beginsAnew('panel')
   expect(keptView('panel')).toBe(view)
   expect(takesKeys('panel')).toBe(true)
+  // They went back to its beginning and closed it.
+  const list = back(view) as Step
+  keepView('panel', (back(list.view) as Step).view)
+  beginsAnew('panel')
+  expect(keptView('panel')).toEqual({ ...START, left: { is: 'typed', writes: view.writes, to: view.place } })
 })
 
 // ---- What the engine is asked for ----
@@ -335,6 +385,41 @@ test('the engine gets what they saw and what they typed, each note in its own wa
   })
   for (const place of [{ is: 'kinds' }, { is: 'lately' }, { is: 'list', kind: 'facts' }] as const)
     expect(asksFor(ALL, place, 'x')).toBeNull()
+})
+
+test('of entries that read the same the engine is told which one it is, and a tick makes no other one of a step', () => {
+  const twins = [
+    { nth: 0, of: 2 },
+    { nth: 1, of: 2 },
+  ]
+  const two = (ticked: boolean) =>
+    memory({
+      kinds: [
+        kind(
+          'orders',
+          twins.map((twin) => entry('Burmese', { twin })),
+        ),
+      ],
+      todo: [
+        {
+          goal: entry('Shop', { text: '# Shop' }),
+          steps: twins.map((twin, n) => {
+            const text = `- [${ticked && n === 1 ? 'x' : ' '}] Try it`
+            return { ...entry('Try it', { text, under: 'Shop', twin }), ticked: ticked && n === 1 }
+          }),
+        },
+      ],
+    })
+  const [all, later] = [two(false), two(true)]
+  expect(new Set(rowsOf(all, TODO).map(({ key }) => key)).size).toBe(3)
+  expect(asksFor(all, one('orders', 1, all), null)?.params).toEqual({ was: '- Burmese', now: null, twin: twins[1] })
+  const second = one(TODO, 2, all)
+  expect(asksFor(all, second, 'Try it again')?.params).toEqual({
+    ...{ note: 'todo', under: 'Shop', was: '- [ ] Try it', now: 'Try it again', twin: twins[1] },
+  })
+  // The bot ticked it while they wrote: it is the same one, and the tick stays.
+  expect(isAnother(later, second, 'Try it')).toBe(false)
+  expect(asksFor(later, second, 'Try it again')?.params).toMatchObject({ was: '- [x] Try it', twin: twins[1] })
 })
 
 test('a name of a task that they leave in an entry stays its link, which they never saw', () => {

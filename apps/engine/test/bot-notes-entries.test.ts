@@ -1,9 +1,10 @@
+import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, onTestFinished, test } from 'vitest'
 import { BotNotes, type NoteEdit, noteNamed, ORDERS_LETTERS, type SaidThen } from '../src/bot-notes.ts'
-import type { NoteChange } from '../src/note-entries.ts'
-import { Store } from '../src/store.ts'
+import { type NoteChange, type Twin, UNKNOWN } from '../src/note-entries.ts'
+import { type NoteChangeRow, Store } from '../src/store.ts'
 import { temporaryFolder } from './helpers.ts'
 
 // The user reads what Vecdo Bot remembers entry by entry, and changes or takes out single ones (bot-notes.ts). Whatever they
@@ -66,7 +67,8 @@ function notesWith(given: Record<string, string> = {}) {
         edits.map((one) => ({ old: '', new: '', under: '', ...one })),
       )
     },
-    edit: (name: string, one: Partial<NoteChange>) => notes.edit(name, { under: '', was: null, now: null, ...one }),
+    edit: (name: string, one: Partial<NoteChange>, twin: Twin | null = null) =>
+      notes.edit(name, { under: '', was: null, now: null, ...one }, twin),
     /** The origin of the entry that has these words. */
     from: (name: 'memory' | 'todo' | 'orders', words: string, its = notes) =>
       its
@@ -127,6 +129,69 @@ test('of several messages an entry is from the one that it is about, and else fr
   expect(seqs).toEqual([10, 11, 12])
 })
 
+test('the same words under two headings are each from whom they are, and stay that below another one', () => {
+  const { bot, edit, notes, clock, again, textOf } = notesWith({ memory: `${MEMORY}\n\n# Shop\n- It closes at six.` })
+  const words = '- I have two shops.'
+  edit('memory', { under: 'Facts', now: words })
+  const mine = clock.now
+  clock.now += MINUTE
+  bot('memory', [{ new: words, under: 'Shop' }])
+  const whose = (its = notes) =>
+    its.standing('memory').flatMap(({ title, entries }) => {
+      const one = entries.find(({ text }) => text === words)
+      return one ? [[title, one.from?.by, one.from?.theirs, one.twin]] : []
+    })
+  const each = [
+    ['Facts', 'user', mine, null],
+    ['Shop', 'bot', null, null],
+  ]
+  expect([whose(), whose(again())]).toEqual([each, each])
+  // So the bot takes back its own, and not theirs.
+  clock.now += MINUTE
+  bot('memory', [{ old: `# Shop\n${words}`, new: '# Shop' }])
+  expect(() => bot('memory', [{ old: words }])).toThrow('the owner wrote this')
+
+  // One that only moves is no other one, whoever looks at it later.
+  clock.now += MINUTE
+  bot('memory', [{ old: words }, { new: words, under: 'Shop' }])
+  expect([whose(), whose(again())]).toEqual(Array(2).fill([['Shop', 'user', mine, null]]))
+  expect(() => bot('memory', [{ old: words }])).toThrow('the owner wrote this')
+  expect(textOf('memory')).toContain(`# Shop\n${words}`)
+})
+
+test('what is left of two that read the same is still known, and what comes there once more is a new one', () => {
+  const { bot, edit, from, clock, again } = notesWith({ memory: MEMORY })
+  const words = '- I have two shops.'
+  edit('memory', { under: 'Facts', now: words })
+  const mine = clock.now
+  clock.now += MINUTE
+  bot('memory', [{ old: words, new: `${words}\n${words}` }])
+  edit('memory', { under: 'Facts', was: words }, { nth: 0, of: 2 })
+  expect([from('memory', 'two shops'), from('memory', 'two shops', again())]).toEqual(
+    Array(2).fill(expect.objectContaining({ noted: expect.any(Number) })),
+  )
+  edit('memory', { under: 'Facts', was: words })
+  clock.now += MINUTE
+  bot('memory', [{ new: words, under: 'Facts' }], 'Two shops, as I said')
+  for (const its of [undefined, again()])
+    expect(from('memory', 'two shops', its)).toMatchObject({ noted: clock.now, by: 'said', theirs: null })
+  expect(clock.now).toBeGreaterThan(mine)
+})
+
+test('of each entry that stands it stays known from whom it is, however long ago that was', () => {
+  const { bot, edit, notes, clock, again, store } = notesWith({ memory: MEMORY })
+  edit('memory', { under: 'Facts', now: '- I have two shops.' })
+  bot('memory', [{ new: 'I have two shops.', under: 'The owner decided' }])
+  const whose = (its: BotNotes) =>
+    its.standing('memory').map(({ entries }) => entries.find(({ text }) => text.includes('two shops'))?.from?.by)
+  clock.now += MINUTE
+  edit('memory', { under: 'Facts', was: '- The mail goes out at night.' })
+  clock.now += 40 * DAY
+  notes.tidy()
+  expect(store.noteChanges({})).toHaveLength(2)
+  expect([whose(notes), whose(again())]).toEqual(Array(2).fill(['bot', 'user']))
+})
+
 // ---- What the user changes ----
 
 test('one entry is added, worded anew or taken out, and all else stays to its last letter', () => {
@@ -183,6 +248,96 @@ test('what the bot wrote anew meanwhile is not written over, and what was asked 
   expect(() => edit('memory', { under: 'Facts', was: mail, now: '- I have two shops.' })).toThrow(
     'stands there already',
   )
+})
+
+test('of goals with the same name that one goes that was pressed, and it comes back where it was', () => {
+  const todo = '# Shop\n- [ ] The form\n\n# Mail\n- [ ] The letters\n\n# Shop\n- [ ] The cart\n- [x] The prices'
+  const { edit, textOf, notes } = notesWith({ todo })
+  const [first, , second] = notes.standing('todo').map(({ head }) => head?.twin ?? null)
+  expect([first, second]).toEqual([
+    { nth: 0, of: 2 },
+    { nth: 1, of: 2 },
+  ])
+  // Who does not say which one takes none.
+  expect(() => edit('todo', { was: '# Shop' })).toThrow('changed since you saw it')
+  const last = edit('todo', { was: '# Shop' }, second)
+  expect(textOf('todo')).toBe('# Shop\n- [ ] The form\n\n# Mail\n- [ ] The letters')
+  // By now there is one of them, so nobody can tell whether it is the one that was seen.
+  expect(() => edit('todo', { was: '# Shop' }, first)).toThrow('changed since you saw it')
+  notes.undo(last)
+  expect(textOf('todo')).toBe(todo)
+  const upper = edit('todo', { was: '# Shop' }, first)
+  expect(textOf('todo')).toBe('# Mail\n- [ ] The letters\n\n# Shop\n- [ ] The cart\n- [x] The prices')
+  notes.undo(upper)
+  expect(textOf('todo')).toBe(todo)
+  notes.undo(edit('todo', { was: '# Shop', now: '# The other shop' }, second))
+  expect(textOf('todo')).toBe(todo)
+})
+
+test('of steps that read the same that one is changed or goes that was pressed', () => {
+  const todo = '# Shop\n- [x] Try it\n- [ ] The form\n- [ ] Try it\n\n# Shop\n- [ ] Try it'
+  const { edit, textOf, notes } = notesWith({ todo })
+  const twins = notes.standing('todo').flatMap(({ entries }) => entries.map(({ twin }) => twin?.nth ?? null))
+  expect(twins).toEqual([0, null, 1, 2])
+  const step = { under: 'Shop', was: '- [ ] Try it' }
+  for (const [nth, left] of [
+    [0, '# Shop\n- [ ] The form\n- [ ] Try it\n\n# Shop\n- [ ] Try it'],
+    [1, '# Shop\n- [x] Try it\n- [ ] The form\n\n# Shop\n- [ ] Try it'],
+    [2, '# Shop\n- [x] Try it\n- [ ] The form\n- [ ] Try it\n\n# Shop'],
+  ] as const) {
+    const gone = edit('todo', step, { nth, of: 3 })
+    expect(textOf('todo')).toBe(left)
+    notes.undo(gone)
+    expect(textOf('todo')).toBe(todo)
+  }
+  edit('todo', { ...step, now: '- [ ] Try it on a phone' }, { nth: 2, of: 3 })
+  expect(textOf('todo')).toBe(todo.replace(/Try it$/, 'Try it on a phone'))
+})
+
+test('a heading that the user takes out goes with what stands right below it, and no other heading does', () => {
+  const todo = '# Todo\n\n## Shop\n- [ ] The form\n\n## Mail\n- [ ] The letters'
+  const { edit, textOf, notes } = notesWith({ todo })
+  const gone = edit('todo', { was: '# Todo' })
+  expect(gone).toHaveLength(1)
+  expect(textOf('todo')).toBe('## Shop\n- [ ] The form\n\n## Mail\n- [ ] The letters')
+  notes.undo(gone)
+  expect(textOf('todo')).toBe(todo)
+  edit('todo', { was: '## Shop' })
+  expect(textOf('todo')).toBe('# Todo\n\n## Mail\n- [ ] The letters')
+})
+
+test('what somebody ticked since stays ticked when its words are taken back', () => {
+  const { bot, edit, textOf, notes } = notesWith({ todo: TODO })
+  const step = { under: 'The new order form', was: '- [ ] The mail', now: '- [ ] The letters' }
+  const ids = edit('todo', step)
+  bot('todo', [{ old: '- [ ] The letters', new: '- [x] The letters' }])
+  const back = notes.undo(ids)
+  expect(textOf('todo')).toBe(TODO.replace('- [ ] The mail', '- [x] The mail'))
+  bot('todo', [{ old: '- [x] The mail', new: '- [ ] The mail' }])
+  notes.undo(back)
+  expect(textOf('todo')).toBe(TODO.replace('- [ ] The mail', '- [ ] The letters'))
+})
+
+test('a plan with a long name is the same one by the name that it got', () => {
+  const { notes, edit, textOf } = notesWith()
+  const long = [`${'a'.repeat(59)} and more`, 'Order form for the web shop with the new prices and the QR code payment']
+  for (const [n, name] of long.entries()) {
+    notes.rewrite({ turnId: 't', askedAt: null }, noteNamed(name), `Plan ${n}`)
+    const [made = ''] = notes.newestPlans()
+    expect([notes.plan(made), notes.plan(name)]).toEqual([`Plan ${n}`, `Plan ${n}`])
+    edit(`plans/${made}`, { was: `Plan ${n}`, now: 'Mine' })
+    expect(notes.plans()).toHaveLength(1)
+    expect(textOf(`plans/${made}`)).toBe('Mine')
+    edit(`plans/${made}`, { was: 'Mine' })
+    expect(notes.plans()).toEqual([])
+  }
+  // What only looks like one that was cut gets a name that a file can have.
+  for (const name of ['-'.repeat(60), `../${'a'.repeat(57)}`, `${'a'.repeat(58)}./`]) {
+    const made = () => notes.rewrite({ turnId: 't', askedAt: null }, `plans/${name}`, 'x')
+    if (/a/.test(name)) made()
+    else expect(made).toThrow('Give the plan a name')
+  }
+  for (const name of notes.plans()) expect(name).toMatch(/^a+$/)
 })
 
 test('a plan is changed as a whole, and only as it was seen', () => {
@@ -354,6 +509,82 @@ test('what changed lately is there for 30 days, and of what the bot ticks and ti
   expect(notes.lately()).toEqual([])
 })
 
+test('however much the bot writes, what the user did and what was of them can be taken back', () => {
+  const { bot, edit, notes, clock, textOf } = notesWith({ memory: MEMORY, todo: TODO, 'plans/form': 'The form.' })
+  const mail = '- The mail goes out at night.'
+  edit('memory', { under: 'Facts', was: mail })
+  edit('todo', { under: 'The price list', now: '- [ ] The discount for friends' })
+  edit('plans/form', { was: 'The form.', now: 'As I want it.' })
+  clock.now += MINUTE
+  bot('todo', [{ old: 'for friends', new: 'for good friends' }])
+  bot('form', [{ old: 'As I want it.', new: 'As the bot wants it.' }])
+  clock.now += MINUTE
+  bot('form', [{ old: 'As the bot wants it.', new: 'In other words.' }])
+  clock.now += MINUTE
+  const many = Array.from({ length: 130 }, (_, n) => ({ new: `Number ${n} is so.`, under: 'Facts' }))
+  bot('memory', many)
+
+  const all = notes.lately()
+  expect(all.filter(({ now }) => now?.includes('is so.'))).toHaveLength(100)
+  const theirs = all.filter(({ now }) => !now?.includes('is so.'))
+  expect(theirs.map(({ note, was, now, byUser }) => [note, was, now, byUser])).toEqual([
+    ['plans/form', 'As I want it.', 'As the bot wants it.', false],
+    ['todo', '- [ ] The discount for friends', '- [ ] The discount for good friends', false],
+    ['memory', mail, null, true],
+  ])
+  const [plan, step, fact] = theirs
+  clock.now += MINUTE
+  // What the bot wrote there since is kept as well.
+  const back = notes.undo(plan?.ids ?? [])
+  expect(textOf('plans/form')).toBe('As I want it.')
+  notes.undo(back)
+  expect(textOf('plans/form')).toBe('In other words.')
+  for (const one of [step, fact]) notes.undo(one?.ids ?? [])
+  expect(textOf('todo')).toBe(`${TODO}\n- [ ] The discount for friends`)
+  expect(textOf('memory')).toContain(mail)
+})
+
+test('of all that the bot changed only the newest is looked at, and whole, but all that is of the user', () => {
+  const { store } = notesWith()
+  const row = (minute: number, more: Partial<NoteChangeRow> = {}): NoteChangeRow => ({
+    ...{ id: randomUUID(), at: BEGAN + minute * MINUTE, note: 'memory', under: 'Facts', turnId: 't', about: null },
+    ...{ was: `Was so at ${minute}`, now: null },
+    ...more,
+  })
+  const theirs = { was: { ...UNKNOWN, theirs: BEGAN }, now: null }
+  store.keepNoteChanges([
+    row(0, { id: 'mine', turnId: null }),
+    row(1, { id: 'of them', note: 'todo', now: 'Another', about: theirs }),
+    row(2, { id: 'too old' }),
+    row(3, { id: 'worded anew', note: 'todo', now: 'Another' }),
+    // Of a goal with its steps the last one that is looked at stands in the middle.
+    ...Array.from({ length: 5 }, (_, n) => row(3, { id: `goal ${n}`, note: 'todo' })),
+    ...Array.from({ length: 997 }, (_, n) => row(4 + n)),
+  ])
+  const shown = store.noteChangesToShow(BEGAN).map(({ id }) => id)
+  expect(shown).toHaveLength(997 + 5 + 2)
+  expect(shown.slice(-7)).toEqual(['goal 4', 'goal 3', 'goal 2', 'goal 1', 'goal 0', 'of them', 'mine'])
+  expect(store.noteChangesToShow(BEGAN + 1_000 * MINUTE)).toHaveLength(1)
+})
+
+test('one of two that read the same is missed once it is gone', () => {
+  const { bot, edit, notes, clock, textOf } = notesWith({
+    memory: `${MEMORY}\n\n# Docs\n- The mail goes out at night.`,
+  })
+  edit('memory', { under: 'Facts', was: '- The mail goes out at night.' })
+  clock.now += MINUTE
+  const lately = () => notes.lately().map(({ under, was, now }) => [under, was, now])
+  expect(lately()).toEqual([['Facts', '- The mail goes out at night.', null]])
+  const words = '- The shop runs on port 4100.'
+  bot('memory', [{ old: 'The shop runs', new: `The shop runs on port 4100.\n- The shop runs` }])
+  expect(textOf('memory').split(words)).toHaveLength(3)
+  clock.now += MINUTE
+  bot('memory', [{ old: `${words}\n${words}`, new: words }])
+  expect(lately()[0]).toEqual(['Facts', words, null])
+  notes.undo(notes.lately()[0]?.ids ?? [])
+  expect(textOf('memory').split(words)).toHaveLength(3)
+})
+
 // ---- What is the user's ----
 
 test('what the user wrote, changed or brought back the bot leaves as it is, unless they write to it after that', () => {
@@ -377,6 +608,31 @@ test('what the user wrote, changed or brought back the bot leaves as it is, unle
   notes.undo(notes.lately()[0]?.ids ?? [])
   clock.now += MINUTE
   expect(() => bot('memory', [{ old: '- The mail goes out at night.' }])).toThrow('the owner wrote this')
+})
+
+test('a step that the user took out does not come back with a tick', () => {
+  const { bot, edit, clock, textOf } = notesWith({ todo: TODO })
+  edit('todo', { under: 'The new order form', was: '- [ ] The screens (b2c3d4e5)' })
+  clock.now += MINUTE
+  const now = textOf('todo')
+  const again = { new: '- [x] The screens (b2c3d4e5)', under: 'The new order form' }
+  expect(() => bot('todo', [again])).toThrow('the owner took this out of your todo list themselves')
+  expect(textOf('todo')).toBe(now)
+  clock.now += MINUTE
+  bot('todo', [again], 'The screens are done after all')
+  expect(textOf('todo')).toContain('- [x] The screens (b2c3d4e5)')
+})
+
+test('a password that takes the place of a word beside its name is hidden, and no other line is touched', () => {
+  const key = 'sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789'
+  const memory = `# Facts\n- The staging password: TBD\n- By hand: ${key}\n- The passcode is\n  not there yet`
+  const { bot, textOf, store } = notesWith({ memory })
+  bot('memory', [{ old: 'TBD', new: 'hunter2hunter2X' }])
+  bot('memory', [{ old: 'not there yet', new: 'correct-horse-9' }])
+  expect(textOf('memory')).toBe(
+    `# Facts\n- The staging password: [hidden password]\n- By hand: ${key}\n- The passcode is\n  [hidden password]`,
+  )
+  expect(JSON.stringify(store.noteChanges({}))).not.toMatch(/hunter2|correct-horse/)
 })
 
 test('the orders of the user for the bot alone no tool of it reaches', () => {

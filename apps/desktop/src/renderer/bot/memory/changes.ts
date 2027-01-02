@@ -31,25 +31,25 @@ export function isAnother(memory: BotMemory, place: Place, was: string | null): 
 
 /** What to ask for with the words that they typed for what shows, or with `null` to have it forgotten. */
 export function asksFor(memory: BotMemory, place: Place, typed: string | null): Asks | null {
-  const was = textAt(memory, place)
-  if (place.is === 'plan') return { method: 'bot.changeNote', params: { note: place.name, under: '', was, now: typed } }
-  if (place.is !== 'one' && place.is !== 'new') return null
-  const { kind, entry } = place.is === 'one' ? place.row : { kind: place.kind, entry: null }
-  const now = typed !== null && entry ? withLinksOf(entry.words, typed) : typed
-  if (kind === 'orders') return { method: 'bot.order', params: { was, now } }
-  const under = memory.kinds.find(({ id }) => id === kind)?.under
-  return {
-    method: 'bot.changeNote',
-    params: {
-      note: noteOf(kind),
-      // What is there no more goes below the heading that its kind has by now. A goal has none that could be made anew, so
-      // what they saw of the todo list is asked for, which the engine refuses.
-      ...(entry && (was !== null || kind === TODO)
-        ? { under: entry.under, was: was ?? entry.text }
-        : { under: under ?? entry?.under ?? '', was: null }),
-      now,
-    },
+  if (place.is === 'plan') {
+    const params = { note: place.name, under: '', was: textAt(memory, place), now: typed }
+    return { method: 'bot.changeNote', params }
   }
+  if (place.is !== 'one' && place.is !== 'new') return null
+  const [seen, kind] = place.is === 'one' ? [place.row, place.row.kind] : [null, place.kind]
+  const stands = seen && rowAt(memory, seen)
+  // What is there no more goes below the heading that its kind has by now. A goal has none that could be made anew, so what
+  // they saw of the todo list is asked for, which the engine refuses.
+  const entry = (stands ?? (kind === TODO ? seen : null))?.entry
+  const words = (stands ?? seen)?.entry.words
+  const asked = {
+    was: entry?.text ?? null,
+    now: typed !== null && words !== undefined ? withLinksOf(words, typed) : typed,
+    ...(entry?.twin && { twin: entry.twin }),
+  }
+  if (kind === 'orders') return { method: 'bot.order', params: asked }
+  const under = entry?.under ?? memory.kinds.find(({ id }) => id === kind)?.under ?? seen?.entry.under ?? ''
+  return { method: 'bot.changeNote', params: { note: noteOf(kind), under, ...asked } }
 }
 
 /** Above what they read or write, once it is not there any more as they saw it (`isAnother`). */

@@ -24,7 +24,7 @@ export const LATELY = 'lately'
 
 /** An entry as a list has it. */
 export interface Row {
-  /** The same as long as it stands there as it is. */
+  /** The same as long as it stands there as it is. A step stays that one when it is ticked. */
   key: string
   /** The id of its kind, or `todo`. */
   kind: string
@@ -40,11 +40,14 @@ export interface Row {
 /** Words of the user stand behind it, or they wrote it themselves. */
 export const isTheirs = ({ by, said }: Pick<NoteEntry, 'by' | 'said'>): boolean => by === 'user' || said !== null
 
+/** A step without the tick of its own box. */
+const unticked = (text: string): string => text.replace(/^(\s*[-*]\s*)\[[xX]\]/, '$1[ ]')
+
 /** All entries of a kind, as they stand below each other. In "You decided" those come first that go back to the user. */
 export function rowsOf(memory: BotMemory, kind: string): Row[] {
   const alike = new Map<string, number>()
   const row = (entry: NoteEntry, more: Partial<Row> = {}): Row => {
-    const its = [kind, entry.under, entry.text].join('\n')
+    const its = [kind, entry.under, kind === TODO ? unticked(entry.text) : entry.text].join('\n')
     const before = alike.get(its) ?? 0
     alike.set(its, before + 1)
     return { key: before > 0 ? `${its}\n#${before}` : its, kind, entry, ...more }

@@ -327,6 +327,12 @@ test('the report comes once, when every step is over, and says what was not test
   expect([said(BEGAN + 4 * HOUR), board()]).toEqual([[], []])
   write(`# Shop\n- [x] First (${one.id})\n- [x] Second (${two.id})`)
   expect(said(BEGAN + 5 * HOUR)).toEqual([])
+  // So it does when the user takes it out themselves, and brings it back.
+  write('', { user: true })
+  expect([said(BEGAN + 5 * HOUR + MINUTE), board()]).toEqual([[], []])
+  write(`# Shop\n- [x] First (${one.id})\n- [x] Second (${two.id})`, { user: true })
+  expect(said(BEGAN + 5 * HOUR + 2 * MINUTE)).toEqual([])
+  expect(board()[0]?.now?.reported).toBe(true)
   // Another goal of the same task is another one.
   write(`# The basket\n- [ ] Its colours (${one.id})`)
   expect(said()).toEqual([])

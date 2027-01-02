@@ -307,8 +307,11 @@ export class BotGoals {
     })
     const gone = [...left].flatMap((goal): KnownGoal[] => {
       if (goal.gone) return now - goal.gone.at < KNOWN_MS ? [goal] : []
-      // What the user took out themselves is as they want it, and a goal without a step was never begun.
-      if ('user' in by || goal.steps.length === 0) return []
+      // A goal without a step was never begun.
+      if (goal.steps.length === 0) return []
+      // What the user took out themselves is as they want it. Where its end was told that stays known, so that one which they
+      // bring back is not told once more.
+      if ('user' in by) return goal.reportedAt === null ? [] : [{ ...goal, gone: { at: now, asked: true } }]
       return [{ ...goal, gone: { at: now, asked: by.asked } }]
     })
     const rewritten = goals.map(({ title, steps }, index) => rewrittenAs(found.get(index), title, steps))

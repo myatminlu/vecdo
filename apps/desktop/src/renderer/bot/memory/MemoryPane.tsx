@@ -45,14 +45,18 @@ import {
   back,
   besides,
   bringsBack,
+  type Done,
   edits,
   failed,
+  footOf,
   forgot,
   type Keys,
   keepScrolled,
   keepView,
   keptView,
+  type Left,
   landed,
+  letsGo,
   looksFor,
   opens,
   type Place,
@@ -167,7 +171,7 @@ export function MemoryPane({
   /** One request at a time: who presses twice means it once. */
   const asking = useRef(false)
   const [isAsking, setIsAsking] = useState(false)
-  const ask = async (asks: Asks | null, next: (changed: BotMemoryChanged) => Step, bar: Bar | null = null) => {
+  const ask = async (asks: Asks | null, next: (changed: BotMemoryChanged) => Step, bar: Done | null = null) => {
     if (!asks || asking.current) return
     asking.current = true
     setIsAsking(true)
@@ -196,7 +200,7 @@ export function MemoryPane({
       return saved(view, changed.ids, row, savedWords(place))
     })
   }
-  const takeBack = (bar: Extract<Bar, { is: 'done' }>) =>
+  const takeBack = (bar: Done) =>
     void ask({ method: 'bot.undoNote', params: { ids: bar.ids } }, () => undid(view, bar), bar)
 
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
@@ -220,6 +224,7 @@ export function MemoryPane({
   const list = memory && place.is === 'list' ? aboutList(memory, goals, place.kind) : null
   /** What was read before shows on when it could not be read anew, so that has to be said too. */
   const problem = view.problem ?? (memory && unread)
+  const foot = footOf(view)
 
   return (
     <section
@@ -350,7 +355,14 @@ export function MemoryPane({
           </p>
         )}
         <div role="status">
-          {view.bar && <FootBar bar={view.bar} onUndo={takeBack} onBring={(bar) => go(bringsBack(view, bar))} />}
+          {foot && (
+            <FootBar
+              bar={foot}
+              onUndo={takeBack}
+              onBring={(left) => go(bringsBack(view, left))}
+              onLetGo={() => go(letsGo(view))}
+            />
+          )}
         </div>
       </div>
     </section>
@@ -462,10 +474,12 @@ const FootBar = ({
   bar,
   onUndo,
   onBring,
+  onLetGo,
 }: {
   bar: Bar
-  onUndo: (bar: Extract<Bar, { is: 'done' }>) => void
-  onBring: (bar: Extract<Bar, { is: 'typed' }>) => void
+  onUndo: (bar: Done) => void
+  onBring: (bar: Left) => void
+  onLetGo: () => void
 }) => (
   <div className={styles.bar}>
     <span className={styles.barWords}>{bar.is === 'done' ? bar.words : 'What you wrote is not saved.'}</span>
@@ -480,5 +494,18 @@ const FootBar = ({
     >
       {bar.is === 'done' ? 'Undo' : 'Bring it back'}
     </Button>
+    {bar.is === 'typed' && (
+      <button
+        type="button"
+        className={styles.clear}
+        aria-label="Let it go"
+        title="Let it go"
+        onClick={(event) => {
+          if (!isSecondHalf(event)) onLetGo()
+        }}
+      >
+        <Icon src={iconClose} size={12} colour="currentColor" />
+      </button>
+    )}
   </div>
 )

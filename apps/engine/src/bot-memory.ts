@@ -10,8 +10,20 @@ import {
   type Project,
   RequestError,
 } from '@vecdo/protocol'
-import type { BotNotes, Lately, Standing, StandingEntry } from './bot-notes.ts'
-import { HEADING, isNear, linesOf, pairsIn, plain, SIGN, sharedBy, UNKNOWN } from './note-entries.ts'
+import { ANOTHER, type BotNotes, type Lately, type Standing, type StandingEntry } from './bot-notes.ts'
+import {
+  asTitle,
+  HEADING,
+  isNear,
+  linesOf,
+  type Origin,
+  pairsIn,
+  plain,
+  SIGN,
+  sharedBy,
+  UNKNOWN,
+  unticked,
+} from './note-entries.ts'
 import { quoteFor } from './replies.ts'
 import type { Store } from './store.ts'
 import { readStep, timeIn } from './todo-marks.ts'
@@ -61,10 +73,16 @@ function projectIn(title: string, projects: readonly Project[]): Project | null 
   return null
 }
 
-/** An entry in its parts. `sign`: how its first line begins. `front`: the time there. `tail`: what a step has behind it. */
+/** The notes whose entries are read one by one. */
+type NoteName = 'memory' | 'todo' | 'orders'
+
+/**
+ * An entry in its parts. `sign`: how its first line begins. `front`: the time there, with all of its letters. `tail`: what a
+ * step has behind it.
+ */
 interface Parts {
   sign: string
-  front: { at: number; isDay: boolean } | null
+  front: { at: number; isDay: boolean; text: string } | null
   words: string
   tail: string
 }
@@ -74,12 +92,21 @@ const TIME = '\\d{1,2}:\\d{2}(?: ?[ap]\\.?m\\.?)?'
 /** A time at the beginning of an entry, in the few forms in which the bot writes one. Anything else stays words. */
 const FRONT = new RegExp(`^(${DAY})(?: ~?(${TIME})| \\((${TIME})[^()\\n]{0,24}\\))?(?::| [–—-]) `, 'i')
 
-function partsOf(isStep: boolean, text: string): Parts {
+/** All of an entry but its sign. */
+const allWords = (text: string): string =>
+  linesOf(text)
+    .map((line, at) => line.replace(at === 0 ? SIGN : /^(?: {2}|\t)/, ''))
+    .join('\n')
+    .trim()
+
+function partsOf(note: NoteName, text: string): Parts {
   const [first = '', ...further] = linesOf(text)
   const sign = SIGN.exec(first)?.[0] ?? ''
   const body = first.slice(sign.length)
   const wordsWith = (line: string) => [line, ...further.map((one) => one.replace(/^(?: {2}|\t)/, ''))].join('\n').trim()
-  if (isStep) {
+  // Vecdo puts no time in front of an order, so one that stands there is a word of the user.
+  if (note === 'orders') return { sign, front: null, words: wordsWith(body), tail: '' }
+  if (note === 'todo') {
     const { plain: own } = readStep(body)
     // Where it has a link to its task in it, nobody can tell its words from that.
     return body.startsWith(own)
@@ -90,27 +117,43 @@ function partsOf(isStep: boolean, text: string): Parts {
   const said = time || about
   const found = all ? timeIn(said ? `${day} ${said.replace(/^(?=\d:)/, '0')}` : day) : null
   if (found?.is !== 'time') return { sign, front: null, words: wordsWith(body), tail: '' }
-  return { sign, front: { at: found.at, isDay: found.day }, words: wordsWith(body.slice(all.length)), tail: '' }
+  return {
+    sign,
+    front: { at: found.at, isDay: found.day, text: all },
+    words: wordsWith(body.slice(all.length)),
+    tail: '',
+  }
 }
 
-/** An entry as the user typed its words, with the sign and the rest that it had, or those of a new one. */
-function written(note: string, under: string, was: string | null, typed: string, now: number): string {
+/**
+ * An entry as the user typed its words, with the sign and the rest that it had, or those of a new one. `front`: the time that
+ * stood in front of it and that they did not see among its words.
+ */
+function written(
+  note: NoteName,
+  under: string,
+  was: { text: string; front: Parts['front'] } | null,
+  typed: string,
+  now: number,
+): string {
+  const parts = was && partsOf(note, was.text)
+  const [, signs] = HEADING.exec(was?.text ?? '') ?? []
+  if (signs) return `${signs} ${asTitle(typed)}${parts?.tail ?? ''}`
   const lines = linesOf(typed.replace(/\r\n?/g, '\n').trim())
     // A heading in the middle of an entry would end it.
     .map((line, at) => (at === 0 ? line : line.replace(/^\s*#{1,6}\s+/, '')))
-  const [, signs] = HEADING.exec(was ?? '') ?? []
-  if (signs) return `${signs} ${inLine(typed, 200)}`
-  const isStep = note === 'todo'
-  const { sign, front, tail } =
-    was === null ? { sign: isStep ? '- [ ] ' : '- ', front: null, tail: '' } : partsOf(isStep, was)
-  // The time in front says since when it is so, which for other words is now.
-  const isDated = was === null ? note === 'memory' && isDecided(under) : front !== null
-  const time = isDated ? `${front?.isDay ? clock(now).slice(0, 10) : clock(now)}: ` : ''
+  const { sign, tail } = parts ?? { sign: note === 'todo' ? '- [ ] ' : '- ', tail: '' }
+  const front = was?.front ?? null
+  // In front of what they decided stands since when it is so, which for other words is now. Anywhere else it stays as it is.
+  const isDated = note === 'memory' && isDecided(under) && (was === null || front !== null)
+  const time = isDated ? `${front?.isDay ? clock(now).slice(0, 10) : clock(now)}: ` : (front?.text ?? '')
   const [first = '', ...further] = lines
-  return [
-    `${sign || (further.length > 0 ? '- ' : '')}${time}${first}${tail}`,
-    ...further.map((line) => (line.trim() ? `  ${line}` : '')),
-  ].join('\n')
+  const own = `${time}${first}${tail}`
+  // A passage without a sign gets one where it would else be more than one entry, or a heading.
+  const needsOne = further.length > 0 || HEADING.test(own)
+  return [`${sign || (needsOne ? '- ' : '')}${own}`, ...further.map((line) => (line.trim() ? `  ${line}` : ''))].join(
+    '\n',
+  )
 }
 
 /** What the user reads and changes of the notes of Vecdo Bot. */
@@ -141,24 +184,36 @@ export class BotMemories {
   }
 
   /** One entry of the memory, the todo list or the plans. Returns the ids that take it back. */
-  change({ note, under, was, now }: Params<'bot.changeNote'>): string[] {
-    if (note !== 'memory' && note !== 'todo' && !note.startsWith('plans/'))
-      throw new RequestError('invalid', `There is no note "${inLine(note, 80)}"`)
-    return this.#edit(note, { under, was, now })
+  change({ note, under, was, now, twin = null }: Params<'bot.changeNote'>): string[] {
+    if (note === 'memory' || note === 'todo') return this.#edit(note, { under, was, now, twin })
+    if (note.startsWith('plans/')) return this.#notes.edit(note, { under, was, now })
+    throw new RequestError('invalid', `There is no note "${inLine(note, 80)}"`)
   }
 
-  order({ was, now }: Params<'bot.order'>): string[] {
+  order({ was, now, twin = null }: Params<'bot.order'>): string[] {
     const has = ({ entries }: Standing) => entries.some(({ text }) => text === was)
     const under = this.#notes.standing('orders').find(has)?.title ?? ''
-    return this.#edit('orders', { under, was, now })
+    return this.#edit('orders', { under, was, now, twin })
   }
 
-  #edit(note: string, { under, was, now }: Omit<Params<'bot.changeNote'>, 'note'>): string[] {
-    if (now === null || note.startsWith('plans/')) return this.#notes.edit(note, { under, was, now })
-    if (!now.trim()) throw new RequestError('invalid', 'Write something, or forget it.')
-    // Nothing is new, so its time stays too.
-    if (was !== null && partsOf(note === 'todo', was).words === now.trim()) return []
-    return this.#notes.edit(note, { under, was, now: written(note, under, was, now, this.#now()) })
+  #edit(note: NoteName, { under, was, now, twin = null }: Omit<Params<'bot.changeNote'>, 'note'>): string[] {
+    if (now === null) return this.#notes.edit(note, { under, was, now }, twin)
+    const typed = now.trim()
+    if (!typed) throw new RequestError('invalid', 'Write something, or forget it.')
+    const stands = was === null ? null : this.#notes.nowOf(note, { under, text: was }, twin)
+    // Somebody may have ticked the step meanwhile, which stays. Another tick further in is one that they did not see.
+    if (was !== null && stands && unticked(stands.text) !== unticked(was)) throw new RequestError('invalid', ANOTHER)
+    const shown = stands && this.#shown(note, stands)
+    // Nothing is new, so its time stays too. The same words with another time in front are not new either.
+    if (shown ? shown.words === typed : note !== 'todo' && this.#says(note, under, typed)) return []
+    const before = was === null ? null : { text: stands?.text ?? was, front: shown?.front ?? null }
+    return this.#notes.edit(note, { under, was, now: written(note, under, before, typed, this.#now()) }, twin)
+  }
+
+  /** Whether an entry under a heading says the same already, as the user reads it. */
+  #says(note: NoteName, under: string, typed: string): boolean {
+    const its = this.#notes.standing(note).filter(({ title }) => plain(title) === plain(under))
+    return its.some(({ entries }) => entries.some((one) => plain(this.#shown(note, one).words) === plain(typed)))
   }
 
   // ---- How it is shown ----
@@ -166,7 +221,7 @@ export class BotMemories {
   #orders(): NoteKind {
     const entries = this.#notes
       .standing('orders')
-      .flatMap((one) => one.entries.map((entry) => this.#entry(one.title, entry)))
+      .flatMap((one) => one.entries.map((entry) => this.#entry('orders', one.title, entry)))
     return { id: 'orders', is: 'orders', name: NAMES.orders, under: '', entries }
   }
 
@@ -185,7 +240,7 @@ export class BotMemories {
       // The heading that stands there counts, and not the one that Vecdo would make.
       if (!made.has(its.id)) kind.under = title
       made.add(its.id)
-      kind.entries.push(...entries.map((entry) => this.#entry(title, entry)))
+      kind.entries.push(...entries.map((entry) => this.#entry('memory', title, entry)))
       kinds.set(its.id, kind)
     }
     return [...kinds.values()].filter(({ is, entries }) => is === 'decided' || is === 'facts' || entries.length > 0)
@@ -193,10 +248,10 @@ export class BotMemories {
 
   #goal({ title, head, entries }: Standing): NoteGoal {
     return {
-      goal: head && this.#entry('', head, true),
+      goal: head && this.#entry('todo', '', head),
       steps: entries.map((entry) => {
         const box = /^\s*[-*]\s*\[([xX ])\]\s/.exec(entry.text)?.[1]
-        return { ...this.#entry(title, entry, true), ticked: box === undefined ? null : box !== ' ' }
+        return { ...this.#entry('todo', title, entry), ticked: box === undefined ? null : box !== ' ' }
       }),
     }
   }
@@ -208,31 +263,36 @@ export class BotMemories {
       .toSorted((a, b) => (b.changed ?? 0) - (a.changed ?? 0))
   }
 
-  #entry(under: string, { text, from }: StandingEntry, isStep = false): NoteEntry {
-    const { front, words } = partsOf(isStep, text)
+  #entry(note: NoteName, under: string, { text, from, twin }: StandingEntry): NoteEntry {
+    const { words, front, isOwn } = this.#shown(note, { text, from })
     const { noted, changed, by, said } = from ?? UNKNOWN
-    // What the bot wrote in front is the time of what it is about. It stands there once, as the time, where it is the same.
-    const isSame = front !== null && [noted, changed].some((at) => at !== null && isNear(front, at))
-    const isOwn = front !== null && noted === null && !isSame && front.at <= this.#now()
+    const own = isOwn && front ? { at: front.at, isDay: front.isDay } : null
     return {
-      ...{ under, text, changed, by },
-      words: front === null || isSame || isOwn ? words : this.#allWords(text),
-      noted: noted !== null ? { at: noted, isDay: false } : isOwn ? front : null,
-      said: said ? this.#quote(said) : isOwn && !front.isDay ? this.#saidAt(front.at, text) : null,
+      ...{ under, text, words, changed, by, twin },
+      noted: noted !== null ? { at: noted, isDay: false } : own,
+      said: said ? this.#quote(said) : own && !own.isDay ? this.#saidAt(own.at, text) : null,
     }
   }
 
-  /** The same with the time that stands in front of it, where that says something of its own. */
-  #allWords(text: string): string {
-    const { sign } = partsOf(false, text)
-    return linesOf(text.slice(sign.length))
-      .map((line, at) => (at === 0 ? line : line.replace(/^(?: {2}|\t)/, '')))
-      .join('\n')
-      .trim()
+  /**
+   * What the user reads of an entry, and the time in front of it where that does not stand among its words: where it is the one
+   * at which it was noted, which stands there once, or where nobody knows that any better (`isOwn`). Any other time says
+   * something of its own.
+   */
+  #shown(
+    note: NoteName,
+    { text, from }: { text: string; from: Origin | null },
+  ): Pick<Parts, 'words' | 'front'> & { isOwn: boolean } {
+    const { front, words } = partsOf(note, text)
+    const { noted, changed } = from ?? UNKNOWN
+    const isSame = front !== null && [noted, changed].some((at) => at !== null && isNear(front, at))
+    const isOwn = front !== null && noted === null && !isSame && front.at <= this.#now()
+    if (front === null || isSame || isOwn) return { words, front, isOwn }
+    return { words: allWords(text), front: null, isOwn }
   }
 
   #lately(one: Lately, projects: readonly Project[]): NoteLately {
-    const { ids, at, byUser, note, under, steps } = one
+    const { ids, at, byUser, note, under, steps, from } = one
     if (note.startsWith('plans/')) {
       const name = note.slice('plans/'.length)
       return {
@@ -242,10 +302,17 @@ export class BotMemories {
         now: one.now && name,
       }
     }
-    const isStep = note === 'todo'
-    const words = (text: string | null) => text && partsOf(isStep, text).words
-    const where = isStep ? NAMES.todo : note === 'orders' ? NAMES.orders : kindOf(under || null, projects).name
-    return { ...{ ids, at, byUser, note, steps, where }, was: words(one.was), now: words(one.now) }
+    const name: NoteName = note === 'todo' || note === 'orders' ? note : 'memory'
+    const where = name === 'memory' ? kindOf(under || null, projects).name : NAMES[name]
+    const words = (text: string | null, its: Origin | null) => text && this.#shown(name, { text, from: its }).words
+    const [was, now] = [words(one.was, from.was), words(one.now, from.now)]
+    // What is another one only in what they do not read of it else, like the task behind a step, shows all of that.
+    const isAlike = was !== null && was === now
+    return {
+      ...{ ids, at, byUser, note, steps, where },
+      was: isAlike ? one.was && allWords(one.was) : was,
+      now: isAlike ? one.now && allWords(one.now) : now,
+    }
   }
 
   // ---- The words of the user ----

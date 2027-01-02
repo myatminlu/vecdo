@@ -72,11 +72,34 @@ export function entriesOf(text: string): Entry[] {
   ])
 }
 
+/** A step without the tick of its own box. The boxes of what belongs to it are words of it. */
+export const unticked = (entry: string): string => entry.replace(TICKED, (sign) => sign.replace(/[xX]/, ' '))
+
 /** An entry for who looks whether it is the same: a step stays that one when it is ticked. */
 export const sameAs = (entry: string): string =>
   linesOf(entry)
-    .map((line) => line.replace(TICKED, (sign) => sign.replace(/[xX]/, ' ')).trim())
+    .map((line) => unticked(line).trim())
     .join('\n')
+
+/** An entry by the heading that it stands under and by its words, because the same words may stand under two of them. */
+export const keyOf = ({ under, text }: Entry): string => `${under}\n${sameAs(text)}`
+
+/**
+ * An entry as it was (`was`) before it got other words (`now`), but with its box as that is by now (`stands`) where somebody
+ * ticked it since.
+ */
+export function asBefore(was: string, now: string, stands: string): string {
+  const isTicked = TICKED.test(stands)
+  if (!STEP.test(was) || !STEP.test(stands) || isTicked === TICKED.test(now)) return was
+  return was.replace(/\[[xX ]\]/, isTicked ? '[x]' : '[ ]')
+}
+
+/** What somebody typed as a heading, in one line and without the signs of one. */
+export const asTitle = (typed: string): string =>
+  linesOf(typed.replace(/\r\n?/g, '\n'))
+    .map((line) => line.replace(/^\s*#{1,6}\s+/, '').trim())
+    .filter(Boolean)
+    .join(' ')
 
 /** Its letters and digits alone, so that other spaces and signs make no other one of it. All of it where it has none. */
 export const plain = (text: string): string => {
@@ -117,6 +140,8 @@ export interface NoteChange {
   under: string
   was: string | null
   now: string | null
+  /** In which line `was` began, where whoever changed it knows that: another entry may read the same. */
+  line?: number
 }
 
 /** From here on an entry is the old one in other words, by the pairs of letters that both have. */
@@ -155,9 +180,9 @@ export function sharedBy(one: Map<string, number>, other: Map<string, number>): 
 }
 
 /** Those of two lists that the other one does not have, as often as they are there more. */
-function onlyIn<T>(some: readonly T[], others: readonly T[], keyOf: (one: T) => string): [T[], T[]] {
-  const there = Map.groupBy(others, keyOf)
-  const alone = some.filter((one) => there.get(keyOf(one))?.shift() === undefined)
+function onlyIn<T>(some: readonly T[], others: readonly T[], by: (one: T) => string): [T[], T[]] {
+  const there = Map.groupBy(others, by)
+  const alone = some.filter((one) => there.get(by(one))?.shift() === undefined)
   const left = new Set([...there.values()].flat())
   return [alone, others.filter((one) => left.has(one))]
 }
@@ -167,8 +192,7 @@ function onlyIn<T>(some: readonly T[], others: readonly T[], keyOf: (one: T) => 
  * that came under the same heading are one entry in other words where they have enough in common.
  */
 export function changesOf(was: string, now: string): NoteChange[] {
-  const same = ({ under, text }: Entry) => `${under}\n${sameAs(text)}`
-  const [before, after] = onlyIn(entriesOf(was), entriesOf(now), same)
+  const [before, after] = onlyIn(entriesOf(was), entriesOf(now), keyOf)
   const [gone, fresh] = onlyIn(before, after, ({ text }) => sameAs(text))
   const isMuch = gone.length * fresh.length > MOST_COMPARED
   const left = new Map(fresh.map((one) => [one, isMuch ? null : pairsIn(one.text)]))
@@ -209,41 +233,100 @@ export interface Origin {
 /** Of an entry that stood there before Vecdo kept any of that. */
 export const UNKNOWN: Origin = { noted: null, changed: null, by: null, said: null, theirs: null }
 
+/** One of some entries that read the same under one heading: which one it is, from the top, and how many there are. */
+export interface Twin {
+  nth: number
+  of: number
+}
+
 /** What is kept with what became of an entry, so that it can be taken back to where and how it was. */
 export interface NoteAbout {
   was: Origin | null
   now: Origin | null
   /** Of one that went: the one that stood above it, or the heading above a heading. Empty: it was the first. */
   above?: string
+  /** Of one that others read like: which one it was. */
+  twin?: Twin
+  /** Of one under a heading that others are called like: under which of them it stood, from the top. */
+  section?: number
   /** It is all of a plan. */
   whole?: true
   /** It only took back what was done before. */
   undo?: true
 }
 
-/** The lines of an entry, or of a heading alone, by the heading that it stands under and all of its words. */
-export function placeOf(lines: readonly string[], { under, text }: Entry): Lines | null {
+/** The lines of each entry that reads like one under its heading, or of each heading that does, from the top. */
+export function placesOf(lines: readonly string[], { under, text }: Entry): Lines[] {
   const isHead = HEADING.test(text)
-  for (const { title, head, entries } of sectionsOf(lines)) {
-    if (isHead && head !== null && (lines[head] ?? '').trim() === text) return { from: head, to: head + 1 }
-    const its = !isHead && title === under && entries.find((one) => sameAs(textOf(lines, one)) === sameAs(text))
-    if (its) return its
-  }
-  return null
+  return sectionsOf(lines).flatMap(({ title, head, entries }): Lines[] => {
+    if (isHead) return head !== null && (lines[head] ?? '').trim() === text ? [{ from: head, to: head + 1 }] : []
+    return title === under ? entries.filter((one) => sameAs(textOf(lines, one)) === sameAs(text)) : []
+  })
 }
 
-/** What stands above an entry under its heading, or the heading above a heading. Empty: nothing does. */
-export function aboveOf(text: string, entry: Entry): string {
+/** The first of them. */
+export const placeOf = (lines: readonly string[], entry: Entry): Lines | null => placesOf(lines, entry)[0] ?? null
+
+/**
+ * Where an entry stands in a note, so that it can come back there: what is above it under its heading, or above a heading the
+ * one before, and which one it is where others read the same. `line`: where it begins, where that is known.
+ */
+export function whereOf(text: string, entry: Entry, line?: number): Pick<NoteAbout, 'above' | 'twin' | 'section'> {
   const lines = linesOf(text)
-  const place = placeOf(lines, entry)
   const sections = sectionsOf(lines)
-  if (!place) return ''
+  const alike = placesOf(lines, entry)
+  const nth = Math.max(
+    0,
+    alike.findIndex(({ from }) => from === line),
+  )
+  const place = alike[nth]
+  if (!place) return { above: '' }
+  const twin = alike.length > 1 ? { twin: { nth, of: alike.length } } : {}
   const heads = sections.flatMap(({ head }) => head ?? [])
   const at = heads.indexOf(place.from)
-  if (at >= 0) return (lines[heads[at - 1] ?? -1] ?? '').trim()
-  const its = sections.find(({ entries }) => entries.some(({ from }) => from === place.from))?.entries ?? []
+  if (at >= 0) return { above: (lines[heads[at - 1] ?? -1] ?? '').trim(), ...twin }
+  const named = sections.filter(({ title }) => title === entry.under)
+  const section = named.findIndex(({ entries }) => entries.some(({ from }) => from === place.from))
+  const its = named[section]?.entries ?? []
   const above = its[its.findIndex(({ from }) => from === place.from) - 1]
-  return above ? textOf(lines, above) : ''
+  return { above: above ? textOf(lines, above) : '', ...twin, ...(named.length > 1 && { section }) }
+}
+
+/**
+ * Which of some changes, the newest first, wrote each entry that stands in a note, by its key. What was taken out of there
+ * again is none of them, as long as there is a better one. One that only moved below another heading has no change of its own:
+ * that is the newest one that wrote the same words where they do not stand any more, though nobody took them out there.
+ */
+export function writersOf<Change extends NoteChange>(text: string, changes: Iterable<Change>): Map<string, Change> {
+  const all = entriesOf(text)
+  const stand = new Set(all.map(keyOf))
+  const [wrote, moved, left] = [new Map<string, Change>(), new Map<string, Change>(), new Map<string, Change>()]
+  const gone = new Map<string, number>()
+  const first = (some: Map<string, Change>, key: string, one: Change) => {
+    if (!some.has(key)) some.set(key, one)
+  }
+  for (const one of changes) {
+    if (one.now !== null) {
+      const key = keyOf({ under: one.under, text: one.now })
+      const taken = gone.get(key) ?? 0
+      if (taken > 0) {
+        gone.set(key, taken - 1)
+        first(left, key, one)
+      } else if (stand.has(key)) first(wrote, key, one)
+      else first(moved, sameAs(one.now), one)
+    }
+    if (one.was !== null) {
+      const key = keyOf({ under: one.under, text: one.was })
+      gone.set(key, (gone.get(key) ?? 0) + 1)
+    }
+  }
+  return new Map(
+    all.flatMap((entry) => {
+      const key = keyOf(entry)
+      const one = wrote.get(key) ?? moved.get(sameAs(entry.text)) ?? left.get(key)
+      return one ? [[key, one] as const] : []
+    }),
+  )
 }
 
 /** Without room that nobody needs: what an entry leaves when it goes, or brings when it comes. */

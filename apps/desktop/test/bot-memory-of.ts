@@ -20,7 +20,7 @@ const SAID: NoteSaid = { chatId: 'bot', seq: 12, at: NOW - DAY, text: 'QR first,
 
 /** An entry that the bot noted itself yesterday, and what a test says of it besides. */
 export const entry = (words: string, more: Partial<NoteEntry> = {}): NoteEntry => ({
-  ...{ under: '', text: `- ${words}`, words, noted: { at: NOW - DAY, isDay: false }, changed: null },
+  ...{ under: '', text: `- ${words}`, twin: null, words, noted: { at: NOW - DAY, isDay: false }, changed: null },
   ...{ by: 'bot', said: null },
   ...more,
 })
