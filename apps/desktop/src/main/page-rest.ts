@@ -98,18 +98,6 @@ export function drawing(): (input: InputEvent) => boolean {
 }
 
 /**
- * Whether nothing of Vecdo hears what a press in a page chooses: the page still loads, or the press may be in a frame of
- * it, which may close itself then, like one in which a file is picked. Nor is known what Electron does not say.
- */
-export function isUnheard(contents: WebContents): boolean {
-  try {
-    return contents.isLoading() || contents.mainFrame.frames.length > 0
-  } catch {
-    return true
-  }
-}
-
-/**
  * Whether a page is one that could rest now: nothing goes on in it that anybody would miss, and its address loads again,
  * for which a site needs the network of this computer.
  */
@@ -127,19 +115,25 @@ const isOneOf = (frames: WebFrameMain[], frame: WebFrameMain | null) =>
 /**
  * Whether something else needs the program of a page: another page, or a frame of one, that Chromium put into the same
  * one, what pages of its site share to work for all of them, or a page that it opened, or that opened it, as long as both
- * are there, like the window of a sign-in, which tells its site once the user is done.
+ * are there, like the window of a sign-in, which tells its site once the user is done. Or a service worker of another
+ * page runs there, like one that stands in for an API in tests: Chromium starts it in any program of the same site, and
+ * all ports of this computer are one site.
  */
 export function othersNeed(contents: WebContents, others: WebContents[]): boolean {
   const program = contents.getOSProcessId()
   const site = new URL(contents.getURL()).origin
   const own = contents.mainFrame.framesInSubtree
+  const answers = Object.values(contents.session.serviceWorkers.getAllRunning())
+    .filter(({ renderProcessId }) => renderProcessId === contents.getProcessId())
+    .map(({ scope }) => new URL(scope).origin)
   return (
     contents.getAllSharedWorkers().some(({ url }) => URL.canParse(url) && new URL(url).origin === site) ||
     others.some((other) => {
       if (isOneOf(own, other.opener)) return true
       if (other.isCrashed()) return false
       const frames = other.mainFrame.framesInSubtree
-      return isOneOf(frames, contents.opener) || frames.some(({ osProcessId }) => osProcessId === program)
+      const needs = ({ osProcessId, origin }: WebFrameMain) => osProcessId === program || answers.includes(origin)
+      return isOneOf(frames, contents.opener) || frames.some(needs)
     })
   )
 }

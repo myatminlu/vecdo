@@ -446,57 +446,34 @@ export function escapeCheckScript(): string {
 })()`
 }
 
-/** What says of itself that somebody chooses with it, like in a list, a switch or a calendar that a page made itself. */
+/**
+ * What says of itself that somebody chooses with it, like in a list, a switch or a calendar that a page made itself, and
+ * what is drawn on, like a plan whose corners are set with clicks.
+ */
 const CHOICES = [
   ...['option', 'listbox', 'combobox', 'radio', 'checkbox', 'switch', 'menuitemradio', 'menuitemcheckbox'],
   ...['slider', 'spinbutton', 'gridcell'],
 ]
   .map((role) => `[role="${role}"]`)
-  .concat('[aria-pressed]')
+  .concat('[aria-pressed]', 'canvas')
   .join(', ')
+/** What somebody writes or chooses in. */
+const FIELDS = 'input, select, textarea, [contenteditable]:not([contenteditable="false"])'
 
 /**
  * Notes once something was typed, chosen or dropped in the page, by whoever, for `restScript`. That counts until the next
  * page comes, also when the field is empty again or gone, like in a form of several steps: what was written there then
  * stands in the page alone. An editor of its own says only `beforeinput` or `paste`, and what a script or a part of the
  * page chose counts too, although no hand did it.
+ *
+ * It also compares what the fields say while a script of an agent runs (`filledScript`), which may fill them in without
+ * any event, press the button, and find them empty again. None of that leaves the page.
  */
 export function typedWatchScript(): string {
   return `(() => {
   const sym = Symbol.for('vecdo.typed')
   if (globalThis[sym]) return
-  const typed = (globalThis[sym] = { any: false, said: null })
-  const note = () => void (typed.any = true)
-  const chooses = (e) => void (e.composedPath().some((one) => one.matches?.(${JSON.stringify(CHOICES)})) && note())
-  const hear = (names, heard) => names.forEach((name) => window.addEventListener(name, heard, { capture: true, passive: true }))
-  hear(['beforeinput', 'input', 'change', 'paste', 'cut', 'drop'], note)
-  hear(['click', 'keydown'], chooses)
-})()`
-}
-
-/** What somebody writes or chooses in, also in a part that the page keeps apart. */
-const FIELDS = 'input, select, textarea, [contenteditable]:not([contenteditable="false"])'
-
-/**
- * Whether a script of an agent filled in a field, which it may do without any event that is heard here. Run before that
- * script, it keeps what each field says, and `after` it, in the same page, it counts one that says something else as
- * typed. None of that leaves the page. What a script does in a frame nobody sees, nor what one does that never ends: then
- * something may have been typed.
- */
-export function filledScript(after: boolean): string {
-  return `((after) => {
-  const typed = globalThis[Symbol.for('vecdo.typed')]
-  if (!typed) return
-  const { said } = typed
-  if (window.length > 0 || (!after && said)) typed.any = true
-  const fields = []
-  const walk = (root) => {
-    for (const one of root.querySelectorAll('*')) {
-      if (one.matches(${JSON.stringify(FIELDS)})) fields.push(one)
-      if (one.shadowRoot) walk(one.shadowRoot)
-    }
-  }
-  walk(document)
+  const FIELDS = ${JSON.stringify(FIELDS)}
   const isTicked = (field) => field.type === 'checkbox' || field.type === 'radio'
   const says = (field) => {
     if (isTicked(field)) return field.checked
@@ -507,8 +484,51 @@ export function filledScript(after: boolean): string {
     if (isTicked(field)) return field.defaultChecked
     return field.options ? says(field) : (field.defaultValue ?? '')
   }
-  if (after && said) typed.any ||= fields.some((field) => says(field) !== (said.get(field) ?? first(field)))
-  typed.said = after ? null : new Map(fields.map((field) => [field, says(field)]))
+  // Also in the parts that the page keeps apart.
+  const all = (root, found = []) => {
+    for (const one of root.querySelectorAll('*')) {
+      if (one.matches(FIELDS)) found.push(one)
+      if (one.shadowRoot) all(one.shadowRoot, found)
+    }
+    return found
+  }
+  const typed = (globalThis[sym] = {
+    any: false,
+    said: null,
+    keep: () => void (typed.said = new Map(all(document).map((field) => [field, says(field)]))),
+    compare: (fields = all(document)) => {
+      const isOther = (field) => says(field) !== (typed.said.get(field) ?? first(field))
+      typed.any ||= [...typed.said.keys(), ...fields].some(isOther)
+    },
+  })
+  const note = () => void (typed.any = true)
+  const chooses = (e) => void (e.composedPath().some((one) => one.matches?.(${JSON.stringify(CHOICES)})) && note())
+  const sends = (e) => {
+    if (!typed.said || typed.any) return
+    const roots = e.composedPath().filter((one) => one.querySelectorAll && !one.matches)
+    typed.compare(roots.flatMap((root) => [...root.querySelectorAll(FIELDS)]))
+  }
+  const hear = (names, heard) => names.forEach((name) => window.addEventListener(name, heard, { capture: true, passive: true }))
+  hear(['beforeinput', 'input', 'change', 'paste', 'cut', 'drop'], note)
+  hear(['click', 'keydown'], chooses)
+  hear(['pointerdown', 'mousedown', 'click', 'keydown', 'keypress', 'keyup', 'submit'], sends)
+})()`
+}
+
+/**
+ * Run before a script of an agent and `after` it, in the same page: what it filled in counts as typed. Of one that never
+ * ends nobody knows that, so then something may have been typed.
+ */
+export function filledScript(after: boolean): string {
+  return `((after) => {
+  const typed = globalThis[Symbol.for('vecdo.typed')]
+  if (!typed) return
+  if (!after) {
+    if (typed.said) typed.any = true
+    return typed.keep()
+  }
+  if (typed.said) typed.compare()
+  typed.said = null
 })(${after})`
 }
 

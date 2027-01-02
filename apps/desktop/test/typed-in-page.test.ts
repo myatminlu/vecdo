@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { beforeEach, expect, test } from 'vitest'
+import { beforeEach, expect, test, vi } from 'vitest'
 import type { RestSays } from '../src/main/page-rest.ts'
 import { fieldScript, filledScript, lookScript, restScript, typedWatchScript } from '../src/main/page-scripts.ts'
 
@@ -78,6 +78,7 @@ const WRITES: [string, () => void][] = [
     },
   ],
   ['a button that stays pressed was pressed', () => shown('<button id="it" aria-pressed="false">Mon</button>').click()],
+  ['a corner of a plan was set with a click', () => shown('<canvas id="it"></canvas>').click()],
   [
     'the keys chose',
     () => void shown('<div id="it" role="slider"></div>').dispatchEvent(new KeyboardEvent('keydown', hand)),
@@ -136,7 +137,49 @@ test.each([
   expect(holds()).toBe(true)
 })
 
-test('a page may hold something while a script of an agent runs, after one that never ended, and with a frame', () => {
+/** What a page does with its form: it keeps what was written there in its memory, and has the next step or an empty field. */
+function taken(name: HTMLInputElement, how: 'emptied' | 'removed') {
+  if (how === 'removed') name.remove()
+  else name.value = ''
+}
+test.each<[string, (name: HTMLInputElement) => void]>([
+  ['pressed the button, which empties it', () => field('send').click()],
+  ['pressed the button, which takes it away', () => field('next').click()],
+  ['sent the form', () => field<HTMLFormElement>('form').requestSubmit()],
+  ['pressed Enter in it', (name) => void name.dispatchEvent(new KeyboardEvent('keydown', { ...hand, key: 'Enter' }))],
+  ['had the page take it away itself', (name) => taken(name, 'removed')],
+])('a page holds something because a script of an agent filled in a field and %s', (_what, sends) => {
+  shown('<form id="form"><input id="it"><button id="send" type="button"></button><button id="next" type="button">')
+  const name = field<HTMLInputElement>('it')
+  field('send').onclick = () => taken(name, 'emptied')
+  field('next').onclick = () => taken(name, 'removed')
+  field('form').onsubmit = (event) => {
+    event.preventDefault()
+    taken(name, 'emptied')
+  }
+  name.onkeydown = () => taken(name, 'emptied')
+  script(() => {
+    name.value = 'Aye'
+    sends(name)
+  })
+  expect(holds()).toBe(true)
+})
+
+test('so does one that came with the script, in a part that the page keeps apart', () => {
+  form()
+  script(() => {
+    const part = field('part').shadowRoot as ShadowRoot
+    part.innerHTML = '<input id="new"><button></button>'
+    const added = part.querySelector('input') as HTMLInputElement
+    added.value = 'Aye'
+    const button = part.querySelector('button') as HTMLButtonElement
+    button.onclick = () => added.remove()
+    button.click()
+  })
+  expect(holds()).toBe(true)
+})
+
+test('a page may hold something while a script of an agent runs, and after one that never ended', () => {
   form()
   run(filledScript(false))
   expect(holds()).toBe(true)
@@ -147,16 +190,18 @@ test('a page may hold something while a script of an agent runs, after one that 
   field<HTMLInputElement>('it').value = 'Aye'
   script(() => {})
   expect(holds()).toBe(true)
-  Reflect.deleteProperty(globalThis, Symbol.for('vecdo.typed'))
-  run(typedWatchScript())
-  shown('<iframe></iframe>', 'iframe')
-  script(() => {})
-  expect(holds()).toBe(true)
 })
 
 test('a script that only reads, or opens something, leaves nothing in a page, nor does what the page fills in itself', () => {
   const name = form()
+  document.body.insertAdjacentHTML('beforeend', '<button id="menu">Menu</button>')
   script(() => name.value)
+  script(() => {
+    field('menu').click()
+    name.dispatchEvent(new KeyboardEvent('keydown', { ...hand, key: 'Escape' }))
+    name.remove()
+  })
+  document.body.prepend(name)
   script(() => {
     const more =
       '<input value="Aye"><input type="checkbox" checked><input type="radio"><select><option>a</option></select>'
@@ -181,7 +226,9 @@ test('a script that goes to another page says nothing of the fields there', () =
 })
 
 test('who looks, scrolls, or presses a button, a link or a key to read, leaves nothing in a page', () => {
-  const button = shown('<a href="#more">More</a><button id="it">Menu</button><div role="tab">Two</div>')
+  const button = shown('<a href="#more">More</a><input><button id="it">Menu</button><div role="tab">Two</div>')
+  const fails = vi.fn()
+  window.addEventListener('error', fails)
   run(lookScript())
   button.click()
   document.querySelector('a')?.click()
@@ -189,7 +236,10 @@ test('who looks, scrolls, or presses a button, a link or a key to read, leaves n
   for (const key of ['ArrowDown', 'Enter', ' '])
     document.body.dispatchEvent(new KeyboardEvent('keydown', { ...hand, key }))
   window.dispatchEvent(new Event('scroll'))
+  window.removeEventListener('error', fails)
   expect(holds()).toBe(false)
+  // Nor does what listens there put an error into the console of the page.
+  expect(fails).not.toHaveBeenCalled()
 })
 
 test('a page that nobody watched may hold something', () => {

@@ -10,6 +10,14 @@ const fake = await vi.hoisted(async () => {
   /** What each program is, as the system knows them: ending one ends its page, a moment later. */
   const programs = new Map<number, () => void>()
   const computer = { online: true }
+  /** The views in the window, and who has its keys. */
+  const views = new Set<unknown>()
+  const keys: { of: unknown } = { of: 'the window' }
+  interface Frame {
+    osProcessId: number
+    frameTreeNodeId: number
+    origin: string
+  }
   class Contents extends EventEmitter {
     static next = 1
     readonly id = Contents.next++
@@ -31,7 +39,10 @@ const fake = await vi.hoisted(async () => {
     leadsTo: string | null = null
     fails: number | null = null
     isSlow = false
-    frames: { osProcessId: number; frameTreeNodeId: number }[] = []
+    frames: Frame[] = []
+    /** The service workers that run, of whatever page. */
+    answering: Record<number, { renderProcessId: number; scope: string }> = {}
+    readonly session = { serviceWorkers: { getAllRunning: () => this.answering } }
     /** The frame that opened it, while that is there and the two can talk to each other. */
     opener: { frameTreeNodeId: number } | null = null
     readonly mainFrame = (() => {
@@ -42,7 +53,8 @@ const fake = await vi.hoisted(async () => {
           return contents.frames
         },
         get framesInSubtree() {
-          return [{ osProcessId: contents.program, frameTreeNodeId: contents.id }, ...contents.frames]
+          const origin = URL.canParse(contents.url) ? new URL(contents.url).origin : 'null'
+          return [{ osProcessId: contents.program, frameTreeNodeId: contents.id, origin }, ...contents.frames]
         },
       }
     })()
@@ -65,6 +77,7 @@ const fake = await vi.hoisted(async () => {
     isCurrentlyAudible = () => this.audible
     isDevToolsOpened = () => this.tools
     getOSProcessId = () => this.program
+    getProcessId = () => this.id
     getAllSharedWorkers = () => this.workers
     setWindowOpenHandler() {}
     focus() {}
@@ -84,14 +97,27 @@ const fake = await vi.hoisted(async () => {
       this.scripts.push(code)
       return null
     }
+    /** Its program begins as soon as something is loaded, and Chromium gives it the keys of the window that it is in. */
+    begins() {
+      if (this.program !== 0) return
+      this.program = 2_000 + this.id + this.loads.length
+      if ([...views].some((view) => (view as View).webContents === this)) keys.of = this
+    }
+    /** A frame comes into the page, which may close again. */
+    gets(frame: Frame = { osProcessId: 7, frameTreeNodeId: 700, origin: 'https://files.example.com' }) {
+      this.frames = [frame]
+      this.emit('frame-created', {}, { frame: { ...frame, parent: this.mainFrame } })
+    }
     arrives(url: string) {
-      if (this.program === 0) this.program = 2_000 + this.id + this.loads.length
+      this.begins()
       programs.set(this.program, () => {
         this.program = 0
         this.emit('render-process-gone', {}, { reason: 'killed', exitCode: 9 })
       })
       this.url = url
       this.loads.push(url)
+      this.frames = []
+      this.emit('frame-created', {}, { frame: { ...this.mainFrame, parent: null } })
       this.emit('did-navigate', {}, url)
       this.emit('did-finish-load')
       this.emit('did-stop-loading')
@@ -100,6 +126,7 @@ const fake = await vi.hoisted(async () => {
       this.arrives(url)
     }
     reload() {
+      this.begins()
       if (this.isSlow) return
       if (this.fails === null) this.arrives(this.leadsTo ?? this.url)
       else this.emit('did-fail-load', {}, this.fails, '', this.url, true)
@@ -123,7 +150,7 @@ const fake = await vi.hoisted(async () => {
   }
   /** The one listener of each kind that the storage of the browser has. */
   const requests: Record<string, (details: Record<string, unknown>) => void> = {}
-  return { View, programs, computer, requests }
+  return { View, programs, computer, requests, views, keys }
 })
 
 vi.mock('electron', () => {
@@ -162,7 +189,10 @@ const { mayWrite } = await import('../src/main/page-rest.ts')
 const { filledScript } = await import('../src/main/page-scripts.ts')
 
 const window = {
-  contentView: { addChildView() {}, removeChildView() {} },
+  contentView: {
+    addChildView: (view: unknown) => fake.views.add(view),
+    removeChildView: (view: unknown) => fake.views.delete(view),
+  },
   webContents: { send() {}, getZoomFactor: () => 1, focus() {} },
   getContentSize: () => [1440, 900],
   isDestroyed: () => false,
@@ -182,6 +212,8 @@ beforeEach(() => {
   vi.useFakeTimers()
   fake.View.made = []
   fake.programs.clear()
+  fake.views.clear()
+  fake.keys.of = 'the window'
   fake.computer.online = true
   ended = []
   ends = 20
@@ -355,14 +387,54 @@ test('a page that cannot come back says why', async () => {
   page.fails = -102
   const said = await answer(LOOK)
   expect(said).toMatchObject({ ok: false, error: expect.stringContaining('Nothing answers at localhost:3000.') })
-  // Stopped by the user while it loads, it is as one that stopped by itself.
+  // Stopped by the user while it loads, or with a server that has nothing there any more, it is as one that stopped by
+  // itself, though Electron says that its program runs.
   page.fails = null
   page.arrives(SHOP)
   await pass(5 * HOUR)
   page.isSlow = true
   browsers.place('shop', PANEL)
   page.emit('did-stop-loading')
+  expect(page.isCrashed()).toBe(false)
   expect(browsers.problem('shop')).toContain('The page stopped')
+  // What is stopped later in a page that is there is nothing of that.
+  page.arrives(SHOP)
+  browsers.act('shop', 'reload')
+  page.emit('did-start-loading')
+  page.emit('did-stop-loading')
+  expect(browsers.problem('shop')).toBeNull()
+})
+
+test.each<[string, () => unknown]>([
+  ['the user looks at it', () => browsers.place('shop', PANEL)],
+  ['the user goes back in it', () => browsers.act('shop', 'back')],
+  ['its agent looks at it', () => answer(LOOK)],
+  ['its agent opens an address in it', () => answer({ action: 'open', url: 'http://localhost:3000/cart' })],
+])('a page takes no keys from what the user writes when it comes back because %s', async (_why, comesBack) => {
+  const page = open('shop')
+  browsers.go('shop', SHOP)
+  await pass(5 * HOUR)
+  expect(page.isCrashed()).toBe(true)
+  await comesBack()
+  await pass(MINUTE)
+  expect(page.isCrashed()).toBe(false)
+  expect(fake.keys.of).toBe('the window')
+  // It is in the window again.
+  expect(fake.views.size).toBe(1)
+})
+
+test('what is opened in the moment in which its program ends is what comes, also when it is shown meanwhile', async () => {
+  const page = open('shop')
+  ends = 10 * MINUTE
+  await pass(4 * HOUR + MINUTE)
+  expect(ended).toHaveLength(1)
+  browsers.go('shop', 'http://localhost:3000/cart')
+  browsers.place('shop', PANEL)
+  await pass(20 * MINUTE)
+  expect(page.loads).toEqual([SHOP, 'http://localhost:3000/cart'])
+  expect(fake.keys.of).toBe('the window')
+  // Its agent asked for none of the page before, so nothing of it is told.
+  expect(await answer(LOOK)).toMatchObject({ ok: true, url: 'http://localhost:3000/cart' })
 })
 
 test('a page that was closed while its agent waits for it is not there any more', async () => {
@@ -411,6 +483,7 @@ const mouse = (page: Page, ...does: [type: string, x: number, button?: string][]
 const touches = (page: Page, ...then: string[]) => {
   for (const type of ['touchStart', ...then]) page.emit('input-event', {}, { type })
 }
+const PRESSED = { pressed: true, holds: false, x: 0, y: 0 }
 const STAYS: [string, (page: Page) => void][] = [
   ['the panel shows it', () => browsers.place('shop', PANEL)],
   ['a menu covers it in the panel', () => browsers.place('shop', null)],
@@ -467,50 +540,55 @@ const STAYS: [string, (page: Page) => void][] = [
   [
     'somebody pressed something in it and it has a frame, in which nobody sees what was put there',
     (page) => {
-      page.says = { pressed: true, holds: false, x: 0, y: 0 }
-      page.frames = [{ osProcessId: 7, frameTreeNodeId: 700 }]
+      page.says = PRESSED
+      page.gets()
     },
   ],
   [
     'somebody picked something in a frame of it that has closed since',
     (page) => {
-      page.frames = [{ osProcessId: 7, frameTreeNodeId: 700 }]
-      mouse(page, ['mouseDown', 10])
+      page.says = PRESSED
+      page.gets()
       page.frames = []
     },
   ],
   [
-    'a key chose in a frame of it that has closed since',
+    'somebody pressed something in it, and Electron did not say which frame came',
     (page) => {
-      page.frames = [{ osProcessId: 7, frameTreeNodeId: 700 }]
-      page.emit('before-input-event', ...key({ key: 'ArrowDown' }))
-      page.frames = []
-    },
-  ],
-  [
-    'Electron did not say whether it has frames when it was pressed',
-    (page) => {
-      const { isLoading } = page
-      page.isLoading = () => {
-        throw new Error('Render frame was disposed before WebFrameMain could be accessed')
-      }
-      mouse(page, ['mouseDown', 10])
-      page.isLoading = isLoading
+      page.says = PRESSED
+      page.emit('frame-created', {}, { frame: null })
     },
   ],
   ['pages of its site work together', (page) => (page.workers = [{ url: 'http://localhost:3000/worker.js' }])],
   [
     'a frame of another page is in its program',
     (page) => {
-      open('other').frames = [{ osProcessId: page.program, frameTreeNodeId: 700 }]
+      open('other').gets({ osProcessId: page.program, frameTreeNodeId: 700, origin: 'http://localhost:3000' })
       browsers.place('other', PANEL)
+    },
+  ],
+  [
+    'a service worker runs in its program that answers the requests of another page',
+    (page) => {
+      open('other', 'http://localhost:5174/')
+      browsers.place('other', PANEL)
+      page.answering = { 3: { renderProcessId: page.id, scope: 'http://localhost:5174/' } }
+    },
+  ],
+  [
+    'a service worker runs in its program that answers those of a frame of another page',
+    (page) => {
+      const other = open('other', 'http://localhost:5174/')
+      browsers.place('other', PANEL)
+      other.gets({ osProcessId: 7, frameTreeNodeId: 700, origin: 'http://localhost:6006' })
+      page.answering = { 3: { renderProcessId: page.id, scope: 'http://localhost:6006/app/' } }
     },
   ],
   ['the window of a sign-in that it opened is still there', (page) => (open('sign-in').opener = page.mainFrame)],
   [
     'one that a frame of it opened is still there',
     (page) => {
-      page.frames = [{ osProcessId: 7, frameTreeNodeId: 700 }]
+      page.gets()
       open('sign-in').opener = { frameTreeNodeId: 700 }
     },
   ],
@@ -523,6 +601,35 @@ test.each(STAYS)('a page stays as it is while %s', async (_why, given) => {
   await pass(24 * HOUR)
   expect(ended).not.toContain(program)
   expect(page.loads).toHaveLength(1)
+})
+
+test('a page that somebody pressed rests, and so does one with a frame that nobody pressed', async () => {
+  open('pressed').says = PRESSED
+  open('framed').gets()
+  // And one that had a frame before the page that is there now.
+  const later = open('later')
+  later.says = PRESSED
+  later.gets()
+  later.arrives('http://localhost:3000/cart')
+  // Electron tells of the page itself as of a frame too.
+  later.emit('frame-created', {}, { frame: { ...later.mainFrame, parent: null } })
+  await pass(5 * HOUR)
+  expect(ended).toHaveLength(3)
+})
+
+test('a service worker holds its page only while it runs there and answers another page that is there', async () => {
+  const shown = open('shown')
+  const own = open('own', 'http://localhost:4000/')
+  own.answering = { 3: { renderProcessId: own.id, scope: 'http://localhost:4000/' } }
+  const elsewhere = open('elsewhere', 'http://localhost:5000/')
+  elsewhere.answering = { 3: { renderProcessId: shown.id, scope: SHOP } }
+  // That of a page that rests itself by then.
+  open('before', 'http://localhost:6000/')
+  const last = open('last', 'http://localhost:7000/')
+  last.answering = { 3: { renderProcessId: last.id, scope: 'http://localhost:6000/' } }
+  browsers.place('shown', PANEL)
+  await pass(5 * HOUR)
+  expect(ended).toHaveLength(4)
 })
 
 test('once the window of a sign-in is closed, the page that opened it rests, and it held no other one', async () => {

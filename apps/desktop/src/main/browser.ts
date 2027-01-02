@@ -37,7 +37,6 @@ import {
   ANSWER_MS,
   couldRest,
   drawing,
-  isUnheard,
   mayWrite,
   othersNeed,
   REST_LOOK_MS,
@@ -270,6 +269,8 @@ export class Browsers {
   readonly #holding = new Set<string>()
   /** The pages that came as the answer to something that was sent, which loading them again would send once more. */
   readonly #sent = new Set<string>()
+  /** The pages that have a frame, or had one since they came. */
+  readonly #framed = new Set<string>()
   /** With which method each page that comes next was asked for. */
   readonly #coming = new Map<string, string>()
   /** The pages of tasks whose agents work now, as the window said last. */
@@ -351,7 +352,7 @@ export class Browsers {
     const rest = this.#resting.get(tab)
     const contents = this.existing(tab)
     if (!contents) return
-    if (!rest) {
+    if (!rest || rest.next) {
       this.#usedAt.set(tab, this.#now())
       return
     }
@@ -397,10 +398,22 @@ export class Browsers {
     const now = () => {
       this.#resting.delete(tab)
       this.#returning.delete(tab)
-      load()
+      this.#withoutKeys(tab, load)
     }
     if (rest && !rest.ended) rest.next = now
     else now()
+  }
+
+  /**
+   * Chromium gives the keys of the window to a page whose program begins anew, also to a hidden one, while the user writes
+   * a message (`focusOnNavigation` is not asked for that). A page that is out of the window in that moment gets none.
+   */
+  #withoutKeys(tab: string, load: () => void): void {
+    const view = this.#pages.get(tab)
+    const begins = view?.webContents.isCrashed() && !this.#window.isDestroyed() ? view : null
+    if (begins) this.#window.contentView.removeChildView(begins)
+    load()
+    if (begins) this.#window.contentView.addChildView(begins)
   }
 
   /**
@@ -442,8 +455,8 @@ export class Browsers {
     const ask = (code: string): Promise<unknown> =>
       withinTime(contents.executeJavaScriptInIsolatedWorld(AGENT_WORLD, [{ code }]), ANSWER_MS)
     const { pressed, holds, x, y } = (await ask(restScript())) as RestSays
-    // What was put into a frame of the page without a key, like from the menu, no script of Vecdo sees.
-    if (holds || !mayRest() || (pressed && contents.mainFrame.frames.length > 0)) return
+    // What somebody does in a frame no script of Vecdo sees, nor what is left of it in the page once that has closed.
+    if (holds || !mayRest() || (pressed && this.#framed.has(tab))) return
     // Asked once: one that says so, or that stands still at it, like at a question to the user, is left alone.
     const isLost = await ask(leaveScript()).catch(() => true)
     if (!mayRest()) return
@@ -753,7 +766,7 @@ export class Browsers {
     this.#logs.delete(tab)
     for (const pages of [this.#driven, this.#emulated, this.#unsure, this.#blankFirst, this.#covered]) pages.delete(tab)
     for (const pages of [this.#resting, this.#usedAt, this.#holding, this.#sent, this.#coming]) pages.delete(tab)
-    for (const pages of [this.#returning, this.#cameBack]) pages.delete(tab)
+    for (const pages of [this.#returning, this.#cameBack, this.#framed]) pages.delete(tab)
     this.#fitting.delete(tab)
     clearTimeout(this.#settling.get(tab))
     this.#settling.delete(tab)
@@ -823,16 +836,16 @@ export class Browsers {
       tell()
     })
     contents.on('did-stop-loading', () => {
-      // Stopped before it was there again, like by the user: then there is no page, as after one that stopped by itself.
-      if (this.#returning.delete(tab) && contents.isCrashed()) this.#problems.set(tab, STOPPED)
+      // Nothing came, like when the user stopped it or its server has no page there any more: then it is as one that
+      // stopped by itself, and Electron says nothing of that.
+      if (this.#returning.delete(tab)) this.#problems.set(tab, STOPPED)
     })
     for (const name of ['did-stop-loading', 'did-navigate', 'did-navigate-in-page', 'page-title-updated'] as const) {
       contents.on(name as 'did-stop-loading', tell)
     }
     /** Another page stands there now: what was written in the one before is gone with it. */
     const came = () => {
-      this.#returning.delete(tab)
-      this.#holding.delete(tab)
+      for (const pages of [this.#returning, this.#holding, this.#framed]) pages.delete(tab)
       if ((this.#coming.get(tab) ?? 'GET') === 'GET') this.#sent.delete(tab)
       else this.#sent.add(tab)
       this.#coming.delete(tab)
@@ -884,11 +897,15 @@ export class Browsers {
       const watches = [{ code: escapeWatchScript() }, { code: typedWatchScript() }]
       void contents.executeJavaScriptInIsolatedWorld(AGENT_WORLD, watches).catch(() => {})
     })
-    // What somebody draws counts as written too, and so does each press of which nothing hears what it chose.
+    contents.on('frame-created', (_event, { frame }) => {
+      if (frame?.parent !== null) this.#framed.add(tab)
+    })
+    // What somebody draws counts as written too, and so does each press while the page loads, because nothing hears yet
+    // what it chose there.
     const draws = drawing()
     contents.on('input-event', (_event, input) => {
       const isPress = input.type === 'mouseDown' || input.type === 'gestureTap'
-      if (draws(input) || (isPress && isUnheard(contents))) this.#holding.add(tab)
+      if (draws(input) || (isPress && contents.isLoading())) this.#holding.add(tab)
     })
     contents.on('before-input-event', (event, input) => {
       const press = {
@@ -896,7 +913,7 @@ export class Browsers {
         ...{ shift: input.shift, alt: input.alt },
       }
       if (input.type !== 'keyDown') return
-      if (!isAppKey(press, mac) && (mayWrite(press) || isUnheard(contents))) this.#holding.add(tab)
+      if (!isAppKey(press, mac) && (mayWrite(press) || contents.isLoading())) this.#holding.add(tab)
       // A key of the app that is held acts once, like ⇧⌘B, which would open and close the panel while it repeats.
       if (input.isAutoRepeat && isAppKey(press, mac)) return event.preventDefault()
       const action = pageKey(press, mac)

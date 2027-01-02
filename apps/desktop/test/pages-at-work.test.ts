@@ -9,6 +9,12 @@ import { engineOf, fillPage, openWindow, settle, taskOf } from './chat-window.ts
 // the work of the task may stand in it. Of which tasks that is so only the window knows, which hears of them.
 
 const told = vi.fn()
+/** What the app tells the window of a page that opened another one, like the window of a sign-in. */
+let opened: (opener: string, tab: string, front: boolean) => void = () => {}
+const onOpened = (hear: typeof opened) => {
+  opened = hear
+  return () => {}
+}
 /** An app of which every other part does nothing. */
 const quiet = (own: object): object =>
   new Proxy(own, { get: (parts, name) => Reflect.get(parts, name) ?? (() => () => {}) })
@@ -16,7 +22,7 @@ const quiet = (own: object): object =>
 beforeAll(async () => {
   fillPage()
   const parts = { updates: quiet({ status: async () => null }), voice: quiet({}), idea: quiet({}) }
-  const app = { ...{ platform: 'darwin', home: '/Users/me' }, ...parts, browser: quiet({ atWork: told }) }
+  const app = { ...{ platform: 'darwin', home: '/Users/me' }, ...parts, browser: quiet({ atWork: told, onOpened }) }
   Object.assign(window, { vecdo: quiet(app) })
   await import('../src/renderer/shell/Shell.tsx')
 }, 60_000)
@@ -31,12 +37,16 @@ test('the app hears in which pages agents work or wait for an answer, each time 
   const shown = await openWindow(engine)
   const now = () => told.mock.calls.at(-1)?.[0]
   expect(now()).toEqual(['w-a', 'w-b'])
+  // With all tabs of each, also one that opens while it works.
+  act(() => opened('w-a', 'page-1', true))
+  act(() => opened('w-c', 'page-2', true))
+  expect(now()).toEqual(['w-a', 'page-1', 'w-b'])
   act(() => engine.chat('a', { status: 'finished' }))
   await settle()
   expect(now()).toEqual(['w-b'])
   act(() => engine.chat('c', { status: 'running' }))
   await settle()
-  expect(now()).toEqual(['w-b', 'w-c'])
+  expect(now()).toEqual(['w-b', 'w-c', 'page-2'])
   act(() => engine.chat('b', { status: 'stopped' }))
   act(() => engine.chat('c', { status: 'finished' }))
   await settle()

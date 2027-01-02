@@ -384,8 +384,11 @@ export function Shell({
   // The app hears whose pages of the browser stay as they are (panel/at-work.ts).
   const working = atWork(data.chats, data.followUps).join(' ')
   useEffect(() => {
-    if (data.loaded) bridge?.browser.atWork(working === '' ? [] : working.split(' '))
-  }, [data.loaded, working])
+    if (!data.loaded) return
+    const tell = () => bridge?.browser.atWork(state.browsed.tabsOf(working === '' ? [] : working.split(' ')))
+    tell()
+    return state.browsed.subscribe(tell)
+  }, [data.loaded, working, state])
 
   // The page of the browser of a task ends when the task is gone or archived, and so does its dot.
   const browsing = data.workspaces
