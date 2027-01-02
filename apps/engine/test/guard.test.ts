@@ -24,6 +24,7 @@ import {
   type Guard,
   hostGuard,
   keepClosed,
+  keepData,
   keepLogins,
   keepUnreadable,
   macGuard,
@@ -134,10 +135,13 @@ test.runIf(process.platform === 'darwin')(
 )
 
 test.runIf(process.platform === 'darwin')('a reviewer runs pnpm and builds, but cannot change the code', () => {
-  const worktree = realpathSync(mkdtempSync(join(base, '.guard-review-')))
-  onTestFinished(() => rmSync(worktree, { recursive: true, force: true }))
-  writeFileSync(join(worktree, 'README.md'), 'original\n')
+  // In the data folder of the engine, as the folders of all tasks.
+  const data = realpathSync(mkdtempSync(join(base, '.guard-review-')))
+  onTestFinished(() => rmSync(data, { recursive: true, force: true }))
+  keepData(data)
+  const worktree = join(data, 'workspaces/shop/task')
   mkdirSync(join(worktree, 'packages/web/node_modules'), { recursive: true })
+  writeFileSync(join(worktree, 'README.md'), 'original\n')
   // What the engine opens for a reviewer: what git ignores, and the temporary files of pnpm.
   const writable = [join(worktree, 'packages/web/node_modules'), join(worktree, '_tmp_*'), join(worktree, '*/*/_tmp_*')]
   const sh = (script: string) => {
@@ -148,7 +152,16 @@ test.runIf(process.platform === 'darwin')('a reviewer runs pnpm and builds, but 
   expect(sh('cd packages/web && echo x > _tmp_1_ab && rm _tmp_1_ab')).toBe(true)
   expect(sh('cd packages/web/node_modules && echo 1 > a && echo 2 > a && rm a')).toBe(true)
   expect(sh('echo changed >> README.md')).toBe(false)
-  expect(sh('echo x > new.ts && rm new.ts')).toBe(false) // made, but not removed: the engine removes it
+  // Nor does it make anything new there, so what is new after a review is of somebody else (review.test.ts).
+  expect(sh('echo x > new.ts')).toBe(false)
+  expect(sh('mkdir packages/new')).toBe(false)
+  expect(sh('ln -s README.md link')).toBe(false)
+  expect(readdirSync(worktree, { recursive: true }).sort()).toEqual([
+    'README.md',
+    'packages',
+    'packages/web',
+    'packages/web/node_modules',
+  ])
   expect(readFileSync(join(worktree, 'README.md'), 'utf8')).toBe('original\n')
 })
 

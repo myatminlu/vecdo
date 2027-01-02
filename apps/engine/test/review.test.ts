@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, sep } from 'node:path'
 import {
   type AgentEvent,
@@ -361,20 +361,48 @@ test('no review for documentation, for nothing, when reviews are off, or when th
   ])
 })
 
-test('what a reviewer makes is removed, because it may only look', async () => {
+// The guard lets a reviewer make nothing in the folder of a task but the temporary files of pnpm (guard.test.ts). Until
+// 2027-01-03 Vecdo took all that was new there after a review for the reviewer's, and deleted it.
+test('what is new in the folder after a review is of somebody else and stays, but for what its pnpm left', async () => {
   const worker = agent(
     (input): Plan =>
       input.readOnly
-        ? { files: { 'review-notes.txt': 'mine' }, say: 'VERDICT: OK' }
-        : { files: { 'code.ts': 'new', 'scratch.json': '"the worker keeps this"' }, say: 'Done.' },
+        ? {
+            files: {
+              // Of a server that the agent left running, and of the user.
+              'orders.db-wal': 'the orders of today',
+              'notes/idea.md': 'what I thought of',
+              // Of the pnpm of the reviewer, which was stopped early.
+              _tmp_10573_67b0e3: '',
+              'packages/web/_tmp_10574_ab': '',
+            },
+            say: 'VERDICT: OK',
+          }
+        : { files: { 'code.ts': 'new', _tmp_7_0c: 'from before the review' }, say: 'Done.' },
   )
   const { events, say, workspace } = await setup(worker)
   await say('Write code')
-  expect(existsSync(join(workspace.path, 'review-notes.txt'))).toBe(false)
-  expect(existsSync(join(workspace.path, 'scratch.json'))).toBe(true)
-  expect(events.flatMap(({ event }) => (event.type === 'notice' ? [event.text] : []))).toEqual([
-    'The reviewer made files, although it may only look. They were removed: review-notes.txt',
-  ])
+  const read = (file: string) => readFileSync(join(workspace.path, file), 'utf8')
+  expect(read('orders.db-wal')).toBe('the orders of today')
+  expect(read('notes/idea.md')).toBe('what I thought of')
+  expect(existsSync(join(workspace.path, '_tmp_10573_67b0e3'))).toBe(false)
+  expect(existsSync(join(workspace.path, 'packages/web/_tmp_10574_ab'))).toBe(false)
+  expect(read('_tmp_7_0c')).toBe('from before the review')
+  // Nor does the chat say that the reviewer made any of them.
+  expect(kinds(events)).toEqual(['review.started', 'no problems', 'turn.finished'])
+})
+
+test('the new files of the agent stay after a review also when git did not say before it which ones are there', async () => {
+  const worker = agent(
+    (input): Plan => (input.readOnly ? { say: 'VERDICT: OK' } : { files: { 'src/shop.ts': 'new' }, say: 'Done.' }),
+  )
+  const { events, say, workspace } = await setup(worker)
+  const untracked = vi.spyOn(Workspaces.prototype, 'untracked').mockRejectedValueOnce(new Error('git took too long'))
+  onTestFinished(() => untracked.mockRestore())
+  await say('Write code')
+  expect(untracked).toHaveBeenCalledTimes(2)
+  expect(readFileSync(join(workspace.path, 'src/shop.ts'), 'utf8')).toBe('new')
+  expect(kinds(events)).toEqual(['review.started', 'no problems', 'turn.finished'])
 })
 
 test('reviews are on at first, and only a login can review', async () => {
