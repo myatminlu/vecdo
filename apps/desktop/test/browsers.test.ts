@@ -8,6 +8,8 @@ const fake = await vi.hoisted(async () => {
   const { EventEmitter } = await import('node:events')
   /** Who has the keys of the window: its own page, where the user writes, or one of the browser, by its id. */
   const keys = { inFront: true, at: 'the message box' as string | number }
+  /** The views in the window. */
+  const views = new Set<unknown>()
   /** The DevTools protocol of a page: what was sent, and how it answers. */
   class Debugger {
     attached = false
@@ -37,9 +39,23 @@ const fake = await vi.hoisted(async () => {
     entries: string[] = []
     active = -1
     readonly #focusOnNavigation: boolean
+    /** Whether its program has ended. */
+    #crashed = false
     constructor({ focusOnNavigation = true }: { focusOnNavigation?: boolean } = {}) {
       super()
       this.#focusOnNavigation = focusOnNavigation
+      this.on('render-process-gone', () => (this.#crashed = true))
+    }
+    isCrashed() {
+      return this.#crashed
+    }
+    /**
+     * Something is loaded. A program that had ended begins anew with that, and Chromium gives the page the keys of the
+     * window in which it is, also of one behind others, whatever it was told of them (measured in 45.6.1).
+     */
+    #begins() {
+      if (this.#crashed && [...views].some((view) => (view as View).webContents === this)) keys.at = this.id
+      this.#crashed = false
     }
     readonly navigationHistory = {
       canGoBack: () => this.active > 0,
@@ -91,11 +107,13 @@ const fake = await vi.hoisted(async () => {
       this.emit('did-navigate', {}, url)
     }
     async loadURL(url: string) {
+      this.#begins()
       this.entries = [...this.entries.slice(0, this.active + 1), url]
       this.active = this.entries.length - 1
       this.#arrives(url)
     }
     reload() {
+      this.#begins()
       this.#arrives(this.url)
     }
     focus() {
@@ -140,7 +158,7 @@ const fake = await vi.hoisted(async () => {
       return this.bounds
     }
   }
-  return { View, Contents, keys }
+  return { View, Contents, keys, views }
 })
 
 /** Whether the app is ready, and what reached the storage of the browser: Electron throws for it before ready. */
@@ -184,7 +202,10 @@ const { Browsers, clearBrowsingData, keepBrowsingData, nameBrowser } = await imp
 /** What the window of Vecdo was told. */
 const sent: unknown[][] = []
 const window = {
-  contentView: { addChildView() {}, removeChildView() {} },
+  contentView: {
+    addChildView: (view: unknown) => fake.views.add(view),
+    removeChildView: (view: unknown) => fake.views.delete(view),
+  },
   webContents: {
     send: (name: string, ...args: unknown[]) => void sent.push([name, ...args]),
     getZoomFactor: () => 1,
@@ -205,6 +226,7 @@ const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 let browsers: InstanceType<typeof Browsers>
 beforeEach(() => {
   fake.View.made = []
+  fake.views.clear()
   sent.length = 0
   Object.assign(fake.keys, { inFront: true, at: 'the message box' })
   browsers = new Browsers(window as never, { devtoolsMs: 30, settleMs: SETTLE })
@@ -562,6 +584,22 @@ test('a page of an agent takes no keys from the message box, whatever opens in i
   await browsers.open('shop', 'http://localhost:3000/cart')
   contents.reload()
   expect(fake.keys.at).toBe('the message box')
+})
+
+test('nor does a page whose program stopped, when it loads again in a window in front or behind others', async () => {
+  await browsers.open('shop', 'http://localhost:3000/')
+  const { view, contents } = pageOf('shop')
+  const stops = () => contents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 1 })
+  for (const inFront of [true, false]) {
+    fake.keys.inFront = inFront
+    stops()
+    await browsers.open('shop', 'http://localhost:3000/cart')
+    stops()
+    browsers.act('shop', 'reload')
+    expect(contents.isCrashed()).toBe(false)
+    expect(fake.keys.at).toBe('the message box')
+  }
+  expect([...fake.views]).toEqual([view])
 })
 
 test('a page that the user opened gets the keys once the panel shows it, and only of a window in front', () => {

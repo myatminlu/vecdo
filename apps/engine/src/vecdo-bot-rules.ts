@@ -463,7 +463,7 @@ export function workingForBot(store: Store): string[] {
   if (led.size === 0) return []
   const works = ({ status, lined }: Chat) =>
     status === 'running' || status === 'waiting' || (status === 'interrupted' && lined !== undefined)
-  return store.listChats().flatMap((chat) => (led.has(chat.id) && works(chat) ? [chat.id] : []))
+  return store.chatsInTurn().flatMap((chat) => (led.has(chat.id) && works(chat) ? [chat.id] : []))
 }
 
 /** How many more agents work when a message starts a chat: none where it has a turn, which the message goes to. */

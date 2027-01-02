@@ -6,6 +6,7 @@ import {
   AGENT_WORLD,
   aboutScript,
   fieldScript,
+  filledScript,
   lookScript,
   pointScript,
   scrollScript,
@@ -73,6 +74,12 @@ async function settled(contents: WebContents): Promise<void> {
 const inWorld = (contents: WebContents, code: string) =>
   contents.executeJavaScriptInIsolatedWorld(AGENT_WORLD, [{ code }], true)
 
+/** What the page shows. To look is no press, for which Chromium would take a script with `true`, as above. */
+const lookAt = async (contents: WebContents): Promise<string> => {
+  const look = contents.executeJavaScriptInIsolatedWorld(AGENT_WORLD, [{ code: lookScript() }])
+  return String((await look.catch(() => '')) ?? '')
+}
+
 /** A picture of the page of a task, PNG, at most as wide as a screen, also while it is hidden. */
 async function picture(browsers: Browsers, tab: string): Promise<{ mediaType: string; data: string } | null> {
   let image = await browsers.picture(tab, Date.now() + PICTURE_MS)
@@ -100,20 +107,47 @@ const CHANGED =
   'Nothing was clicked: this element changed in that moment. Look at the page again with browser_look, and then click it.'
 const takenBy = (other: string) =>
   `Nothing was clicked: "${other}" would get the click there, and not this element. Click that one, or close what is in the way first.`
+const AGAIN =
+  'Nothing was done in the page now. Nobody had used it for a long time, so it loaded again since you used it last: what was open in it, or changed by a script, is not any more, and its elements have other names.'
 const CLOSED = 'The user closed the browser of this task. Open the page again with browser_open when you need it.'
 
 /** What may press something in the page, and so open another one. */
 const PRESSES: ReadonlySet<BrowserCommand['action']> = new Set(['click', 'type', 'press', 'run'])
+/** What needs no page that is there: what the engine asks first, an address to open, and what the console said. */
+const WITHOUT_PAGE: ReadonlySet<BrowserCommand['action']> = new Set(['where', 'open', 'logs'])
+/** How long a command waits for a page that rested, which is less than the engine gives the shortest of them. */
+const BACK_MS = 8_000
+
+/**
+ * Brings back a page that rested since its agent used it last (page-rest.ts), and says so in the place of an answer, once
+ * it is there. Nothing else is done in it by that command: whether the agent may do it the engine judged by the page that
+ * was there before, and this one may have come back as another one, like the sign-in of its site elsewhere. `null` when it
+ * did not rest.
+ */
+async function backAgain(browsers: Browsers, tab: string): Promise<string | null> {
+  browsers.wake(tab)
+  const contents = browsers.existing(tab)
+  if (!contents || !browsers.cameBack(tab)) return null
+  const until = Date.now() + BACK_MS
+  while (browsers.cameBack(tab) === 'loads' && Date.now() < until) await wait(50)
+  await loaded(contents, Math.max(until - Date.now(), 0))
+  if (browsers.existing(tab) !== contents) return CLOSED
+  if (browsers.cameBack(tab) === 'loads') return `${AGAIN} It still loads. Try it again in a moment.`
+  browsers.heard(tab)
+  return `${AGAIN} ${browsers.problem(tab) ?? 'Look at it with browser_look first.'}`
+}
 
 /** Does what an agent asked in the page of `tab`, and answers with the page after it. */
-export function runForAgent(browsers: Browsers, tab: string, command: BrowserCommand): Promise<BrowserReply> {
+export async function runForAgent(browsers: Browsers, tab: string, command: BrowserCommand): Promise<BrowserReply> {
+  const again = WITHOUT_PAGE.has(command.action) ? null : await backAgain(browsers, tab)
+  if (again !== null) return failure(again)
   const work = () => does(browsers, tab, command)
   return PRESSES.has(command.action) ? browsers.pressedByAgent(tab, work) : work()
 }
 
 async function does(browsers: Browsers, tab: string, command: BrowserCommand): Promise<BrowserReply> {
   const reply = async (said: string, contents: WebContents, look = true): Promise<BrowserReply> => {
-    const page = look ? String((await inWorld(contents, lookScript()).catch(() => '')) ?? '') : ''
+    const page = look ? await lookAt(contents) : ''
     const text = [said, page].filter(Boolean).join('\n\n')
     return { ok: true, url: contents.getURL(), title: contents.getTitle(), text, picture: null }
   }
@@ -204,6 +238,8 @@ async function does(browsers: Browsers, tab: string, command: BrowserCommand): P
         )
       }
       if (field.problem) return failure(field.problem)
+      // Before the keys, because Enter may bring the next page, which has nothing of it.
+      browsers.wrote(tab)
       if (field.ready) {
         const tools = await devtools(contents)
         if (command.text === '') await press(contents, tools, 'Backspace')
@@ -215,6 +251,7 @@ async function does(browsers: Browsers, tab: string, command: BrowserCommand): P
       return reply(field.chosen ? `Chose "${command.text}".` : 'Typed it.', contents)
     }
     case 'press': {
+      browsers.wrote(tab)
       const done = await press(contents, await devtools(contents), command.key)
       if (!done)
         return failure(`There is no key ${command.key}. Use a name like Enter, Escape, Tab, ArrowDown or a letter.`)
@@ -247,6 +284,8 @@ async function does(browsers: Browsers, tab: string, command: BrowserCommand): P
       return reply(said, contents, false)
     }
     case 'run': {
+      const filled = (after: boolean) => inWorld(contents, filledScript(after)).catch(() => {})
+      await filled(false)
       try {
         const result: unknown = await contents.executeJavaScript(command.script, true)
         const json = result === undefined ? 'undefined' : JSON.stringify(result, null, 2)
@@ -254,6 +293,9 @@ async function does(browsers: Browsers, tab: string, command: BrowserCommand): P
         return reply(text, contents, false)
       } catch (error) {
         return failure(`The script failed: ${error instanceof Error ? error.message : String(error)}`)
+      } finally {
+        // Nobody waits for it: a script that went to another page took this one with it.
+        void filled(true)
       }
     }
     case 'read': {

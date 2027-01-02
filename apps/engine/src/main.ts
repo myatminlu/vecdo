@@ -19,12 +19,16 @@ import { Network } from './network.ts'
 import { startWithoutDebugger, withoutDebugger } from './no-debugger.ts'
 import { ghRelease } from './own-gh.ts'
 import { gitRelease } from './own-git.ts'
+import { markEyes, unmark } from './program-marks.ts'
 import { hostService } from './service.ts'
 import { SshKeys } from './ssh-keys.ts'
 import { guardBin, windowsHelper } from './windows-helper.ts'
 
 // Before anything else: an engine that a signal could open a debugger in starts again without that.
 startWithoutDebugger()
+// One that an agent started has the mark of its task, which nothing that this one starts gets: not the terminals of the
+// user, nor the tasks of this one, which have marks of their own.
+unmark(process.env)
 
 // On Windows the guard is there when the helper finds that this Windows has it. Its programs reach the network only
 // through the proxy of the engine, which keeps the hosts of each task, and goes through the user's own proxy where
@@ -94,13 +98,14 @@ const engine = await startEngine(dataDir, adapters, {
   watchLimits: true,
   local: localEyes,
   computer: computerEyes(),
+  leftBehind: { eyes: markEyes() },
   services: { hands: dockerHands() },
   maintainClis: true,
   ownGit: { git: gitRelease() },
   ownGh: { release: ghRelease() },
   service,
   // engine.quit ends it like SIGTERM, which Windows does not have.
-  quit: () => void stop(),
+  quit: (forGood) => void stop(forGood),
 }).catch((error: Error) => {
   // Started by the session while one runs already, like one that the app started: that one goes on.
   if (/Another engine is already using/.test(error.message)) {
@@ -113,11 +118,14 @@ const engine = await startEngine(dataDir, adapters, {
 console.log(`${APP.name} engine is listening on ${engine.url}, data in ${dataDir}`)
 
 let closing = false
-/** Stops every task, closes the engine and ends it, also when something in it never ends. */
-async function stop(): Promise<void> {
+/**
+ * Stops every task, closes the engine and ends it, also when something in it never ends. `forGood`: no other one goes on
+ * right after it.
+ */
+async function stop(forGood = false): Promise<void> {
   if (closing) return
   closing = true
-  if (!(await closesInTime(engine.close()))) {
+  if (!(await closesInTime(engine.close({ forGood })))) {
     console.error(`The engine still waited for ${engine.closingAt()} after ${ENDS_WITHIN_MS / 1_000} s, so it ended.`)
   }
   await sshKeys?.close()
