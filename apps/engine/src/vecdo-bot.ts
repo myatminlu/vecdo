@@ -508,10 +508,12 @@ export class VecdoBot implements BotWakes {
    * right.
    */
   #awake(now: number): number {
-    this.#awakeSince = now - this.#last > this.#delays.sleptMs ? now : Math.min(this.#awakeSince, now)
+    this.#awakeSince = this.#wokeAt(now)
     this.#heldAt = Math.min(this.#heldAt, now)
     return Math.max(this.#awakeSince, this.#heldAt)
   }
+
+  #wokeAt = (now: number): number => (now - this.#last > this.#delays.sleptMs ? now : Math.min(this.#awakeSince, now))
 
   /**
    * Its goals for the bot itself. While it looks at them nobody else is told that nothing goes on there, but it has to hear
@@ -2012,7 +2014,8 @@ export class VecdoBot implements BotWakes {
     const last = this.#store.lastEventAt(turnId)
     // The end of a wait for room is no event of the turn, and only then its agent began.
     const moved = last === null ? null : Math.max(last, this.#runner.begunAt(turnId) ?? 0)
-    if (moved === null || now - Math.max(moved, this.#awakeSince) < this.#delays.stuckMs) return null
+    // How a task stands may be asked right after a sleep, in which nothing could move, before the clock is looked at.
+    if (moved === null || now - Math.max(moved, this.#wokeAt(now)) < this.#delays.stuckMs) return null
     // Its checks wait for those of other tasks (check-queue.ts), or its agent for room (start-line.ts): both always go on
     // by themselves.
     return this.#runner.waitsToCheck(turnId) || this.#runner.waitsForRoom(turnId) ? null : moved
