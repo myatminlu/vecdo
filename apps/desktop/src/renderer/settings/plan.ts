@@ -1,6 +1,7 @@
 import {
   type Account,
   AGENT_NAMES,
+  type Agent,
   ago,
   type Chat,
   dollars,
@@ -13,6 +14,8 @@ import {
   type Settings,
   type SettingsPlace,
   type Skill,
+  WITHOUT_METRICS,
+  WITHOUT_TELEMETRY,
 } from '@vecdo/protocol'
 import { shortPath } from '../../shared/paths.ts'
 import { nextMonth } from '../composer/limits.ts'
@@ -193,6 +196,34 @@ export const answerAfterLabel = (minutes: number | null) =>
 export function withoutDefault(settings: Settings, family: Family): Settings['defaults'] {
   const { [family]: _gone, ...rest } = settings.defaults
   return rest
+}
+
+/**
+ * The switch for the telemetry of Claude Code, with what goes with it, which the user reads before they turn it off.
+ * `null`: the engine is older and turns nothing off. Where Vecdo itself was started without that telemetry, the switch
+ * never says that it is sent (`Agent.telemetryOff`), and with nothing left that it changes, it cannot be pressed.
+ */
+export function telemetryRow(
+  { claudeTelemetry }: Pick<Settings, 'claudeTelemetry'>,
+  agent: Pick<Agent, 'telemetryOff'> | null,
+): { on: boolean; fixed: boolean; detail: string } | null {
+  if (claudeTelemetry === undefined) return null
+  const { metrics = null, errors = null } = agent?.telemetryOff ?? {}
+  if (metrics && errors) {
+    const started = `Off, because Vecdo was started with ${metrics} and ${errors}, which it leaves as they are.`
+    return { on: false, fixed: true, detail: `${started} ${WITHOUT_METRICS}` }
+  }
+  const part = metrics
+    ? `Now only error reports, because Vecdo was started with ${metrics}.`
+    : errors
+      ? `Now only usage metrics, because Vecdo was started with ${errors}.`
+      : null
+  const sent = claudeTelemetry
+    ? (part ?? 'Claude Code sends them to Anthropic by itself.')
+    : 'Claude Code sends none of them to Anthropic.'
+  const begins = 'An agent that works now follows a change from its next turn.'
+  const without = metrics && claudeTelemetry ? WITHOUT_METRICS : WITHOUT_TELEMETRY
+  return { on: claudeTelemetry, fixed: false, detail: `${sent} ${without} ${begins}` }
 }
 
 /** A command line as its words, like a shell splits it: spaces apart, quotes keep spaces in a word. */

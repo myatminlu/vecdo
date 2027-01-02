@@ -1,5 +1,6 @@
 import {
   type Account,
+  ago,
   answeredItself,
   type Backup,
   type BotAside,
@@ -18,7 +19,7 @@ import {
   isPaused,
   lasted,
   ledTasks,
-  leftOf,
+  leftNow,
   type Manages,
   PERMISSION,
   type Project,
@@ -631,10 +632,11 @@ export function untilWord(at: number, now = Date.now()): string {
  * the user as of someone else, so the one reason that is about the user is said to them here.
  */
 export function loginWord(
-  { left, closed, lentUntil = null }: Pick<BotLogin, 'left' | 'closed' | 'lentUntil'>,
+  { left, leftAt = null, closed, lentUntil = null }: Pick<BotLogin, 'left' | 'leftAt' | 'closed' | 'lentUntil'>,
   keep: number,
 ): { text: string; closed: boolean; why: string | null } {
-  const text = left === null ? 'not known yet' : `${Math.round(left)}% left`
+  const text =
+    left === null ? 'not known yet' : `${Math.round(left)}% left${leftAt === null ? '' : ` ${ago(leftAt)} ago`}`
   const kept = closed !== null && left !== null && left < keep
   return {
     text,
@@ -676,10 +678,12 @@ export function botLogins(accounts: readonly Account[], ticked: readonly string[
 export function loginDetail(account: Account, bot: VecdoBot, keep: number): string {
   if (!account.info?.signedIn) return 'signed out'
   const known = bot.board.logins.find(({ accountId }) => accountId === account.id)
-  const left = known ? known.left : account.info.limits.length > 0 ? leftOf(account) : null
+  const own = leftNow(account, account.info.models.find(({ isDefault }) => isDefault)?.id ?? null)
+  const left = known ? known.left : account.info.limits.length > 0 ? own.left : null
+  const leftAt = known ? known.leftAt : own.sure ? null : own.at
   const lentUntil = known?.lentUntil ?? null
   const { text, why } = loginWord(
-    { left, lentUntil, closed: known?.closed ?? (isPaused(account) ? 'Paused' : null) },
+    { left, leftAt, lentUntil, closed: known?.closed ?? (isPaused(account) ? 'Paused' : null) },
     keep,
   )
   return [text, why].filter(Boolean).join(' · ')

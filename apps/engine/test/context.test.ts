@@ -657,6 +657,8 @@ test('every agent understands by itself when the user wants to see it first, and
     'Start it without a window or in the background, like the emulator with -no-window',
   )
   expect(input.instructions).toContain('do not type them: ask the user to do it themselves')
+  // No agent says that it is a person.
+  expect(input.instructions).toContain('like "Verify you are human": do not press it, and ask them')
   // It is the browser for every check, also where a skill or a habit says another, as the owner decided on 2026-12-10:
   // the screenshots go into the chat, and a password never does.
   expect(input.instructions).toContain('The browser of this task is the browser for every check that you do yourself')

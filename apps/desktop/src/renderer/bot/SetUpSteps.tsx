@@ -17,6 +17,7 @@ import {
   type Goes,
   joined,
   keysWords,
+  leftText,
   onceOn,
   opusOf,
   type Step,
@@ -33,7 +34,7 @@ export function WorksOnStep({ accounts, draft, keep, now, asks, onChange }: Asks
   const own = botAccounts(accounts, draft.logins).filter((account) => !standsOf(account, now).out)
   const chosen = own.find(({ id }) => id === draft.worksOn?.accountId)
   const takes = workerOf({ logins: draft.logins, worksOn: null }, accounts, 0, now)
-  const left = takes && standsOf(takes.account, now).left
+  const stands = takes && standsOf(takes.account, now)
   const others = accounts.filter(({ id, family }) => family !== 'claude' && draft.logins.includes(id))
   const notes = [
     !chosen && 'To choose its model and effort, pick an account.',
@@ -58,7 +59,7 @@ export function WorksOnStep({ accounts, draft, keep, now, asks, onChange }: Asks
               The one with the most left
               {takes &&
                 !draft.worksOn &&
-                `. Now ${takes.account.label}${left === null ? '' : `, ${Math.round(left)}%`}`}
+                `. Now ${takes.account.label}${!stands || stands.left === null ? '' : `, ${leftText(stands, now)}`}`}
             </span>
           )}
         />

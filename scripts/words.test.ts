@@ -77,7 +77,7 @@ const ALLOWED: { why: string; in: Record<string, string[]> }[] = [
       'apps/engine/src/full-permission.ts': ['login logout signin'],
       'apps/engine/src/github.ts': ['author { login }', '{id, login, name}'],
       'apps/engine/src/goes-live.ts': ['creator { login }', '.owner.login end', '.creator.login}'],
-      'apps/engine/src/guard.ts': ['Login Data', 'logins\\\\.json'],
+      'apps/engine/src/guard.ts': ['Login Data', 'logins\\\\.json', 'logins-backup\\\\.json'],
       'apps/engine/src/line-runs.ts': ['--posix --login --verbose'],
       'apps/engine/src/plain-lines.ts': ['hosts.yml logins.json key4.db'],
       'apps/engine/src/policy.ts': [

@@ -12,6 +12,7 @@ import {
   isPaidFor,
   isPaused,
   leftNow,
+  leftWithAge,
   loginChanged,
   loginsBeside,
   newTaskModel,
@@ -78,10 +79,15 @@ export function closedFor(account: Account, model: string | null, rules: LoginRu
   if (!logins.includes(account.id)) return 'is not ticked in Settings › Vecdo Bot'
   const broken = brokenLogin(account, now)
   if (broken) return broken
-  const { left } = leftNow(account, model, now)
-  if (left === null) return keep > 0 ? 'has not said yet how much is left' : null
+  const known = leftNow(account, model, now)
+  const { left, careful } = known
+  if (left === null || careful === null) return keep > 0 ? 'has not said yet how much is left' : null
   if (left <= 0) return 'has nothing left now'
-  if (left < keptOf(account, rules, now)) return `has ${Math.floor(left)}% left, and ${keep}% are kept for the owner`
+  const kept = keptOf(account, rules, now)
+  if (left < kept) return `has ${leftWithAge(known, now)}, and ${keep}% are kept for the owner`
+  // An old figure closes it once agents and other apps may have used the rest since, and never opens it.
+  if (kept > 0 && careful < kept)
+    return `had ${leftWithAge(known, now)}, so maybe less than the ${keep}% that are kept for the owner`
   return null
 }
 
@@ -135,9 +141,9 @@ export function lendable(
 ): { left: number; until: number } | { why: string } {
   const closed = closedFor(account, model, { logins: rules.logins, keep: 0 }, now)
   if (closed) return { why: closed }
-  const { left } = leftNow(account, model, now)
-  if (left === null) return { why: 'has not said yet how much is left' }
-  if (left >= keptOf(account, rules, now)) return { why: 'may be used already' }
+  const { left, careful } = leftNow(account, model, now)
+  if (left === null || careful === null) return { why: 'has not said yet how much is left' }
+  if (careful >= keptOf(account, rules, now)) return { why: 'may be used already' }
   const until = tightestLimit(account.info?.limits ?? [], model, now)?.resetsAt ?? null
   return until === null ? { why: 'does not say when its limit resets' } : { left, until }
 }
@@ -148,7 +154,7 @@ export function openLogins(store: Store, model: (account: Account) => string | n
   return store
     .listAccounts()
     .filter((account) => account.kind === 'login' && closedFor(account, model(account), rules, now) === null)
-    .map((account) => ({ account, left: leftNow(account, model(account), now).left ?? 0 }))
+    .map((account) => ({ account, left: leftNow(account, model(account), now).careful ?? 0 }))
     .toSorted((a, b) => b.left - a.left)
     .map(({ account }) => account)
 }
@@ -168,10 +174,15 @@ export function keysAtLimit(
   const rules = botRules(store, now)
   if (rules.keysAtLimit !== true) return []
   const ofFamily = store.listAccounts().filter((account) => family === null || account.family === family)
+  // Nobody knows that nothing is left: it was never said, or only the age of what was said closes the login.
+  const maybeOpen = (account: Account) => {
+    const { left } = leftNow(account, model(account), now)
+    return left === null || (left > 0 && left >= keptOf(account, rules, now))
+  }
   const mayHave = (account: Account) =>
     rules.logins.includes(account.id) &&
     (closedFor(account, model(account), rules, now) === null ||
-      (brokenLogin(account, now) === null && leftNow(account, model(account), now).left === null))
+      (brokenLogin(account, now) === null && maybeOpen(account)))
   if (ofFamily.some(mayHave)) return []
   return ofFamily
     .filter((account) => account.kind === 'key' && closedFor(account, model(account), rules, now) === null)
@@ -319,7 +330,7 @@ export function botWorker(
     const efforts = listed ? botEfforts(listed) : []
     const effort = wanted?.effort && efforts.includes(wanted.effort) ? wanted.effort : null
     const closed = closedFor(account, model, rules, now) ?? (model ? null : 'has no Opus')
-    return { account, model, effort, chosen: wanted !== null, closed, left: leftNow(account, model, now).left ?? 0 }
+    return { account, model, effort, chosen: wanted !== null, closed, left: leftNow(account, model, now).careful ?? 0 }
   })
   const [best] = looked
     .filter(({ closed, account }) => closed === null && !except.has(account.id))
@@ -419,21 +430,28 @@ export function mayTakeOver(
 /**
  * Why Vecdo does not go on by itself with an account in a chat of Vecdo Bot, like when its limit resets: it has less
  * than the user keeps for themselves. `null` for every other chat. A task that the user handed over stays on the login
- * that they chose for it, also when they did not tick it for new ones. `left`: in percent, unless what its CLI said last.
+ * that they chose for it, also when they did not tick it for new ones. `left`: in percent, unless what is left at least by
+ * what its CLI said last, which is less than it said where that is old.
  */
 export function keptFrom(
   store: Store,
   chatId: string,
   account: Account,
   model: string,
-  left = leftNow(account, model).left,
+  left = leftNow(account, model).careful,
 ): string | null {
   if (!ofBot(store, chatId)) return null
   const rules = botRules(store)
   const { keep } = rules
   return left === null || left >= keptOf(account, rules, Date.now())
     ? null
-    : `${account.label} has ${Math.floor(left)}% left, and ${keep}% are kept for you in Settings › Vecdo Bot.`
+    : `${account.label} ${keptWords(account, model, left)}, and ${keep}% are kept for you in Settings › Vecdo Bot.`
+}
+
+/** Like "has 12% left", or "had 27% left 1h ago, not known since" where only the age of that says that it may be less. */
+function keptWords(account: Account, model: string, left: number): string {
+  const known = leftNow(account, model)
+  return known.sure || known.left === null ? `has ${Math.floor(left)}% left` : `had ${leftWithAge(known)}`
 }
 
 /**

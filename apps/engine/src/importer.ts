@@ -100,6 +100,7 @@ export class Importer {
           }
         }
         const script = adapter.installScript?.()
+        const telemetryOff = adapter.telemetryOff?.()
         return {
           family,
           path: found?.path ?? null,
@@ -108,6 +109,7 @@ export class Importer {
           ...(script ? { installable: !found && !custom } : {}),
           ...(found && script ? { updateable: !custom && canUpdateCli(this.#adapters, family, found.path) } : {}),
           ...(maintenance ? { maintenance } : {}),
+          ...(telemetryOff ? { telemetryOff } : {}),
         }
       }),
     )

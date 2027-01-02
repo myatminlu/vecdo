@@ -377,7 +377,7 @@ async function runInstaller(
   if (command) {
     if (signal?.aborted) return STOPPED
     beforeChange?.()
-    return run(command, dataDir, installerEnv(true), signal)
+    return run(command, dataDir, { ...installerEnv(true), ...adapter.ownEnv?.() }, signal)
   }
   const terminal = script.interpreter
     ? `curl -fsSL ${script.address} | ${script.interpreter}`
@@ -409,7 +409,7 @@ async function runInstaller(
       const command =
         scriptCommand?.(file) ??
         (script.interpreter ? [systemProgram(script.interpreter), file] : inWindowsPowerShell(file))
-      result = await run(command, folder, installerEnv(!!script.interpreter), signal)
+      result = await run(command, folder, { ...installerEnv(!!script.interpreter), ...adapter.ownEnv?.() }, signal)
     }
   } finally {
     try {

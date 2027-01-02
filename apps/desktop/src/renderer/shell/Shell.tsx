@@ -391,6 +391,15 @@ export function Shell({
     const pages = state.browsed.keep(kept)
     bridge?.browser.keep(pages)
   }, [state, data.loaded, browsing])
+  // What a page opens itself, like the window of a sign-in, is a tab of the same browser, until it closes itself.
+  useEffect(() => {
+    const opened = bridge?.browser.onOpened((opener, tab, front) => state.browsed.opened(opener, tab, front))
+    const closed = bridge?.browser.onClosed((tab) => state.browsed.closed(tab))
+    return () => {
+      opened?.()
+      closed?.()
+    }
+  }, [state])
 
   const realTasks = tasksOf(data.workspaces, data.chats)
   const pendingIds = new Set(pendingTasks.map((p) => p.workspaceId))

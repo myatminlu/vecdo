@@ -51,6 +51,18 @@ export function shownToolOf(panel: PanelState, hasTasks: boolean): Tool {
 }
 
 /**
+ * The tools that have a tab: Tasks only in a main chat. New tab has none beside a page of the chat that is shown, while it
+ * is there only because no tool is left: closing it closes the panel, which would take away the page that the user reads.
+ */
+export const toolTabsOf = (
+  panel: PanelState,
+  { pageShown, hasTasks }: { pageShown: boolean; hasTasks: boolean },
+): Tool[] => {
+  const standsForNone = pageShown && panel.tools.length === 1
+  return panel.tools.filter((tool) => (tool === 'tasks' ? hasTasks : tool !== 'new' || !standsForNone))
+}
+
+/**
  * The task whose browser the user sees in the panel now, `null` for none: the panel is open on Browser, and no page of
  * the chat is in its place. What an agent does in another browser, or in this one while it is hidden, leaves a dot.
  */

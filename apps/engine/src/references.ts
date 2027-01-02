@@ -4,6 +4,7 @@ import {
   FAMILY_NAMES,
   leftNow,
   leftOfBudget,
+  leftWithAge,
   type Project,
   type Reference,
   type Skill,
@@ -99,8 +100,10 @@ function refer(ref: Reference, { store, skills, stateOf }: From): Referred {
     if (!account || account.removedAt !== null) return { kind, gone: true }
     const model = taskModelOf(store, account)
     const closed = closedFor(account, model, botRules(store))
-    const { left: percent } = leftNow(account, model)
-    const left = account.kind === 'key' ? leftOfBudget(account) : percent === null ? null : `${Math.floor(percent)}%`
+    const left =
+      account.kind === 'key'
+        ? leftOfBudget(account)
+        : (leftWithAge(leftNow(account, model))?.replace(' left', '') ?? null)
     return { kind, account, left, closed }
   }
   if (kind === 'task') {

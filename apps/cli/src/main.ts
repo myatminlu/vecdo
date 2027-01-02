@@ -63,6 +63,7 @@ import {
   describeSkills,
   describeSync,
   describeTakenOut,
+  describeTelemetry,
   dim,
   follow,
   home,
@@ -125,6 +126,8 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo models <agent> auto               start them with the default model of the CLI again
   vecdo agents use <agent> <program>      use this program for an agent, like: vecdo agents use claude ~/bin/claude
   vecdo agents use <agent> auto           let Vecdo find it again
+  vecdo agents telemetry off              Claude Code sends Anthropic no usage metrics and error reports. It then also
+                                          loses older models and some commands, like /ultrareview. On: it sends them
   vecdo import                            the repositories that have chats of Claude Code and Codex
   vecdo import <name> ...                 add them, also with --all
   vecdo chats                             the chats of Claude Code and Codex in this repository, numbered
@@ -581,12 +584,14 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
 
   async agents(client, [action, agent, program]) {
     if (action === 'use') return useProgram(client, agent, program)
+    if (action === 'telemetry') return setTelemetry(client, agent)
     if (action) throw new Error(`Unknown: agents ${action}`)
-    const [agents, { cliPaths }] = await Promise.all([
+    const [agents, { cliPaths, claudeTelemetry }] = await Promise.all([
       client.request('agent.list', {}),
       client.request('settings.get', {}),
     ])
     for (const line of describeAgents(agents, cliPaths)) console.log(line)
+    for (const line of describeTelemetry(claudeTelemetry, agents)) console.log(line)
     console.log(dim('Add an account that is signed in already: vecdo accounts add <agent> "Main" --default'))
   },
 
@@ -1414,6 +1419,15 @@ async function useProgram(client: EngineClient, agent = '', program = ''): Promi
   await client.request('settings.set', { cliPaths: chosen })
   const found = (await client.request('agent.list', {})).filter((a) => a.family === family.data)
   for (const line of describeAgents(found, chosen)) console.log(line)
+}
+
+/** Whether Claude Code sends Anthropic its usage metrics and error reports, for every account. */
+async function setTelemetry(client: EngineClient, value = ''): Promise<void> {
+  if (value !== 'on' && value !== 'off')
+    throw new Error('Say "vecdo agents telemetry off", or "on". It is only about Claude Code.')
+  const { claudeTelemetry } = await client.request('settings.set', { claudeTelemetry: value === 'on' })
+  const agents = await client.request('agent.list', { programsOnly: true })
+  for (const line of describeTelemetry(claudeTelemetry, agents)) console.log(line)
 }
 
 async function addAccount(client: EngineClient, [agent, label]: string[]): Promise<void> {

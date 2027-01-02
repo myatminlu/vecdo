@@ -186,6 +186,8 @@ type GateHere = Pick<
 
 /** How old what a login has left may be, before its CLI is asked again for a new task. */
 const FRESH_MS = 5 * 60_000
+/** The bot asks for it itself before it begins, but not again so soon when nobody could say it. */
+const ASKS_AGAIN_MS = 10 * 60_000
 /** Whether so many more are more than the user allows. Where they chose no number, nothing is. */
 const isOver = ({ used, of }: { used: number; of: number | null }, more: number): boolean =>
   of !== null && used + more > of
@@ -268,6 +270,9 @@ export class VecdoBot implements BotWakes {
   /** The messages of the user in the turn that runs now which came from a terminal while an app of theirs is known. */
   #switching: Promise<unknown> = Promise.resolve()
   #closed = false
+  /** When the bot asked last what its logins have left before it begins, and whether it still does. */
+  #freshened = Number.NEGATIVE_INFINITY
+  #freshening = false
 
   constructor(parts: {
     store: Store
@@ -1294,6 +1299,7 @@ export class VecdoBot implements BotWakes {
   tell(chatId: string, ready: Ready[]): number | null {
     const now = this.#now()
     if (!this.isAwake()) return this.#delays.laterMs
+    if (this.#asksFirst(now)) return this.#delays.soonMs
     const worker = botWorker(this.#store, { now })
     if ('problem' in worker) {
       // What waits for its answer is the user's meanwhile.
@@ -1568,16 +1574,37 @@ export class VecdoBot implements BotWakes {
     }
   }
 
+  /**
+   * Whether the bot waits a moment until the CLIs have said what is left, where the last word of them is old: an account
+   * that rested is asked by nobody else while no app is open. Once for a while, so that a provider that says nothing
+   * neither holds it up nor is asked again and again.
+   */
+  #asksFirst(now: number): boolean {
+    if (this.#freshening) return true
+    const isOld = this.#old().some((account) => !leftNow(account, null, now).sure)
+    if (!isOld || Math.abs(now - this.#freshened) < ASKS_AGAIN_MS) return false
+    this.#freshened = now
+    this.#freshening = true
+    void this.freshen().finally(() => {
+      this.#freshening = false
+    })
+    return true
+  }
+
   /** Asks the CLIs of the ticked logins what is left, when that was said too long ago to start something on it. */
   async freshen(): Promise<void> {
+    await Promise.all(this.#old().map(({ id }) => this.#runner.check(id).catch(() => null)))
+  }
+
+  /** The ticked logins of which it was said too long ago. */
+  #old(): Account[] {
     const { logins } = botSettings(this.#store.getSettings())
     const now = this.#now()
-    const old = this.#store.listAccounts().filter((account) => {
+    return this.#store.listAccounts().filter((account) => {
       if (!logins.includes(account.id) || account.kind !== 'login' || isPaused(account, now)) return false
       const { sure, at } = leftNow(account, null, now)
       return !sure || (at !== null && now - at > FRESH_MS)
     })
-    await Promise.all(old.map(({ id }) => this.#runner.check(id).catch(() => null)))
   }
 
   /** Something of it has changed, so the board may look different. */

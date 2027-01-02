@@ -20,7 +20,7 @@ import iconTrash from '../assets/icon-trash.svg'
 import { Composer } from '../composer/Composer.tsx'
 import { activeChoice, pickedOf, startChoice } from '../composer/choice.ts'
 import { bridge } from '../engine.ts'
-import { modelName, relativeDay, usageLeft } from '../new-conversation/plan.ts'
+import { modelName, relativeDay, usageAge, usageLeft } from '../new-conversation/plan.ts'
 import { Confirm } from '../parts/Confirm.tsx'
 import { Menu, type MenuSection } from '../parts/Menu.tsx'
 import { Button, Icon, projectIcon, Toggle } from '../parts/parts.tsx'
@@ -713,6 +713,7 @@ export function AutomationEditor({
             model={choice ? modelName(choice.account, choice.model) : null}
             effort={choice?.effort ? EFFORT_NAMES[choice.effort] : null}
             left={choice ? usageLeft(choice.account, choice.model) : null}
+            age={choice ? usageAge(choice.account, choice.model) : null}
             low={choice ? isLow(choice.account, choice.model) : false}
             onSend={() => void save()}
             sendless

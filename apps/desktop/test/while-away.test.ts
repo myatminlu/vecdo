@@ -4,7 +4,7 @@ import type { AwayTrouble, BotAction, BotAway, Chat, ChatEvent, Project, VecdoBo
 import { awayWords } from '@vecdo/protocol'
 import { act, createElement, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, expect, onTestFinished, test, vi } from 'vitest'
 import {
   awayRows,
   awaySpan,
@@ -502,23 +502,59 @@ test('it is only a line once they write on, so that their words and the answer s
   expect(find('While you were away', holder)).toBeDefined()
 })
 
-test('the chat shows the card from its beginning, where what went wrong stands, and not from its end', async () => {
-  const [height, inner] = [vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get'), 600]
-  height.mockReturnValue(3000)
-  const client = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(inner)
+/** The chat in a layout that only pretends: it is 3000 high in a box of 600, and the card stands 1200 under its start. */
+async function laidOut() {
+  const height = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(3000)
+  const client = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(600)
   const places = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect')
-  // The chat begins at 100 on the screen, and the card 1200 further down in it.
-  places.mockImplementation(function (this: HTMLElement) {
-    return new DOMRect(0, this.getAttribute('aria-label') === 'While you were away' ? 1300 - box().scrollTop : 100)
+  onTestFinished(() => {
+    for (const one of [height, client, places]) one.mockRestore()
   })
   let holder: HTMLElement | null = null
   const box = () => (holder ?? document.body).querySelector<HTMLElement>('[class*="scroll"]') as HTMLElement
-  try {
-    holder = await draw(pageOf(world(), engine({ 'bot.away': () => withTrouble([trouble()]) }).client))
-    expect(box().scrollTop).toBe(1200 - 14)
-  } finally {
-    for (const one of [height, client, places]) one.mockRestore()
+  // The chat begins at 100 on the screen.
+  places.mockImplementation(function (this: HTMLElement) {
+    return new DOMRect(0, this.getAttribute('aria-label') === 'While you were away' ? 1300 - box().scrollTop : 100)
+  })
+  holder = await draw(pageOf(world(), engine({ 'bot.away': () => withTrouble([trouble()]) }).client))
+  return { holder, box: box() }
+}
+const AT_CARD = 1200 - 14
+
+test('the chat shows the card from its beginning, where what went wrong stands, and not from its end', async () => {
+  const { box } = await laidOut()
+  expect(box.scrollTop).toBe(AT_CARD)
+})
+
+test('the card that opens when they come back moves nothing that they read further up, unless they ask for it', async () => {
+  const { holder, box } = await laidOut()
+  const goes = (top: number) =>
+    act(async () => {
+      box.scrollTop = top
+      box.dispatchEvent(new Event('scroll'))
+    })
+  let at = NOW
+  const comesBack = async () => {
+    await act(async () => void window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a' })))
+    at += 31 * 60_000
+    vi.setSystemTime(at)
+    await act(async () => void window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a' })))
+    await flush()
   }
+  await click(button('Fold to a line', holder))
+  await goes(400)
+  await comesBack()
+  expect(card(holder)).not.toBeNull()
+  expect(box.scrollTop).toBe(400)
+  // With a press on its line they ask for it.
+  await click(button('Fold to a line', holder))
+  await click(button('While you were away · 9 h', holder))
+  expect(box.scrollTop).toBe(AT_CARD)
+  // And at the end of the chat they see it, as what went wrong is more than what was said last.
+  await click(button('Fold to a line', holder))
+  await goes(2400)
+  await comesBack()
+  expect(box.scrollTop).toBe(AT_CARD)
 })
 
 /** The pointer goes down on it and up again. `half`: which one of quick presses at that place it is. */

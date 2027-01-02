@@ -41,6 +41,7 @@ import {
   isPaused,
   LOW_LEFT,
   leftNow,
+  leftWithAge,
   linedWords,
   modelKey,
   type Project,
@@ -441,7 +442,7 @@ class App {
     }
     if (!account.info?.limits.length) return ''
     const known = leftNow(account, this.#model)
-    if (!known.sure || known.left === null) return 'not sure what is left'
+    if (!known.sure || known.left === null) return leftWithAge(known) ?? 'not sure what is left'
     const left = Math.round(known.left)
     return left <= LOW_LEFT ? amber(`${left}% left`) : `${left}% left`
   }
@@ -1148,7 +1149,10 @@ class App {
       const general = all.filter(({ model }) => model === null)
       const limits = (general.length > 0 ? general : all).map(describeLimit)
       const left = limits.map(({ text, resets }) => `${text}${resets && `, ${resets}`}`).join(' · ')
-      const said = !info ? 'did not answer' : info.signedIn ? left || 'no limits reported' : 'not signed in'
+      // An old figure says how old it is.
+      const { sure, at } = leftNow(account, this.#model)
+      const old = sure || left === '' ? '' : `not sure, as of ${at === null ? 'some time' : ago(at)} ago: `
+      const said = !info ? 'did not answer' : info.signedIn ? old + left || 'no limits reported' : 'not signed in'
       // First, because what is left can be cut off: the user can still choose it, which only Vecdo itself never does.
       return {
         value: id,

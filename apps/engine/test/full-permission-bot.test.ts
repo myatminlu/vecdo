@@ -33,6 +33,7 @@ import {
   looks,
   PATIENTLY,
   RAN,
+  rests,
   says,
   settled,
   setup,
@@ -93,7 +94,8 @@ test('a task of Vecdo Bot goes on until it is done, and nobody sees a card or is
   )
   expect((await log('aside')).map(({ text }) => text)).toContain(`Left out, from "Shop": ${DEPLOY}`)
   expect([...(await log('allow')), ...(await log('refused'))]).toEqual([])
-  await vi.waitFor(() => expect(wokenFor(world)).toEqual(['task.handed', 'task.finished']), PATIENTLY)
+  // Until it rests: its chat says that a turn began a while before its agent is given what it reads there.
+  await rests(world, () => expect(wokenFor(world)).toEqual(['task.handed', 'task.finished']))
   // It reads that something was left out, of which kind, and no word of its agent.
   const told = world.botInputs().at(-1)?.text
   expect(told).toMatch(new RegExp(`Left out this week, .* \\(${theirs.length}\\)\\.`))

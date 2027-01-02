@@ -83,6 +83,16 @@ const bridge: Bridge = {
       ipcRenderer.on('vecdo:browser-state', heard)
       return () => ipcRenderer.off('vecdo:browser-state', heard)
     },
+    onOpened: (listener) => {
+      const heard = (_: IpcRendererEvent, opener: string, tab: string, front: boolean) => listener(opener, tab, front)
+      ipcRenderer.on('vecdo:browser-opened', heard)
+      return () => ipcRenderer.off('vecdo:browser-opened', heard)
+    },
+    onClosed: (listener) => {
+      const heard = (_: IpcRendererEvent, tab: string) => listener(tab)
+      ipcRenderer.on('vecdo:browser-closed', heard)
+      return () => ipcRenderer.off('vecdo:browser-closed', heard)
+    },
     onKey: (listener) => {
       const heard = (_: IpcRendererEvent, press: PressedKey) => listener(press)
       ipcRenderer.on('vecdo:browser-key', heard)
