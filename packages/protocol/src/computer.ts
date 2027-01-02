@@ -86,7 +86,8 @@ export const LeftProgram = z.object({
   ended: z.boolean(),
   /**
    * By this the engine knows it for as long as it runs (`leftRunning.stop`): `program`, `container` or `simulator`, what
-   * the system calls it, and when it began. What belongs together has the same.
+   * the system calls it, and when it began, which another look may say a little differently (`isSameLeft`). What belongs
+   * together has the same.
    */
   id: z.string().optional(),
   /** Its data may be gone once it stops. */

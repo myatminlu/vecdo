@@ -3,14 +3,15 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import {
   type Chat,
   type ChatEvent,
+  isSameLeft,
   type LeftProgram,
   leftWords,
   RequestError,
+  SAME_START_MS,
   type TaskState,
   type Workspace,
 } from '@vecdo/protocol'
 import { closesInTime } from './closing.ts'
-import { isSameLeft, SAME_MS } from './computer.ts'
 import type { ComputerEyes } from './computer-look.ts'
 import { BUSY, type Ends, type EndTimes, type Found, GAP_MS, type Left, LeftPrograms } from './left-programs.ts'
 import type { Named, Stays } from './left-rules.ts'
@@ -594,7 +595,7 @@ export class LeftBehind {
 
   #clockOf({ key, startedAt, ports }: Left, now: number): Clock {
     const known = this.#clocks.get(key)
-    if (known && Math.abs(known.startedAt - startedAt) <= SAME_MS) return Object.assign(known, { ports })
+    if (known && Math.abs(known.startedAt - startedAt) <= SAME_START_MS) return Object.assign(known, { ports })
     const is = { rested: false, unread: false, busySince: null, told: false, failed: false, named: false }
     const clock: Clock = { startedAt, ports, since: now, ...is }
     this.#clocks.set(key, clock)

@@ -1,5 +1,5 @@
-import { type LeftProgram, leftWords, type TurnEvent } from '@vecdo/protocol'
-import { nameOf, SAME_MS } from './computer.ts'
+import { type LeftProgram, leftWords, SAME_START_MS, type TurnEvent } from '@vecdo/protocol'
+import { nameOf } from './computer.ts'
 import { EMULATOR, type Programs, type Running } from './computer-look.ts'
 import { leftRunning } from './instructions.ts'
 import { isKnownInside } from './missing-service.ts'
@@ -84,7 +84,7 @@ const fileName = ({ file }: Pick<Running, 'file'>) => file.replace(/^.*\//s, '')
  */
 export function markOf(one: Pick<Running, 'id' | 'started'>, marks: Seen['marks']): Marked | null {
   const is = marks.get(one.id)
-  return is && !is.over && Math.abs(is.started - one.started) <= SAME_MS ? is : null
+  return is && !is.over && Math.abs(is.started - one.started) <= SAME_START_MS ? is : null
 }
 
 /** The trees of the tasks of this Vecdo, but what the engine itself still leads to, like an agent that works. */

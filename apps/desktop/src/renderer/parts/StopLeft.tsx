@@ -1,5 +1,5 @@
 import type { EngineClient } from '@vecdo/client'
-import { type LeftProgram, leftWords } from '@vecdo/protocol'
+import { type LeftProgram, leftWords, withoutLeft } from '@vecdo/protocol'
 import { useState } from 'react'
 import styles from './StopLeft.module.css'
 import { isSecondHalf } from './useMeant.ts'
@@ -29,7 +29,7 @@ export function StopLeft({ programs, onStop }: { programs: readonly LeftProgram[
   /** What it stopped, by the ids. */
   const [stopped, setStopped] = useState<readonly string[]>([])
   const [problem, setProblem] = useState<string | null>(null)
-  const there = programs.filter(({ id = '' }) => !stopped.includes(id))
+  const there = withoutLeft(programs, stopped)
   const isOver = there.length === 0
   const loses = there.some((one) => one.loses)
   const stop = () => {

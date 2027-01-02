@@ -132,6 +132,16 @@ test('"Stop" ends what still runs, and once the chat went on or nobody can write
   expect(old.buttons()).not.toContain('Stop')
 })
 
+test('what has ended has no "Stop" any more, also where a later look says a little differently when it began', async () => {
+  const after = (id: string) => notice('You stopped python3 on port 8000.', { ...job, ended: true, byUser: true, id })
+  const onStopLeft: StopsLeft = async () => {}
+  for (const id of ['program 8 200', 'program 8 212', 'program 8 190'])
+    expect((await chat([started(), runs, after(id)], { onStopLeft })).buttons()).not.toContain('Stop')
+  // But another program got its number since, or another one ended.
+  for (const id of ['program 8 9200', 'program 81 200', 'container 8 200'])
+    expect((await chat([started(), runs, after(id)], { onStopLeft })).buttons()).toContain('Stop')
+})
+
 test('what may lose its data takes a second press, and never the second click of a double one', async () => {
   const ended: unknown[][] = []
   const onStop: StopsLeft = async (...all) => void ended.push(all)
@@ -173,8 +183,8 @@ test('what its task left since is stopped by the same button, which ends nothing
   const button = (...programs: LeftProgram[]) => createElement(StopLeft, { programs, onStop })
   const { place, buttons, press, again } = await show(button(job))
   await press('Stop')
-  // The last look still names it.
-  await again(button({ ...job }))
+  // The last look still names it, by a time that differs a little, as Linux says it.
+  await again(button({ ...job, id: 'program 8 212' }))
   expect(buttons()).toEqual(['Stopped'])
   // Its agent started a server meanwhile, which keeps what it has in the memory.
   const since: LeftProgram = { name: 'jupyter', ports: [8888], ended: false, id: 'program 9 300', loses: true }

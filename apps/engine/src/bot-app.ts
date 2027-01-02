@@ -9,6 +9,7 @@ import {
   fullAccessWords,
   getsFullAccess,
   type Idea,
+  isSameLeft,
   leftWords,
   type Method,
   memoryDayOfName,
@@ -27,7 +28,6 @@ import {
 import { z } from 'zod'
 import { wordsOf } from './asks.ts'
 import { isSecretFile } from './attachments.ts'
-import { isSameLeft } from './computer.ts'
 import { isEnvFile } from './env-files.ts'
 import { timeOf } from './follow-ups.ts'
 import { JOINT, partOf, stands } from './idea-additions.ts'

@@ -11,6 +11,7 @@ import {
   type LeftProgram,
   percentOf,
   RequestError,
+  SAME_START_MS,
   type Workspace,
 } from '@vecdo/protocol'
 import {
@@ -47,8 +48,6 @@ const ONLINE_MS = 30_000
 const KEPT_MS = 10 * 60_000
 /** How far up the programs that started a program are followed. */
 const FAR = 40
-/** Two looks say when a program started to the second. One that differs more is another program with the same id. */
-export const SAME_MS = 3_000
 /** How many are named: those that use the processors the most and those that use the memory the most, so many of each. */
 const MOST_TASKS = 25
 const MOST_APPS = 14
@@ -104,18 +103,6 @@ export function nameOf(file: string): string {
 /** The app that a file belongs to, the outermost: "Google Chrome" also for its helpers. */
 const appIn = (file: string) => /\/([^/]+)\.app(?:\/|$)/.exec(file)?.[1]
 
-/** By what a client names what a task left running (`LeftProgram`): what it is, and when it began. */
-const inTwo = (id: string): [string, number] => {
-  const at = id.lastIndexOf(' ')
-  return [id.slice(0, at), Number(id.slice(at + 1))]
-}
-
-/** Whether two of these ids name the same, by looks that may say a little differently when it began. */
-export function isSameLeft(one: string, other: string): boolean {
-  const [[key, began], [otherKey, otherBegan]] = [inTwo(one), inTwo(other)]
-  return key === otherKey && Math.abs(began - otherBegan) <= SAME_MS
-}
-
 /**
  * How many processors each program kept busy between two looks, with the programs that it started and that ended
  * meanwhile: what those had used already at the first look is in the sum of the one that started them, and is taken off.
@@ -126,7 +113,7 @@ export function busyBetween(before: Programs, now: Programs, cores: number): Map
   if (seconds <= 0) return null
   const [was, is] = [before, now].map(({ all }) => new Map(all.map((one) => [one.id, one]))) as [ById, ById]
   const isSame = (one: Running, later: Running | undefined): later is Running =>
-    later !== undefined && Math.abs(one.started - later.started) <= SAME_MS
+    later !== undefined && Math.abs(one.started - later.started) <= SAME_START_MS
   const done = new Map<number, number>()
   for (const one of before.all) {
     if (isSame(one, is.get(one.id))) continue
@@ -143,7 +130,7 @@ export function busyBetween(before: Programs, now: Programs, cores: number): Map
         const ended = known ? Number(one.ended) - Number(first.ended) - (done.get(one.id) ?? 0) : 0
         used = one.used - first.used + Math.max(0, ended)
         // One that began since used all of it in between. An older one that the first look did not see says nothing yet.
-      } else if (one.started >= before.at - SAME_MS) used = one.used + (one.ended ?? 0)
+      } else if (one.started >= before.at - SAME_START_MS) used = one.used + (one.ended ?? 0)
       return [one.id, Math.min(cores, Math.max(0, used / seconds))]
     }),
   )

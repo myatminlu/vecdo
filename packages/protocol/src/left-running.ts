@@ -26,6 +26,25 @@ export function leftWords(all: readonly Named[]): string {
   return listed(alike.map(([one, { length }]) => (length > 1 ? `${length} × ${one}` : one)))
 }
 
+/** Two looks say when the same thing began to the second, or by the clock. One that differs more is another one. */
+export const SAME_START_MS = 3_000
+
+/** An id of a `LeftProgram` in two: what it is, and when it began. */
+const inTwo = (id: string): [string, number] => {
+  const at = id.lastIndexOf(' ')
+  return [id.slice(0, at), Number(id.slice(at + 1))]
+}
+
+/** Whether two ids of a `LeftProgram` name the same, by looks that may say a little differently when it began. */
+export function isSameLeft(one: string, other: string): boolean {
+  const [[key, began], [otherKey, otherBegan]] = [inTwo(one), inTwo(other)]
+  return key === otherKey && Math.abs(began - otherBegan) <= SAME_START_MS
+}
+
+/** What is there still of these, without what has these ids. */
+export const withoutLeft = (programs: readonly LeftProgram[], ids: readonly string[]): LeftProgram[] =>
+  programs.filter(({ id = '' }) => !ids.some((one) => isSameLeft(one, id)))
+
 /** A container or a simulator, which stands nowhere among the programs of its task. */
 export const isMachine = ({ id = 'program' }: Pick<LeftProgram, 'id'>): boolean => !id.startsWith('program')
 

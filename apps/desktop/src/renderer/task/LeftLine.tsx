@@ -1,4 +1,4 @@
-import { startAgain } from '@vecdo/protocol'
+import { startAgain, withoutLeft } from '@vecdo/protocol'
 import { useRef, useState } from 'react'
 import { StillV } from '../parts/PixelV.tsx'
 import press from '../parts/StopLeft.module.css'
@@ -23,7 +23,7 @@ export function LeftLine({
   onStop?: StopsLeft | undefined
 }) {
   const ended = programs.filter((one) => one.ended)
-  const there = stoppable(programs).filter(({ id = '' }) => !stopped.includes(id))
+  const there = withoutLeft(stoppable(programs), stopped)
   return (
     <div className={styles.line} data-message={seq}>
       <span className={styles.icon}>
