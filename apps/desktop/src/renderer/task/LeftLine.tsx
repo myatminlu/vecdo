@@ -1,4 +1,4 @@
-import { type LeftProgram, startAgain } from '@vecdo/protocol'
+import { startAgain } from '@vecdo/protocol'
 import { useRef, useState } from 'react'
 import { StillV } from '../parts/PixelV.tsx'
 import press from '../parts/StopLeft.module.css'
@@ -25,13 +25,13 @@ export function LeftLine({
   const ended = programs.filter((one) => one.ended)
   const there = stoppable(programs).filter(({ id = '' }) => !stopped.includes(id))
   return (
-    <div className={styles.line}>
+    <div className={styles.line} data-message={seq}>
       <span className={styles.icon}>
         <StillV />
       </span>
       <span className={styles.words}>{text}</span>
       <span className={styles.presses} data-copy="skip">
-        {ended.length > 0 && !over && onYes && <StartAgain programs={ended} text={text} seq={seq} onYes={onYes} />}
+        {ended.length > 0 && !over && onYes && <StartAgain count={ended.length} seq={seq} onYes={onYes} />}
         {there.length > 0 && !over && onStop && <StopLeft programs={there} onStop={onStop} />}
       </span>
       <span className={styles.rule} />
@@ -39,34 +39,25 @@ export function LeftLine({
   )
 }
 
-function StartAgain({
-  programs,
-  text,
-  seq,
-  onYes,
-}: {
-  programs: readonly LeftProgram[]
-  text: string
-  seq: number
-  onYes: SendsYes
-}) {
+function StartAgain({ count, seq, onYes }: { count: number; seq: number; onYes: SendsYes }) {
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
   /** The same message when it is pressed again after it did not go, so that it goes once. */
   const id = useRef<string | null>(null)
-  const words = startAgain(programs)
+  const words = startAgain(count)
+  const does = `Writes “${words}” here for you, as a reply to this`
   const say = () => {
     setBusy(true)
     setProblem(null)
     id.current ??= crypto.randomUUID()
-    onYes({ words, to: { seq, words: text } }, id.current).catch((error: unknown) => {
+    onYes({ words, to: { seq } }, id.current).catch((error: unknown) => {
       setBusy(false)
       setProblem(error instanceof Error ? error.message : String(error))
     })
   }
   return (
     <>
-      <button type="button" className={press.press} disabled={busy} title={`Writes “${words}” here`} onClick={say}>
+      <button type="button" className={press.press} disabled={busy} title={does} onClick={say}>
         {problem ? 'Try again' : 'Start again'}
       </button>
       {problem && (

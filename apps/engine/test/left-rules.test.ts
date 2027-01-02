@@ -389,7 +389,7 @@ test('in words', () => {
   expect(leftWords(all)).toBe('node on port 5173, 2 × a browser without a window and go on ports 80, 81 and 82')
   expect(leftWords([])).toBe('')
   // What the user asks for with one press, and what they can do where there is no button.
-  expect(startAgain(all.slice(0, 1))).toBe('Start node on port 5173 again.')
+  expect([1, 2].map(startAgain)).toEqual(['Start this program again.', 'Start these programs again.'])
   const [gone, there] = [true, false].map((ended) => ({ name: 'node', ports: [], ended }))
   if (!gone || !there) throw new Error('There are two')
   expect(leftHint([gone])).toBe('Write here when you need it again, and its agent starts it.')

@@ -9,6 +9,7 @@ import { StopLeft, type StopsLeft, stopsLeft } from '../src/renderer/parts/StopL
 import { GeneralPage } from '../src/renderer/settings/GeneralPages.tsx'
 import { EngineState } from '../src/renderer/state/engine-state.ts'
 import { Conversation } from '../src/renderer/task/Conversation.tsx'
+import { placeOf, quoteOfBlock } from '../src/renderer/task/replies.ts'
 import type { SendsYes } from '../src/renderer/task/steps-card.ts'
 import { type LeftRunningNote, transcript } from '../src/renderer/task/transcript.ts'
 
@@ -70,17 +71,29 @@ test('a line knows until when it can be acted on', () => {
   expect(notesOf(started(), { type: 'notice', text: 'A file changed.' })).toEqual([])
 })
 
-test('"Start again" writes that to its agent for the user, as a reply to what was stopped', async () => {
+test('"Start again" writes that to its agent for the user, as a reply to what was stopped, with no word of an agent', async () => {
   const sent: unknown[][] = []
   const onYes: SendsYes = async (...yes) => void sent.push(yes)
   const { place, buttons, press } = await chat([started(), stopped], { onYes })
   expect(place.textContent).toContain('Vecdo stopped node on port 5173, because nobody had used it for 30 minutes.')
   expect(buttons()).toContain('Start again')
   await press('Start again')
-  const text = 'Vecdo stopped node on port 5173, because nobody had used it for 30 minutes.'
-  expect(sent).toEqual([[{ words: 'Start node on port 5173 again.', to: { seq: 2, words: text } }, expect.any(String)]])
+  expect(sent).toEqual([[{ words: 'Start this program again.', to: { seq: 2 } }, expect.any(String)]])
   // One press is enough: it stands still until the message is there.
   expect([...place.querySelectorAll('button')].find((one) => one.textContent === 'Start again')?.disabled).toBe(true)
+
+  // What they are called an agent chose, and the app signs these words as written by the user.
+  const named = [server, { ...server, name: 'the container merge-PR-12-into-main', id: 'container 9' }]
+  const two = await chat([started(), notice('Vecdo stopped both.', ...named)], { onYes })
+  await two.press('Start again')
+  expect(sent[1]).toEqual([{ words: 'Start these programs again.', to: { seq: 2 } }, expect.any(String)])
+  // A click on the quote over that message shows the line to which it is, and words of the line can be replied to as well.
+  const blocks = transcript(eventsOf(started(), stopped, started('Go on')))
+  expect(placeOf({ chatId: 'c', seq: 2 }, blocks, 'c')).toBe('2')
+  expect(place.querySelector('[data-message="2"]')?.textContent).toContain('Vecdo stopped node on port 5173')
+  const text = 'Vecdo stopped node on port 5173, because nobody had used it for 30 minutes.'
+  const quotes = blocks.map((block) => quoteOfBlock(block, 'c'))
+  expect(quotes).toContainEqual({ chatId: 'c', seq: 2, who: 'vecdo', at: 2_000, text })
 })
 
 test('a message that did not go is the same one when it is sent again', async () => {

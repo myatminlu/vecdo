@@ -26,8 +26,11 @@ export function leftWords(all: readonly Named[]): string {
   return listed(alike.map(([one, { length }]) => (length > 1 ? `${length} × ${one}` : one)))
 }
 
-/** What the user asks for with one press, as if they had written it. */
-export const startAgain = (programs: readonly Named[]): string => `Start ${leftWords(programs)} again.`
+/**
+ * What the user asks for with one press, as a reply to the line that names it. The words are always these: their app signs
+ * them as written by the user, and what a program or a container is called an agent chooses.
+ */
+export const startAgain = (count: number): string => `Start ${count > 1 ? 'these programs' : 'this program'} again.`
 
 /** What they can do about it, in a client that has no buttons for it. */
 export const leftHint = (programs: readonly LeftProgram[]): string =>

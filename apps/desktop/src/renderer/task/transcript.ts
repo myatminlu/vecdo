@@ -370,6 +370,7 @@ export interface LeftRunningNote {
   text: string
   programs: LeftProgram[]
   seq: number
+  at: number
   stopped: string[]
   over: boolean
 }
@@ -762,7 +763,7 @@ export function transcript(events: ChatEvent[]): Block[] {
           const { programs } = event
           const ended = programs.flatMap((one) => (one.ended && one.id) || [])
           for (const left of lefts) left.stopped.push(...ended)
-          const left: LeftRunningNote = { kind: 'leftRunning', text, programs, seq, stopped: [], over: false }
+          const left: LeftRunningNote = { kind: 'leftRunning', text, programs, seq, at, stopped: [], over: false }
           lefts.push(left)
           note(key, left)
           break
