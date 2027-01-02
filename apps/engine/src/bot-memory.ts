@@ -148,7 +148,9 @@ export class BotMemories {
   }
 
   order({ was, now }: Params<'bot.order'>): string[] {
-    return this.#edit('orders', { under: '', was, now })
+    const has = ({ entries }: Standing) => entries.some(({ text }) => text === was)
+    const under = this.#notes.standing('orders').find(has)?.title ?? ''
+    return this.#edit('orders', { under, was, now })
   }
 
   #edit(note: string, { under, was, now }: Omit<Params<'bot.changeNote'>, 'note'>): string[] {

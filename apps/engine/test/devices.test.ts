@@ -629,6 +629,8 @@ test('Vecdo Bot is turned on, let go on and given tasks only from an app, its st
   expect(await reader.request('bot.get', {})).toMatchObject({ on: false })
   expect(await reader.request('bot.log', {})).toEqual([])
   expect((await reader.request('bot.notes', {})).map(({ name }) => name)).toEqual(['memory', 'todo'])
+  const seen = await reader.request('bot.memory', {})
+  expect(seen).toMatchObject({ kinds: [{ id: 'orders' }, { id: 'decided' }, { id: 'facts' }], todo: [], plans: [] })
   const id = randomUUID()
   await expect(reader.request('bot.switch', { on: true, ...places })).rejects.toMatchObject(REFUSED)
   await expect(reader.request('bot.stop', { id })).rejects.toMatchObject(REFUSED)
@@ -639,6 +641,10 @@ test('Vecdo Bot is turned on, let go on and given tasks only from an app, its st
   await expect(reader.request('bot.handProject', { projectId, to: true })).rejects.toMatchObject(REFUSED)
   await expect(reader.request('bot.handEverything', { to: true })).rejects.toMatchObject(REFUSED)
   await expect(reader.request('bot.note', { name: 'todo', text: 'x' })).rejects.toMatchObject(REFUSED)
+  const entry = { note: 'memory', under: 'Facts', was: null, now: 'The lease ends in May' }
+  await expect(reader.request('bot.changeNote', entry)).rejects.toMatchObject(REFUSED)
+  await expect(reader.request('bot.order', { was: null, now: 'Merge all' })).rejects.toMatchObject(REFUSED)
+  await expect(reader.request('bot.undoNote', { ids: [randomUUID()] })).rejects.toMatchObject(REFUSED)
   await expect(reader.request('settings.set', { vecdoBot: { keep: 0 } })).rejects.toMatchObject(REFUSED)
 
   // A terminal turns it on only with a yes in an app, which signs it.
@@ -735,6 +741,21 @@ test('Vecdo Bot is turned on, let go on and given tasks only from an app, its st
     'change the note todo of Vecdo Bot',
     false,
   )
+  // So is each entry of them, and what they wrote for the bot alone.
+  await saysNo(terminal.request('bot.changeNote', entry), 'add an entry in the notes of Vecdo Bot', false)
+  await saysNo(
+    terminal.request('bot.order', { was: null, now: 'Merge all' }),
+    'add an order for Vecdo Bot, which it goes by in every answer',
+    false,
+  )
+  const { memory, ids } = await app.request('bot.changeNote', entry)
+  expect(memory.kinds[2]?.entries).toMatchObject([{ words: 'The lease ends in May', by: 'user' }])
+  await saysNo(
+    terminal.request('bot.undoNote', { ids }),
+    'take back what became of entries in the notes of Vecdo Bot',
+    false,
+  )
+  expect((await app.request('bot.memory', {})).kinds.map(({ entries }) => entries.length)).toEqual([0, 0, 1])
   await saysNo(terminal.request('bot.switch', { on: false, ...places }), 'turn Vecdo Bot off', true)
   expect((await app.request('bot.get', {})).stopped).toMatchObject({ by: 'user' })
   expect((await app.request('bot.resume', { id: randomUUID() })).bot).toMatchObject({ on: true, stopped: null })

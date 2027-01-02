@@ -357,8 +357,7 @@ function asEntry(kind: Kind, fresh: string): string {
 // ---- What the user takes back ----
 
 /** In words for the user: what they saw is another one by now. */
-const ANOTHER =
-  'Vecdo Bot has written this anew since you saw it, so nothing was changed. What stands there now is in the list.'
+const ANOTHER = 'This has changed since you saw it, so nothing was done. The list has what stands there now.'
 
 /** So much of a message of the user is compared with an entry, in letters. */
 const COMPARED = 4_000
@@ -616,7 +615,7 @@ export class BotNotes {
     const note = noteOf(name)
     const text = this.#textOf(note)
     const fresh = now === null ? null : withoutSecrets(given(now))
-    if (fresh === '') throw invalid('Write something, or forget it.')
+    if (fresh !== null && isBare(fresh)) throw invalid('Write something, or forget it.')
     if (note.kind === 'plan') {
       if (text === (fresh ?? '')) return []
       if (!was || text !== was) throw invalid(ANOTHER)

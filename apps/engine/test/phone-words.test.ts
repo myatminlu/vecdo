@@ -914,6 +914,7 @@ const READS: Record<string, string> = {
   'checker.ts': 'are heard apart from what was written in an app, in a room of their own',
   'bot-app.ts': 'open no place by themselves',
   'answers-apart.ts': 'are quoted above the answer to them, which allows nothing',
+  'bot-memory.ts': 'are quoted as theirs beside what the bot noted after them, which allows nothing',
   'vecdo-bot-switch.ts': 'do not do a switch again that was taken back',
   'passed-on.ts': 'go along to no task',
   'store.ts': 'are given with `onPhone`, hide none of the app, take back no "no" and answer no question of an agent',
@@ -963,7 +964,7 @@ test('every module that reads the words of the user says what those from a phone
   const src = join(import.meta.dirname, '..', 'src')
   // What tells who wrote something, and the events in which it stands.
   const reads =
-    /\b(?:isOwners|mayAsk|ownerWords|ownersWords|afterOwner|lastWordAt|addedIn|writerOf|userWrote(?:In|To|Since)?)\(|\.(?:ownerWordAt|passedOn|wroteBefore)\(|\((?:isOwners|mayAsk)\)|'(?:turn\.started|message\.added)'/
+    /\b(?:isOwners|mayAsk|ownerWords(?:Between)?|ownersWords|afterOwner|lastWordAt|addedIn|writerOf|userWrote(?:In|To|Since)?)\(|\.(?:ownerWordAt|passedOn|wroteBefore)\(|\((?:isOwners|mayAsk)\)|'(?:turn\.started|message\.added)'/
   const files = readdirSync(src, { recursive: true, encoding: 'utf8' }).filter((name) => name.endsWith('.ts'))
   const found = files.filter((name) =>
     reads.test(readFileSync(join(src, name), 'utf8').replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, '')),

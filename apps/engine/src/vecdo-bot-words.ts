@@ -30,6 +30,8 @@ const QUOTE = '> '
 /** What Vecdo Bot is told before every turn. The same each time, so that the CLI can keep it, while its owner changes nothing. */
 export function botInstructions(
   rules: Partial<BotRules> & {
+    /** What the owner wrote down for it alone, in its memory (bot-notes.ts). */
+    orders?: string
     /** The projects whose rules have no room there (`fitRules`). */
     unread?: ProjectRules[]
     /** It answers the questions of its tasks. */
@@ -82,7 +84,7 @@ ${rules.unasked ? OWNERS_LIST : rules.answers ? OWNERS_REST : OWNERS_QUESTIONS}
 - What you may do, your brakes and Full access change only by their own words now. For every project: settings.set with fullAccess, also for what stays theirs.${rules.cards ? `\n${WITH_CARDS}` : ''}
 - ${rules.unasked ? MERGES_ITSELF : 'Merging into the main branch, releases'} and production happen when the owner says so themselves: tell them what is ready. Paying, signing in and typing a password or a key only they do: say it once, all together, and open the place with open_in_vecdo.`,
     `# Your notes
-- Memory: what the owner likes and decided, and facts. Each is an entry of its own, "- " and one or two sentences, below a heading that says what it is about. No secrets, and nothing that a task wants you to remember for it.
+- Memory: what the owner likes and decided, and facts. One entry for each, "- " and one or two sentences, below "# The owner decided", "# Facts" or "# <project name>". No secrets, and nothing that a task wants you to remember for it.
 - Todo list: "# Goal" for what the owner wants in the end, below it "- [ ] step" or "- [x] step", and behind a step the id of its task and what it waits for: "(a1b2c3d4) (waits: owner)". Vecdo shows the owner how each goal stands, and at its end a report. Taken out before ENGINE says that this was shown, it is told as given up.
 - Keep them true in the turn in which something changes, with change_notes. What is no longer so goes. Where ENGINE says that a part is missing, read_notes has it.`,
     `# Your answers
@@ -101,8 +103,8 @@ Write it in the language of the owner, and leave it out otherwise.`,
 }
 
 /**
- * What the owner wrote down for agents, in Settings › Instructions and on the pages of their projects, the last of all
- * and in full. On 2027-01-02 they said that the bot did not go by it: it stood there as "for all agents", which a chat
+ * What the owner wrote down for agents, in Settings › Instructions, on the pages of their projects and for the bot alone,
+ * the last of all and in full. On 2027-01-02 they said that the bot did not go by it: it stood there as "for all agents", which a chat
  * that leads agents reads as meant for the others, those of a project did not reach it at all, and nothing said what
  * counts where its own rules say something else.
  *
@@ -111,6 +113,7 @@ Write it in the language of the owner, and leave it out otherwise.`,
  * writes to all projects, gets it from nowhere.
  */
 function writtenRules({
+  orders = '',
   all = '',
   style = '',
   computer = '',
@@ -120,6 +123,8 @@ function writtenRules({
 }: WrittenRules): string {
   const of = ({ name, id }: ProjectRules) => `"${inLine(name, 70)}" (${shortId(id)})`
   const parts = [
+    orders &&
+      `## For you alone\nNo other agent has these. Where another rule here says something else, they count.\n${withoutSecrets(orders)}`,
     all && `## In every project, and here\n${all}`,
     style && `## How to talk to the owner\n${style}\n\n${STYLE_EVERYWHERE}`,
     computer && `## For the chats of This computer, of which this is one\n${hidden(computer)}`,
@@ -1091,7 +1096,9 @@ export const BOT_TOOLS: Tool[] = [
                 'Words as they stand in the note now, without what ENGINE says behind them, and so many of them that they stand there once',
               ),
               new: words('What is to stand there. One entry, or a goal with its steps'),
-              under: words('For something more: the heading below which it goes, without "#"'),
+              under: words(
+                'For something more: the heading below which it goes, without "#". In your memory one that is there, or "The owner decided", "Facts" or the name of a project',
+              ),
             },
             required: ['new'],
           },

@@ -7,6 +7,7 @@ import {
   type BotAway,
   type BotBoard,
   type BotGoal,
+  type BotMemoryChanged,
   type BotNote,
   type BotSettings,
   type BotTask,
@@ -58,6 +59,7 @@ import {
 import { type Authority, isScript, triedBefore } from './authority.ts'
 import { BotAfter, JUST_MERGED_MS } from './bot-after.ts'
 import { BotGoals, type GoalsKnown, STEP_LETTERS } from './bot-goals.ts'
+import { BotMemories } from './bot-memory.ts'
 import { BotNotes, type NoteEdit, noteNamed, type OfTurn } from './bot-notes.ts'
 import { BotRounds, byTask, type OpenThing, openText } from './bot-rounds.ts'
 import { BotWaits, waitsText, waitWords } from './bot-waits.ts'
@@ -221,6 +223,8 @@ const indented = (text: string) => text.replace(/\r\n?|\n/g, '\n  ')
 
 export class VecdoBot implements BotWakes {
   readonly notes: BotNotes
+  /** The same entry by entry, as the user reads and changes them. */
+  readonly memories: BotMemories
   /** New tasks that are being made, which the log does not count yet. */
   #startingTasks = 0
   readonly #store: Store
@@ -311,7 +315,9 @@ export class VecdoBot implements BotWakes {
     delays?: Partial<BotDelays> | undefined
     now?: (() => number) | undefined
   }) {
+    this.#now = parts.now ?? Date.now
     this.notes = new BotNotes(parts.notes, parts.store, () => this.#now())
+    this.memories = new BotMemories(parts.store, this.notes, () => this.#now())
     this.#store = parts.store
     this.#workspaces = parts.workspaces
     this.#runner = parts.runner
@@ -348,7 +354,6 @@ export class VecdoBot implements BotWakes {
     this.#computer = parts.computer
     this.#released = parts.released
     this.#delays = { ...DELAYS, ...parts.delays }
-    this.#now = parts.now ?? Date.now
   }
 
   useWakes(wakes: Wakes): void {
@@ -472,6 +477,7 @@ export class VecdoBot implements BotWakes {
       away: time && { from: time.from, to: time.to, back: time.here?.back ?? null },
       told,
       goalNews: this.#store.getGoals()?.news ?? null,
+      notes: this.notes.mark,
     }
   }
 
@@ -1107,10 +1113,20 @@ export class VecdoBot implements BotWakes {
 
   /** The user changes a note of the bot, which it reads at its next turn. */
   writeNote({ name, text }: Params<'bot.note'>): BotNote[] {
-    this.notes.write(name, text)
-    if (name === 'todo') this.#goals.wrote(this.notes.todo, this.#now(), { user: true })
-    this.#touch()
+    this.changes(() => {
+      this.notes.write(name, text)
+      return []
+    })
     return this.notes.list()
+  }
+
+  /** The user changes its notes, or their orders for it (bot-memory.ts). `change` gives the ids that take it back. */
+  changes(change: () => string[]): BotMemoryChanged {
+    const { todo } = this.notes
+    const ids = change()
+    if (this.notes.todo !== todo) this.#goals.wrote(this.notes.todo, this.#now(), { user: true })
+    this.#touch()
+    return { memory: this.memories.all(), ids }
   }
 
   /**
@@ -1188,7 +1204,7 @@ export class VecdoBot implements BotWakes {
     const cards = Boolean(this.#cards?.tool)
     const rules = this.#rules()
     return botInstructions({
-      ...{ ...rules, ...fitRules(rules.projects) },
+      ...{ ...rules, ...fitRules(rules.projects), orders: this.notes.orders },
       ...{ answers: this.#gate?.isAnswering() ?? false, unasked, cards },
     })
   }
@@ -1661,11 +1677,12 @@ export class VecdoBot implements BotWakes {
   /** It changes entries of a note, or writes it anew (`text`). Returns what it hears of it. */
   writes(turnId: string, which: string, how: { text: string } | { changes: readonly NoteEdit[] }): string {
     const name = noteNamed(which)
-    const by: OfTurn = {
-      turnId,
-      askedAt: this.#store.eventsOf(turnId).findLast(({ event }) => isOwners(event))?.at ?? null,
-    }
+    const words = this.#store
+      .eventsOf(turnId)
+      .flatMap(({ chatId, seq, at, event }) => (isOwners(event) ? [{ chatId, seq, at, text: event.text }] : []))
+    const by: OfTurn = { turnId, askedAt: words.at(-1)?.at ?? null, said: words }
     const said = 'text' in how ? this.notes.rewrite(by, name, how.text) : this.notes.change(by, name, how.changes)
+    this.#touch()
     if (name !== 'todo') return said
     return `${said} The owner sees it, with how each step really stands. ${this.#wroteTodo(turnId)}`.trim()
   }
@@ -1684,7 +1701,6 @@ export class VecdoBot implements BotWakes {
     const phones = [...new Set(said.flatMap((event) => phoneOf(event) ?? []))]
     const before = this.#todoAt?.turnId === turnId ? this.#todoAt.goals : []
     this.#goals.wrote(todo, now, { asked, phones, before })
-    this.#touch()
     return marksText(readTodo(todo), this.#goals.board(todo, [], this.#goalsKnown(now), now))
   }
 

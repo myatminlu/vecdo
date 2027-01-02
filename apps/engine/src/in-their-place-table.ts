@@ -367,6 +367,14 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
   'user.here': inside('Say that the owner does something in the app'),
   'bot.notes': looks('Read the notes of Vecdo Bot'),
   'bot.note': itself('Write a note of Vecdo Bot'),
+  'bot.memory': looks('Read what Vecdo Bot remembers, entry by entry'),
+  'bot.changeNote': itself('Change an entry in the notes of Vecdo Bot'),
+  'bot.undoNote': itself('Take back what became of entries in the notes of Vecdo Bot'),
+  // It reads them as orders. One that it wrote itself could be of a page that it read.
+  'bot.order': person(
+    'Write, change or delete an order for Vecdo Bot alone',
+    'Memory, which is beside the chat of Vecdo Bot and in Settings › Vecdo Bot',
+  ),
 
   // For one task or for many at once. Only now: words from before would do it again after they took it back.
   'turn.switch': {

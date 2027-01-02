@@ -271,6 +271,10 @@ export function settingInWords(key: string, value: unknown): string[] {
   return [`change the setting ${key}`]
 }
 
+/** What becomes of something that a request names by what it was and what it is to be. */
+const doesTo = ({ was, now }: Record<string, unknown>): string =>
+  now === null ? 'delete' : was === null ? 'add' : 'change'
+
 /** Until when something would be handed to Vecdo Bot, after what it is. */
 const untilWords = (until: unknown): string => (typeof until === 'number' ? ` until ${personTime(until)}` : '')
 
@@ -420,6 +424,9 @@ export function describe(store: Store, method: string, params: unknown): { title
         : 'let Vecdo Bot use what is kept for you of an account until its limit resets',
     'bot.handOver': `let Vecdo Bot do this by itself from now on: ${String(given.rule || given.title || '')}`,
     'bot.note': given.text ? `change the note ${String(given.name ?? '')} of Vecdo Bot` : 'delete a note of Vecdo Bot',
+    'bot.changeNote': `${doesTo(given)} an entry in the notes of Vecdo Bot`,
+    'bot.order': `${doesTo(given)} an order for Vecdo Bot, which it goes by in every answer`,
+    'bot.undoNote': 'take back what became of entries in the notes of Vecdo Bot',
   }
   return { title: titles[method] ?? method, detail }
 }
