@@ -1643,6 +1643,17 @@ test('a server in the folders that another task works with just now goes on with
   expect(computer.done).toEqual([])
 })
 
+test('what nobody can connect to ends with its folders, also beside a page that somebody has open', async () => {
+  const made = left()
+  const { computer, task, server, make } = made
+  const watcher = task.leaves(NODE)
+  computer.use(server, computer.start('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'))
+  const behind = make()
+  task.ends()
+  await goes(made, behind, task)
+  expect(computer.done).toEqual([`SIGTERM ${watcher}`])
+})
+
 test('what another task left in the folders of one that goes ends by its own clock, and its chat says so', async () => {
   const made = setup()
   const { dataDir, computer, make, pass } = made
