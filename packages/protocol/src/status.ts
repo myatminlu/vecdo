@@ -46,7 +46,8 @@ export interface StatusSection {
  * only needs to sign in to, which Vecdo can start itself. `waits`: the agent cannot go on before the user has done it
  * outside Vecdo, like allowed a dialog of the system, so there are no choices. `theirs`: the user said that they want to
  * see or choose this themselves, so nothing goes on with what the agent recommends, however long it takes. An agent can
- * only make a question wait with it.
+ * only make a question wait with it. `pull`: all that it asks is whether this pull request goes in, like "#12" or
+ * "me/shop#12", so that it waits for nobody any more once GitHub says that this one was merged or closed.
  */
 export interface StatusPoint {
   options: string[]
@@ -54,13 +55,24 @@ export interface StatusPoint {
   signIn: string | null
   waits?: true
   theirs?: true
+  pull?: string
+}
+
+/** A pull request as an agent names it in a field of its own: its number, also behind its repository. `null`: none. */
+function pullOf(value: unknown): string | null {
+  const said = typeof value === 'number' ? String(value) : typeof value === 'string' ? value.trim() : ''
+  const sign = said.lastIndexOf('#')
+  const digits = said.slice(sign + 1)
+  const number = Number(digits)
+  const isNumber = Number.isSafeInteger(number) && number > 0 && String(number) === digits
+  return isNumber ? `${said.slice(0, Math.max(sign, 0))}#${digits}` : null
 }
 
 /** A point as the agent wrote it: words, or an object with them and what it offers. */
 function pointOf(item: unknown): { text: string; point: StatusPoint | null } | null {
   if (typeof item === 'string') return item.trim() ? { text: item.trim(), point: null } : null
   if (typeof item !== 'object' || item === null || Array.isArray(item)) return null
-  const { text, options, recommended, signIn, waits, theirs } = item as Record<string, unknown>
+  const { text, options, recommended, signIn, waits, theirs, pull } = item as Record<string, unknown>
   if (typeof text !== 'string' || !text.trim()) return null
   const words = (value: unknown) => (typeof value === 'string' && value.trim() ? value.trim() : null)
   const choices = (Array.isArray(options) ? options : []).map(words).filter((option) => option !== null)
@@ -69,7 +81,10 @@ function pointOf(item: unknown): { text: string; point: StatusPoint | null } | n
     ...(waits === true ? { waits } : {}),
     ...(theirs === true ? { theirs } : {}),
   }
-  const offers = choices.length > 0 || Boolean(point.recommended ?? point.signIn ?? point.waits ?? point.theirs)
+  const which = pullOf(pull)
+  if (which !== null) point.pull = which
+  const { options: some, ...others } = point
+  const offers = some.length > 0 || Object.values(others).some(Boolean)
   return { text: text.trim(), point: offers ? point : null }
 }
 

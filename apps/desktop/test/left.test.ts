@@ -1,4 +1,4 @@
-import type { LeftToYou, McpServer } from '@vecdo/protocol'
+import type { LeftToYou, McpServer, TaskPull } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import {
   AGENT_NEXT,
@@ -15,6 +15,7 @@ import {
   matchThings,
   messageIdOf,
   nextOpen,
+  pullsIn,
   quietWords,
   SKIPPED,
   signInProblem,
@@ -368,4 +369,33 @@ test('a point of the agent that the Decider left to the user keeps its link and 
   ])
   // Nothing to add: the same things, so that the memo of the card holds.
   expect(withActions(decider, [])).toBe(decider)
+})
+
+test('the pull requests that a thing names are told by the whole name, and never by a part or one that two have', () => {
+  const pull = (repo: string, number: number): TaskPull => ({
+    ...{ number, url: `https://github.com/${repo}/pull/${number}`, title: 'It', is: 'green', at: 1 },
+  })
+  const shop = [pull('me/shop', 12), pull('me/shop', 128), pull('me/backend', 7)]
+  const named = (what: string, pulls = shop) =>
+    pullsIn({ what, point: null }, pulls).map(({ name, pull: { url } }) => [name, url.split('/').slice(-3).join('/')])
+  expect(named('Merge #12 into main?')).toEqual([['#12', 'shop/pull/12']])
+  expect(named('PR #128ကို main ထဲ ထည့်မလား?')).toEqual([['#128', 'shop/pull/128']])
+  expect(named('Merge #12 and me/backend#7?')).toEqual([
+    ['#12', 'shop/pull/12'],
+    ['me/backend#7', 'backend/pull/7'],
+  ])
+  expect(named('Merge backend#7?')).toEqual([['backend#7', 'backend/pull/7']])
+  expect(named('See https://github.com/me/shop/pull/128.')).toEqual([['#128', 'shop/pull/128']])
+  // Of another repository, a part of a number, and a word with it.
+  for (const none of ['Merge shop-api#12?', 'Merge you/backend#7?', 'Merge #1284?', 'Merge 12?', 'Issue x#12', '']) {
+    expect([none, named(none)]).toEqual([none, []])
+  }
+  // Two of the task have the same number: only one with its repository is told.
+  const twins = [pull('me/shop', 7), pull('me/backend', 7)]
+  expect(named('Merge #7?', twins)).toEqual([])
+  expect(named('Merge backend#7?', twins)).toEqual([['backend#7', 'backend/pull/7']])
+  // The thing may have its address as a link, and its point may say what its words do not.
+  const link = { what: 'Merge it?', point: null, url: 'https://github.com/me/shop/pull/12' }
+  expect(pullsIn(link, shop).map(({ name }) => name)).toEqual(['#12'])
+  expect(pullsIn({ what: 'The fix', point: 'Merge #12?' }, shop).map(({ name }) => name)).toEqual(['#12'])
 })

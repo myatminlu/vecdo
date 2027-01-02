@@ -92,3 +92,14 @@ test('a point may say that the user chooses it themselves, which only true says'
   // Also one without choices.
   expect(read({ theirs: true })?.[0]?.points).toEqual([{ options: [], recommended: null, signIn: null, theirs: true }])
 })
+
+test('a question names the pull request that it is about in a field of its own, as a number or with its repository', () => {
+  const read = (pull: unknown) => {
+    const decide = { items: [{ text: 'Shall the fix go in', pull }] }
+    return readStatus(JSON.stringify({ decide }))?.[0]?.points?.[0]?.pull
+  }
+  expect([12, '12', '#12', ' me/shop#12 '].map(read)).toEqual(['#12', '#12', '#12', 'me/shop#12'])
+  for (const none of [0, -3, 1.5, '', '#', 'me/shop', '#12a', '#0x1f', '12 and 13', true, null, [12]]) {
+    expect([none, read(none)]).toEqual([none, undefined])
+  }
+})

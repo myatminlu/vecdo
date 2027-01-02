@@ -21,6 +21,7 @@ import {
   type Reference,
   type SharedFolder,
   stoppedBy,
+  type TaskPull,
   type TextChip,
   type WaitsYours,
   type Worked,
@@ -257,6 +258,7 @@ export const Conversation = memo(function Conversation({
   onHold,
   newLine = null,
   waiting = NONE_WAITS,
+  pulls,
 }: {
   blocks: Block[]
   nameOf: NameOf
@@ -359,6 +361,8 @@ export const Conversation = memo(function Conversation({
   newLine?: LineInChat | null
   /** The messages of the user that the last turn left without an answer, by their keys (`notAnswered`). */
   waiting?: ReadonlySet<string>
+  /** The pull requests of its task, as GitHub says. */
+  pulls?: readonly TaskPull[] | undefined
 }) {
   // Each chat for itself, because the lines of all chats have the same keys, and as the user left it when they come back.
   const [openedIn, setOpenedIn] = useState<Record<string, ReadonlySet<string>>>({})
@@ -892,6 +896,10 @@ export const Conversation = memo(function Conversation({
                   onPage={openArtifact}
                   goesOn={block.open && goesOn?.turnId === block.turnId ? goesOn : null}
                   stays={block.open && stays?.turnId === block.turnId ? stays : null}
+                  at={block.at ?? null}
+                  over={block.over}
+                  elsewhere={block.elsewhere ?? null}
+                  pulls={pulls}
                   onHold={onHold}
                 />
               )

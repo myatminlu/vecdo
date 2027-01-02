@@ -92,6 +92,7 @@ import {
   type Preference,
   type Project,
   type ProjectAccess,
+  type PullOver,
   type Quote,
   RequestError,
   type Rests,
@@ -3442,11 +3443,16 @@ export class Store {
    * that they have read stays read, because nothing in it is new for them. While its agent only waits for its commands,
    * clients hear what is left of it.
    */
-  settles(turn: Pick<Turn, 'id' | 'chatId' | 'accountId'>, why: string, settles: string[]): void {
+  settles(
+    turn: Pick<Turn, 'id' | 'chatId' | 'accountId'>,
+    why: string,
+    settles: string[],
+    over: PullOver[] = [],
+  ): void {
     const { chatId } = turn
     const { lastSeq, readSeq } = this.getChat(chatId)
     const text = [why, ...settles.map((one) => `“${one}”`)].join(settles.length === 1 ? ' ' : '\n')
-    this.append(turn, { type: 'notice', text, settles })
+    this.append(turn, { type: 'notice', text, settles, ...(over.length > 0 ? { over } : {}) })
     const known = this.#resting.get(chatId)
     if (known?.rests?.todo) {
       const left = this.#todoOf(chatId, known.turnId, known.asks ?? [])

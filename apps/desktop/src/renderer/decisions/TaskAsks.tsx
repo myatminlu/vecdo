@@ -276,6 +276,10 @@ function TaskAsks({ entry, group, ...page }: PageOfTasks & ChatOfTask & Omit<Pla
                 onPage={lookHere}
                 goesOn={block.open && goesOn?.turnId === block.turnId ? goesOn : null}
                 stays={block.open && stays?.turnId === block.turnId ? stays : null}
+                at={block.at ?? null}
+                over={block.over}
+                elsewhere={block.elsewhere ?? null}
+                pulls={chat.pulls}
                 onHold={hold}
               />
             ))}

@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { askingPart, asksIn, asksUser, readStatus } from '../src/index.ts'
+import { askingPart, asksIn, asksUser, isSettled, readStatus } from '../src/index.ts'
 
 // What an answer asks the user, and what in it is only a note, as the owner asked on 2026-12-26: only a question waits for
 // them in the Decision Box. What is worse than a note there is a question that nobody sees.
@@ -71,4 +71,19 @@ test('the last status of an answer counts, and a section parts into what asks an
   expect(notes).toEqual({ kind: 'decide', title: 'Your decision', items: ['Restart it later'] })
   expect([...(asks?.items ?? []), ...(notes?.items ?? [])].toSorted()).toEqual(section.items.toSorted())
   expect(askingPart({ kind: 'decide', title: 'x', items: ['A note'] }, true)).toBeNull()
+})
+
+test('what the engine wrote down as settled is known in a card by its letters: with its choices, and in either of its words', () => {
+  const options = [{ label: 'ထည့်မယ်' }, { label: 'မထည့်သေးဘူး' }]
+  const thing = { what: 'The fix of the sign-in', point: 'PR #12 ကို main ထဲ ထည့်မလား?', options }
+  expect(isSettled(['PR #12 ကို main ထဲ ထည့်မလား? (ထည့်မယ် · မထည့်သေးဘူး)'], thing)).toBe(true)
+  expect(isSettled(['pr #12 ကို  MAIN ထဲ ထည့်မလား'], thing)).toBe(true)
+  expect(isSettled(['Another one?', 'The fix of the sign-in'], { ...thing, point: null })).toBe(true)
+  // Another number, a part of it, and nothing at all.
+  expect(isSettled(['PR #13 ကို main ထဲ ထည့်မလား?', 'PR #12', '', '?'], thing)).toBe(false)
+  expect(isSettled([], thing)).toBe(false)
+  expect(isSettled(['', '…'], { what: '?', options: [] })).toBe(false)
+  // The engine writes a long one down cut.
+  const long = `${'Merge it, because all is green. '.repeat(20)}And then?`
+  expect(isSettled([long.slice(0, 560)], { what: long, options: [] })).toBe(true)
 })

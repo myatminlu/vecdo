@@ -11,6 +11,7 @@ import {
   type FailureReason,
   findStatus,
   forUser,
+  isSettled,
   isUnderWay,
   type Job,
   type LetDo,
@@ -19,6 +20,7 @@ import {
   type News,
   OLD_LEFT,
   type PassedOn,
+  type PullOver,
   pausedDetail,
   problemsIn,
   type Quote,
@@ -320,6 +322,12 @@ export type Block =
       replyId?: string
       page?: PageBeside
       atLimit?: boolean
+      /** When it was asked. */
+      at?: number
+      /** What of it is over, by the places of its things, and how (`overOf`). */
+      over?: (Over | null)[]
+      /** They answered it in the chat of Vecdo Bot, which passed these words of theirs on. */
+      elsewhere?: { at: number; text: string }
     }
   /** Message / Note: a quiet line from Vecdo. */
   | {
@@ -430,6 +438,8 @@ export function transcript(events: ChatEvent[]): Block[] {
   let merging: Extract<Block, { type: 'merge' }>[] = []
   /** What the agent of the running turn said last, whose status ends its answer. */
   let said: Extract<Block, { type: 'text' }> | null = null
+  /** What the engine says to wait for nobody any more, by the keys of these lines. */
+  const settled = new Map<string, { settles: string[]; over: Over }>()
   /** For which messages of the user its next words are, until they come. */
   let to: Quote[] | null = null
   /** Where the list of what this turn handed over shows now: with an answer, or as a card of its own. */
@@ -581,7 +591,7 @@ export function transcript(events: ChatEvent[]): Block[] {
         if (said && left) {
           said.card = { id, apart: true }
           blocks.push({
-            ...{ type: 'left', key: `${key}:agent`, id, turnId, left, text: '' },
+            ...{ type: 'left', key: `${key}:agent`, id, turnId, left, text: '', at },
             ...{ open: true, answered: null, source: 'agent', ...beside() },
           })
         }
@@ -742,7 +752,7 @@ export function transcript(events: ChatEvent[]): Block[] {
           if (begun) blocks.splice(blocks.indexOf(begun), 1)
           const id = `${chatId}:${seq}`
           blocks.push({
-            ...{ type: 'left', key, id, turnId, left: event.left ?? null, text: event.text },
+            ...{ type: 'left', key, id, turnId, left: event.left ?? null, text: event.text, at },
             ...{ open: true, answered: null, source: 'decider', ...beside() },
             ...(event.stays ? { atLimit: true } : {}),
           })
@@ -750,6 +760,7 @@ export function transcript(events: ChatEvent[]): Block[] {
         }
         if (!service) {
           note(key, { kind: 'notice', text })
+          if (event.settles) settled.set(key, { settles: event.settles, over: overOf(event) })
           break
         }
         const all = begun ? `${begun.note.text}\n${text}` : text
@@ -921,7 +932,7 @@ export function transcript(events: ChatEvent[]): Block[] {
   for (const [n, block] of blocks.entries()) {
     if (block.type !== 'left') continue
     const after = blocks.slice(n + 1)
-    const own = after.find(isOwnWords)
+    const own = after.find((other) => isOwnWords(other) || passedOn(other) !== null)
     const reply = block.source === 'agent' ? after.find((other) => other.type === 'user') : own
     if (reply?.type === 'user' && reply.id) block.replyId = reply.id
     const decisionId = block.left?.decisionId
@@ -938,6 +949,11 @@ export function transcript(events: ChatEvent[]): Block[] {
     if (reply === undefined && end?.type === 'enough' && end.on) block.ended = true
     block.open = reply === undefined && !block.ended
     const until = reply === undefined ? after : after.slice(0, after.indexOf(reply))
+    const passed = reply && block.source === 'decider' ? passedOn(reply) : null
+    if (passed) block.elsewhere = passed
+    const said = until.flatMap(({ key }) => settled.get(key) ?? [])
+    const over = (block.left?.items ?? []).map((item) => said.find((one) => isSettled(one.settles, item))?.over ?? null)
+    if (over.some((one) => one !== null)) block.over = over
     // The agent's points go to the Decider's card after them. A card of the Decider gives way only to a later one that
     // asks every thing of it again, also when others came between; a note that asks the user to act never does.
     const mine = block.left
@@ -978,6 +994,15 @@ export function transcript(events: ChatEvent[]): Block[] {
         ...(block.replyId ? { replyId: block.replyId } : {}),
       }
     }
+  }
+  // What a card of the user says itself to be over stands nowhere else.
+  const told = blocks.flatMap((block) =>
+    block.type === 'left' && block.open ? (block.left?.items ?? []).filter((_, n) => block.over?.[n]) : [],
+  )
+  for (const [key, { settles }] of settled) {
+    if (!settles.every((one) => told.some((item) => isSettled([one], item)))) continue
+    const at = blocks.findIndex((block) => block.key === key)
+    if (at >= 0) blocks.splice(at, 1)
   }
   // What a task left to the user when it went on without them, its agent asks again in its next answer, which has a card for
   // it. Where none does, the line that says so is the one place in the chat that has it.
@@ -1090,6 +1115,27 @@ export function jobsOf(events: ChatEvent[]): { jobs: Job[]; waiting: boolean } |
       jobs = null
   }
   return jobs
+}
+
+/** That what was asked is over, and how: the pull requests that it was about, or only the words of the engine for it. */
+export interface Over {
+  is: 'merged' | 'closed' | 'away'
+  pulls: readonly PullOver[]
+  words: string
+}
+
+/** The same from what the engine wrote down: an older one said it only in words. */
+function overOf({ text, over = [] }: Pick<Extract<TurnEvent, { type: 'notice' }>, 'text' | 'over'>): Over {
+  const [words = text] = text.split(/, so | “|\n/)
+  if (text.startsWith('You put away')) return { is: 'away', pulls: [], words: 'You put it away' }
+  const isClosed = over.length > 0 ? over.every(({ state }) => state === 'closed') : words.includes(' was closed ')
+  return { is: isClosed ? 'closed' : 'merged', pulls: over, words }
+}
+
+/** What the user wrote to Vecdo Bot and it passed on with this message, which is their answer here. `null`: nothing. */
+const passedOn = (block: Block): { at: number; text: string } | null => {
+  const passed = block.type === 'user' && block.byBot ? block.passes?.at(-1) : undefined
+  return passed ? { at: passed.at, text: passed.text } : null
 }
 
 /** Words of the user themselves, not of the Decider, Vecdo Bot, Vecdo, an automation or a follow-up in their place. */

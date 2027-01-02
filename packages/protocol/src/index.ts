@@ -364,6 +364,10 @@ export type Tokens = z.infer<typeof Tokens>
 export const Job = z.object({ id: z.string(), title: z.string(), since: z.int() })
 export type Job = z.infer<typeof Job>
 
+/** A pull request that is over, by its name in the chat of a task, like "#12". */
+export const PullOver = z.object({ name: z.string(), state: z.enum(['merged', 'closed']), at: z.int() })
+export type PullOver = z.infer<typeof PullOver>
+
 export const AgentEvent = z.discriminatedUnion('type', [
   // The account has taken up the conversation, a new one or one that another account has started.
   z.object({ type: z.literal('session.started'), nativeSessionId: z.string() }),
@@ -413,6 +417,8 @@ export const AgentEvent = z.discriminatedUnion('type', [
     // What the answer before it asked and does not wait for the user any more, each in its words: the pull request that it
     // was about is over, as GitHub says, or they put it away. Only the engine writes it, by what it measured itself.
     settles: z.array(z.string()).min(1).optional().catch(undefined),
+    // The pull requests by which it is settled, as GitHub says: a card that asked it has one line of it then.
+    over: z.array(PullOver).min(1).optional().catch(undefined),
     // The user ended the work here, or lets it rest, or took that back, with what stayed as it was.
     enough: EnoughNote.optional().catch(undefined),
   }),
@@ -2792,6 +2798,10 @@ export const DeciderItem = z.object({
   point: z.string().nullable().optional(),
   /** Whether the agent has something to do right away by the answer. Not when it is to wait or not to do it. Older engines do not say it. */
   now: z.boolean().optional(),
+  /** The pull request whose merge is all that it asks, where its agent named one (`pull` of a point of its status). */
+  pull: z.string().optional().catch(undefined),
+  /** What it asked is over, as GitHub says (`settles` of a notice), so that it waits for nobody any more. */
+  over: z.literal(true).optional().catch(undefined),
 })
 export type DeciderItem = z.infer<typeof DeciderItem>
 

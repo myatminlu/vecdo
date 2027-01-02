@@ -573,7 +573,7 @@ export interface AsksLeft {
   /** Since when: what they put away is what they saw until then (`bot.dropLeft`). */
   at: number
   /** `n`: its number in that answer. Missing where only the messages of the bot left it open. */
-  asks: (Pick<Ask, 'text' | 'options' | 'recommended'> & { n?: number })[]
+  asks: (Pick<Ask, 'text' | 'options' | 'recommended' | 'pull'> & { n?: number })[]
   /** The turn whose answer asks it. `null`: only the messages of the bot left something open there. */
   turnId: string | null
   /** How many of these the messages of the bot left open, which nobody looks at any more. */
@@ -597,8 +597,8 @@ export function asksLeft(store: Store, chat: Chat, log: ReadonlyMap<string, Stan
   const still = stillOpen(open)
   const asks = [
     ...still.map((ask) => {
-      const { text, options, recommended } = ask
-      return { text, options, recommended, n: (open?.asks.indexOf(ask) ?? 0) + 1 }
+      const { text, options, recommended, pull } = ask
+      return { text, options, recommended, n: (open?.asks.indexOf(ask) ?? 0) + 1, ...(pull ? { pull } : {}) }
     }),
     ...kept.map(({ text }) => ({ text, options: [], recommended: null })),
   ]

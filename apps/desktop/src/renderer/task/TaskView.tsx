@@ -1184,6 +1184,7 @@ export function TaskView({
                     stays={stateOf(chat).stays ?? null}
                     onHold={task.workspace.archivedAt === null ? holdAsks : undefined}
                     newLine={news.inChat}
+                    pulls={chat.pulls}
                   />
                 </KeepsPlace>
                 {readProblem && <p className={styles.problem}>{readProblem}</p>}

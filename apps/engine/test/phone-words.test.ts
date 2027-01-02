@@ -935,6 +935,7 @@ const READS: Record<string, string> = {
   'limit-wait.ts': 'are not there',
   'open-here.ts': 'are not there: the bot shows no file',
   'preferences.ts': 'are not there: the bot has no tool that remembers how they like to work',
+  'settled-asks.ts': 'are not there, and go along to no task, so they close no card of the Decider',
   'task-states.ts': 'are not there',
   'vecdo-bot-rules.ts': 'are not there',
   'wakes.ts': 'are not there',
