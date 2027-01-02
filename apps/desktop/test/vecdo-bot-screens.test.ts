@@ -412,6 +412,12 @@ const pageOf = (data: EngineData, client: EngineClient, more: Record<string, unk
     ...more,
   })
 
+/** What its settings are given besides what a test is about. */
+const settingsOf = (client: EngineClient) => ({
+  ...{ state: new EngineState(client), busy: false, atMemory: false, onMemory: () => {} },
+  ...{ onOpen: () => {}, onStop: () => {}, onResume: () => {} },
+})
+
 const NEVER = { on: false, projectId: null, workspaceId: null, chatId: null, worksOn: null }
 
 test('never turned on, its page says what it is and opens its setup, with nothing to write in', async () => {
@@ -828,7 +834,7 @@ test('after a trip wire its page says why it answers nothing any more, and only 
 
 test('its settings have a switch of their own for its answers, and one that only turns it off', async () => {
   const { client, of } = engine()
-  const props = { state: new EngineState(client), busy: false, onOpen: () => {}, onStop: () => {}, onResume: () => {} }
+  const props = settingsOf(client)
   const page = (data: EngineData, answers: boolean | null) => {
     const settings = { vecdoBot: { ...BOT_DEFAULTS, answers }, askBefore } as unknown as Settings
     return createElement(app.VecdoBotPage, { ...props, data, settings })
@@ -863,7 +869,7 @@ test('its settings have a switch of their own for its answers, and one that only
 
 test('never turned on, its settings have what it may do and the setup, and nothing of a bot that is not there', async () => {
   const { client } = engine()
-  const props = { state: new EngineState(client), busy: false, onOpen: () => {}, onStop: () => {}, onResume: () => {} }
+  const props = settingsOf(client)
   const settings = { vecdoBot: BOT_DEFAULTS, askBefore } as unknown as Settings
   const holder = await draw(createElement(app.VecdoBotPage, { ...props, data: world(NEVER).data, settings }))
   expect(holder.textContent).toContain('Off. Choose the accounts it may use, and turn it on.')
@@ -875,7 +881,7 @@ test('never turned on, its settings have what it may do and the setup, and nothi
 
 test('its settings say what becomes of each kind of step, with full permission and without it', async () => {
   const { client } = engine()
-  const props = { state: new EngineState(client), busy: false, onOpen: () => {}, onStop: () => {}, onResume: () => {} }
+  const props = settingsOf(client)
   const says = async (
     fullPermission: boolean | null,
     asks: Partial<Settings['askBefore']> = {},
@@ -935,7 +941,7 @@ test('its settings tick only accounts of a plan, also while it is off, and send 
   const { data, saya } = world({ on: false, worksOn: null })
   const { client, of } = engine()
   const settings = { vecdoBot: BOT_DEFAULTS, askBefore } as unknown as Settings
-  const props = { state: new EngineState(client), busy: false, onOpen: () => {}, onStop: () => {}, onResume: () => {} }
+  const props = settingsOf(client)
   const page = (of: EngineData, vecdoBot: Settings['vecdoBot']) =>
     createElement(app.VecdoBotPage, { ...props, data: of, settings: { ...settings, vecdoBot } })
   const holder = await draw(page(data, BOT_DEFAULTS))
@@ -984,7 +990,7 @@ test('logins ticked quickly one after the other are all kept, also before the en
     'settings.set': () =>
       new Promise<void>((answer, refuse) => waits.push({ answer, refuse: () => refuse(new Error('It is gone')) })),
   })
-  const props = { state: new EngineState(client), busy: false, onOpen: () => {}, onStop: () => {}, onResume: () => {} }
+  const props = settingsOf(client)
   const hear = { now: (_: string[]) => {} }
   const holder = await draw(createElement(SettingsWindow, { ...props, data: of, hear }))
   const box = (one: Account) => holder.querySelector<HTMLInputElement>(`[id="bot-${one.id}"]`) as HTMLInputElement

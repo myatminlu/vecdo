@@ -618,7 +618,8 @@ export class BotNotes {
     if (fresh !== null && isBare(fresh)) throw invalid('Write something, or forget it.')
     if (note.kind === 'plan') {
       if (text === (fresh ?? '')) return []
-      if (!was || text !== was) throw invalid(ANOTHER)
+      // One that went while they wrote is there again with their words: nothing else stands in its place.
+      if (text !== (was ?? '')) throw invalid(ANOTHER)
       return this.#put(note, text, fresh ?? '', null).ids
     }
     const lines = linesOf(text)

@@ -6442,7 +6442,8 @@ export const methods = {
   /**
    * The user adds one entry to its memory or todo list (`was` is null), gives one other words, or has it forgotten (`now` is
    * null), and all else stays as it is. `under` and `was`: the heading and the text of the entry as `NoteEntry` has them.
-   * `now`: only its words, to which the engine gives its sign again. Of a plan, `plans/<name>`, both are all of it.
+   * `now`: only its words, to which the engine gives its sign again. Of a plan, `plans/<name>`, both are all of it, and
+   * `was` is null where there is none of that name.
    */
   'bot.changeNote': {
     params: z.object({

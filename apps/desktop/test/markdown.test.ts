@@ -1,4 +1,4 @@
-import { askingPart, readStatus, type StatusSection } from '@vecdo/protocol'
+import { askingPart, readStatus, type StatusSection, taskLink } from '@vecdo/protocol'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, test } from 'vitest'
@@ -61,6 +61,21 @@ test('links open in the browser, an address ends before its full stop, and nothi
   expect(html).not.toContain('<script')
   expect(html).not.toContain('<img')
   expect(html).not.toContain('javascript:')
+})
+
+test('what is only to read leads nowhere: no address, no name of a task and no picture of it can be opened', () => {
+  const task = taskLink('Prices', '240e1a2b-0000-4000-8000-000000000000')
+  const text = [
+    `See [the page](https://example.com/a), https://example.com/b, ${task} and [a file](file:///etc/hosts).`,
+    '![logo](https://example.com/logo.png) <b>bold</b> **strong**',
+    '```vecdo-status\n{ "done": { "title": "Done", "items": ["All of it"] } }\n```',
+  ].join('\n\n')
+  const html = renderToStaticMarkup(createElement(Markdown, { text, plain: true }))
+  for (const never of ['<a ', '<img', 'href=', 'src=', 'file:///', '<b>']) expect(html, never).not.toContain(never)
+  for (const words of ['the page', 'https://example.com/b', 'Prices', 'a file', '<strong>strong</strong>'])
+    expect(html, words).toContain(words)
+  // A status is no checklist of Vecdo there, but what was written.
+  expect(html).toContain('&quot;done&quot;')
 })
 
 test('the status at the end of an answer is a checklist, with Reply on what the user decides', () => {

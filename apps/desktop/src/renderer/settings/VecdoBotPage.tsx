@@ -10,12 +10,14 @@ import {
   type Params,
   type Settings,
 } from '@vecdo/protocol'
-import { useContext, useRef, useState } from 'react'
+import { useContext, useEffect, useRef, useState } from 'react'
 import { BudgetField } from '../accounts/BudgetField.tsx'
 import { keyState, mostWith, usedUpWords } from '../accounts/plan.ts'
 import { botPicker, choiceNotes } from '../bot/choice.ts'
 import { useHanded } from '../bot/Everything.tsx'
 import { Everything } from '../bot/everything.ts'
+import { MemoryPane } from '../bot/memory/MemoryPane.tsx'
+import { beginsAnew } from '../bot/memory/steps.ts'
 import {
   agentsAt,
   agentsWords,
@@ -32,9 +34,9 @@ import { WorksOn } from '../bot/WorksOn.tsx'
 import { Connecting } from '../composer/ConnectAccount.tsx'
 import { AccountTile, Button, CheckBox, PauseMark, Tile, Toggle, WarnMark } from '../parts/parts.tsx'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
+import { showLater } from '../task/replies.ts'
 import { BotEverything } from './BotEverything.tsx'
 import { BotLearned } from './BotLearned.tsx'
-import { BotNotes } from './BotNotes.tsx'
 import page from './page.module.css'
 import { FixedValue, SettingsHeading, SettingsList, SettingsRow } from './rows.tsx'
 import { useTicks } from './useTicks.ts'
@@ -44,9 +46,10 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
 
 /**
  * Settings / Vecdo Bot, as the owner chose on 2026-12-19: whether it is on and answers for the user, what it may do, the
- * accounts that it and its tasks may use, the API keys that its tasks may use as far as their budget, its brakes, the one
- * button that stops all of it, and the notes that it keeps for itself. Only the user changes what is here, or the bot with
- * full permission when their own words of that turn ask for it (in-their-place.ts in the engine), but never the keys.
+ * accounts that it and its tasks may use, the API keys that its tasks may use as far as their budget, its brakes, and the one
+ * button that stops all of it. Only the user changes what is here, or the bot with full permission when their own words of
+ * that turn ask for it (in-their-place.ts in the engine), but never the keys. What it remembers opens in the place of this
+ * page, as beside its chat (bot/memory/MemoryPane.tsx).
  *
  * It is turned on in its setup (bot/SetUp.tsx), as the owner chose on 2026-12-31, and here only off. Who never had it on
  * finds just that button and what it may do: the rest is about a bot that is there.
@@ -55,7 +58,9 @@ export function VecdoBotPage({
   state,
   data,
   settings,
+  atMemory,
   busy,
+  onMemory,
   onOpen,
   onStop,
   onResume,
@@ -63,8 +68,12 @@ export function VecdoBotPage({
   state: EngineState
   data: EngineData
   settings: Settings
+  /** What it remembers shows in the place of the page. */
+  atMemory: boolean
   /** A stop or a resume is on its way. */
   busy: boolean
+  /** Shows that, or the page again. */
+  onMemory: (opens: boolean) => void
   onOpen: () => void
   onStop: () => void
   onResume: () => void
@@ -86,6 +95,13 @@ export function VecdoBotPage({
   /** The key whose budget the user sets right in its row. */
   const [budgeting, setBudgeting] = useState<string | null>(null)
   const here = useContext(Everything)
+  /** What opened its memory gets the keys back after it, unless the user pressed something else, like in the sidebar. */
+  const toMemory = useRef<HTMLButtonElement>(null)
+  const wasAtMemory = useRef(atMemory)
+  useEffect(() => {
+    if (!atMemory && wasAtMemory.current && document.activeElement === document.body) toMemory.current?.focus()
+    wasAtMemory.current = atMemory
+  }, [atMemory])
   /** Everything is handed over, so nothing asks the user now, unless the bot is stopped or all is paused (`asks`). */
   const unasked = useHanded(here).handed !== null
   const asks = here?.asks ?? null
@@ -98,6 +114,21 @@ export function VecdoBotPage({
           <p className={page.intro}>The engine of Vecdo is older than this window and does not know Vecdo Bot yet.</p>
         </div>
       </div>
+    )
+
+  if (atMemory && bot.notes)
+    return (
+      <MemoryPane
+        client={client}
+        bot={bot}
+        where="settings"
+        up="Vecdo Bot"
+        onClose={() => onMemory(false)}
+        onShow={({ chatId, seq, at }) => {
+          onOpen()
+          showLater({ chatId, seq, at })
+        }}
+      />
     )
 
   const turnOff = () => {
@@ -215,6 +246,25 @@ export function VecdoBotPage({
         {intro}
         <SettingsList label="Vecdo Bot">
           {onOrOff}
+          {bot.notes && (
+            <SettingsRow
+              name="Memory"
+              wrap
+              detail="What it remembers, its todo list and its plans, one by one: you can change and forget each. What it alone shall go by you write there too."
+              control={
+                <Button
+                  ref={toMemory}
+                  look="secondary"
+                  onClick={() => {
+                    beginsAnew('settings')
+                    onMemory(true)
+                  }}
+                >
+                  Open its memory
+                </Button>
+              }
+            />
+          )}
           <SettingsRow
             name="Answers for you"
             wrap
@@ -442,7 +492,6 @@ export function VecdoBotPage({
           </>
         )}
 
-        {bot.chatId && <BotNotes client={client} />}
         {problem && <p className={page.problem}>{problem}</p>}
       </div>
     </div>

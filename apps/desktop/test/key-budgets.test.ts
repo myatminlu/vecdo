@@ -551,14 +551,15 @@ function botPage(accounts: Account[], own: Partial<BotSettings>, board: Partial<
   } as unknown as VecdoBot
   const page = (more: Partial<BotSettings> = {}) =>
     createElement(app.VecdoBotPage, {
-      ...{ state: new EngineState(client), busy: false, onOpen: () => {}, onStop: () => {}, onResume: () => {} },
+      ...{ state: new EngineState(client), busy: false, atMemory: false, onMemory: () => {} },
+      ...{ onOpen: () => {}, onStop: () => {}, onResume: () => {} },
       data: dataOf(accounts, { bot }),
       settings: { ...settings, askBefore, vecdoBot: { ...BOT_DEFAULTS, ...own, ...more } } as unknown as Settings,
     })
   return {
     page,
     sent: () => asked.filter(([method]) => method === 'settings.set').map(([, params]) => params),
-    changed: () => asked.filter(([method]) => method !== 'bot.notes'),
+    changed: () => asked,
   }
 }
 

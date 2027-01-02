@@ -196,6 +196,22 @@ test('a plan is changed as a whole, and only as it was seen', () => {
   expect(notes.plans()).toEqual([])
 })
 
+test('a plan that went while the user wrote it is there again with their words, and never over another one', () => {
+  const plan = 'The form.\n\nFirst the screens.'
+  const { edit, textOf, notes } = notesWith({ 'plans/form': plan })
+  expect(() => edit('plans/form', { now: 'Mine.' })).toThrow('changed since you saw it')
+  expect(textOf('plans/form')).toBe(plan)
+  edit('plans/form', { was: plan })
+  // Nothing is there to forget once more.
+  expect(edit('plans/form', {})).toEqual([])
+  const made = edit('plans/form', { now: 'Mine.' })
+  expect(textOf('plans/form')).toBe('Mine.')
+  // Asked twice, it is as they wanted it.
+  expect(edit('plans/form', { now: 'Mine.' })).toEqual([])
+  notes.undo(made)
+  expect(notes.plans()).toEqual([])
+})
+
 // ---- What the user takes back ----
 
 test('whatever became of an entry is taken back to where it stood, and that can be taken back too', () => {
