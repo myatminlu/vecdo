@@ -302,11 +302,21 @@ export class BotApp {
 
   /**
    * What these ids are, for the check and for the log, because they say nothing to anybody: which task left it running, and
-   * what it is called, which an agent chose. What does not run any more is refused before anybody is asked.
+   * what it is called, which an agent chose. Where one of them is not known here, like because it does not run any more, all
+   * of it is refused before anybody is asked: it could end too, and neither the check nor the log would have heard of it.
    */
   async #stops(turn: Turn, { ids, data }: Params<'leftRunning.stop'>): Promise<{ more: string; known: string[] }> {
     const store = this.#store
     const { left } = await this.#refusing(() => this.#place.look(turn, 'computer.look', {}))
+    const known = (left ?? []).flatMap(({ own = [] }) => own.map(({ id = '' }) => id))
+    const unknown = ids.filter((id) => !known.some((one) => isSameLeft(id, one)))
+    const why = `any more, its task works again, or Vecdo cannot tell that only a task started it. Look again with ${COMPUTER_TOOL}`
+    if (unknown.length === ids.length) throw new BotRefused(`None of this runs ${why}.`)
+    if (unknown.length > 0) {
+      const which = unknown.map((id) => JSON.stringify(inLine(id, 90))).join(', ')
+      const verb = unknown.length > 1 ? 'do' : 'does'
+      throw new BotRefused(`Nothing was stopped: ${which} ${verb} not run ${why}, and name only what stands there.`)
+    }
     const its = (left ?? []).flatMap(({ own = [], ...task }) => {
       const programs = own.filter(({ id = '' }) => ids.some((one) => isSameLeft(one, id)))
       if (programs.length === 0) return []
@@ -318,10 +328,6 @@ export class BotApp {
         goes: goes ? ` (that task is ${goes.join(', ')})` : '',
       }
     })
-    if (its.length === 0)
-      throw new BotRefused(
-        `None of this runs any more, or Vecdo cannot tell that only a task started it. Look again with ${COMPUTER_TOOL}.`,
-      )
     return {
       more: `It was ${its.map(({ what }) => what).join('; ')}.`,
       known: [

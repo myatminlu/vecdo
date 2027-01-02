@@ -136,8 +136,9 @@ export class LeftPrograms {
 
   /**
    * What is left now, `null` when nobody can tell. The marks alone say that it is nothing, which is nearly always so and
-   * costs nearly nothing. `isOfClock`: how busy something was counts from one look of the clock to its next, so that no
-   * look beside it, like that of the tab Computer every few seconds, hides what was at work before.
+   * costs nearly nothing, and while only agents work, nobody asks who is connected to whom, which costs the most.
+   * `isOfClock`: how busy something was counts from one look of the clock to its next, so that no look beside it, like that
+   * of the tab Computer every few seconds, hides what was at work before.
    */
   async look(isOfClock = false): Promise<Found | null> {
     const { eyes, computer, marks: ofVecdo, engine } = this.#parts
@@ -150,15 +151,18 @@ export class LeftPrograms {
       for (const last of [this.#ofClock, this.#beside]) last.ran = null
       return NOTHING
     }
-    const [programs, around] = await Promise.all([computer.programs(), eyes.around()])
-    if (!programs?.placed || !around) return null
+    const programs = await computer.programs()
+    if (!programs?.placed) return null
     const last = isOfClock ? this.#ofClock : this.#beside
     if (!last.ran || Math.abs(programs.at - last.ran.at) >= GAP_MS) {
       last.busy = last.ran && busyBetween(last.ran, programs, availableParallelism())
       last.ran = programs
     }
+    const trees = treesOf({ marks, programs }, ofVecdo.chatOf, engine)
+    if (trees.length === 0 && !hasSimulator) return NOTHING
+    const around = await eyes.around()
+    if (!around) return null
     const seen: Seen = { marks, programs, around, busy: last.busy }
-    const trees = treesOf(seen, ofVecdo.chatOf, engine)
     const simulators = hasSimulator ? await this.#simulators(seen) : []
     const toEngine = around.uses.filter(({ to, by }) => to === engine && marks.get(by)?.mark === null)
     return {

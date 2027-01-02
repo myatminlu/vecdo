@@ -88,7 +88,11 @@ export function markOf(one: Pick<Running, 'id' | 'started'>, marks: Seen['marks'
 }
 
 /** The trees of the tasks of this Vecdo, but what the engine itself still leads to, like an agent that works. */
-export function treesOf({ programs, marks }: Seen, chatOf: Marks['chatOf'], engine: number): Tree[] {
+export function treesOf(
+  { programs, marks }: Pick<Seen, 'programs' | 'marks'>,
+  chatOf: Marks['chatOf'],
+  engine: number,
+): Tree[] {
   const running = programs.all.filter(({ id }) => marks.get(id)?.over !== true)
   const byId = new Map(running.map((one) => [one.id, one]))
   const started = Map.groupBy(running, ({ parent }) => parent)

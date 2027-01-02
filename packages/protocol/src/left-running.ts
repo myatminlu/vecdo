@@ -29,15 +29,15 @@ export function leftWords(all: readonly Named[]): string {
 /** Two looks say when the same thing began to the second, or by the clock. One that differs more is another one. */
 export const SAME_START_MS = 3_000
 
-/** An id of a `LeftProgram` in two: what it is, and when it began. */
-const inTwo = (id: string): [string, number] => {
+/** An id of a `LeftProgram` in two: what it is, like "program 812", and when it began. */
+export const leftInTwo = (id: string): [key: string, began: number] => {
   const at = id.lastIndexOf(' ')
   return [id.slice(0, at), Number(id.slice(at + 1))]
 }
 
 /** Whether two ids of a `LeftProgram` name the same, by looks that may say a little differently when it began. */
 export function isSameLeft(one: string, other: string): boolean {
-  const [[key, began], [otherKey, otherBegan]] = [inTwo(one), inTwo(other)]
+  const [[key, began], [otherKey, otherBegan]] = [leftInTwo(one), leftInTwo(other)]
   return key === otherKey && Math.abs(began - otherBegan) <= SAME_START_MS
 }
 

@@ -398,6 +398,28 @@ test('what a finished task left can be stopped there, where its task surely star
   expect(opened).toEqual([])
 })
 
+test('a task that left only containers or simulators has its row and its Stop as well', async () => {
+  const own = [
+    { name: 'the container shop-db', ports: [5433], ended: false, id: 'container a1 200', loses: true },
+    { name: 'a simulator of Apple', ports: [], ended: false, id: 'simulator B-2 200' },
+  ]
+  const shop = { ...task('Shop', use({}, 0, 0)), since: NOW.at - 3 * 60 * 60_000, own }
+  const words = 'the container shop-db on port 5433 and a simulator of Apple'
+  expect(leftRows({ ...LOOK, left: [shop] })).toEqual([
+    { key: shop.workspaceId, name: 'Shop', about: `ဆိုင် · ${words}`, word: '3 hours', own },
+  ])
+  const { holder, openTab, click, stopped } = await shown({ look: { ...LOOK, left: [shop] } })
+  await openTab()
+  const section = holder.querySelector('section[aria-label="Left behind by finished tasks"]') as HTMLElement
+  const press = async (name: string) =>
+    click(section.querySelector(`button[aria-label="${name}"]`) as HTMLButtonElement)
+  // What may lose its data asks once more.
+  await press(`Stop ${words}`)
+  expect(stopped).toEqual([])
+  await press(`Stop ${words}, its data may be gone then`)
+  expect(stopped).toEqual([{ ids: ['container a1 200', 'simulator B-2 200'], data: true }])
+})
+
 test('with the keys alone its tab opens, closes and gives them back to the line that opened it', async () => {
   const { holder, line, tabs, openTab, click } = await shown()
   // The line goes while the tab is there, and would take the keys along.

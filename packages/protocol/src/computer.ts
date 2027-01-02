@@ -97,9 +97,12 @@ export const LeftProgram = z.object({
 })
 export type LeftProgram = z.infer<typeof LeftProgram>
 
-/** Programs that still run in the folders of a task although no agent works there and nothing that runs started them. */
+/**
+ * What still runs of a task although no agent works there and nothing that runs started it: programs in its folders, and
+ * what it surely started, wherever that works. Of one that left only containers or simulators no program is counted.
+ */
 export const ComputerLeft = ComputerTask.extend({
-  /** When the oldest of them started. */
+  /** When the oldest of it started. */
   since: z.int(),
   /** What of it that task surely started, which the user can stop here. Older engines do not say it. */
   own: z.array(LeftProgram).optional(),

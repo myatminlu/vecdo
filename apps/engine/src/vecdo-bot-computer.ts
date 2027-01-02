@@ -118,11 +118,17 @@ export function computerText(
     const own = [...Map.groupBy(task.own ?? [], ({ id = '' }) => id)].slice(0, MOST.own)
     const called = own.flatMap(([id, of]) => {
       const plain = of.flatMap(({ name }) => (!marked || PLAIN.has(name) ? inLine(name, 60) : []))
-      return plain.length > 0 ? `; ${id}: ${plain.join(', ')}` : []
+      return plain.length > 0 ? `${id}: ${plain.join(', ')}` : []
     })
-    names.push(`${known?.id ?? 'a task'}, left behind: ${programsOf(task, marked)}${called.join('')}`)
+    const said = [programsOf(task, marked), ...called].filter(Boolean).join('; ')
+    if (said) names.push(`${known?.id ?? 'a task'}, left behind: ${said}`)
     const since = `for ${ageText(look.at - task.since)}`
-    return `- ${nameTask(task.workspaceId, task.name, task.project)}: ${count(task.count, 'program')}, ${since}, ${useText(task)}${portsText(task.ports)}${own.length > 0 ? `. Ids: ${own.map(idText).join(', ')}` : ''}`
+    // What a container or a simulator takes stands at Docker and at the simulators, and is not nothing.
+    const what =
+      task.count > 0
+        ? `${count(task.count, 'program')}, ${since}, ${useText(task)}${portsText(task.ports)}`
+        : `no program, only containers or simulators, ${since}`
+    return `- ${nameTask(task.workspaceId, task.name, task.project)}: ${what}${own.length > 0 ? `. Ids: ${own.map(idText).join(', ')}` : ''}`
   })
   for (const app of apps?.slice(0, MOST.apps) ?? [])
     names.push(`${inLine(app.name, 40)}: ${useText(app)}, ${count(app.count, 'program')}${portsText(app.ports)}`)
