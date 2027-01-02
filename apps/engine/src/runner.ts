@@ -673,7 +673,7 @@ export class Runner {
   /** Lets the checks of a few tasks run at once, and the heavy commands of agents, and the others wait for their turn. */
   readonly #checkQueue: CheckQueue
   /** Who of the tasks of Vecdo Bot works now, where the user allows only so many at once. */
-  readonly #botPlaces: BotPlaces
+  readonly botPlaces: BotPlaces
   /** How far each API key is spent, by all that work with it. */
   readonly #budget: KeyBudget
   /** The turns whose checks wait for their turn now, also those of a merge. */
@@ -746,7 +746,7 @@ export class Runner {
     this.#networkPollMs = parts.networkPollMs ?? NETWORK_POLL_MS
     this.#online = parts.online ?? networkProbe()
     this.#checkQueue = new CheckQueue(parts.checkQueue)
-    this.#botPlaces = parts.places
+    this.botPlaces = parts.places
     this.#budget = new KeyBudget(parts.store)
     // A question that waits now, also one that a tool of the hub asks: the turn does nothing until it is answered, so a
     // pause that waited for its step need not wait any longer.
@@ -758,7 +758,7 @@ export class Runner {
     this.#store.onEvent(({ turnId, event }) => {
       if (event.type !== 'decision.answered' || event.byBot || event.instead !== undefined) return
       const { byDecider, byVecdo } = this.#store.findDecision(event.decisionId) ?? {}
-      if (!byDecider && !byVecdo) this.#botPlaces.theirs(turnId)
+      if (!byDecider && !byVecdo) this.botPlaces.theirs(turnId)
     })
     this.#titles = parts.titles ?? false
   }
@@ -773,7 +773,7 @@ export class Runner {
     const waiting = this.#store.listDecisions({ status: 'waiting', chatId })
     const asked = waiting.filter((decision) => decision.turnId === id && isUsers(decision)).map((one) => one.id)
     // While no agent works on it, such a question waits, like what to do about checks that fail, or it is asleep.
-    this.#botPlaces.waits(id, running.waits?.(asked) ?? ((running.asleep ?? 0) > 0 || asked.length > 0))
+    this.botPlaces.waits(id, running.waits?.(asked) ?? ((running.asleep ?? 0) > 0 || asked.length > 0))
   }
 
   /**
@@ -796,7 +796,7 @@ export class Runner {
 
   /** Whether a command of its agent waits for its turn or for a place, so that nothing moves for a while. */
   waitsToRun(turnId: string): boolean {
-    return this.#running.get(turnId)?.places?.isWaiting === true || this.#botPlaces.lacks(turnId)
+    return this.#running.get(turnId)?.places?.isWaiting === true || this.botPlaces.lacks(turnId)
   }
 
   /**
@@ -1102,8 +1102,8 @@ export class Runner {
    */
   async untilPlace({ id }: Turn, isTool = false): Promise<void> {
     const running = this.#running.get(id)
-    if (!running?.places || this.#botPlaces.mayRun(id)) return
-    const comes = this.#botPlaces.comes(id, running.places.over)
+    if (!running?.places || this.botPlaces.mayRun(id)) return
+    const comes = this.botPlaces.comes(id, running.places.over)
     const waiting = isTool ? 'toolsWait' : 'commandsWait'
     running[waiting] = (running[waiting] ?? 0) + 1
     // It has not run, so neither a pause nor another account that the user chose need wait for the end of this step.
@@ -1279,7 +1279,7 @@ export class Runner {
       carries()
       // What the user wants never waits for room, nor for a place.
       if (by === 'user' || by === 'voice') this.#awaitingRoom.get(lastTurn?.id ?? '')?.()
-      if (BY_HAND.has(by) || by === 'letDo') this.#botPlaces.theirs(added.id)
+      if (BY_HAND.has(by) || by === 'letDo') this.botPlaces.theirs(added.id)
       return added
     }
     // An API key that nobody chose for the chat is left for the first login that has something again.
@@ -1448,7 +1448,7 @@ export class Runner {
     const isBegunByThem = pressed || by === 'letDo' || (typeof by === 'object' && byHand) || wentOn?.pressed === true
     const goesOnLate = wentOn !== null && !wentOn.pressed
     const isLined = !byHand && (by === 'bot' || by === 'task' || typeof by === 'object' || goesOnLate)
-    this.#botPlaces.begins(turn, { isTheirs: isBegunByThem, isLined })
+    this.botPlaces.begins(turn, { isTheirs: isBegunByThem, isLined })
     if (unguarded && !led && !readOnly) this.#unguarded.add(turn.id)
     const turnInput: TurnInput = { ...input, account, session, text, attachments }
     if (byUser) this.#title(turn, turnInput, 'started')
@@ -1470,7 +1470,7 @@ export class Runner {
       this.#left.set(turn.id, running)
       this.#hub.close(token)
       running.places?.close()
-      this.#botPlaces.ends(turn.id)
+      this.botPlaces.ends(turn.id)
       this.#endWithout(turn, running)
       // While its agent is still there, this waits for its end like after any turn.
       if (!running.left.there) void look()
@@ -1478,7 +1478,7 @@ export class Runner {
       this.#tellEnded()
     }
     const work = () => {
-      this.#botPlaces.starts(turn.id)
+      this.botPlaces.starts(turn.id)
       return gitIsRead.then(() => this.#work(turn, running, turnInput))
     }
     running.done = (isLined ? this.#untilRoom(turn, running).then(work) : work())
@@ -1495,7 +1495,7 @@ export class Runner {
       .finally(() => {
         if (running.clock) clearTimeout(running.clock)
         this.#running.delete(turn.id)
-        this.#botPlaces.ends(turn.id)
+        this.botPlaces.ends(turn.id)
         this.#left.delete(turn.id)
         this.#unguarded.delete(turn.id)
         // Only now where its turn had ended without it (`leave`). While the engine ends, nobody hears it any more.
@@ -1807,7 +1807,7 @@ export class Runner {
     // No command runs any more that waits for its turn, which would keep its agent from hearing this. What it still needs
     // to end or to take back what is half done runs at once.
     running.places?.hurries()
-    this.#botPlaces.theirs(turnId)
+    this.botPlaces.theirs(turnId)
     const look = () => {
       if (running.worker !== worker || running.stoppedBy !== 'enough') return clearInterval(looks)
       const late = Date.now() - until
@@ -4859,7 +4859,7 @@ export class Runner {
         timer.refresh()
         if (event.type === 'turn.finished' || isTakenUp([event])) this.#takenUp(turn, running)
         // Beside a question that it asked it may go on, which nothing but its words shows.
-        if (event.type === 'text.delta' || event.type === 'thinking') this.#botPlaces.says(turn.id)
+        if (event.type === 'text.delta' || event.type === 'thinking') this.botPlaces.says(turn.id)
         if (event.type === 'thinking') {
           // What it said before goes before it, also what still waited for the end of its line.
           shownAll()

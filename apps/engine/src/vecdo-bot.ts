@@ -56,7 +56,6 @@ import {
 import { type Authority, isScript, triedBefore } from './authority.ts'
 import { BotAfter, JUST_MERGED_MS } from './bot-after.ts'
 import { BotGoals, type GoalsKnown, STEP_LETTERS } from './bot-goals.ts'
-import type { BotPlaces } from './bot-places.ts'
 import { BotRounds, byTask, type OpenThing, openText } from './bot-rounds.ts'
 import { BotWaits, waitsText, waitWords } from './bot-waits.ts'
 import type { Cards } from './cards.ts'
@@ -74,7 +73,7 @@ import type { Pauses } from './pauses.ts'
 import { loginName, type Named, namedIn, namedShort, namedText } from './references.ts'
 import type { Runner } from './runner.ts'
 import type { Skills } from './skills.ts'
-import type { BotState, KnownGoal, KnownPull, OfPhone, Store, Wake } from './store.ts'
+import type { KnownGoal, KnownPull, OfPhone, Store, Wake } from './store.ts'
 import { BOT, type Round, ToAndFro } from './to-and-fro.ts'
 import {
   authorityText,
@@ -209,6 +208,8 @@ interface Said {
 /** Words of more than one line in what the bot reads again. */
 const indented = (text: string) => text.replace(/\r\n?|\n/g, '\n  ')
 
+type Refused = ReturnType<Store['getBot']>['refused']
+
 export class VecdoBot implements BotWakes {
   readonly notes: BotNotes
   /** New tasks that are being made, which the log does not count yet. */
@@ -217,7 +218,7 @@ export class VecdoBot implements BotWakes {
   readonly #workspaces: Workspaces
   readonly #runner: Runner
   /** Who of its tasks works now, and the places of agents that are being started, of which the database has no chat yet. */
-  readonly #places: BotPlaces
+  readonly #places: Runner['botPlaces']
   readonly #pauses: Pauses
   readonly #skills: Pick<Skills, 'list'>
   readonly #rules: () => { all: string; style: string; likes: string[] }
@@ -276,7 +277,6 @@ export class VecdoBot implements BotWakes {
     store: Store
     workspaces: Workspaces
     runner: Runner
-    places: BotPlaces
     pauses: Pauses
     skills: Pick<Skills, 'list'>
     /** The folder of all notes of Vecdo. */
@@ -302,7 +302,7 @@ export class VecdoBot implements BotWakes {
     this.#store = parts.store
     this.#workspaces = parts.workspaces
     this.#runner = parts.runner
-    this.#places = parts.places
+    this.#places = parts.runner.botPlaces
     this.#pauses = parts.pauses
     this.#skills = parts.skills
     this.#rules = parts.rules
@@ -1453,12 +1453,12 @@ export class VecdoBot implements BotWakes {
     return this.#room() - (counts ? 0 : 1)
   }
 
-  get #refused(): BotState['refused'] {
+  get #refused(): Refused {
     return this.#store.getBot().refused
   }
 
   /** What a chat was refused and the bot is to hear of, `null` for nothing. In the database, so that no restart forgets it. */
-  #noteRefused(chatId: string, refused: BotState['refused'][string] | null): void {
+  #noteRefused(chatId: string, refused: Refused[string] | null): void {
     const { [chatId]: before, ...others } = this.#refused
     if (refused || before) this.#store.changeBot({ refused: refused ? { ...others, [chatId]: refused } : others })
   }

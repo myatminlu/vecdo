@@ -125,16 +125,16 @@ const PROGRAM_NAMES = new Set([
  * (`full-permission.ts`), to show in Vecdo what one would open in another app (`open-here.ts`), to tell whether one can
  * be tried in the guard first (`tried.ts`) or whether it only asks for a list, which the engine then looks up with a
  * program by its whole path (`lists-here.ts`), to tell what a script loads (`script-loads.ts`) and where a step goes
- * (`step-names.ts`, `goes-where.ts` and `shell-values.ts`), to tell what all of a line runs and whether it only looks, for
- * those who read it (`lines-read.ts`), and which ones wait for their turn because they use much of the computer
- * (`heavy-commands.ts`), with the names of programs in them: they start none.
+ * (`step-names.ts`, `goes-where.ts` and `shell-values.ts`), and to tell what all of a line runs and whether it only looks,
+ * for those who read it (`lines-read.ts`), with the names of programs in them: they start none.
  */
 const READS_COMMANDS = new Set([
   ...['open-here.ts', 'policy.ts', 'shell.ts', 'databases.ts', 'secret-paths.ts', 'full-permission.ts'],
+  'heavy-commands.ts', // which of them wait for their turn, because they use much of the computer
   ...['powershell.ts', 'tried.ts', 'step-names.ts', 'goes-where.ts', 'shell-values.ts'],
   ...['lists-here.ts', 'over-there.ts', 'shell-sums.ts', 'script-loads.ts'],
   ...['line-files.ts', 'line-gets.ts', 'line-names.ts', 'line-reader-words.ts', 'line-shown.ts', 'line-there.ts'],
-  ...['plain-lines.ts', 'heavy-commands.ts'],
+  ...['plain-lines.ts'],
 ])
 
 test('the engine starts no program by its name, only by a whole path', () => {

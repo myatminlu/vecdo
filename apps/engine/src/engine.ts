@@ -587,17 +587,6 @@ export async function startEngine(
   mcp.connectAll()
   const attachments = new Attachments(join(dataDir, 'attachments'), guard)
   const online = options.online ?? networkProbe()
-  // How this computer is and what uses it, for whoever asks.
-  const computer = new Computer({
-    ...{ eyes: options.computer ?? null, store, folder: dataDir, gapMs: options.computerGapMs },
-    // The internet is there when one of the hosts can be reached that the agents of the user need.
-    online: async () => {
-      const families = new Set(store.listAccounts().map(({ family }) => family))
-      const hosts = [...families].flatMap((family) => adapters[family].reaches ?? [])
-      const reached = await Promise.all((hosts.length > 0 ? hosts : [null]).map((host) => online(host)))
-      return reached.includes(true)
-    },
-  })
   const ownBranches = new OwnBranches(store)
   const places = new BotPlaces(store, options.botPlaces)
   const runner = new Runner({
@@ -619,7 +608,7 @@ export async function startEngine(
     dataDir,
     ...options,
     online,
-    checkQueue: { ...options.checkQueue, beside: besideIn(computer) },
+    checkQueue: { ...options.checkQueue, beside: (begun) => besideIn(computer)(begun) },
     places,
   })
   const pauses = new Pauses({ store, runner, adapters, online })
@@ -663,6 +652,17 @@ export async function startEngine(
     void automations.tick()
     void followUps.tick()
   }
+  // How this computer is and what uses it, for whoever asks.
+  const computer = new Computer({
+    ...{ eyes: options.computer ?? null, store, folder: dataDir, gapMs: options.computerGapMs },
+    // The internet is there when one of the hosts can be reached that the agents of the user need.
+    online: async () => {
+      const families = new Set(store.listAccounts().map(({ family }) => family))
+      const hosts = [...families].flatMap((family) => adapters[family].reaches ?? [])
+      const reached = await Promise.all((hosts.length > 0 ? hosts : [null]).map((host) => online(host)))
+      return reached.includes(true)
+    },
+  })
   const room = roomIn(computer, {
     ...{ crowded: options.checkQueue?.crowded, patienceMs: options.roomMs },
     agents: (withinMs) => runner.agents(withinMs),
@@ -687,7 +687,7 @@ export async function startEngine(
   })
   // Vecdo Bot, off until the user turns it on (vecdo-bot.ts).
   const vecdoBot: VecdoBot = new VecdoBot({
-    ...{ store, workspaces, runner, pauses, computer, places, released, skills, notes: join(dataDir, 'context') },
+    ...{ store, workspaces, runner, pauses, computer, released, skills, notes: join(dataDir, 'context') },
     rules: () => context.rulesForAll(),
     ...{ pulls, stateOf: (chat) => states.of(chat) },
     looked: async (now) => {

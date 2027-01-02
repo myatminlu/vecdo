@@ -842,9 +842,11 @@ export class Decisions {
     if (run === 'report' && worst) {
       return { allowed: false, message: onlyReports(worst.title.replace(/\?$/, '').toLowerCase()) }
     }
+    // Nothing else is in its way, so it waits for its turn here, and is judged anew after that. What two models read
+    // `letRun` looks at once more, whether it still is what they read.
+    if (open.length === 0 && (await hasWaited()) && (read === null || this.#setAs(turn) !== set)) return again()
     const [first, ...rest] = open
-    // What two models read is looked at once more by `letRun`, whether it still is what they read.
-    if (!first) return (await hasWaited()) && (read === null || this.#setAs(turn) !== set) ? again() : letRun(false)
+    if (!first) return letRun(false)
     // A refusal holds up the whole line, also the harmless parts that the agent still needs.
     const others =
       partsOf(detail, dialectOf(command, shell)) > 1
