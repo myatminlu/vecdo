@@ -13,7 +13,7 @@ import { Card, Line } from '@/parts/card'
 import { DemoTag } from '@/parts/chips'
 import { Composer } from '@/parts/composer'
 import { Doll } from '@/parts/doll'
-import { useEnds } from '@/parts/ends'
+import { EACH_PLACE, useChatEnd, useEnds } from '@/parts/ends'
 import { Floor } from '@/parts/floor'
 import { Mark } from '@/parts/mark'
 import { NO_TITLE, Page } from '@/parts/page'
@@ -183,11 +183,15 @@ export default function TaskPage() {
   const wrote = useRef(false)
   const writes = useRef(false)
   const question = useRef(0)
+  // What was said last is at the end. Who wrote here or went there sees what is answered as well, until they move it back.
+  const end = useChatEnd(false)
   // "Go on" comes where "Stop" was, and the other way round: for who stops something in a hurry and taps twice, and also
   // when the computer stops it in that moment. Who taps twice on a task that is paused did not mean "Go on" either.
   const isMeant = useMeant(task?.state)
-  const { moves, toEnd, toPlace, fromTop } = useEnds(() => {
-    if (wrote.current) toEnd()
+  const { moves, toEnd, toPlace, fromTop, stands } = useEnds(() => {
+    if (wrote.current) end.glides(toEnd)
+    // A question that comes stands further up, so the page does not go on to its end then.
+    else if (!ask) end.changed(() => toEnd(false))
     // The keyboard has come, and would cover what they answer.
     else if (writes.current && answers) toPlace(question.current)
     wrote.current = false
@@ -241,8 +245,12 @@ export default function TaskPage() {
       </Stack.Toolbar>
       <Floor
         {...moves}
-        onScroll={({ nativeEvent }) => setPast(fromTop(nativeEvent) > PAST)}
-        scrollEventThrottle={64}
+        onScrollBeginDrag={end.begins}
+        onScroll={({ nativeEvent }) => {
+          setPast(fromTop(nativeEvent) > PAST)
+          end.moved(stands(nativeEvent))
+        }}
+        scrollEventThrottle={EACH_PLACE}
         contentContainerStyle={{ gap: 18 }}
         floor={
           <Composer
