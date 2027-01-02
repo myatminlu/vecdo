@@ -9,7 +9,6 @@ import type { EngineData, EngineState } from '../state/engine-state.ts'
 import { answerOnce } from '../task/answering.ts'
 import {
   answerOf,
-  badgeOf,
   botNotes,
   budgetNotes,
   changesOf,
@@ -24,14 +23,20 @@ import { botToldLast, budgetsTold, keepBotTold, keepBudgetsTold, useNotePrefs } 
 /** How long a notification waits for others that come with it, like the decisions of several tasks at once. */
 const TOGETHER_MS = 1_500
 
-/** Shows notifications of the system for what happens in the engine, and does what the user picks in them. */
-export function useNotifications(state: EngineState, data: EngineData, go: (route: Route) => void): void {
+/**
+ * Shows notifications of the system for what happens in the engine, and does what the user picks in them. `needs`: how many
+ * tasks need them, the number of the Decision Box, which the icon of the app has too, so that the two never differ.
+ */
+export function useNotifications(
+  state: EngineState,
+  data: EngineData,
+  needs: number,
+  go: (route: Route) => void,
+): void {
   const prefs = useNotePrefs()
   const latest = useRef({ data, prefs, go })
   latest.current = { data, prefs, go }
   const seen = useRef<Seen | null>(null)
-  /** The number that the icon of the app shows now. */
-  const badge = useRef<number | null>(null)
   const pending = useRef<Note[]>([])
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
 
@@ -53,6 +58,11 @@ export function useNotifications(state: EngineState, data: EngineData, go: (rout
 
   useEffect(() => () => clearTimeout(timer.current), [])
 
+  const badge = prefs.badge ? needs : 0
+  useEffect(() => {
+    if (data.loaded) bridge?.badge(badge)
+  }, [badge, data.loaded])
+
   // What has changed. The first lists only say how it is.
   useEffect(() => {
     if (!bridge || !data.loaded) return
@@ -73,10 +83,6 @@ export function useNotifications(state: EngineState, data: EngineData, go: (rout
     queue(spent.show)
     const before = seen.current
     seen.current = now
-    // Said to the app only when the number is another one: this runs for every change that the engine says.
-    const count = badgeOf(now, prefs)
-    if (count !== badge.current) bridge.badge(count)
-    badge.current = count
     if (!before) return
     const { show, close } = changesOf(before, now, prefs)
     for (const id of close) bridge.unnotify(id)

@@ -255,7 +255,7 @@ test('rules and notes', async () => {
   await vecdo('new', 'Fix the login')
   const project = (await vecdo('notes')).output
   expect(project).toContain('--- rules.md\nUse tabs.')
-  expect(project).toContain('`vecdo/fix-the-login`, finished')
+  expect(project).toContain('`vecdo/fix-the-login`, last turn finished')
   expect((await vecdo('notes', 'fix-the-login')).output).toMatch(/--- brief\.md.*Fix the login.*--- progress\.md/s)
 }, 150_000)
 

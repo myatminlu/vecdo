@@ -416,8 +416,12 @@ test('what they write in one that they marked as done begins at once, and then i
     ...['turn.started', 'turn.finished', 'DONE', 'turn.started', 'turn.finished'],
   ])
   // Its agent hears that they had ended it, and what was left, so that it does not go on with that too.
-  const anew = runs.filter((text) => text.startsWith('(Vecdo, the app: ')).toSorted()
-  expect(anew).toEqual([expect.stringMatching(/\n\nAsk me$/), expect.stringMatching(/\n\nWork on and on$/)])
+  // The one that works began first, but its agent may begin after the other one has ended.
+  const anew = await vi.waitFor(() => {
+    const told = runs.filter((text) => text.startsWith('(Vecdo, the app: ')).toSorted()
+    expect(told).toEqual([expect.stringMatching(/\n\nAsk me$/), expect.stringMatching(/\n\nWork on and on$/)])
+    return told
+  }, PATIENTLY)
   for (const text of anew) expect(text).toContain('do only what they ask for now, and nothing that was open before')
 })
 

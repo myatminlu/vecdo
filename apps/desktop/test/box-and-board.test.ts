@@ -1,10 +1,27 @@
 // @vitest-environment jsdom
-import { type BotAside, type Chat, type Decision, stateOf, type VecdoBot } from '@vecdo/protocol'
+import {
+  type BotAside,
+  type Chat,
+  type Decision,
+  isOnHold,
+  type PullIs,
+  stateOf,
+  type TaskState,
+  type VecdoBot,
+} from '@vecdo/protocol'
 import { act } from 'react'
 import { afterEach, beforeAll, expect, onTestFinished, test } from 'vitest'
-import { BESIDES, type BoardColumn, boardOf, DEFAULT_BOARD } from '../src/renderer/board/plan.ts'
+import {
+  BESIDES,
+  type BoardColumn,
+  boardOf,
+  type ColumnIs,
+  DEFAULT_BOARD,
+  numberOf,
+} from '../src/renderer/board/plan.ts'
 import { setBoardView } from '../src/renderer/board/view.ts'
-import { asideMeanwhile } from '../src/renderer/bot/plan.ts'
+import { asideMeanwhile, whileLookedFirst } from '../src/renderer/bot/plan.ts'
+import { markOf, toneOfMark } from '../src/renderer/parts/task-marks.ts'
 import { isAway, seenOf } from '../src/renderer/shell/hiding.ts'
 import { boxOf, foldedBox, leadOf } from '../src/renderer/shell/lead.ts'
 import {
@@ -16,6 +33,8 @@ import {
   type Task,
   taskGroups,
 } from '../src/renderer/shell/plan.ts'
+import { type EngineData, NO_DATA } from '../src/renderer/state/engine-state.ts'
+import { listsOf } from '../src/renderer/state/same.ts'
 import {
   account,
   botTask,
@@ -108,7 +127,7 @@ async function open(tasks: Task[], { projects = [project], first = [] as Task[] 
   const onBoard = () => ({
     count: column()?.querySelector('h2 button')?.textContent?.replace('Needs you', ''),
     tasks: all('section', column())
-      .filter((group) => !/their tasks go on|Stopped by a problem/.test(group.getAttribute('aria-label') ?? ''))
+      .filter((group) => !/no task waits for|Stopped by a problem/.test(group.getAttribute('aria-label') ?? ''))
       .flatMap((group) => all('[data-card]', group).map(titleOf))
       .toSorted(),
   })
@@ -378,8 +397,26 @@ function numbers(seed: number) {
 function worldOf(seed: number): Task[] {
   const next = numbers(seed)
   const at = () => NOW - next(14) * DAY - next(20) * HOUR
+  /** One that stands so by its pull request. */
+  const ofPull = (is: PullIs, state: (name: string) => TaskState): Partial<Chat> => {
+    const number = 1 + next(90)
+    const pull = { number, url: `https://github.com/me/shop/pull/${number}`, title: 'It', is, at: at() }
+    return { state: state(`#${number}`), pulls: [pull] }
+  }
+  const needsFor = (what: string) => stands('needs', { waitsFor: 'pull', what, at: at() })
   const kinds: (() => Partial<Chat>)[] = [
     () => ({ status: 'waiting', state: stands('needs', { waitsFor: 'answer', at: at() }) }),
+    // Somebody looks at what they ask before the user does.
+    ...(['bot', 'decider'] as const).map((waitsFor) => () => ({
+      ...{ status: 'waiting' as const, state: stands('works', { waitsFor, at: at() }) },
+    })),
+    () => ofPull('green', (name) => needsFor(`Merge ${name}`)),
+    () => ofPull('draft', (name) => needsFor(`${name} is a draft`)),
+    () => ofPull('running', () => stands('watches', { waitsFor: 'checks', at: at() })),
+    () =>
+      ofPull('green', (name) => stands('watches', { waitsFor: 'pull', what: `${name} waits`, rests: true, at: at() })),
+    () => ({ state: stands('watches', { waitsFor: 'tasks', rests: true, at: at() }) }),
+    () => ({ status: 'interrupted', lined: { since: at(), before: 0, waitsFor: 'turn' } }),
     () => ({ state: asking('Which one?', at(), 1 + next(3)) }),
     () => ({ state: stands('needs', { waitsFor: 'you', detail: 'Sign in', at: at() }) }),
     () => ({ state: stands('needs', { waitsFor: 'step', detail: 'Push', at: at() }) }),
@@ -392,16 +429,37 @@ function worldOf(seed: number): Task[] {
     () => ({ status: 'waiting' }),
     () => ({ status: 'interrupted' }),
   ]
-  return Array.from({ length: next(16) }, (_, n): Task => {
+  const made = Array.from({ length: next(16) }, (_, n): Task => {
     const more = kinds[next(kinds.length)]?.() ?? {}
     const lead = n > 0 && next(4) === 0 ? `t${next(n)}` : null
     const waitingFor = { decisionId: `d-t${n}`, title: 'Which one?', category: 'question' as const }
     const chat = { updatedAt: more.state?.at ?? at(), ...(more.status === 'waiting' ? { waitingFor } : {}), ...more }
-    const { workspace, chat: made } = taskOf(`t${n}`, `Task ${n}`, chat, lead)
+    const { workspace, chat: own } = taskOf(`t${n}`, `Task ${n}`, chat, lead)
     // An agent that waits is stopped before its task is archived.
-    const isGone = made.status !== 'waiting' && next(8) === 0
-    return { workspace: { ...workspace, archivedAt: isGone ? NOW : null }, chat: made }
+    const isGone = own.status !== 'waiting' && next(8) === 0
+    return { workspace: { ...workspace, archivedAt: isGone ? NOW : null }, chat: own }
   })
+  // A main chat stands as what its tasks ask in the middle of their work, whatever it does itself.
+  const isAsking = ({ chat }: Task) => chat.status === 'waiting' && stateOf(chat).is === 'needs'
+  const asked = new Set(made.filter(isAsking).map(({ workspace }) => workspace.leadChatId))
+  const asks = stands('needs', { waitsFor: 'answer', what: 'A question from one of its tasks', at: NOW - HOUR })
+  return made.map((task) => (asked.has(task.chat.id) ? { ...task, chat: { ...task.chat, state: asks } } : task))
+}
+
+/** What waits in these tasks, as the engine says it: also what somebody looks at first. */
+const askedIn = (tasks: readonly Task[]): Decision[] =>
+  tasks.flatMap((task) => {
+    if (task.chat.status !== 'waiting') return []
+    const { waitsFor } = stateOf(task.chat)
+    const first = waitsFor === 'decider' ? { deciding: true } : waitsFor === 'bot' ? byBot('looks') : {}
+    return [{ ...questionOf(task), ...first }]
+  })
+
+/** The lists as the window makes them from what the engine says, before it draws any of them. */
+function inWindow(tasks: Task[]) {
+  const data: EngineData = { ...NO_DATA, loaded: true, chats: tasks.map(({ chat }) => chat), waiting: askedIn(tasks) }
+  const { sidebar, tasks: listed } = listsOf(undefined, whileLookedFirst(data), tasks)
+  return { data: sidebar, tasks: listed, box: boxOf(sidebar, listed) }
 }
 
 /** The tasks of the column that are in its number: what a problem stopped and what is set aside stands there too, and is not. */
@@ -410,7 +468,7 @@ const counted = ({ groups, older }: BoardColumn): string[] => [
   ...older.filter(({ task, aside }) => !aside && stateOf(task.chat).is !== 'problem').map(({ id }) => id),
 ]
 const allOf = ({ groups, older }: BoardColumn): string[] =>
-  [...groups.flatMap(({ cards }) => cards), ...older].map(({ id }) => id)
+  [...groups.flatMap(({ cards, older: folded }) => [...cards, ...folded]), ...older].map(({ id }) => id)
 /** A step that is set aside for the user in a task, whatever that task does meanwhile. */
 const stepIn = ({ workspace, chat }: Task, n: number): BotAside => ({
   ...{ decisionId: `step-${n}`, workspaceId: workspace.id, chatId: chat.id, name: chat.title, project: project.name },
@@ -424,10 +482,7 @@ test('whatever tasks there are, the two have the same ones, and none of these st
   /** Tasks with a step that ask as well, and stand in the box only by their main chat. */
   let under = 0
   for (let seed = 0; seed < 400; seed++) {
-    const tasks = worldOf(seed)
-    const chats = tasks.map(({ chat }) => chat)
-    const waiting = tasks.filter(({ chat }) => chat.status === 'waiting').map(questionOf)
-    const box = boxOf({ chats, waiting, bot: null }, tasks)
+    const { tasks, box } = inWindow(worldOf(seed))
     const inBox = box.map(({ task }) => task.workspace.id).toSorted()
     expect(new Set(inBox).size, `one twice in the box, seed ${seed}`).toBe(inBox.length)
     // What is folded away in the box is still in it.
@@ -459,7 +514,94 @@ test('whatever tasks there are, the two have the same ones, and none of these st
   }
   // It proves nothing where nothing needs anybody.
   expect(most).toBeGreaterThan(6)
-  expect(under).toBeGreaterThan(20)
+  expect(under).toBeGreaterThan(10)
+})
+
+/** Which heading of the sidebar, where its tasks are sorted by how they stand, has those of which column of the Board. */
+const COLUMN_OF: Record<string, ColumnIs> = {
+  ...{ works: 'works', next: 'works', watches: 'watches', rests: 'holds', done: 'done' },
+}
+
+test('whatever tasks there are, each stands in one column, every number is how many stand there, and the sidebar has the same ones', () => {
+  /** How many were seen in each column, and how many only their main chat has. */
+  const seen = new Map<string, number>()
+  const sees = (what: string, more: number) => seen.set(what, (seen.get(what) ?? 0) + more)
+  for (let seed = 0; seed < 400; seed++) {
+    const { data, tasks, box } = inWindow(worldOf(seed))
+    const there = tasks.filter(({ workspace }) => workspace.archivedAt === null)
+    const board = boardOf({ tasks, box, aside: there.filter((_, n) => (seed + n) % 3 === 0).map(stepIn) })
+    const says = `seed ${seed}`
+
+    /** Where each task stands: not what is set aside in one that goes on meanwhile, which stands by itself. */
+    const places = new Map<string, ColumnIs[]>()
+    for (const column of board.columns) {
+      const ids = allOf(column).filter((id) => !id.startsWith('step-'))
+      for (const id of ids) places.set(id, [...(places.get(id) ?? []), column.is])
+      sees(column.is, ids.length)
+      // Its number is how many its rows are, and those that it leaves out have a number of their own.
+      const beside = column.groups.filter(({ is }) => BESIDES.includes(is))
+      const rows = beside.reduce((sum, group) => sum + (numberOf(group) ?? 0), column.count)
+      expect(rows, `the number of ${column.name}, ${says}`).toBe(allOf(column).length)
+      for (const group of column.groups)
+        expect(numberOf(group) ?? 1, `the number of ${group.name}, ${says}`).toBe(
+          group.cards.length + group.older.length,
+        )
+    }
+    expect(
+      [...places].filter(([, all]) => all.length > 1),
+      `in two places, ${says}`,
+    ).toEqual([])
+    for (const task of there) {
+      if (places.has(task.workspace.id)) continue
+      // What one of the tasks of a main chat asks stands there by that, and nowhere else.
+      sees('asked by its main chat', 1)
+      const main = leadOf(task, data.chats)
+      expect([task.chat.status, main !== null && places.get(main)], `${task.chat.title}, ${says}`).toEqual([
+        ...['waiting', ['needs']],
+      ])
+    }
+    expect(
+      [...places.keys()].filter((id) => !there.some(({ workspace }) => workspace.id === id)),
+      says,
+    ).toEqual([])
+
+    // The sidebar has the same tasks under the same names, and those that need the user only in the box above.
+    const problems = board.columns.flatMap(({ groups }) => groups).filter(({ is }) => is === 'problem')
+    const inColumn = (is: ColumnIs) =>
+      [...places]
+        .filter(([, [place]]) => place === is)
+        .map(([id]) => id)
+        .toSorted()
+    const bySidebar = new Map<string, string[]>()
+    for (const { key, tasks: own } of taskGroups(there, { ...DEFAULT_VIEW, group: 'status' })) {
+      const where = COLUMN_OF[key] ?? key
+      bySidebar.set(where, [...(bySidebar.get(where) ?? []), ...own.map(({ workspace }) => workspace.id)])
+    }
+    for (const is of ['works', 'watches', 'holds', 'done'] as const)
+      expect(bySidebar.get(is)?.toSorted() ?? [], `${is} in the sidebar, ${says}`).toEqual(inColumn(is))
+    expect(bySidebar.get('problem')?.toSorted() ?? [], `stopped by a problem, ${says}`).toEqual(
+      problems.flatMap(({ cards, older }) => [...cards, ...older].map(({ id }) => id)).toSorted(),
+    )
+    expect(bySidebar.has('asks'), `what needs the user in the list below the box, ${says}`).toBe(false)
+
+    // And the mark of each says the same as its place, wherever that mark stands.
+    for (const { workspace, chat } of there) {
+      const [place] = places.get(workspace.id) ?? []
+      const [state, tone] = [stateOf(chat), toneOfMark(markOf(chat))]
+      const isNeed = tone === 'waiting' || tone === 'failed'
+      if (place === 'needs' && !isNeed)
+        expect(
+          box.map(({ task }) => task.workspace.id),
+          says,
+        ).toContain(workspace.id)
+      else if (place) expect(isNeed, `the mark of ${chat.title}, ${says}`).toBe(place === 'needs')
+      expect(place === 'holds', `on hold, ${chat.title}, ${says}`).toBe(place !== 'needs' && isOnHold(state))
+      expect(place === 'works', `at work, ${chat.title}, ${says}`).toBe(place !== 'needs' && state.is === 'works')
+    }
+  }
+  // It proves nothing of what was never there.
+  for (const is of ['needs', 'works', 'watches', 'holds', 'done', 'asked by its main chat'])
+    expect(seen.get(is) ?? 0, is).toBeGreaterThan(40)
 })
 
 /** The same where the user hid every third one, at some time, and knew of half of these that they needed them. */
@@ -474,12 +616,9 @@ test('what the user hid is in neither, until something new in it needs them, and
   /** Tasks that would need them and are out of sight, and those that came back by themselves. */
   let [away, back] = [0, 0]
   for (let seed = 0; seed < 400; seed++) {
-    const tasks = partlyHidden(seed)
-    const waiting = tasks.filter(({ chat }) => chat.status === 'waiting').map(questionOf)
-    const data = { chats: tasks.map(({ chat }) => chat), waiting, bot: null }
-    const aside = tasks.filter((_, n) => (seed + n) % 2 === 0).map(stepIn)
     // As the window does it: the sidebar goes by all tasks, the Board by those in sight.
-    const box = boxOf(data, tasks)
+    const { data, tasks, box } = inWindow(partlyHidden(seed))
+    const aside = tasks.filter((_, n) => (seed + n) % 2 === 0).map(stepIn)
     const { tasks: seen } = seenOf(tasks, [])
     const board = boardOf({ tasks: seen, box: boxOf(data, seen), aside })
     const [needs] = board.columns as [BoardColumn]
@@ -503,10 +642,12 @@ test('no task is lost in the sidebar: it is in the Decision Box or in the list, 
   /** Those that only the filter of the hidden finds, although their agents wait for the user. */
   let found = 0
   for (let seed = 0; seed < 400; seed++) {
-    const all = partlyHidden(seed)
-    const chats = all.map(({ chat }) => chat)
-    const waiting = all.filter(({ chat }) => chat.status === 'waiting').map(questionOf)
-    const inBox = new Set(boxOf({ chats, waiting, bot: null }, all).map(({ task }) => task.workspace.id))
+    const {
+      data: { chats },
+      tasks: all,
+      box,
+    } = inWindow(partlyHidden(seed))
+    const inBox = new Set(box.map(({ task }) => task.workspace.id))
     // What a task of a main chat waits for stands there under the name of that.
     const isInBox = (task: Task) =>
       inBox.has(task.workspace.id) ||

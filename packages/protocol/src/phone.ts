@@ -135,7 +135,9 @@ export const PhoneTask = z.object({
   project: z.string(),
   /**
    * How it stands, like "running" or "waiting", in the words for the status of a chat. "lined": it goes on by itself at its
-   * turn. "asks": it waits for Vecdo Bot, and not for the user. "watching": for something that nobody has to do.
+   * turn. "asks": it waits for Vecdo Bot, and not for the user. "looks": the Decider looks at what it asks first.
+   * "watching": for something that nobody has to do. "holds": for something that does not come by itself either. "problem":
+   * its turn ended well, and something else stopped it, like a check that failed.
    */
   status: z.string(),
   /** Vecdo Bot leads it. */

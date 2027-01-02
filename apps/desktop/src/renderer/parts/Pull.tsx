@@ -62,6 +62,12 @@ export function PullMark({
   )
 }
 
+/** Opens the page of a pull request in the browser of the user, by the address that GitHub gave. */
+export function openPull(url: string): void {
+  if (bridge) void bridge.open(url)
+  else window.open(url, '_blank', 'noopener')
+}
+
 /**
  * A pull request as its number, like "#12", with its mark: the same one in a chat, in a list and beside a task. It opens
  * the page of that on GitHub. `copied`: what a copy of the text around it has in its place.
@@ -81,8 +87,7 @@ export function PullChip({ url, number, copied }: { url: string; number: number;
       onFocus={asked}
       onClick={(event) => {
         event.preventDefault()
-        if (bridge) void bridge.open(url)
-        else window.open(url, '_blank', 'noopener')
+        openPull(url)
       }}
     >
       <PullMark pull={pull.now} inWords />#{number}

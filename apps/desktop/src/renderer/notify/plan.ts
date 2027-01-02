@@ -8,6 +8,7 @@ import {
   type FollowUp,
   goesOnPart,
   goesOnWithAll,
+  isLookedFirst,
   PERMISSION,
   stateOf,
   todoOf,
@@ -17,7 +18,7 @@ import {
 } from '@vecdo/protocol'
 import type { Note, NoteResponse } from '../../shared/notes.ts'
 import { asideTitle } from '../bot/aside.ts'
-import { BOT_NAME, botLooks, type Unasked } from '../bot/plan.ts'
+import { BOT_NAME, type Unasked } from '../bot/plan.ts'
 import { leftLine } from '../parts/task-marks.ts'
 
 // Which notifications the app shows, without React or Electron, so that tests can check them.
@@ -372,8 +373,7 @@ export function botNotes(
 }
 
 /** What waits for the user: not what the Decider still thinks about, or Vecdo Bot looks at first, and may answer. */
-export const waitingFor = (decisions: Decision[]) =>
-  decisions.filter((decision) => !decision.deciding && !botLooks(decision))
+export const waitingFor = (decisions: Decision[]) => decisions.filter((decision) => !isLookedFirst(decision))
 
 /**
  * The notification when a question was answered for the user: by the Decider, or by Vecdo with the option the agent
@@ -423,10 +423,6 @@ export function together(notes: Note[], waiting: Decision[], chats: Chat[], pref
   const decisions = waiting.filter(({ id }) => ids.has(id))
   return [...notes.filter((note) => !needs.includes(note)), waitingNote(decisions, chats, prefs)]
 }
-
-/** The number on the icon of the app. */
-export const badgeOf = (seen: Seen, prefs: NotePrefs) =>
-  prefs.badge ? seen.waiting.length + seen.chats.filter((chat) => todoOf(chat) !== null).length : 0
 
 /** The answer that a button or a written reply of a notification gives to its decision. `null`: only open it. */
 export function answerOf(

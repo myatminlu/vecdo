@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { EngineClient } from '@vecdo/client'
-import type { Decision, Idea } from '@vecdo/protocol'
+import type { Chat, Decision, Idea } from '@vecdo/protocol'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeAll, expect, onTestFinished, test, vi } from 'vitest'
@@ -21,6 +21,7 @@ import {
   taskOf,
 } from './chat-window.ts'
 import { edit, keysLikeChromium, pasteInto } from './editing.ts'
+import { asking, stands } from './states.ts'
 
 // The cursor stays in the message box until the user puts it elsewhere: what comes meanwhile, like a question of an agent
 // or a new connection to the engine, never takes the keys from somebody who writes, and what opens over the box for a
@@ -1055,6 +1056,39 @@ test.each(['Prices', 'Vecdo Bot'])(
     expect(cursor()).toBe('the message box, at 4')
   },
 )
+
+test('the way to the latest message says how the task stands, as its mark does', async () => {
+  const { engine, holder, button } = await writing('Prices')
+  await readsHigherUp(holder)
+  const says = async (chat: Partial<Chat>) => {
+    act(() => engine.chat('prices', chat))
+    await settle()
+    return button('Go to the latest message').textContent
+  }
+  // Its answer ended with a question, which stands at the end of the chat.
+  expect(await says({ state: asking('Which currency?') })).toBe('Waits for you')
+  const works = { status: 'running', lastTurn: { ...turnOf('prices'), status: 'running' } } as const
+  expect(await says({ ...works, state: stands('works') })).toBe('Working')
+  // Its turn still runs, and no agent works in it: it only has a command left, or somebody looks at what it asks.
+  expect(await says({ ...works, state: stands('watches', { waitsFor: 'command' }) })).toBe('Latest')
+  expect(await says({ ...works, state: stands('works', { waitsFor: 'decider' }) })).toBe('Latest')
+  expect(await says({ status: 'finished', state: stands('done') })).toBe('Latest')
+})
+
+test('a chat in which nothing moves any more says so where else the work of its agent stands, like every list', async () => {
+  const { engine, holder } = await writing('Prices')
+  const says = async (chat: Partial<Chat>) => {
+    act(() =>
+      engine.chat('prices', { status: 'running', lastTurn: { ...turnOf('prices'), status: 'running' }, ...chat }),
+    )
+    await settle()
+    return holder.textContent ?? ''
+  }
+  expect(await says({ state: stands('works') })).toContain('Thinking')
+  const what = 'Nothing moves in it any more'
+  const text = await says({ state: stands('problem', { what }) })
+  expect([text.includes(what), text.includes('Thinking')]).toEqual([true, false])
+})
 
 test('what offers another account above the box leaves the cursor in it', async () => {
   const second = { ...account, id: 'second', label: 'Home' }

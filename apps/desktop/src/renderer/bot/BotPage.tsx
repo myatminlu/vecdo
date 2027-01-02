@@ -1,5 +1,5 @@
 import type { About, BotSettings, Manages, Quote, Reference, ReplyTo, StandsOpens, VecdoBot } from '@vecdo/protocol'
-import { BOT_DEFAULTS, EFFORT_NAMES, workOf } from '@vecdo/protocol'
+import { BOT_DEFAULTS, EFFORT_NAMES, stateOf, workOf } from '@vecdo/protocol'
 import {
   type CSSProperties,
   type ReactNode,
@@ -70,7 +70,7 @@ import { goneIn } from './mentions.ts'
 import { type Needs, NeedsLine } from './NeedsLine.tsx'
 import { Perch } from './Perch.tsx'
 import { type BotPages, type BotTab, COMPUTER, listWidth, tabOfPage } from './panel.ts'
-import { askerName, botQuestions, haltedWords, ledByBot, stoppedWords } from './plan.ts'
+import { agentsAt, askerName, botQuestions, haltedWords, ledByBot, stoppedWords } from './plan.ts'
 import { openSetUp } from './setting-up.ts'
 import { SET_UP } from './setup.ts'
 import { useBotMentions } from './useBotMentions.ts'
@@ -347,6 +347,7 @@ export function BotPage(props: PageProps) {
                     />
                     <Board
                       bot={bot}
+                      places={agentsAt(bot.board.brakes.agents, data.chats)}
                       handed={handed}
                       own={settings?.vecdoBot ?? BOT_DEFAULTS}
                       picker={picker}
@@ -517,8 +518,12 @@ function BotChat({
       void state.earlier(chatId, 'all', { seq: later.seq })
   }, [chatId, read.opened])
   const answers = useAllKept()
+  // What they answered or skipped was asked in words: that they merge a pull request they say at GitHub, and not here.
   const happened = useWhileAway(client, bot, (workspaceId, at) =>
-    chats.some((one) => one.workspaceId === workspaceId && answeredSince(answers, one.id, at)),
+    chats.some(
+      (one) =>
+        one.workspaceId === workspaceId && stateOf(one).waitsFor !== 'pull' && answeredSince(answers, one.id, at),
+    ),
   )
   const card = useRef<HTMLElement>(null)
   useBeginsAt(end, card, { ...happened, ready: blocks.length > 0 || chat?.lastSeq === 0 })

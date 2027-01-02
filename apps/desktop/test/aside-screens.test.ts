@@ -195,7 +195,7 @@ test('what is set aside stands beside the chat of the bot and never in it, and o
       ),
     )
     const [step, ...others] = holder.querySelectorAll<HTMLElement>('[data-part="needs"] [data-card]')
-    expect(step?.textContent).toContain('Set aside, their tasks go onCheckout')
+    expect(step?.textContent).toContain('Set aside, no task waits for itCheckout')
     expect(step?.title).toContain(`${DEPLOY} 0`)
     expect(others).toEqual([])
     // Nothing is let or dropped here: a press goes to where its whole command stands.

@@ -306,6 +306,33 @@ test('one that stopped at its limit says why, and goes on from there with a pres
   ])
 })
 
+test('a pull request that only somebody merges says what its checks said, and opens on GitHub with one press', async () => {
+  const merge = (name: string, n: number, what: string, detail: string, is: 'green' | 'none' | 'draft'): Played => {
+    const id = idOf(name)
+    const url = `https://github.com/me/shop/pull/${n}`
+    const state = stands('needs', { waitsFor: 'pull', what, detail })
+    const pulls = [{ number: n, url, title: `The ${name}`, is, at: NOW }]
+    return {
+      task: taskOf(id, `The ${name}`, { state, pulls }),
+      events: eventsOf(id, user, { type: 'text.delta', text: 'It is open.' }, { type: 'turn.finished' } as TurnEvent),
+    }
+  }
+  const page = await pageOf([
+    merge('cart', 52, 'Merge #52', 'Its checks passed', 'green'),
+    merge('salon', 41, 'Merge #41', 'Nothing checks it', 'none'),
+    merge('prices', 46, '#46 is a draft', 'Nobody goes on with it', 'draft'),
+  ])
+  expect(page.section('The cart').textContent).toContain('Merge #52 · Its checks passed')
+  expect(page.section('The salon').textContent).toContain('Merge #41 · Nothing checks it')
+  expect(page.section('The prices').textContent).toContain('#46 is a draft · Nobody goes on with it')
+  const opened = vi.spyOn(window, 'open').mockReturnValue(null)
+  onTestFinished(() => opened.mockRestore())
+  await page.press('Open #41', page.section('The salon'))
+  expect(opened.mock.calls.map(([url]) => url)).toEqual(['https://github.com/me/shop/pull/41'])
+  // It only opens: nothing is asked of the engine by that.
+  expect(page.engine.turns()).toEqual([])
+})
+
 test('a question in the middle of the work and a permission are answered there, and a permission only by its own press', async () => {
   const allow = decision('stock', 'Publish a package?', { category: 'publish', detail: 'npm publish' })
   const which = decision('search', 'Which search?', {

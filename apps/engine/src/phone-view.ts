@@ -1,7 +1,9 @@
 import {
   type BotBoard,
+  type BotTask,
   type ChatEvent,
   type Decision,
+  isLookedFirst,
   type PhoneBot,
   type PhoneCard,
   type PhoneEvent,
@@ -58,9 +60,6 @@ export function phoneBot(bot: Omit<VecdoBot, 'board'>, chat: { status: string; r
  */
 export type IsAway = (chatId: string) => boolean
 
-/** Whether a question waits for the user now: not one that the Decider thinks about or that Vecdo Bot looks at first. */
-const isUsers = ({ deciding, bot }: Decision) => !deciding && bot?.did !== 'looks'
-
 /**
  * What a phone is told of each kind of question when nobody said it (`OnPhone`): the `same` as the computer, where the
  * words are those of an agent and its command, and only what it is about, where the engine asks. A new kind does not
@@ -108,22 +107,27 @@ function phoneCard(store: Store, waiting: Decision): PhoneCard {
 
 /** What waits for the user in all tasks, the oldest first, and how much more there is. */
 export function phoneCards(store: Store, isAway: IsAway): { cards: PhoneCard[]; more: number } {
-  const waiting = store.listDecisions({ status: 'waiting' }).filter((one) => isUsers(one) && !isAway(one.chatId))
+  const waiting = store.listDecisions({ status: 'waiting' }).filter((one) => !isLookedFirst(one) && !isAway(one.chatId))
   const cards = waiting.slice(0, CARDS).map((decision) => phoneCard(store, decision))
   return { cards, more: waiting.length - cards.length }
 }
 
 /** How a task stands (task-states.ts) in the words that a phone has for it, which are those of a chat but for one. */
 const STANDS: Record<TaskIs, string> = {
-  ...{ new: 'new', works: 'running', needs: 'waiting', watches: 'watching', problem: 'failed' },
+  ...{ new: 'new', works: 'running', needs: 'waiting', watches: 'watching', problem: 'problem' },
   ...{ paused: 'paused', stopped: 'stopped', done: 'finished' },
 }
 
+/** Whether it waits for something that does not come by itself, so that nobody takes it for one that is watched. */
+const holds = ({ state }: BotTask): boolean => state?.is === 'watches' && state.rests === true
+
 /** Like "finished", but not of one that ended and still needs the user: what the board says of it counts. */
-function standsAs(task: BotBoard['waiting'][number]): string {
+function standsAs(task: BotTask): string {
   // One that goes on by itself was cut off before, and one that asks the bot waits for nobody else.
   if (task.lined) return 'lined'
   if (task.asksBot) return 'asks'
+  if (task.state?.waitsFor === 'decider') return 'looks'
+  if (holds(task)) return 'holds'
   const is = taskIs(task)
   return is === taskIs({ status: task.status }) ? task.status : STANDS[is]
 }
@@ -131,7 +135,8 @@ function standsAs(task: BotBoard['waiting'][number]): string {
 /** The tasks of the board of Vecdo Bot, what waits for the user first, and how many more there are. */
 export function phoneTasks(board: BotBoard, isAway: IsAway): { tasks: PhoneTask[]; more: number } {
   const { waiting, working, lined = [], watching = [], paused, failed, finished } = board
-  const listed = [...waiting, ...working, ...lined, ...watching, ...paused, ...failed, ...finished]
+  const watched = watching.toSorted((a, b) => Number(holds(a)) - Number(holds(b)))
+  const listed = [...waiting, ...working, ...lined, ...watched, ...paused, ...failed, ...finished]
   const all = listed.filter(({ chatId }) => !isAway(chatId))
   const tasks = all.slice(0, TASKS).map((task) => {
     const { chatId: id, name, project, led, at } = task

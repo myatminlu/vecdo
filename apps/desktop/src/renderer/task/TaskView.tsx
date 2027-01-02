@@ -25,7 +25,7 @@ import { lessMotion } from '../appearance/prefs.ts'
 import iconChat from '../assets/icon-chat.svg'
 import iconFile from '../assets/icon-file-14.svg'
 import { BotMark } from '../bot/BotMark.tsx'
-import { BOT_LOOKS, botLooks } from '../bot/plan.ts'
+import { looksFirst } from '../bot/plan.ts'
 import { uploadsOf } from '../composer/attachments.ts'
 import { Composer } from '../composer/Composer.tsx'
 import { keptFile, type Outgoing, outgoing, secretsOfOthers, shifted, wordsOnly } from '../composer/chips.ts'
@@ -427,7 +427,11 @@ export function TaskView({
   const turnRuns = chat.lastTurn?.status === 'running' ? chat.lastTurn : null
   const [turnRunning, runsSince] = [turnRuns?.id ?? null, turnRuns?.createdAt ?? 0]
   const waitsForUser = ownDecisions.length > 0
-  const waitsForBot = waitsForUser && ownDecisions.every(botLooks)
+  const looks = ownDecisions.map(looksFirst)
+  const waitsFor = looks.includes(null) ? null : (looks[0] ?? null)
+  // As in every list: an agent of which nothing came for hours is not shown as one that works.
+  const { is, what } = stateOf(chat)
+  const stuck = is === 'problem' ? what : null
   const hasTodo = todoOf(chat) !== null
   // They marked it as done while it ran, and what ran for it ends now.
   const ends = chat.enough?.untold === true
@@ -441,12 +445,13 @@ export function TaskView({
             // Until its events have come, since it started.
             worked: worked ?? { ms: 0, since: runsSince },
             waiting: waitsForUser,
-            ...(waitsForBot ? { waitsFor: BOT_LOOKS } : {}),
+            ...(waitsFor ? { waitsFor } : {}),
+            ...(stuck ? { stuck } : {}),
             colour: workingColour,
             todo: hasTodo,
             ...(ends ? { waiting: false, label: 'Ending what still runs' } : {}),
           },
-    [turnRunning, runsSince, worked, waitsForUser, waitsForBot, workingColour, hasTodo, ends],
+    [turnRunning, runsSince, worked, waitsForUser, waitsFor, stuck, workingColour, hasTodo, ends],
   )
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: another task starts at its end
@@ -1112,8 +1117,8 @@ export function TaskView({
                 {wayBackShows(up, fresh, chat.lastTurn?.status === 'running') && shownFile === null && (
                   <LatestTab
                     fresh={fresh}
-                    working={chat.lastTurn?.status === 'running'}
-                    waiting={ownDecisions.length > 0 || todoOf(chat) !== null}
+                    working={['works', 'needs'].includes(markOf(chat))}
+                    waiting={stateOf(chat).is === 'needs'}
                     colour={workingColour}
                     onClick={toLatest}
                   />

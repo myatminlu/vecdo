@@ -6,17 +6,21 @@ import {
   type Chat,
   GOES_ON_SOON,
   goesOnWithAll,
+  ON_HOLD,
   PULL_NAMES,
+  PULL_STANDS,
   STATE_NAMES,
   stateLine,
   stateOf,
+  type TaskPull,
+  toMerge,
   type WaitsFor,
 } from '@vecdo/protocol'
 import { asideName } from '../bot/aside.ts'
 import { keptChoice, lets, stillThere } from '../parts/filtering.ts'
 import { type MarkIs, markOf, NAME_OF_MARK, standsWords } from '../parts/task-marks.ts'
 import { hiddenWords, inView } from '../shell/hiding.ts'
-import { type BoxEntry, leadOf } from '../shell/lead.ts'
+import { type BoxEntry, leadOf, pullNeed } from '../shell/lead.ts'
 import type { Task } from '../shell/plan.ts'
 import { pullWords } from '../state/pulls.ts'
 
@@ -25,19 +29,32 @@ import { pullWords } from '../state/pulls.ts'
 // Nothing here says how it is laid out (Columns.tsx), so that another layout shows the same. No React here, so that tests
 // can check it.
 
-/** Whose turn it is: the user's, an agent's, nobody's for now, or nobody's any more. */
-export type ColumnIs = 'needs' | 'works' | 'watches' | 'done'
+/**
+ * Whose turn it is: the user's, an agent's, nobody's for now, because something comes by itself (`watches`) or because
+ * nothing does (`holds`), or nobody's any more. The last two were one column before, and 13 of the 19 tasks that it called
+ * "Watching" on 2027-01-01 were watched by nobody.
+ */
+export type ColumnIs = 'needs' | 'works' | 'watches' | 'holds' | 'done'
 
-export const COLUMNS: readonly ColumnIs[] = ['needs', 'works', 'watches', 'done']
+export const COLUMNS: readonly ColumnIs[] = ['needs', 'works', 'watches', 'holds', 'done']
+
+const NAME_OF: Record<ColumnIs, string> = {
+  ...{ needs: STATE_NAMES.needs, works: STATE_NAMES.works, watches: STATE_NAMES.watches, done: STATE_NAMES.done },
+  holds: ON_HOLD,
+}
 
 /** The mark of each column, the one that its tasks have in every other list. */
-export const MARK_OF: Record<ColumnIs, MarkIs> = { needs: 'needs', works: 'works', watches: 'watches', done: 'done' }
+export const MARK_OF: Record<ColumnIs, MarkIs> = {
+  ...{ needs: 'needs', works: 'works', watches: 'watches', holds: 'rests', done: 'done' },
+}
 
-/** Said where a column has nothing, so that an empty one does not look broken. */
+/** Said where a column counts nothing, so that an empty one does not look broken. */
 export const NOTHING_IN: Record<ColumnIs, string> = {
-  needs: 'Nothing needs you now.',
+  // Questions of tasks that go on, and what a problem stopped, may stand under it.
+  needs: 'No task waits for you now.',
   works: 'No agent works now.',
-  watches: 'Nothing waits by itself.',
+  watches: 'Nothing waits for something that comes by itself.',
+  holds: 'Nothing is on hold.',
   done: 'Nothing is done yet.',
 }
 
@@ -59,38 +76,58 @@ export const KINDS = {
   you: { column: 'needs', name: 'Only you can do it', mark: 'asks', rests: true },
   answer: { column: 'needs', name: 'Questions', mark: 'asks', rests: true },
   step: { column: 'needs', name: 'Steps for your yes', mark: 'asks', rests: true },
+  merge: {
+    ...{ column: 'needs', name: 'To merge', mark: 'asks' },
+    tip: 'Nothing brings these pull requests on by itself any more. Merge each on GitHub, or tell its agent or Vecdo Bot to.',
+  },
+  draft: {
+    ...{ column: 'needs', name: 'Drafts', mark: 'asks', rests: true },
+    tip: 'Nobody goes on with these. Tell its agent to, or close the draft on GitHub.',
+  },
   goes: {
     ...{ column: 'needs', name: 'Goes on by itself', mark: 'later' },
     tip: 'Each goes on with what its agent recommends when nobody answers. Open one to answer it, or to let it wait for you.',
   },
   asked: {
-    ...{ column: 'needs', name: 'Questions, their tasks go on', mark: 'asks', rests: true },
+    ...{ column: 'needs', name: 'Questions, no task waits for them', mark: 'asks', rests: true },
     tip: 'Their tasks went on with the rest. Answer in the chat of the task, or tell Vecdo Bot.',
   },
   aside: {
-    ...{ column: 'needs', name: 'Set aside, their tasks go on', mark: 'asks', rests: true },
+    ...{ column: 'needs', name: 'Set aside, no task waits for it', mark: 'asks', rests: true },
     tip: 'Their tasks went on without these. Open one to let its task do exactly that, once, or to drop it.',
   },
   problem: { column: 'needs', name: STATE_NAMES.problem, mark: 'problem', rests: true },
 
   works: { column: 'works', name: null, mark: 'works' },
   looks: { column: 'works', name: 'Vecdo Bot looks at what they ask', mark: 'looks' },
+  decides: { column: 'works', name: 'The Decider looks at what they ask', mark: 'looks' },
   next: { column: 'works', name: GOES_ON_SOON, mark: 'next' },
 
-  green: { column: 'watches', name: PULL_NAMES.green, mark: 'watches' },
   checks: { column: 'watches', name: PULL_NAMES.running, mark: 'watches' },
   limit: { column: 'watches', name: 'At a limit', mark: 'watches' },
   command: { column: 'watches', name: 'A command still runs', mark: 'watches' },
   tasks: { column: 'watches', name: 'Their own tasks go on', mark: 'watches' },
   first: { column: 'watches', name: 'Looked at before you are asked', mark: 'watches' },
-  github: { column: 'watches', name: 'Vecdo asks GitHub', mark: 'watches' },
+  pull: { column: 'watches', name: 'Not merged yet', mark: 'watches' },
+  github: { column: 'watches', name: 'Waits for GitHub', mark: 'watches' },
   time: { column: 'watches', name: 'Later', mark: 'watches' },
-  unchecked: { column: 'watches', name: PULL_NAMES.none, mark: 'watches' },
-  draft: { column: 'watches', name: 'Drafts', mark: 'watches' },
   other: { column: 'watches', name: 'Something else', mark: 'watches' },
-  paused: { column: 'watches', name: STATE_NAMES.paused, mark: 'paused', rests: true },
-  stopped: { column: 'watches', name: STATE_NAMES.stopped, mark: 'stopped', rests: true },
-  new: { column: 'watches', name: STATE_NAMES.new, mark: 'new', rests: true },
+
+  below: {
+    ...{ column: 'holds', name: 'Their own tasks wait', mark: 'rests', rests: true },
+    tip: 'Nothing goes on in any of their tasks until you do something there.',
+  },
+  behind: {
+    ...{ column: 'holds', name: 'Another pull request goes in first', mark: 'rests', rests: true },
+    tip: 'Nothing brings that one on by itself either.',
+  },
+  silent: {
+    ...{ column: 'holds', name: 'GitHub gives no answer', mark: 'rests', rests: true },
+    tip: 'They stand as GitHub said last. Once it answers again, they stand where they belong.',
+  },
+  paused: { column: 'holds', name: STATE_NAMES.paused, mark: 'paused', rests: true },
+  stopped: { column: 'holds', name: STATE_NAMES.stopped, mark: 'stopped', rests: true },
+  new: { column: 'holds', name: STATE_NAMES.new, mark: 'new', rests: true },
 
   merged: { column: 'done', name: PULL_NAMES.merged, mark: 'done', rests: true },
   closed: { column: 'done', name: PULL_NAMES.closed, mark: 'done', rests: true },
@@ -126,12 +163,20 @@ export interface BoardGroup extends Pick<Kind, 'name' | 'mark' | 'tip'> {
   /** What the cards would all say, like when each of them goes on. */
   says: string | null
   cards: BoardCard[]
+  /**
+   * Those of a group that the number of its column leaves out (`BESIDES`) and in which nothing happened for a week: they
+   * are in the number of the group. Those of every other group are among the older ones of the column.
+   */
+  older: BoardCard[]
 }
 
 export interface BoardColumn {
   is: ColumnIs
   name: string
-  /** How many tasks stand there. Under "Needs you" only those that need the user, as many as in the Decision Box. */
+  /**
+   * How many tasks stand there: as many as its cards and the older ones. Under "Needs you" only those that need the user,
+   * as many as in the Decision Box, because each group that is not meant by that has a number of its own.
+   */
   count: number
   groups: BoardGroup[]
   /** Those that nothing happened in for a week, the newest first. They are counted, and the user opens them. */
@@ -157,18 +202,19 @@ const FITS = 3
 
 const WAITS: Partial<Record<WaitsFor, KindIs>> = {
   ...{ checks: 'checks', limit: 'limit', command: 'command', tasks: 'tasks', github: 'github', time: 'time' },
-  ...{ bot: 'first', decider: 'first', main: 'first' },
+  ...{ bot: 'first', decider: 'first', main: 'first', pull: 'pull' },
 }
 
 /** In which group a task stands that is not one of those that need the user. `null`: its main chat asks for it. */
 function kindOf(chat: Chat): KindIs | null {
-  const { is, waitsFor, byUser } = stateOf(chat)
+  const { is, waitsFor, rests, asOf, byUser } = stateOf(chat)
   const [pull] = chat.pulls ?? []
   if (is === 'needs') return null
-  if (is === 'works') return chat.lined ? 'next' : waitsFor === 'bot' ? 'looks' : 'works'
+  if (is === 'works')
+    return chat.lined ? 'next' : waitsFor === 'bot' ? 'looks' : waitsFor === 'decider' ? 'decides' : 'works'
   if (is === 'watches') {
-    if (waitsFor !== 'pull' || !pull) return (waitsFor && WAITS[waitsFor]) || 'other'
-    return pull.is === 'draft' ? 'draft' : pull.is === 'none' ? 'unchecked' : 'green'
+    if (!rests) return (waitsFor && WAITS[waitsFor]) || 'other'
+    return waitsFor === 'tasks' ? 'below' : asOf === undefined ? 'behind' : 'silent'
   }
   if (is !== 'done') return is
   // Whatever became of its pull request: that may be open still.
@@ -179,28 +225,62 @@ function kindOf(chat: Chat): KindIs | null {
 /** The same for one that needs the user. */
 function kindOfNeed({ task, left }: BoxEntry): KindIs {
   const state = stateOf(task.chat)
+  const ofPull = pullNeed(task)
+  if (ofPull) return ofPull
   if (state.waitsFor === 'you' || state.waitsFor === 'step') return state.waitsFor
   if (left === undefined) return 'now'
   return goesOnWithAll(state) ? 'goes' : 'answer'
 }
 
-/** Whether these words are about its pull request, whose mark on the card says the same by its shape and its colour. */
-const isOnMark = (words: string, [pull]: NonNullable<Chat['pulls']>): boolean =>
-  pull !== undefined && new RegExp(`#${pull.number}(?!\\d)`).test(words)
+/**
+ * What a pull request is called in the words of the engine: by its number, and with its repository before that where the task
+ * has several.
+ */
+const namesOf = ({ number, url }: TaskPull): string[] => [`#${number}`, `${url.split('/').at(-3)}#${number}`]
+
+/**
+ * Whether these words say only how one of its pull requests stands, as the mark of that on the card does by its shape and its
+ * colour. What says anything more, like how many files are not in it, is never taken for that.
+ */
+const isOnMark = (words: string, pulls: NonNullable<Chat['pulls']>): boolean =>
+  pulls.some((pull) => namesOf(pull).some((name) => words === PULL_STANDS[pull.is](name)))
+
+/**
+ * What these words say besides what that mark shows, and `null` for nothing: of one that was closed while something of it is
+ * only in the folder of its task, just what that is, which would else be cut off behind what the eye has seen already.
+ */
+function besidesMark(words: string, pulls: NonNullable<Chat['pulls']>): string | null {
+  const shown = pulls
+    .flatMap((pull) => namesOf(pull).map((name) => PULL_STANDS[pull.is](name)))
+    .find((one) => words === one || words.startsWith(`${one}, `))
+  if (shown === undefined) return words
+  const more = words.slice(shown.length + ', '.length)
+  const rest = more.startsWith('and ') ? more.slice('and '.length) : more
+  return rest ? `${rest.slice(0, 1).toUpperCase()}${rest.slice(1)}` : null
+}
 
 /** What a card says besides its title: never what the name of its group or the mark of its pull request says already. */
 function lineOf(is: KindIs, chat: Chat, now: number): string | null {
   const { what, detail, until, waitsFor } = stateOf(chat)
-  const says = what && what !== KINDS[is].name && !isOnMark(what, chat.pulls ?? []) ? what : null
-  const own = detail === what ? null : detail
+  const pulls = chat.pulls ?? []
+  const says = what && what !== KINDS[is].name ? besidesMark(what, pulls) : null
+  const own = detail && detail !== what ? besidesMark(detail, pulls) : null
   const when = until !== undefined && until > now ? stateLine({ what: null, until, waitsFor }, now) : null
-  if (is === 'problem') return [says, own].filter(Boolean).join(' · ') || null
   // What was left as it is. That the user said so stands above it.
   if (is === 'marked') return own
-  // What is asked, and what it looks at again, say more than that it waits.
-  if (is === 'looks' || is === 'first') return own ?? says
+  // What is asked says more than who looks at it.
+  if (is === 'looks' || is === 'decides' || is === 'first') return own ?? says
   if (is === 'time') return [when, own].filter(Boolean).join(' · ') || says
-  return when ?? says
+  // Why it stands at its limit is in its chat.
+  if (is === 'limit') return when ?? says
+  return [when ?? says, own].filter(Boolean).join(' · ') || null
+}
+
+/** The same of one that needs the user, by what the Decision Box says of it. */
+function lineOfNeed(is: KindIs, { task, need, named = need }: BoxEntry): string | null {
+  const pulls = task.chat.pulls ?? []
+  const isSaid = isOnMark(named, pulls) || pulls.some((pull) => namesOf(pull).some((name) => named === toMerge(name)))
+  return (is === 'merge' || is === 'draft') && isSaid ? null : named || null
 }
 
 /** What goes on next is first, and else what changed last. */
@@ -241,11 +321,11 @@ export function boardOf(
     else beyond.push(card)
   }
   for (const entry of box) {
-    const { task, need, named = need, updatedAt, left: asked } = entry
+    const { task, updatedAt, left: asked } = entry
     const { asks, goesOn } = stateOf(task.chat)
     const is = kindOfNeed(entry)
     putNeed(is, {
-      ...{ id: task.workspace.id, task, line: named || null, more: (asked ?? 1) - 1, at: updatedAt },
+      ...{ id: task.workspace.id, task, line: lineOfNeed(is, entry), more: (asked ?? 1) - 1, at: updatedAt },
       ...(asked !== undefined && asks ? { asked: { chatId: task.chat.id, at: asks.at } } : {}),
       ...(is === 'goes' && goesOn ? { until: goesOn.at } : {}),
     })
@@ -286,29 +366,43 @@ export function boardOf(
   }
 }
 
-/** Under "Needs you", and not in its number: what can wait while its task goes on, and what a problem stopped. */
+/**
+ * Under "Needs you", and not in its number: what can wait while its task goes on, and what a problem stopped. So each of
+ * these groups always says its own.
+ */
 export const BESIDES: readonly KindIs[] = ['asked', 'aside', 'problem']
+
+/** How many stand in a group. `null`: one, which everybody sees, in the number of its column. */
+export function numberOf({ is, cards, older }: Pick<BoardGroup, 'is' | 'cards' | 'older'>): number | null {
+  const all = cards.length + older.length
+  return all > 1 || BESIDES.includes(is) ? all : null
+}
 
 function columnOf(column: ColumnIs, kinds: ReadonlyMap<KindIs, BoardCard[]>, now: number): BoardColumn {
   const own = (Object.keys(KINDS) as KindIs[]).filter((is) => KINDS[is].column === column && kinds.has(is))
   const all = own.reduce((sum, is) => sum + (kinds.get(is)?.length ?? 0), 0)
   const older: BoardCard[] = []
+  let besides = 0
   const groups = own.flatMap((is): BoardGroup[] => {
     const kind: Kind = KINDS[is]
+    const old: BoardCard[] = []
     const cards = (kinds.get(is) ?? []).filter((card) => {
       const isOld = kind.rests === true && all > FITS && now - card.at > OPEN_MS
-      if (isOld) older.push(card)
+      if (isOld) old.push(card)
       return !isOld
     })
-    if (cards.length === 0) return []
+    const isBeside = BESIDES.includes(is)
+    if (isBeside) besides += cards.length + old.length
+    else older.push(...old)
+    if (cards.length === 0 && !isBeside) return []
     const says = column === 'needs' ? null : sharedLine(cards)
     const shown = says === null ? cards : cards.map((card) => ({ ...card, line: null }))
     const tip = kind.tip ? { tip: kind.tip } : {}
-    return [{ ...{ is, name: kind.name, mark: kind.mark, says }, ...tip, cards: shown.toSorted(byTurn) }]
+    const folded = isBeside ? old.toSorted(newestFirst) : []
+    return [{ ...{ is, name: kind.name, mark: kind.mark, says }, ...tip, cards: shown.toSorted(byTurn), older: folded }]
   })
-  const besides = BESIDES.reduce((sum, is) => sum + (KINDS[is].column === column ? (kinds.get(is)?.length ?? 0) : 0), 0)
   return {
-    ...{ is: column, name: STATE_NAMES[column], count: all - besides, groups },
+    ...{ is: column, name: NAME_OF[column], count: all - besides, groups },
     older: older.toSorted(newestFirst),
   }
 }
@@ -354,7 +448,7 @@ export function cardWords(
   // What is not in that yet: a step that was set aside is not what its task says of itself.
   const besides = (line ?? '')
     .split(' · ')
-    .filter((part) => !says.includes(part) && !(isOnMark(part, pulls) && part === what))
+    .filter((part) => !says.toLowerCase().includes(part.toLowerCase()) && !(isOnMark(part, pulls) && part === what))
     .join(' · ')
   const parts = [
     ...[chat.title, project, says],
@@ -409,26 +503,40 @@ export interface BoardView {
   goals: string[]
   /** The hidden tasks, the others, or both (shell/hiding.ts). With nothing chosen all but the hidden ones, as always. */
   visibility: string[]
-  /** The columns that are folded to their names. */
-  folded: ColumnIs[]
+  /** The columns that are open. The others are folded to their names, with their numbers. */
+  open: ColumnIs[]
   /** In a narrow window there is room for "Needs you" and one other column: which one. */
   beside: Exclude<ColumnIs, 'needs'>
 }
 
-export const DEFAULT_BOARD: BoardView = { projects: [], goals: [], visibility: [], folded: [], beside: 'works' }
+/** What is on hold is folded at first: nothing goes on there, and its number says how much of that there is. */
+const OPEN: readonly ColumnIs[] = ['needs', 'works', 'watches', 'done']
+export const DEFAULT_BOARD: BoardView = {
+  ...{ projects: [], goals: [], visibility: [], open: [...OPEN], beside: 'works' },
+}
 
 /** The view as it was kept. What this version does not know is as at the start. */
 export function keptBoard(kept: unknown): BoardView {
   if (!kept || typeof kept !== 'object') return DEFAULT_BOARD
-  const { projects, goals, visibility, folded, beside } = kept as Partial<Record<keyof BoardView, unknown>>
-  const known = COLUMNS.filter((is) => Array.isArray(folded) && folded.includes(is))
+  const { projects, goals, visibility, open, beside, folded } = kept as Record<string, unknown>
+  const isOpen = (is: ColumnIs): boolean => {
+    if (Array.isArray(open)) return open.includes(is)
+    // As a version kept it that had no column for what is on hold.
+    return OPEN.includes(is) && !(Array.isArray(folded) && folded.includes(is))
+  }
   return {
     ...{ projects: keptChoice(projects), goals: keptChoice(goals), visibility: keptChoice(visibility) },
-    // One column always stays open.
-    folded: known.length < COLUMNS.length ? known : [],
-    beside: beside === 'watches' || beside === 'done' ? beside : 'works',
+    open: openOf(COLUMNS.filter(isOpen)),
+    beside: COLUMNS.find((is): is is BoardView['beside'] => is !== 'needs' && is === beside) ?? 'works',
   }
 }
+
+/** One column always stays open, so folding the last one opens those that are open at first. */
+const openOf = (open: ColumnIs[]): ColumnIs[] => (open.length > 0 ? open : [...OPEN])
+
+/** What is open once a press has folded a column, or opened it again. */
+export const withFolded = (open: readonly ColumnIs[], is: ColumnIs): ColumnIs[] =>
+  openOf(open.includes(is) ? open.filter((one) => one !== is) : [...open, is])
 
 /**
  * The view as it can be shown: a project without a task and a goal that is over filter nothing, so that what the user

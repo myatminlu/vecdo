@@ -3,6 +3,7 @@ import {
   ago,
   type Chat,
   type GithubRepo,
+  isOnHold,
   type Project,
   type Stood,
   searchWords,
@@ -14,7 +15,7 @@ import { dayLabel } from '../decisions/plan.ts'
 import { modelName, type Place } from '../new-conversation/plan.ts'
 import { type NewsKind, shownAfter } from '../parts/closing.ts'
 import { keptChoice, lets, stillThere } from '../parts/filtering.ts'
-import { type MarkIs, markOf, NAME_OF_MARK, saysDone } from '../parts/task-marks.ts'
+import { isAtWork, type MarkIs, markOf, NAME_OF_MARK, saysDone } from '../parts/task-marks.ts'
 import { inView, isAway } from './hiding.ts'
 import { leadOf, type Member, membersByLead } from './lead.ts'
 
@@ -365,22 +366,23 @@ export interface TaskGroup {
 }
 
 /**
- * The headings by how the tasks stand, in this order: what went wrong, what goes on, what is over. Those that need the user
- * are in the Decision Box above them, and only there, so the first heading is just for hidden ones that the box leaves out.
+ * The headings by how the tasks stand, in this order: what went wrong, what goes on, what is on hold, what is over. Those
+ * that need the user are in the Decision Box above them, and only there, so the first heading is just for hidden ones that
+ * the box leaves out.
  */
-const STATUS_GROUPS: readonly MarkIs[] = [
-  ...(['asks', 'problem', 'works', 'next', 'watches', 'paused', 'done', 'stopped', 'new'] as const),
-]
+const STATUS_GROUPS: readonly MarkIs[] = ['asks', 'problem', 'works', 'next', 'watches', 'rests', 'done']
 /**
- * Under which of them a task stands: whether its agent waits for the user or not, both need them, and it is done also where
- * only they say so.
+ * Under which of them a task stands, as on the Board: whether its agent waits for the user or not, both need them, and it
+ * is done also where only they say so.
  */
 function groupOf({ chat }: Task): MarkIs {
-  if (stateOf(chat).is === 'needs') return 'asks'
+  const state = stateOf(chat)
+  if (state.is === 'needs') return 'asks'
+  if (isOnHold(state)) return 'rests'
   const is = markOf(chat)
   if (saysDone(is)) return 'done'
-  // One that Vecdo Bot looks at stands among those that work, as on the Board.
-  return is === 'looks' ? 'works' : is
+  // One of which somebody looks at the question first stands among those that work.
+  return isAtWork(is) ? 'works' : is
 }
 
 /** The order of the tasks under a heading. Your own order is for projects: tasks go by when they did something. */
@@ -488,7 +490,7 @@ export interface TabMark {
 export function tabMark(chat: ReadSide & Stood, colour: string, seen: boolean): TabMark | null {
   const is = markOf(chat)
   if (stateOf(chat).is === 'needs') return { is, colour, news: 'question' }
-  if (is === 'works' || is === 'looks') return { is, colour, news: 'working' }
+  if (isAtWork(is)) return { is, colour, news: 'working' }
   if (isUnreadChat(chat, seen)) return { is: 'fresh', colour, news: 'answer' }
   return saysDone(is) || is === 'stopped' || is === 'new' ? null : { is, colour, news: null }
 }

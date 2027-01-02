@@ -465,7 +465,7 @@ export const Sidebar = memo(function Sidebar({
             title={
               [
                 box.length > 0 ? `${box.length} ${box.length === 1 ? 'task needs' : 'tasks need'} you` : '',
-                aside > 0 ? `${aside} set aside for you, while their tasks go on` : '',
+                aside > 0 ? `${aside} set aside for you, for which no task waits` : '',
               ]
                 .filter(Boolean)
                 .join('\n') || undefined
@@ -745,7 +745,8 @@ export const Sidebar = memo(function Sidebar({
           type="button"
           className={styles.cleanUp}
           title={[
-            'Their folders take space on this disk. Their chats and branches stay.',
+            'Of the tasks that are done, those with folders that nothing needs any more. These take space on this disk.',
+            'Their chats and branches stay.',
             isFiltered(view) ? 'Of all projects, also those that the filter leaves out.' : '',
           ]
             .filter(Boolean)

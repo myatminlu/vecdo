@@ -100,6 +100,16 @@
   flex: none;
 }
 
+/* The agents that have a place, by the marks of their tasks, and how many the user allows. */
+.agents {
+  composes: meta quiet from "../type.module.css";
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
 .word[data-tone="working"] {
   color: var(--status-running);
 }

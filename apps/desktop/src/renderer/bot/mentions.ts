@@ -13,6 +13,7 @@ import { shortPath } from '../../shared/paths.ts'
 import { keyState } from '../accounts/plan.ts'
 import { type Chip, partsOf } from '../composer/chips.ts'
 import { commandRows, fitting, MOST_ROWS, type Suggestion, type Typed } from '../composer/mentions.ts'
+import { markOf, NAME_OF_MARK } from '../parts/task-marks.ts'
 import { isAway, isHidden } from '../shell/hiding.ts'
 import { type Task, tasksOf } from '../shell/plan.ts'
 import type { EngineData } from '../state/engine-state.ts'
@@ -57,11 +58,10 @@ function loginState(account: Account, bot: VecdoBot, { logins, keys, keep }: Rul
   }
 }
 
-const STATUS: Partial<Record<Chat['status'], string>> = {
-  running: 'works now',
-  waiting: 'waits for an answer',
-  failed: 'failed',
-  paused: 'paused',
+/** How a task stands, by the name of its mark, and nothing of one in which nothing is open. */
+function stands(chat: Chat): string | null {
+  const mark = markOf(chat)
+  return mark === 'done' || mark === 'new' ? null : NAME_OF_MARK[mark]
 }
 
 /** The projects to choose from, the one that was used last first. */
@@ -109,7 +109,7 @@ export function atBotRows(data: Rows, rules: Rules, words: string): Suggestion[]
       detail: [
         data.projects.find(({ id }) => id === workspace.projectId)?.name,
         isHidden(task) && 'hidden',
-        chat.lined ? 'goes on soon' : STATUS[chat.status],
+        stands(chat),
       ]
         .filter(Boolean)
         .join(' · '),
