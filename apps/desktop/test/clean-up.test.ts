@@ -154,7 +154,7 @@ test('only finished tasks are ticked, and nothing goes before the button', async
   await sheet.press(sheet.button('Clean up 1 task · 1.0 GB'))
   expect(sheet.archived()).toEqual([{ id: done.workspace.id }])
   expect(sheet.gone).toHaveBeenCalledExactlyOnceWith(done.workspace.id)
-  expect(sheet.text()).toContain('1.0 GB freed')
+  expect(sheet.text()).toContain('1.0 GB cleaned up')
 
   await sheet.press(sheet.button('Restore'))
   expect(sheet.asked.at(-1)).toEqual(['workspace.restore', { id: done.workspace.id }])
@@ -283,8 +283,8 @@ test('the words for what is left in a task', () => {
   )
   expect(reasonOf({ ...finished, unknown: true }, false)).toBe('Vecdo could not read its folder')
   expect(reasonOf({ ...finished, changed: false }, false)).toBe('Nothing changed in it yet')
-  expect(workingText(1)).toBe('1 task works or waits for you and stays')
-  expect(workingText(2)).toBe('2 tasks work or wait for you and stay')
+  expect(workingText(1)).toBe('1 task is in the middle of its work and stays')
+  expect(workingText(2)).toBe('2 tasks are in the middle of their work and stay')
   expect(goesForGood({ onlyHere: ['a', 'b', 'c', 'd'] })).toBe('Only here, goes for good: a, b and 2 more')
 })
 

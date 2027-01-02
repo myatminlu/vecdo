@@ -20,15 +20,15 @@ import {
   canPause,
   jobsWords,
   NO_PAUSE,
+  pausableCounts,
   pausedWords,
   pauseView,
   resumeButton,
-  workingWords,
 } from '../src/renderer/shell/pause-plan.ts'
 import { DEFAULT_VIEW, isUnreadChat, type Task, tabMark, taskGroups } from '../src/renderer/shell/plan.ts'
 import { applyChange, NO_DATA } from '../src/renderer/state/engine-state.ts'
 import { type Block, transcript } from '../src/renderer/task/transcript.ts'
-import { stood } from './states.ts'
+import { stands, stood } from './states.ts'
 
 // Pause all, Pause selected and Resume all (design B1): what the row of the sidebar and the banner say in each state,
 // what is asked before something happens, and that a question is answered with the same request, never a second one. What
@@ -89,16 +89,27 @@ test('what works can be paused, and what is paused says since when and what is h
   const working = pauseView([build, ask, done], NO_PAUSE)
   expect(working).toMatchObject({ working: [build, ask], pausing: [], paused: [], since: null, held: false })
 
-  // Only what works is "working", as on the Board: the agent of the other one waits for the user, and is paused too.
-  expect(workingWords(working)).toEqual({ words: '1 working', count: 1 })
-  expect(workingWords(pauseView([ask, done], NO_PAUSE))).toEqual({ words: '1 waiting', count: 1 })
+  // Each by its mark, as on the Board: the agent of the other one waits for the user, and is paused too.
+  const counts = (...tasks: Task[]) =>
+    Object.fromEntries(pausableCounts(pauseView(tasks, NO_PAUSE)).map(({ is, of }) => [is, of]))
+  expect(counts(build, ask, done)).toEqual({ works: 1, needs: 1 })
+  expect(counts(ask, done)).toEqual({ needs: 1 })
+  // What the owner saw on 2027-01-01: "7 working" beside "Pause all 15". The others only wait for a command of theirs.
+  const waits = stands('watches', { waitsFor: 'command', what: 'A command still runs' })
+  const many = (n: number, more: Partial<Chat>) =>
+    Array.from({ length: n }, () => ({ ...build, chat: { ...build.chat, ...more } }))
+  expect(counts(...many(7, {}), ...many(8, { state: waits }), done)).toEqual({ works: 7, watches: 8 })
   // After a restart "Pause all" is there too while none works yet and they only wait for their turn.
   const cutOff = task('Cut off', 'interrupted')
   const soon = { ...cutOff, chat: { ...cutOff.chat, lined: { since: AT, before: 0, waitsFor: 'turn' as const } } }
-  expect(workingWords(pauseView([build, soon], NO_PAUSE))).toEqual({ words: '1 working · 1 soon', count: 2 })
-  expect(workingWords(pauseView([soon, done], NO_PAUSE))).toEqual({ words: '1 goes on soon', count: 1 })
-  expect(workingWords(pauseView([cutOff, done], NO_PAUSE))).toEqual({ words: '', count: 0 })
+  expect(counts(build, soon)).toEqual({ works: 1, next: 1 })
+  expect(counts(soon, done)).toEqual({ next: 1 })
+  expect(counts(cutOff, done)).toEqual({})
   expect([build, soon, cutOff, done].map(({ chat }) => canPause(chat))).toEqual([true, true, false, false])
+  // One whose turn has begun while its agent waits for its place in the line works as little, and is paused all the same.
+  const next = { ...build, chat: { ...build.chat, lined: soon.chat.lined } }
+  expect(counts(build, next, soon)).toEqual({ works: 1, next: 2 })
+  expect(counts(next, done)).toEqual({ next: 1 })
 
   // While their agents end the step that runs, they are neither to pause again nor paused yet.
   const pausing = pauseView([build, ask, done], { all: AT, pausing: [build.chat.id], kept: 0 })
@@ -106,28 +117,32 @@ test('what works can be paused, and what is paused says since when and what is h
 
   const [one, two, three] = [task('One', 'paused', AT + 5_000), task('Two', 'paused', AT), task('Three', 'paused', AT)]
   const all = pauseView([one, two, three, done], { all: AT, pausing: [], kept: 1 })
-  expect(pausedWords(all)).toBe('3 paused · 2:02 pm')
-  expect(bannerWords(all)).toEqual({
+  expect(pausedWords(all, AT)).toBe('3 paused · 2:02 pm')
+  expect(bannerWords(all, AT)).toEqual({
     strong: '3 tasks paused',
     rest: 'since 2:02 pm · follow-ups and automations are held too · 1 question is kept',
   })
+  // Of a pause from another day the day is said too: it never looks as if that were a few hours ago.
+  const later = AT + 24 * 60 * 60_000
+  expect(pausedWords(all, later)).toBe('3 paused · Dec 18')
+  expect(bannerWords(all, later).rest).toMatch(/^since Dec 18, 2:02 pm · /)
   // Only some were paused: nothing else is held, and the time is that of the first.
   const some = pauseView([one, done], { all: null, pausing: [], kept: 2, own: [one.chat.id] })
   expect(some.since).toBe(AT + 5_000)
-  expect(bannerWords(some)).toEqual({
+  expect(bannerWords(some, AT)).toEqual({
     strong: '1 task paused',
-    rest: 'since 2:02 pm · their follow-ups are held too · 2 questions are kept',
+    rest: 'since 2:02 pm · its follow-ups are held too · 2 questions are kept',
   })
   // One that was paused by itself before "Pause all" is paused since then.
   const early = task('Early', 'paused', AT - 120_000)
   expect(pauseView([early, two], { all: AT, pausing: [], kept: 0 }).since).toBe(AT - 120_000)
   // "Pause all" stays until "Resume all", also when its tasks went on one by one.
   const held = pauseView([done], { all: AT, pausing: [], kept: 0 })
-  expect(pausedWords(held)).toBe('Paused · 2:02 pm')
-  expect(bannerWords(held).strong).toBe('Paused')
+  expect(pausedWords(held, AT)).toBe('Paused · 2:02 pm')
+  expect(bannerWords(held, AT).strong).toBe('Paused')
   // What the user paused by itself stays so with "Resume all", which says that before it is pressed.
   const own = pauseView([one, two, three, done], { all: AT, pausing: [], kept: 0, own: [two.chat.id] })
-  expect(bannerWords(own)).toEqual({
+  expect(bannerWords(own, AT)).toEqual({
     strong: '3 tasks paused',
     rest: 'since 2:02 pm · follow-ups and automations are held too · the one you paused by itself stays so',
   })
@@ -138,10 +153,10 @@ test('what works can be paused, and what is paused says since when and what is h
     kept: 0,
     own: [two, one].map(({ chat }) => chat.id),
   })
-  expect(bannerWords(twoOwn).rest).toContain('the 2 you paused by themselves stay so')
+  expect(bannerWords(twoOwn, AT).rest).toContain('the 2 you paused by themselves stay so')
   // Without "Pause all" they paused each of them by itself: the button names those that the banner counts.
   const each = pauseView([one, two], { all: null, pausing: [], kept: 0, own: [one, two].map(({ chat }) => chat.id) })
-  expect(bannerWords(each).rest).toBe('since 2:02 pm · their follow-ups are held too')
+  expect(bannerWords(each, AT).rest).toBe('since 2:02 pm · their follow-ups are held too')
   expect(resumeButton(each)).toEqual({
     ...{ words: 'Resume', counted: true, chatIds: [one.chat.id, two.chat.id], tasks: [one, two] },
   })
@@ -149,7 +164,7 @@ test('what works can be paused, and what is paused says since when and what is h
   // One that an account took along when they paused that is not named: by its name it would go on with that account.
   const mixed = pauseView([one, two], { all: null, pausing: [], kept: 0, own: [one.chat.id] })
   expect(resumeButton(mixed)).toEqual({ words: 'Resume all', counted: false, chatIds: null, tasks: [two] })
-  expect(bannerWords(mixed).rest).toBe(
+  expect(bannerWords(mixed, AT).rest).toBe(
     'since 2:02 pm · their follow-ups are held too · the one you paused by itself stays so',
   )
   // One whose work they ended since is no more to go on with, but one that only rests is.
@@ -161,13 +176,13 @@ test('what works can be paused, and what is paused says since when and what is h
   expect(pauseView([archived], NO_PAUSE).paused).toEqual([])
 })
 
-test('a paused task has its own mark, heading and words, and the engine says what is paused', () => {
+test('a paused task has its own mark and words, stands with what is on hold, and the engine says what is paused', () => {
   const paused = task('One', 'paused', AT)
   expect([markOf(paused.chat), NAME_OF_MARK.paused]).toEqual(['paused', 'Paused'])
   const groups = taskGroups([paused, task('Two', 'running')], { ...DEFAULT_VIEW, group: 'status' })
   expect(groups.map(({ name, tasks }) => [name, tasks.length])).toEqual([
     ['Working', 1],
-    ['Paused', 1],
+    ['On hold', 1],
   ])
   // The user paused it themselves: it is not done, so it is not among the unread ones, however many were paused.
   const unseen = { lastSeq: 9, readSeq: 4 }
@@ -263,12 +278,12 @@ test('a chat at a limit says for which login it waits and when it goes on, and o
   // What is kept for the user is theirs to use.
   expect(await endOf({ ...line, waitsFor: 'kept' })).toMatch(/press Continue\..*<button[^>]*>Continue</)
   const over = await endOf({ ...line, waitsFor: 'kept', over: true })
-  expect(over).toContain('Echo reached its limit at ')
+  expect(over).toContain('Echo reached its limit on Dec 18 at ')
   expect(over).not.toContain('Continue')
   // An API key at the end of its budget: the chat waits for another account, and it was the key that stopped it.
   const key = { ...line, reached: 'key' }
   expect(await endOf(key)).toContain(`Echo is at its limit. ${goesOnAt(until)}`)
-  expect(await endOf({ ...key, over: true })).toContain('Work key reached its limit at ')
+  expect(await endOf({ ...key, over: true })).toContain('Work key reached its limit on Dec 18 at ')
 })
 
 /** The row, the banner and the dialogs as the window shows them, with an engine that answers what the test says. */
@@ -326,8 +341,11 @@ async function show(
   const press = (words: string) => act(async () => button(words).click())
   const text = (part: string) => document.querySelector(`[data-pause="${part}"]`)?.textContent ?? null
   const sent = (method: string) => asked.filter(([name]) => name === method).map(([, params]) => params)
+  /** What the marks of the row say of the numbers beside them. */
+  const marks = () =>
+    [...document.querySelectorAll('[data-pause="working"] [role="img"]')].map((one) => one.getAttribute('aria-label'))
   return {
-    ...{ button, press, text, sent, problems, onSelect },
+    ...{ button, press, text, marks, sent, problems, onSelect },
     resume: (chatId: string) => act(async () => now?.resumeTask(chatId)),
     dialog: () => document.querySelector('[role="alertdialog"]')?.textContent ?? null,
   }
@@ -336,8 +354,9 @@ async function show(
 test('the row: what works, with Select for some of it and Pause all, each time as a request of its own', async () => {
   const tasks = [task('Build', 'running'), task('Ask', 'waiting'), task('Done', 'finished')]
   const window = await show(tasks, NO_PAUSE)
-  expect(window.text('working')).toBe('1 workingSelectPause all 2')
-  expect(window.button('Pause all 2').title).toContain('Also 1 whose agent waits for you or for a command.')
+  // Each number has the mark of what it counts, and together they are the one on the button.
+  expect(window.marks()).toEqual(['Working: 1', 'Needs you now: 1'])
+  expect(window.text('working')).toBe('11SelectPause all 2')
   expect(window.text('banner')).toBeNull()
 
   // Which tasks are selected is not of this row (selection/): it only shows their boxes, and pauses nothing by that.
@@ -356,7 +375,7 @@ test('the row: what works, with Select for some of it and Pause all, each time a
 
   clear()
   const selecting = await show(tasks, NO_PAUSE, { selecting: true })
-  expect(selecting.text('working')).toBe('1 workingPause all 2')
+  expect(selecting.text('working')).toBe('11Pause all 2')
 })
 
 test('Pause all and Resume all are about every task, and say how many while the filtered list does not show some', async () => {
@@ -364,7 +383,7 @@ test('Pause all and Resume all are about every task, and say how many while the 
   const without = (...hidden: Task[]) => new Set(hidden.map(({ workspace }) => workspace.id))
   // The list shows only "Ask" and leaves "Build" out.
   const window = await show([build, ask, done], NO_PAUSE, { notListed: without(build, done) })
-  expect(window.text('working')).toBe('1 workingSelectPause all 2')
+  expect(window.text('working')).toBe('11SelectPause all 2')
   expect(window.button('Pause all 2').title).toContain('Also 1 that the list does not show.')
   await window.press('Pause all 2')
   // It still pauses all: what the button does never changes with a filter.
@@ -373,22 +392,22 @@ test('Pause all and Resume all are about every task, and say how many while the 
   clear()
   const [one, two] = [task('One', 'paused', AT), task('Two', 'paused', AT)]
   const paused = await show([one, two, done], { all: AT, pausing: [], kept: 0 }, { notListed: without(one, two) })
-  expect(paused.text('paused')).toBe('2 paused · 2:02 pmResume all 2')
+  expect(paused.text('paused')).toBe('2 paused · Dec 18Resume all 2')
   await paused.press('Resume all 2')
   expect(paused.sent('pause.resume')).toMatchObject([{ chatIds: null }])
   // Where the filter leaves out nothing that they are about, they are as always.
   clear()
   const none = await show([build, done], NO_PAUSE, { notListed: without(done) })
-  expect(none.text('working')).toBe('1 workingSelectPause all')
+  expect(none.text('working')).toBe('1SelectPause all')
   expect(none.button('Pause all').title).not.toContain('does not show')
 })
 
 test('while tasks are paused, the row and the banner say how many, since when and what is held', async () => {
   const paused = [task('One', 'paused', AT), task('Two', 'paused', AT)]
   const later = await show(paused, { all: AT, pausing: [], kept: 1 })
-  expect(later.text('paused')).toBe('2 paused · 2:02 pmResume all')
+  expect(later.text('paused')).toBe('2 paused · Dec 18Resume all')
   expect(later.text('banner')).toBe(
-    '2 tasks pausedsince 2:02 pm · follow-ups and automations are held too · 1 question is keptResume all',
+    '2 tasks pausedsince Dec 18, 2:02 pm · follow-ups and automations are held too · 1 question is keptResume all',
   )
   expect(later.text('working')).toBeNull()
 })
@@ -397,8 +416,8 @@ test('what the user paused by itself goes on by its name: the button names those
   const [one, two, done] = [task('One', 'paused', AT), task('Two', 'paused', AT), task('Done', 'finished')]
   const ids = [one, two].map(({ chat }) => chat.id)
   const each = await show([one, two, done], { all: null, pausing: [], kept: 0, own: ids })
-  expect(each.text('paused')).toBe('2 paused · 2:02 pmResume 2')
-  expect(each.text('banner')).toBe('2 tasks pausedsince 2:02 pm · their follow-ups are held tooResume 2')
+  expect(each.text('paused')).toBe('2 paused · Dec 18Resume 2')
+  expect(each.text('banner')).toBe('2 tasks pausedsince Dec 18, 2:02 pm · their follow-ups are held tooResume 2')
   // Which ones, for the pointer that rests on it.
   expect(each.button('Resume 2').title).toBe('One\nTwo')
   await each.press('Resume 2')
@@ -406,7 +425,7 @@ test('what the user paused by itself goes on by its name: the button names those
 
   clear()
   const alone = await show([one, done], { all: null, pausing: [], kept: 0, own: [one.chat.id] })
-  expect(alone.text('paused')).toBe('1 paused · 2:02 pmResume')
+  expect(alone.text('paused')).toBe('1 paused · Dec 18Resume')
 
   // "Resume all" is about all: that it leaves one is no problem, and that another could not go on is one.
   clear()

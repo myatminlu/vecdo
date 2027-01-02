@@ -1,7 +1,7 @@
 import type { Chat, Rests, Workspace } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import { runState } from '../src/renderer/automations/plan.ts'
-import { badgeOf, changesOf, DEFAULT_PREFS, type Seen } from '../src/renderer/notify/plan.ts'
+import { changesOf, DEFAULT_PREFS, type Seen } from '../src/renderer/notify/plan.ts'
 import { markOf, notesOf } from '../src/renderer/parts/task-marks.ts'
 import { decisionBoxOf } from '../src/renderer/shell/lead.ts'
 import {
@@ -148,7 +148,7 @@ test('a note at the end of an answer is not in the Decision Box, only unread, an
   expect(tasks.map(({ chat }) => notesOf(chat))).toEqual([2, 0])
 })
 
-test('something to do is told once, counts on the Dock, and goes from the screen when it is done', () => {
+test('something to do is told once, and goes from the screen when it is done', () => {
   const seen = (...chats: Chat[]): Seen => ({ waiting: [], chats, accounts: [], automations: [], followUps: [] })
   const works = task('Release', null).chat
   const todo = task('Release', resting({ ...TODO, count: 2 })).chat
@@ -157,8 +157,6 @@ test('something to do is told once, counts on the Dock, and goes from the screen
     { id: `todo:${todo.id}:50`, title: 'Release needs you', body: 'Allow the dialog of macOS (and 1 more)' },
   ])
   expect(changesOf(seen(todo), seen(todo), DEFAULT_PREFS)).toEqual({ show: [], close: [] })
-  expect(badgeOf(seen(todo, works), DEFAULT_PREFS)).toBe(1)
-  expect(badgeOf(seen(todo), { ...DEFAULT_PREFS, badge: false })).toBe(0)
   expect(changesOf(seen(todo), seen(works), DEFAULT_PREFS)).toEqual({ show: [], close: [`todo:${todo.id}:50`] })
   // The agent looked in between and still needs the same: no second time.
   const again = task('Release', resting({ ...TODO, count: 2 }, { since: 90 })).chat

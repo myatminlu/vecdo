@@ -57,6 +57,11 @@ export const BotAway = z.object({
   /** Tasks whose agents work now. */
   working: Count,
   /**
+   * Tasks that only wait for something that comes by itself, like a command in the background, the checks on GitHub or a
+   * time. Older engines do not say it, and count those with such a command as `working`.
+   */
+  watched: Count.optional().catch(undefined),
+  /**
    * The pull requests of its tasks that came to this in that time, as GitHub said last. `none`: without checks, which is
    * not green. `at`: when GitHub said so, of the one that was looked at longest ago. `silent`: since when GitHub gives no
    * answer, so that there may be more.
@@ -142,7 +147,7 @@ export const stillFor = (off: BotAway['off']): number => off.reduce((ms, { from,
 
 /** All of it in numbers, what went wrong first, so that a line that is cut never hides that. */
 export function awayWords({ bot, troubles, off, pulls, ...away }: BotAway): string[] {
-  const { finished, runs, working, allowed, done, answered, aside, spent } = away
+  const { finished, runs, working, watched = 0, allowed, done, answered, aside, spent } = away
   const still = stillFor(off)
   const questions = answered.bot + answered.itself + answered.late + answered.decider
   return [
@@ -153,6 +158,7 @@ export function awayWords({ bot, troubles, off, pulls, ...away }: BotAway): stri
     many(runs, 'run of automations finished', 'runs of automations finished'),
     pullWords(pulls),
     many(working, 'task still works', 'tasks still work'),
+    many(watched, 'task waits for what comes by itself', 'tasks wait for what comes by itself'),
     many(allowed.all, 'thing allowed by Vecdo Bot', 'things allowed by Vecdo Bot'),
     many(done?.all ?? 0, 'thing done without asking', 'things done without asking'),
     many(questions, 'question answered for you', 'questions answered for you'),

@@ -8,6 +8,7 @@ import { samePath } from './platform.ts'
 import { concernsOf, SHARED } from './policy.ts'
 import { execFile } from './processes.ts'
 import { isShared } from './pushes.ts'
+import type { GitFolders } from './refs.ts'
 import { repositoryNamed } from './remotes.ts'
 import type { Store } from './store.ts'
 
@@ -145,7 +146,7 @@ function pushes(line: string, folder: string, repo: string, branch: string): boo
  * Whether a commit was made in a folder: the log of where that stood says that it went onto it in the very second that the
  * commit has. Onto one that was made elsewhere, by another task or on a server, it went later.
  */
-async function isMadeIn(folder: string, commit: string): Promise<boolean> {
+export async function isMadeIn(folder: string, commit: string): Promise<boolean> {
   const [own] = (await git(folder, FOLDERS))?.split('\n') ?? []
   const went = (own ? logOf(own) : null)?.flatMap((line) => {
     // The commit before, this one, by whom and when, and behind a tab what was done.
@@ -188,10 +189,16 @@ const stoodOn = (gitFolder: string, branch: string): boolean | null =>
   logOf(gitFolder)?.some((line) => line.endsWith(` to ${branch}`) || line.endsWith(` to refs/heads/${branch}`)) ?? null
 
 /** The lines of the log of where the folder of this git folder stood. `null`: it has none that can be read. */
-const logOf = (gitFolder: string): string[] | null =>
+export const logOf = (gitFolder: string): string[] | null =>
   readItself(join(gitFolder, 'logs', 'HEAD'), { limit: MOST_OF_LOG })
     ?.toString('utf8')
     .split('\n') ?? null
+
+/** Where the git of a folder is, its own and what all folders of its repository share. `null`: it has none. */
+export async function gitFoldersOf(folder: string): Promise<GitFolders | null> {
+  const [gitDir, common] = (await git(folder, FOLDERS))?.trim().split('\n') ?? []
+  return gitDir && common ? { gitDir, common } : null
+}
 
 /** What git says in a folder, `null` where it says no. */
 function git(folder: string, args: string[]): Promise<string | null> {

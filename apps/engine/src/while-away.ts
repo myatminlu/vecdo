@@ -8,8 +8,10 @@ import {
   type Chat,
   type Decision,
   isUsedUp,
+  STATE_NAMES,
   stoppedBy,
   type TaskIs,
+  type TaskState,
   type Turn,
   type TurnEvent,
   TurnReviews,
@@ -21,8 +23,9 @@ import { openAsks, stillOpen } from './asks.ts'
 import { needsOf } from './check-services.ts'
 import { isOpen, managesOf } from './managing.ts'
 import { type AwayTime, type KnownPull, type KnownPulls, type StoppedByAgent, type Store, todoOfAsks } from './store.ts'
-import { count, inLine, upperFirst } from './vecdo-bot-lines.ts'
-import { nameOf } from './vecdo-bot-pulls.ts'
+import { count, inLine, lowerFirst, upperFirst } from './vecdo-bot-lines.ts'
+import { endOf, isOver, nameOf } from './vecdo-bot-pulls.ts'
+import { isAllIn, type Left, leftWords } from './work-left.ts'
 
 // What the user is told when they come back after they handed over everything and were not asked, as the owner decided on
 // 2026-12-24: the card "While you were away", and one summary a day (vecdo-bot.ts). All of it is counted from the
@@ -31,6 +34,9 @@ import { nameOf } from './vecdo-bot-pulls.ts'
 // What would let them believe that something is fine when it is not, and what stands against it here:
 // - An agent that ended its turn says "finished", whatever became of the work. When the engine knows better, by its
 //   checks, a review or GitHub, the task is told among the trouble and not counted as finished.
+// - How a turn ended says nothing of what became of its work after that. So how a task stands now comes from where every
+//   list has it (task-states.ts): what went in since is no trouble any more, what comes by itself does not stand still, and
+//   a pull request that only somebody merges is told as theirs. Where nobody can tell that it went in, that is said too.
 // - What went wrong is told as long as it is so, also after another day or another hand-over, until they put it away
 //   themselves, and even then its number stays. What somebody went on with since is not told any more. What ended while
 //   they were there and asked, between two hand-overs, they were told of then, and it is only that number.
@@ -48,9 +54,12 @@ import { nameOf } from './vecdo-bot-pulls.ts'
 /** What only the engine that runs knows of it, besides the database. */
 export interface KnownNow {
   pulls: KnownPulls
-  /** Since when nothing moves in a turn that works, `null` while something does or not for `stuckMs` yet. */
-  stands: (turnId: string) => number | null
-  stuckMs: number
+  /** Those of one task, the one that is shown for it first. */
+  pullsOf: (workspaceId: string) => readonly KnownPull[]
+  /** How a task stands now, as every list shows it. `undefined`: it was put away. */
+  stateOf: (chat: Chat) => TaskState | undefined
+  /** What of the work of a task did not go in, once its pull requests are over (work-left.ts). `null`: nobody knows. */
+  left: (chat: Chat, pulls: readonly KnownPull[]) => Left | null
   /** Why Vecdo Bot itself has no login to work on, `null` while it has one. */
   problem: string | null
 }
@@ -95,8 +104,7 @@ export function whileAway(
 
   const kept = time.to === null ? (everything?.kept ?? []) : time.kept
   const { tasks, covers, isCovered } = coveredBy(store, botId, kept, to)
-  const pullOf = new Map(known.pulls.list.map((pull) => [pull.workspaceId, pull]))
-  const told = troubleOf(store, known, tasks, { botId, time, tidied, pullOf, now })
+  const told = troubleOf(store, known, tasks, { botId, time, tidied, now })
   const besides = [
     ...automationsOff(store, turnedOff, { since: time.since, covers }),
     ...followUpsLost(store, tasks, time.since),
@@ -114,7 +122,7 @@ export function whileAway(
 
   // Each task once, whatever happened in it: what is wrong counts first, then what goes on.
   const done = tasks.filter(({ workspace, turn }) => {
-    if (told.troubled.has(workspace.id) || told.working.has(workspace.id)) return false
+    if (told.open.has(workspace.id)) return false
     return turn.status === 'finished' && turn.endedAt !== null && turn.endedAt >= from
   })
   const finished = placesOf(done.filter(({ workspace }) => !workspace.automationId))
@@ -154,7 +162,7 @@ export function whileAway(
       const part = { from: Math.max(from, one.from), to: Math.min(to, one.to), why: one.why }
       return part.to > part.from ? [part] : []
     }),
-    ...{ finished: finished.size, runs: runs.size, working: told.working.size },
+    ...{ finished: finished.size, runs: runs.size, working: told.working.size, watched: told.watched.size },
     pulls: {
       ...{ green: numberOf('green'), red: numberOf('red'), running: numberOf('running'), none: numberOf('none') },
       ...{ merged: numberOf('merged'), closed: numberOf('closed') },
@@ -234,22 +242,15 @@ interface Found {
 }
 
 /**
- * What is wrong in the tasks now, and since when each could be told (`known`), which of them work, and how many went wrong
- * before and are still so.
+ * What is wrong in the tasks now, and since when each could be told (`known`), which of them work and which wait for what
+ * comes by itself, all that did not finish (`open`), and how many went wrong before and are still so.
  */
 function troubleOf(
   store: Store,
   known: KnownNow,
   tasks: Told[],
-  of: {
-    botId: string
-    time: AwayTime
-    tidied: Record<string, number>
-    pullOf: ReadonlyMap<string, KnownPull>
-    now: number
-  },
+  { botId, time, tidied, now }: { botId: string; time: AwayTime; tidied: Record<string, number>; now: number },
 ) {
-  const { botId, time, tidied, pullOf, now } = of
   const { since, between } = time
   /** Not what the user has seen, nor what ended while they were there and asked. */
   const isNew = (at: number) => at >= since && !between.some(({ from, to }) => at >= from && at < to)
@@ -262,7 +263,6 @@ function troubleOf(
   )
   const ended = open.filter(({ turn: { status, endedAt } }) => status === 'paused' || (endedAt ?? 0) >= since)
   const ends = store.endsOf(ended.filter(({ turn }) => turn.status !== 'running').map(({ turn }) => turn.id))
-  const asking = store.askingBot()
   const byAgent = store.stoppedByAgent(open.map(({ chat }) => chat))
   const stopped = store.listBotLog(500, { kinds: ['stop'], from: since }).toReversed()
   const stops = new Map(stopped.map((row) => [row.chatId, row]))
@@ -273,17 +273,23 @@ function troubleOf(
     together.has(chat.id) || (all !== null && (turn.endedAt ?? turn.createdAt) >= all)
 
   const found: Found[] = []
-  const working = new Set<string>()
+  const [working, watched, notDone] = [new Set<string>(), new Set<string>(), new Set<string>()]
+  /** What comes by itself, or waits behind something that needs the user and says so itself. */
+  const waits = ({ id }: Workspace, state: TaskState) => (state.rests ? notDone : watched).add(id)
   let before = 0
   for (const task of open) {
     const { chat, turn, workspace } = task
     const { status } = chat
+    // Nobody works out any more how one stands that Vecdo put away by itself.
+    const state = workspace.archivedAt === null ? known.stateOf(chat) : undefined
     if (status === 'running' || status === 'waiting') {
-      const still = known.stands(turn.id)
-      const is = asking.has(chat.id) ? null : standsNow(chat, openAsks(store, chat), still)
-      if (!is) working.add(workspace.id)
+      // A question of one of its tasks is told of that one, so a main chat is told here as it goes on itself.
+      const isBelow = status === 'running' && state?.is === 'needs' && !state.asks
+      const is = state && !isBelow ? heldUp(state) : null
       // One in which nothing moves was one that works until that lasted long enough.
-      else found.push({ task, is, known: is.at === still ? still + known.stuckMs : is.at })
+      if (is) found.push({ task, is, known: state?.is === 'problem' ? is.at + STILL_MS : is.at })
+      else if (state && (isBelow ? chat.rests : state.is === 'watches')) waits(workspace, state)
+      else working.add(workspace.id)
       continue
     }
     // It goes on by itself at its turn, so it neither stands still nor needs anyone.
@@ -296,16 +302,28 @@ function troubleOf(
     const events = ends.get(turn.id) ?? []
     const at = turn.endedAt ?? chat.updatedAt
     if (status === 'paused' && isTogether(task)) continue
-    const pull = pullOf.get(workspace.id)
-    // Without what they dropped on their list: that is decided.
-    const leaves = status === 'finished' && isNew(at) ? todoOfAsks(stillOpen(openAsks(store, chat))) : null
-    const left = leaves && !passedOn(store, botId, task) ? leaves : null
-    const is =
-      status === 'finished'
-        ? notFine(events, at, pull, left, hasPassed(pull, turn.id))
-        : status === 'stopped'
-          ? stopOf(byAgent.get(chat.id), stops.get(chat.id), at)
+    let is: Stands | null
+    if (status === 'finished') {
+      const pulls = known.pullsOf(workspace.id)
+      // Without what they dropped on their list: that is decided.
+      const leaves = isNew(at) ? todoOfAsks(stillOpen(openAsks(store, chat))) : null
+      const asks = leaves && !passedOn(store, botId, task) ? leaves : null
+      const more = { asks, tested: hasPassed(pulls[0], turn.id), left: () => known.left(chat, pulls) }
+      is = notFine(events, at, pulls, more) ?? (state ? leftOpen(state) : null)
+      if (!is && state && state.is !== 'done') {
+        // What it waits for, or what is wrong in one of its tasks, which is told of that one.
+        if (state.is === 'watches') waits(workspace, state)
+        else notDone.add(workspace.id)
+      }
+    } else if (state?.is === 'done') {
+      // All of its work went in since, however its turn had ended.
+      is = null
+    } else {
+      is =
+        status === 'stopped'
+          ? stopOf(byAgent.get(chat.id), stops.get(chat.id), at, state?.detail ?? null)
           : endedAs(turn, events, at, now, store.held(chat.id))
+    }
     if (!is) continue
     // Also where it only got worse while they were there, like a pull request that is red since: they never put it away.
     if (isNew(is.at) || isNew(at)) found.push({ task, is, known: is.at })
@@ -317,18 +335,45 @@ function troubleOf(
     ...{ detail: is.detail ? said(store, chat.id, is.detail, 200) : null, at: is.at, until: is.until ?? null },
     workspaceId: workspace.id,
   }))
+  const without = (some: ReadonlySet<string>, others: ReadonlySet<string>) =>
+    new Set([...some].filter((id) => !others.has(id)))
+  const goesOn = without(working, troubled)
   return {
-    ...{ trouble, troubled, before, known: found.map((one) => one.known) },
-    working: new Set([...working].filter((id) => !troubled.has(id))),
+    ...{ trouble, before, known: found.map((one) => one.known), working: goesOn },
+    watched: without(without(watched, troubled), goesOn),
+    open: new Set([...troubled, ...working, ...watched, ...notDone]),
   }
 }
 
 /** Words of a task, as clients may show them: in one line, without what the task keeps as secrets. */
 const said = (store: Store, chatId: string, text: string, most: number) => inLine(store.quoted(chatId, text), most)
 
+/** So long nothing may move in a turn before its task counts as stopped by a problem. A test run of an hour is none. */
+export const STILL_MS = 2 * 60 * 60_000
+
+/** Why a task does not go on in the middle of its work, as every list says it. `null`: it works, or waits for what comes. */
+const heldUp = ({ is, what, detail, at, until }: TaskState): Stands | null =>
+  is === 'needs' || is === 'problem'
+    ? { tone: 'stands', what: what ?? STATE_NAMES[is], detail, at, until: until ?? null }
+    : null
+
 /**
- * Why a task that works does not go on, `null` when it does. `asks`: what it asks while it only waits, also where nobody
- * asks them now, because they read this when they are back.
+ * What is open in a task that finished and against which nothing else speaks, as every list says it: its pull request, which
+ * somebody has to do something with, or what it was to look at again. `null`: nothing of its own is.
+ */
+function leftOpen({ is, what, detail, waitsFor, at }: TaskState): Stands | null {
+  if (!what || !waitsFor) return null
+  const isOfPull = waitsFor === 'pull' || waitsFor === 'checks' || waitsFor === 'github'
+  if (is === 'problem' && waitsFor === 'time') return { tone: 'stands', what, detail, at }
+  if (is === 'problem' && isOfPull) return { tone: 'look', what: `Finished, but ${lowerFirst(what)}`, at }
+  if (is === 'needs' && isOfPull)
+    return { tone: 'yours', what: `Finished, and leaves this to you: ${lowerFirst(what)}`, at }
+  return null
+}
+
+/**
+ * Why a task that works does not go on, `null` when it does, for the goals of Vecdo Bot. `asks`: what it asks while it only
+ * waits, also where nobody asks them now, because they read this when they are back.
  */
 export function standsNow(chat: Chat, asks: ReturnType<typeof openAsks>, still: number | null): Stands | null {
   const { status, waitingFor, updatedAt, rests } = chat
@@ -449,13 +494,22 @@ export const hasPassed = (pull: KnownPull | undefined, turnId: string | undefine
   pull?.passed === true && pull.covers !== undefined && pull.covers === turnId
 
 /**
- * What the engine knows that speaks against a turn which ended well, each in a few words. `isOpen`: something is wrong. Else
- * nobody only looked whether it is. `tested`: GitHub tested the same, so it does not matter that a check here lacked a
- * service.
+ * The pull request with which the work of a turn was over after that turn: all of its task are, and this was the last. Who
+ * merged or closed it saw what spoke against the work, so nothing of that is open any more.
+ */
+export function overWith(pulls: readonly KnownPull[], at: number): KnownPull | undefined {
+  const [last] = pulls
+  return last && pulls.every(isOver) && endOf(last) >= at ? last : undefined
+}
+
+/**
+ * What the engine knows that speaks against a turn which ended well, each in a few words, whatever became of its work since
+ * (`overWith`). `isOpen`: something is wrong. Else nobody only looked whether it is. `tested`: GitHub tested the same, so it
+ * does not matter that a check here lacked a service.
  */
 export function against(
   events: TurnEvent[],
-  pull: Pick<KnownPull, 'state' | 'number' | 'beside'> | undefined,
+  pulls: readonly KnownPull[],
   tested = false,
 ): { what: string; isOpen: boolean }[] {
   const checks = new Map(events.flatMap((event) => (event.type === 'check.finished' ? [[event.name, event]] : [])))
@@ -465,29 +519,45 @@ export function against(
   const reviews = new TurnReviews()
   for (const event of events) reviews.add(event)
   const review = reviews.outcome?.review ?? 'fixed'
+  const red = pulls.find(({ state }) => state === 'red')
+  const end = events.findLast((event) => event.type === 'turn.finished')
+  const cut = end?.type === 'turn.finished' ? end.cut : undefined
   return [
-    ...(pull?.state === 'red' ? [{ what: `the checks of its pull request ${nameOf(pull)} failed`, isOpen: true }] : []),
+    ...(red ? [{ what: `the checks of its pull request ${nameOf(red)} failed`, isOpen: true }] : []),
     ...(failed.length > lacking.length ? [{ what: 'its last checks did not pass', isOpen: true }] : []),
     ...(lacking.length > 0 && !tested ? [{ what: needsOf(lacking, 'its'), isOpen: false }] : []),
-    ...(REVIEWED[review] ? [{ what: REVIEWED[review], isOpen: review === 'open' }] : []),
+    // Nothing of it begins by itself, also once they took back that they had ended the work.
+    ...(cut ? [{ what: CUT_OFF[cut], isOpen: true }] : []),
+    ...(REVIEWED[review] && cut !== 'review' ? [{ what: REVIEWED[review], isOpen: review === 'open' }] : []),
   ]
 }
 
-/** The same as what the user is told, with what its answer leaves to them (`left`). `null` for nothing. */
+/**
+ * The same as what the user is told, with what its answer leaves to them (`asks`). `left`: what of its work did not go in,
+ * where its pull request was closed after that: it may be in another one, or nowhere. `null` for nothing.
+ */
 export function notFine(
   events: TurnEvent[],
   at: number,
-  pull: KnownPull | undefined,
-  left: ReturnType<typeof todoOfAsks>,
-  tested = false,
+  pulls: readonly KnownPull[],
+  {
+    asks = null,
+    tested = false,
+    left = () => null,
+  }: { asks?: ReturnType<typeof todoOfAsks>; tested?: boolean; left?: () => Left | null } = {},
 ): Stands | null {
-  const isRed = pull?.state === 'red'
-  const why = against(events, pull, tested).map(({ what }) => what)
-  const leaves = left && `leaves ${left.count === 1 ? 'something' : `${left.count} things`} for you to decide`
-  const detail = left?.text ?? null
+  const over = overWith(pulls, at)
+  const wrong = over?.state === 'merged' ? [] : against(events, pulls, tested)
+  const work = over && wrong.length > 0 ? left() : null
+  const isIn = work !== null && isAllIn(work)
+  const why = isIn ? [] : wrong.map(({ what }) => what)
+  const leaves = asks && `leaves ${asks.count === 1 ? 'something' : `${asks.count} things`} for you to decide`
+  const detail = asks?.text ?? null
   if (why.length === 0) return leaves ? { tone: 'yours', what: `Finished, and ${leaves}`, detail, at } : null
-  const what = `Finished, but ${[...why, ...(leaves ? [`it ${leaves}`] : [])].join(', and ')}`
-  return { tone: isRed ? 'failed' : 'look', what, detail, at: isRed ? Math.max(at, pull.since) : at }
+  const became = over ? `. ${leftWords(over, work)}` : ''
+  const what = `Finished, but ${[...why, ...(leaves ? [`it ${leaves}`] : [])].join(', and ')}${became}`
+  const red = pulls.find(({ state }) => state === 'red')
+  return { tone: red ? 'failed' : 'look', what, detail, at: red ? Math.max(at, red.since) : at }
 }
 
 const REVIEWED = {
@@ -497,14 +567,28 @@ const REVIEWED = {
   skipped: 'its review gave no answer',
 }
 
+/** What nobody finished where the user had ended the work and took that back. */
+const CUT_OFF = {
+  rests: 'the command for which it waited was stopped',
+  checks: 'its checks were cut off',
+  review: 'its review was cut off',
+  fixes: 'what it still had to fix was cut off',
+}
+
 /**
  * A task that an agent stopped. What the user stopped themselves (no `by`) is as they want it. The row of the log of the
- * bot is `Stopped "name": why`, with its words after the name.
+ * bot is `Stopped "name": why`, with its words after the name. `left`: what of its work did not go in.
  */
-function stopOf(by: StoppedByAgent | undefined, row: BotAction | undefined, at: number): Stands | null {
+function stopOf(
+  by: StoppedByAgent | undefined,
+  row: BotAction | undefined,
+  at: number,
+  left: string | null,
+): Stands | null {
   if (!by) return null
   const detail = by === 'bot' && row ? row.text.slice(row.text.indexOf('": ') + 3) : null
-  return { tone: 'stands', what: stoppedBy({ byTask: true, byBot: by === 'bot' }), detail, at }
+  const what = stoppedBy({ byTask: true, byBot: by === 'bot' })
+  return { tone: 'stands', what: left ? `${what}. ${left}` : what, detail, at }
 }
 
 /**

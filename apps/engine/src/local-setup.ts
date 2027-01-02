@@ -17,6 +17,7 @@ import { NotKept } from './kept-files.ts'
 import { envLeads, envSays, folderOf, type LocalEyes, placeIn, type SeenContainer, setupFiles } from './local-look.ts'
 import { withoutSecrets } from './masking.ts'
 import type { LocalItems } from './schema.ts'
+import { type StatesOf, stoodOf } from './stands-words.ts'
 import type { LocalRow, Store } from './store.ts'
 import { bytesInWords } from './trash.ts'
 import { slug } from './workspaces.ts'
@@ -90,6 +91,7 @@ export class LocalSetup {
   readonly #find: FindServer
   readonly #eyes: LocalEyes | null
   readonly #now: () => number
+  readonly #stateOf: StatesOf
   readonly #pending = new Map<string, Pending[]>()
   readonly #looking = new Map<string, Promise<void>>()
   readonly #looked = new Map<string, number>()
@@ -110,6 +112,8 @@ export class LocalSetup {
     find: FindServer
     eyes: LocalEyes | null
     now?: (() => number) | undefined
+    /** How a task stands now, as all else that shows it says it. */
+    stateOf?: StatesOf
   }) {
     this.#store = parts.store
     this.#backups = parts.backups
@@ -117,6 +121,7 @@ export class LocalSetup {
     this.#find = parts.find
     this.#eyes = parts.eyes
     this.#now = parts.now ?? Date.now
+    this.#stateOf = parts.stateOf ?? (() => undefined)
     this.#store.onChange((change) => {
       if (change.kind === 'backup' && change.backup.status === 'undone') this.#back(change.backup.id)
       if (change.kind === 'removed' && change.what === 'backup') this.#forgotten(change.id)
@@ -418,7 +423,14 @@ export class LocalSetup {
 
   /** The containers of the project, but for those whose databases are in the list. */
   #listContainers(projectId: string, containers: readonly SeenContainer[] | null): void {
-    if (!containers) return
+    if (!containers) {
+      // Docker is closed or does not answer, so none is told as one that runs, or is in use, by what was so before.
+      for (const row of this.#rows(projectId)) {
+        if (row.kind === 'container' && (row.status === 'there' || row.status === 'stopped'))
+          this.#save({ ...row, status: 'unknown' })
+      }
+      return
+    }
     const folders = this.#foldersOf(projectId)
     const withDatabase = new Set(
       this.#rows(projectId).flatMap(({ kind, items }) =>
@@ -923,8 +935,8 @@ export class LocalSetup {
   }
 
   /**
-   * Whether a task is finished: archived or deleted, or all that was asked in it is done. One that works, waits, is
-   * paused, failed or was stopped is not: the user may go on with it.
+   * Whether a task is finished: archived or deleted, or all that was asked in it is done and nothing in it is open, like
+   * its pull request. One that works, waits, is paused, failed or was stopped is not: the user may go on with it.
    */
   #ended(workspaceId: string): boolean {
     const task = this.#store.findWorkspace(workspaceId)
@@ -932,7 +944,10 @@ export class LocalSetup {
     const chats = this.#store.listChats(workspaceId)
     return (
       chats.some(({ status }) => status === 'finished') &&
-      chats.every(({ status }) => status === 'finished' || status === 'new')
+      chats.every((chat) => {
+        const { is } = stoodOf(chat, this.#stateOf)
+        return chat.status === 'new' || (chat.status === 'finished' && (is === 'done' || is === 'new'))
+      })
     )
   }
 

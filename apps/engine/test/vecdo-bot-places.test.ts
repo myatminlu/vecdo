@@ -61,7 +61,7 @@ async function world(agents: number | null, more: Parameters<typeof setup>[0] = 
 }
 
 test('one that only waits makes room for another, and runs nothing more until it has a place again', async () => {
-  const { begins, wants, used, heldOf, botInputs, get } = await world(1)
+  const { begins, wants, used, heldOf, botInputs, get, has } = await world(1)
   const one = await begins('Task 1')
   await one.command('git status').runs()
   expect(await wants('Task 2')).toContain('1 agents work now, and the owner allows 1 at once')
@@ -73,7 +73,8 @@ test('one that only waits makes room for another, and runs nothing more until it
   await vi.waitFor(() => expect(told()).toHaveLength(1), PATIENTLY)
   const two = await begins('Task 2')
   await two.command('git status').runs()
-  expect((await get()).board.brakes.agents).toEqual({ used: 1, of: 1 })
+  const { id: chatId } = await has('Task 2', 'running')
+  expect((await get()).board.brakes.agents).toEqual({ used: 1, of: 1, chatIds: [chatId] })
 
   // What it waited for has come. It may think about that and write, but runs nothing beside the other one.
   one.rests()
@@ -323,7 +324,7 @@ test('a main chat that was refused is told of again only once there is room for 
   const main = await begins('Task 1')
   const tasks = ['Task 2', 'Task 3'].map((name) => ({ name, task: `${name} now` }))
   expect(await uses(main, 'new_tasks', { tasks })).toContain(
-    '1 agents work now, and the owner allows 2 at once. One that only waits does not count. There is room for 1 more, not for 2. Start 1 and put the rest into the todo list: you are woken when there is room for one more.',
+    '1 agents work now, and the owner allows 2 at once. One that only waits does not count, but while its tests run. There is room for 1 more, not for 2. Start 1 and put the rest into the todo list: you are woken when there is room for one more.',
   )
   main.ends()
   const { id } = await has('Task 1', 'finished')

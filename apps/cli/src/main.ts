@@ -14,6 +14,7 @@ import {
   type Chat,
   CONTINUE,
   type DeciderSettings,
+  type Decision,
   DocsAnswer,
   type DocsOffer,
   DocsSetting,
@@ -23,6 +24,7 @@ import {
   type FoundProject,
   FULL_PERMISSION,
   hasFullPermission,
+  isLookedFirst,
   isOutOfSight,
   linedWords,
   newTaskModel,
@@ -41,6 +43,7 @@ import { editText } from './edit.ts'
 import { describeLog, LOG_ROWS, logAsJson } from './log.ts'
 import { describePausing, pauseFrom } from './pause-time.ts'
 import {
+  askDone,
   bold,
   describeAgents,
   describeApplied,
@@ -147,8 +150,9 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo watch <task>                      show a task from the start
   vecdo diff <task> [file]                what the task has changed, also what is not committed
   vecdo stop <task>
-  vecdo enough <task>                     it is good as it is: its checks, review and fixes end, and nothing goes on
-                                          there by itself until you write there. Take it back: vecdo enough <task> undo
+  vecdo enough <task>                     mark it as done as it is: its checks, review and fixes end, and nothing goes on
+                                          there by itself until you write there. It asks first where something runs.
+                                          Take it back: vecdo enough <task> undo
   vecdo docs                              whether finished work asks once to bring documents of this project up to date, like
                                           the README, and which tasks ask now. Change it: vecdo docs ask, always or never
   vecdo docs <task> yes                   its agent does that on the branch of the task. Or: no, or always in this project
@@ -273,7 +277,8 @@ Options
                          With --undo: before or folder
       --undo             for "apply": take the changes of the task out of the folder again
       --anyway           for "git connect": also when tasks have changes that are not in the folder yet.
-                         For "ask full on": you have read the risk
+                         For "ask full on": you have read the risk. For "enough": what runs there ends, without a
+                         question, and the tasks that it split off go on
       --container <command>  for "ci set": a command that Vecdo runs in a Linux container with a copy of the commit (more than once for several)
       --image <image>    for "ci set --container": the image of that container, like node:26
 `
@@ -308,6 +313,9 @@ const OPTIONS = {
 } as const
 
 const { values: options, positionals } = readArguments()
+
+/** A person is there to read what stands on the screen, and to answer it. */
+const isInteractive = process.stdin.isTTY && process.stdout.isTTY
 
 /** Takes what a task put into its folder out again. A file that was changed in the folder since needs --keep. */
 async function unapply(client: EngineClient, workspace: Workspace): Promise<void> {
@@ -908,7 +916,8 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
 
   async enough(client, [name, back]) {
     if (back !== undefined && back !== 'undo') throw new Error('Say "vecdo enough <task>", or with "undo" after it.')
-    console.log(await endTask(client, await findTask(client, name), { on: back !== 'undo' }))
+    const how = { on: back !== 'undo', anyway: options.anyway === true, ...(isInteractive ? { ask: askDone } : {}) }
+    console.log(await endTask(client, await findTask(client, name), how))
   },
 
   /** The documents that finished work leaves behind: the setting of the project, what is offered, and the answer to it. */
@@ -1026,19 +1035,23 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     // What they hid while it waited for them already, so that they did not have it before their eyes.
     const away = new Set(tasks.filter((task) => !seen.includes(task)).map(({ chat }) => chat.id))
     const waiting = all.filter(({ chatId }) => !away.has(chatId))
+    const theirs = waiting.filter((decision) => !isLookedFirst(decision))
     const inHidden = all.length - waiting.length + needsOf(tasks).length - needs.length
     const { aside, leftOut } = await listAside(client).catch(() => ({ aside: [], leftOut: [] }))
-    if (waiting.length + needs.length === 0) console.log('Nobody waits for you.')
-    for (const decision of waiting) {
+    if (theirs.length + needs.length === 0) console.log('Nobody waits for you.')
+    const show = (decision: Decision) => {
       const chat = chats.find((c) => c.id === decision.chatId)
       const workspace = workspaces.find((w) => w.id === chat?.workspaceId)
       console.log(`\n${dim(workspace ? taskName(workspace) : 'unknown task')}\n${bold(decision.title)}`)
       printDecision(decision)
     }
+    for (const decision of theirs) show(decision)
     for (const { task, text, about } of needs) {
       console.log(`\n${dim(taskName(task.workspace))}\n${bold(text)}`)
       if (about) console.log(dim(about))
     }
+    // What somebody looks at first says so, and comes last: they may answer it too, but nothing of it waits for them yet.
+    for (const decision of waiting.filter(isLookedFirst)) show(decision)
     if (waiting.length > 0) console.log(dim('\nAnswer with: vecdo answer <task> <number or your own words>'))
     if (needs.some(({ task: { chat } }) => chat.goOn)) console.log(dim(`\n${STOPPED_ASKS}`))
     if (needs.some(({ task: { chat } }) => chat.status === 'finished' && !chat.goOn))
@@ -1237,7 +1250,11 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     if (options.archived)
       return console.log(dim('\nRead one: vecdo watch <task>. The app restores it: Hidden and archived.'))
     if (options.hidden) console.log(dim('\nA message shows one again: vecdo say <task> "..."'))
-    const shown = workspaces.flatMap((workspace) => chatOf(workspace) ?? [])
+    const listed = workspaces.flatMap((workspace) => {
+      const chat = chatOf(workspace)
+      return chat ? [{ workspace, chat }] : []
+    })
+    const shown = listed.map(({ chat }) => chat)
     const soon = shown.filter(({ lined }) => lined).length
     if (soon > 0)
       console.log(
@@ -1245,7 +1262,7 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
           `\n${soon} ${soon === 1 ? 'goes' : 'go'} on by ${soon === 1 ? 'itself' : 'themselves'}, one after the other.`,
         ),
       )
-    if (shown.some((chat) => chat.lastTurn?.status === 'interrupted' && !chat.lined)) {
+    if (cutOffTasks(listed).cutOff.length > 0) {
       console.log(dim('\nGo on with what was interrupted: vecdo continue'))
     }
     if (shown.some((chat) => chat.status === 'paused')) {
@@ -1581,7 +1598,6 @@ async function takeOver(client: EngineClient): Promise<void> {
 }
 
 async function main([name, ...args]: string[]): Promise<void> {
-  const isInteractive = process.stdin.isTTY && process.stdout.isTTY
   if (options.help || (name === undefined && !isInteractive)) return console.log(HELP)
   if (name === 'quit') {
     const isStopped = await stopEngine(undefined, undefined, { forGood: true })

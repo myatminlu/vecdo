@@ -16,7 +16,16 @@ import { keyState, mostWith, usedUpWords } from '../accounts/plan.ts'
 import { botPicker, choiceNotes } from '../bot/choice.ts'
 import { useHanded } from '../bot/Everything.tsx'
 import { Everything } from '../bot/everything.ts'
-import { botLogins, haltedWords, loginDetail, mayDo, problemHere, typedNumber } from '../bot/plan.ts'
+import {
+  agentsAt,
+  agentsWords,
+  botLogins,
+  haltedWords,
+  loginDetail,
+  mayDo,
+  problemHere,
+  typedNumber,
+} from '../bot/plan.ts'
 import { openSetUp } from '../bot/setting-up.ts'
 import { SET_UP } from '../bot/setup.ts'
 import { WorksOn } from '../bot/WorksOn.tsx'
@@ -119,6 +128,7 @@ export function VecdoBotPage({
   const most = mostWith(keys, keyTicks)
   const hindered = problemHere(bot, data.accounts, ticks)
   const { brakes } = bot.board
+  const agentsNow = agentsWords(agentsAt(brakes.agents, data.chats), brakes.agents)
   /** Whether it answers, or would once it is on. While everything is handed over it does, whatever this says. */
   const answers = unasked || (own.answers ?? !bot.on)
   const full = settings.fullPermission === true
@@ -353,8 +363,8 @@ export function VecdoBotPage({
             wrap
             detail={
               own.agents === null
-                ? `No number: each starts as soon as this computer has room for it. Now ${brakes.agents.used}.`
-                : `More wait in its todo list until one ends. Now ${brakes.agents.used}. Empty the field for no number.`
+                ? `No number: each starts as soon as this computer has room for it. Now ${agentsNow}.`
+                : `More wait in its todo list until one ends. One that only waits does not count, unless its tests or its build run. Now ${agentsNow}. Empty the field for no number.`
             }
             control={
               <NumberField

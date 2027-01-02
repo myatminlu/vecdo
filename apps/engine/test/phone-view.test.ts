@@ -524,7 +524,7 @@ test('what is new in the chat of the bot is told on a phone without a login, a p
   expect(heard({ ...steps, asks: [] })).toBeUndefined()
 })
 
-test('a phone sees how each task stands, also which goes on at its turn, is only watched or asks the bot', () => {
+test('a phone sees how each task stands, also which goes on at its turn, is only watched, on hold or asks the bot', () => {
   const task = (name: string, more: object = {}) => ({
     ...{ chatId: name, workspaceId: name, name, project: 'Shop', status: 'running', led: true, at: 1 },
     ...{ login: 'Saya', why: 'YEC is at its limit', ...more },
@@ -541,18 +541,23 @@ test('a phone sees how each task stands, also which goes on at its turn, is only
     failed: [task('Cut off', stands('problem', 'interrupted')), task('Has conflicts', stands('problem'))],
   }
   board.waiting.push(task('Left open', stands('needs')))
+  // Its tasks wait for somebody, so nobody watches it, and the Decider looks at what the other one asks.
+  board.watching.unshift(task('Main', { status: 'finished', state: { ...stands('watches').state, rests: true } }))
+  board.working.push(task('Thinks', { state: { ...stands('works').state, waitsFor: 'decider' } }))
   const { tasks, more } = phoneTasks(board as unknown as BotBoard, () => false)
   expect(tasks.map(({ name, status }) => [name, status])).toEqual([
     ['Asks', 'asks'],
     ['Waits', 'waiting'],
     ['Left open', 'waiting'],
     ['Works', 'running'],
+    ['Thinks', 'looks'],
     ['Lined', 'lined'],
     ['Watches', 'watching'],
     ['Builds', 'watching'],
+    ['Main', 'holds'],
     ['Paused', 'paused'],
     ['Cut off', 'interrupted'],
-    ['Has conflicts', 'failed'],
+    ['Has conflicts', 'problem'],
     ['Done', 'finished'],
   ])
   expect(more).toBe(0)

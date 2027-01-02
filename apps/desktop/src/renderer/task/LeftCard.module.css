@@ -511,6 +511,15 @@
   justify-content: flex-end;
 }
 
+/* What can be done with all of it instead of an answer, where the card ends: as in the card of a status. */
+.foot {
+  display: flex;
+  justify-content: flex-end;
+  margin: 2px -14px -5px;
+  padding: 7px 14px 0;
+  border-top: 1px solid var(--line-soft);
+}
+
 .send {
   composes: uiMedium from "../type.module.css";
   padding: 4px 12px;
@@ -587,6 +596,12 @@
   align-items: center;
   gap: 7px;
   min-width: 0;
+}
+
+/* The line stays as high as without it. */
+.quietFoot {
+  flex: none;
+  margin: -4px -6px -4px 0;
 }
 
 .quietTitle {

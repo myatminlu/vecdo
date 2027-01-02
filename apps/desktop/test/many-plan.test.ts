@@ -57,7 +57,7 @@ describe('the bar', () => {
     expect(acts(over('New'))).toEqual(['hide', 'archive', 'remove'])
     expect(acts(hide(worked(over('Away'))))).toEqual(['show', 'archive', 'change', 'remove'])
     expect(acts(archive(worked(over('Old'))))).toEqual(['restore', 'remove'])
-    expect(acts(paused('Held'))).toEqual(['hide', 'archive', 'resume', 'change', 'remove'])
+    expect(acts(paused('Held'))).toEqual(['done', 'hide', 'archive', 'resume', 'change', 'remove'])
     expect(acts()).toEqual([])
   })
 
@@ -97,7 +97,23 @@ describe('the bar', () => {
 
   test('takes a task that still ends its step for one that is paused, so that it can be taken back', () => {
     const run = worked(works('Run'))
-    expect(Object.keys(offer([run], nowOf([run], [run])))).toEqual(['hide', 'archive', 'resume', 'change', 'remove'])
+    const acts = Object.keys(offer([run], nowOf([run], [run])))
+    expect(acts).toEqual(['done', 'hide', 'archive', 'resume', 'change', 'remove'])
+  })
+
+  test('marks those as done that are not, and says why not the others', () => {
+    const left = worked(task('Left', stands('done', { notes: 2 })))
+    const said = worked(task('Said', stands('done', { byUser: true }), { enough: { at: NOW, left: [] } }))
+    const chosen = [worked(waits('Asks', 'Which?')), left, worked(over('Over')), said, over('New'), archive(left)]
+    const { done } = offer(chosen)
+    expect(done).toMatchObject({ names: ['Asks', 'Left'], count: 2 })
+    expect(done?.title.split('\n')).toEqual([
+      'They are over as they are. Nothing is asked and nothing goes on in them any more, until you write there again.',
+      'Not the 2 that are done already.',
+      'Not the one that is without a message yet.',
+      'Not the one that is archived.',
+    ])
+    expect(offer([said]).done).toBeUndefined()
   })
 
   test('tells the tasks of a chosen main chat apart, and adds them only when the user says so', () => {

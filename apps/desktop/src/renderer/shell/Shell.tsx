@@ -59,7 +59,7 @@ import {
   managesTasksOf,
   sideOf,
   waitingLeft,
-  whileBotLooks,
+  whileLookedFirst,
   withoutBot,
 } from '../bot/plan.ts'
 import { PreparedCards, preparedCards } from '../bot/prepared.ts'
@@ -76,6 +76,7 @@ import { EditModels } from '../composer/ModelMenu.tsx'
 import { onReturned } from '../composer/sending.ts'
 import { DecisionsPage } from '../decisions/DecisionsPage.tsx'
 import { DeviceNotes } from '../devices/DeviceNotes.tsx'
+import { MarksDone, useMarkDone } from '../done/useMarkDone.tsx'
 import { bridge, pathOfFile } from '../engine.ts'
 import { AddedNote } from '../ideas/AddedNote.tsx'
 import { IdeaBox } from '../ideas/IdeaBox.tsx'
@@ -701,12 +702,16 @@ export function Shell({
       client.request('bot.dropLeft', { chatId, at }).catch(() => {})
     }
   }, [client, keptAnswers, data.chats])
-  const side = sideOf(whileBotLooks(everything), botChat !== undefined && front && !covered, waitingLeft(left).length)
+  const side = sideOf(
+    whileLookedFirst(everything),
+    botChat !== undefined && front && !covered,
+    waitingLeft(left).length,
+  )
   // The sidebar, the Board and "New conversation" are drawn again only for what they show (state/same.ts): their lists stay
   // the same objects until a list would show them differently, and what they call stays the same functions. Before, every
   // change that the engine said, several a second while agents work, drew all of them again under the keys.
   // What Vecdo Bot looks at first waits for nobody yet, so it is not in what needs the user.
-  const calm = useMemo(() => whileBotLooks(data), [data])
+  const calm = useMemo(() => whileLookedFirst(data), [data])
   const lists = useLists(calm, tasks, side)
   /** The Decision Box, as the sidebar has it. */
   const box = useMemo(() => boxOf(lists.sidebar, lists.tasks), [lists.sidebar, lists.tasks])
@@ -741,6 +746,8 @@ export function Shell({
     onSelect: selecting ? undefined : () => selection.ask('sidebar'),
     onProblem: setProblem,
   })
+  /** "Done", which the user says of tasks: for the buttons and menus of one, and for all that are chosen. */
+  const marking = useMarkDone({ client, tasks: realTasks, onNote: setNote, onProblem: setProblem })
   /** The tasks that can be chosen, as the lists show them: not those that are only being made. */
   const choosing = useMemo(() => {
     const made = new Set(pendingTasks.map(({ workspaceId }) => workspaceId))
@@ -749,7 +756,7 @@ export function Shell({
   }, [lists.tasks, lists.sidebar.chats, pendingTasks, data.pause.pausing])
   /** What is done to all the tasks that the user chose. */
   const many = useMany({
-    ...{ client, selection, manage, pausing },
+    ...{ client, selection, manage, pausing, marking },
     tasks: realTasks,
     onTaskGone: taskGone,
     onNote: setNote,
@@ -757,7 +764,7 @@ export function Shell({
     openId: shownTask,
     onOpen: (workspaceId) => go({ kind: 'task', workspaceId }),
   })
-  const rowsOfTask = (item: Task) => [...pausing.taskRows(item), ...bots.taskRows(item), ...manage.taskRows(item)]
+  const rowsOfTask = (item: Task) => [marking, pausing, bots, manage].flatMap((one) => one.taskRows(item))
   /** The menu of a task where tasks can be chosen: the way to choose it, and for all that are chosen when it is one. */
   const taskRows = (item: Task) => {
     if (pendingIds.has(item.workspace.id)) return []
@@ -789,6 +796,7 @@ export function Shell({
               .request('chat.rename', { id: task.chat.id, title: name })
               .catch((error: unknown) => setProblem(messageOf(error))),
           more: [
+            ...marking.taskRows(task),
             ...(task.workspace.branch && !task.workspace.copy
               ? [
                   {
@@ -1104,7 +1112,7 @@ export function Shell({
     close(workspaceId, false)
   }
 
-  useNotifications(state, everything, go)
+  useNotifications(state, everything, box.length, go)
   // With what a new task starts, as "New conversation" shows it first.
   const starts = useMemo(() => startChoice(data.accounts, data.settings), [data.accounts, data.settings])
   const voice = useVoice(client, data.settings?.voice, {
@@ -1504,6 +1512,7 @@ export function Shell({
                 )}
                 {manage.dialog}
                 {many.dialog}
+                {marking.dialog}
                 {pausing.dialog}
                 {bots.dialog}
                 {route.kind === 'bot' && everything.loaded && bot && (
@@ -1928,7 +1937,9 @@ export function Shell({
                           <VoiceContext value={voice}>
                             <Connecting value={connecting}>
                               <Pulls value={state.pulls}>
-                                <SelectionContext value={selection}>{screen}</SelectionContext>
+                                <SelectionContext value={selection}>
+                                  <MarksDone value={marking.marks}>{screen}</MarksDone>
+                                </SelectionContext>
                               </Pulls>
                             </Connecting>
                           </VoiceContext>

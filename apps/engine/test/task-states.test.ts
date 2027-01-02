@@ -186,7 +186,7 @@ test('what the user put away waits for them no more, on every device, and the hi
   expect(stands(shop.chatId).is).toBe('done')
 })
 
-test('an open pull request is never done, and each state of it says what it waits for', () => {
+test('an open pull request is never done: it goes on by itself, or says what somebody has to do with it', () => {
   const world = setup()
   const { clock, did, pull, stands } = world
   const { chatId, workspaceId } = did('Shop', FINISHED)
@@ -195,12 +195,17 @@ test('an open pull request is never done, and each state of it says what it wait
   expect(stands(chatId)).toEqual({
     ...{ is: 'watches', waitsFor: 'checks', what: 'Checks run on #12', detail: null, at: clock.now },
   })
+  // Nothing in the world moves a green one but somebody who merges it.
   pull(workspaceId, 12, 'green')
-  expect(stands(chatId)).toMatchObject({ is: 'watches', waitsFor: 'pull', what: '#12 is green, not merged yet' })
+  expect(stands(chatId)).toEqual({
+    ...{ is: 'needs', waitsFor: 'pull', what: 'Merge #12', detail: 'Its checks passed', at: clock.now },
+  })
   pull(workspaceId, 12, 'green', { draft: true })
-  expect(line(world, chatId)).toBe('watches: #12 is a draft')
+  expect(line(world, chatId)).toBe('needs: #12 is a draft')
   pull(workspaceId, 12, 'none')
-  expect(line(world, chatId)).toBe('watches: #12 is open, without checks')
+  expect(line(world, chatId)).toBe('watches: Checks may still begin on #12')
+  clock.now += 10 * MINUTE
+  expect(stands(chatId)).toMatchObject({ is: 'needs', what: 'Merge #12', detail: 'Nothing checks it' })
   pull(workspaceId, 12, 'red')
   expect(line(world, chatId)).toBe('problem: Checks failed on #12')
   pull(workspaceId, 12, 'green', { conflicts: true })
@@ -259,8 +264,9 @@ test('after a restart GitHub is asked at once about a turn that had just ended, 
   const asked: string[] = []
   const made = states({
     pulls: {
-      ...{ known: () => ({ list: github.list, silent: null }), of: () => [], askedAt: () => null },
-      ...{ isOnGitHub: () => null, finds: async () => {} },
+      ...{ known: () => ({ list: github.list, silent: null }), askedAt: () => null },
+      of: (id) => github.list.filter(({ workspaceId }) => workspaceId === id),
+      ...{ isOnGitHub: () => null, hasPushed: () => false, finds: async () => {} },
       lookAt: async (chatId) => void asked.push(chat(chatId).title),
     },
     delays: { soonMs: 0 },
@@ -700,7 +706,7 @@ test('a client gets the pull requests of a task with how each is, also when the 
     1,
     undefined,
   ])
-  // The task waits for the same as before, but its pull request is a draft now.
+  // Its agent pushed once more, so the checks run again.
   pull(shop.workspaceId, 12, 'running')
   made.look()
   // Another look of GitHub that finds the same is no news.
@@ -708,7 +714,7 @@ test('a client gets the pull requests of a task with how each is, also when the 
   const [known] = github.list
   if (known) known.at = clock.now
   made.look()
-  expect(heard).toEqual(['Shop watches #12 green', 'Shop watches #12 running'])
+  expect(heard).toEqual(['Shop needs #12 green', 'Shop watches #12 running'])
   // Without an answer of GitHub it is told how old that is, until it is merged: that does not change any more.
   github.silent = clock.now
   expect(made.withState(chat(shop.chatId)).pulls?.[0]).toMatchObject({ is: 'running', asOf: clock.now })

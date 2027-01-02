@@ -13,7 +13,7 @@ import {
   textOf,
   withoutSigns,
 } from './chips.ts'
-import { cursorMoved, forgetCursor, giveKeys, useCursorComesBack } from './cursor.ts'
+import { cursorMoved, endsReturn, forgetCursor, giveKeys, useCursorComesBack } from './cursor.ts'
 import {
   type ChipLook,
   type ChipShown,
@@ -40,6 +40,15 @@ export function focusComposer(end = true): void {
     box.focus()
     if (end) box.setSelectionRange(box.value.length, box.value.length)
   } else if (box) giveKeys(box, end)
+}
+
+/**
+ * After a press on something of the chat that is gone with it: the user writes on where they were. That press may have been
+ * Return, whose second one sends nothing of what they had begun to write.
+ */
+export function backToComposer(): void {
+  focusComposer(false)
+  if (document.activeElement instanceof HTMLElement) endsReturn(document.activeElement)
 }
 
 /**

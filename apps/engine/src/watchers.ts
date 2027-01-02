@@ -69,6 +69,7 @@ async function gitSays(path: string, ...args: string[]): Promise<string> {
 
 /** The repository of a folder on GitHub, like "octo/shop-web", from its remote origin. */
 export async function githubRepository(path: string): Promise<string> {
+  if (!existsSync(path)) throw new RequestError('invalid', `${path} is not there any more`)
   // As written in the settings of the repository, before an `insteadOf` of the user points it elsewhere.
   const url = await gitSays(path, 'config', '--get', 'remote.origin.url')
   const found = /github\.com[:/]([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(url)

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { dirname, join } from 'node:path'
-import { CONTINUE, PERMISSION } from '@vecdo/protocol'
+import { type AgentEvent, CONTINUE, PERMISSION } from '@vecdo/protocol'
 import Database from 'better-sqlite3'
 import { expect, test, vi } from 'vitest'
 import { hasMinimumGuard } from '../src/guard.ts'
@@ -55,7 +55,9 @@ test('at most as many agents as the user allows work at once, also when it start
   expect(said.match(/^Started /gm)).toHaveLength(1)
   expect(said.match(/2 agents work now, and the owner allows 2 at once/g)).toHaveLength(2)
   expect(await chats()).toHaveLength(3)
-  expect((await get()).board.brakes.agents).toEqual({ used: 2, of: 2 })
+  const places = (await chats()).filter(({ status }) => status === 'running').map(({ id }) => id)
+  const { agents } = (await get()).board.brakes
+  expect({ ...agents, chatIds: agents.chatIds?.toSorted() }).toEqual({ used: 2, of: 2, chatIds: places.toSorted() })
   // Still so after a restart, where both go on.
   await vi.waitFor(() => expect(working.size).toBe(2), PATIENTLY)
   await restart()
@@ -68,6 +70,27 @@ test('at most as many agents as the user allows work at once, also when it start
   expect(await tell('Go', newTask(project, 'Long 5'))).toMatch(/^Started "Long 5"/)
   // The user is not held by it: what they start themselves works.
   await client().request('settings.set', { vecdoBot: { agents: 1 } })
+})
+
+test('an agent that waits and has its place still is not told to the bot as one that works', async () => {
+  const botPlaces = { givesUpMs: HOUR, lookMs: 20 }
+  const { tell, plan, project, has, get, botInputs } = await setup({ bot: { agents: 2 }, botPlaces })
+  plan.tasks.set('Long', works)
+  const jobs: AgentEvent = { type: 'jobs', jobs: [{ id: 'ci', title: 'The checks', since: 1 }], waiting: true }
+  plan.tasks.set('Checks', async function* (_, stopped) {
+    yield jobs
+    await stopped
+  })
+  await tell('Go', newTask(project, 'Long 1'))
+  await has('Long 1', 'running')
+  await tell('Go', newTask(project, 'Checks 1'))
+  await vi.waitFor(async () => expect((await has('Checks 1', 'running')).rests?.jobs).toBe(1), PATIENTLY)
+  expect(await tell('Go', newTask(project, 'Long 2'))).toContain(
+    '2 agents have a place: 1 works now and 1 waits, like for tests of its own, and the owner allows 2 at once.',
+  )
+  expect((await get()).board.brakes.agents).toMatchObject({ used: 2, of: 2 })
+  // What it reads before each turn says the same.
+  expect(botInputs().at(-1)?.text).toContain('Agents at once: 2 of 2 have a place: 1 works now and 1 waits, like')
 })
 
 test('a task that waits for its turn to go on keeps its place, and the bot is told to leave it', async () => {
@@ -85,7 +108,7 @@ test('a task that waits for its turn to go on keeps its place, and the bot is to
   expect([board.working, board.lined, board.failed].map((of) => of?.map(({ name }) => name))).toEqual([
     ...[['Long 2'], ['Long 1'], []],
   ])
-  expect(board.brakes.agents).toEqual({ used: 2, of: 2 })
+  expect(board.brakes.agents).toMatchObject({ used: 2, of: 2 })
   // Nothing new takes the place of the one that waits, and the list of the bot says what goes on with it.
   expect(await tell('Go', newTask(project, 'Long 3'))).toContain('the owner allows 2 at once')
   expect(botInputs().at(-1)?.text).toContain('Go on by themselves, one after the other, so leave them (1):')

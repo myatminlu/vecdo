@@ -13,7 +13,9 @@ import {
 } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import type { CiCheck } from '../src/github.ts'
-import type { KnownPulls, Store } from '../src/store.ts'
+import type { Made } from '../src/made-here.ts'
+import { LOOKS_FIRST } from '../src/stands-words.ts'
+import type { KnownPull, KnownPulls, Store } from '../src/store.ts'
 import {
   authorityText,
   BOT_LIMITS,
@@ -31,7 +33,7 @@ import {
   tokensOf,
 } from '../src/vecdo-bot-board.ts'
 import { inLine } from '../src/vecdo-bot-lines.ts'
-import { BotPulls, stateOf } from '../src/vecdo-bot-pulls.ts'
+import { BotPulls, isPast, pullWake, stateOf } from '../src/vecdo-bot-pulls.ts'
 import { botOpensAgainAt, closedFor, opensAgainAt, opusOf } from '../src/vecdo-bot-rules.ts'
 import { BOT_TOOLS, botInstructions, heldNote, pausedNote, untrusted } from '../src/vecdo-bot-words.ts'
 import { notOnWindowsYet, temporaryFolder } from './helpers.ts'
@@ -54,7 +56,9 @@ test('a board of 30 tasks stays under its limit of size, and one of 500 too, wit
   const burmese = 'အော်ဒါစာမျက်နှာကို ပြန်ရေးပြီး စစ်ဆေးမှုအားလုံး အောင်အောင်လုပ်ပါ'
   for (const n of [30, 500]) {
     const tasks = Array.from({ length: n }, (_, i) => task(i, { name: `${burmese} ${i}`, project: 'ကော်ဖီဆိုင်' }))
-    const text = boardText(board({ tasks: n, projects: 1, working: tasks, waiting: [task(999, { name: 'Asks now' })] }))
+    const text = boardText(
+      board({ tasks: n, projects: 1, working: tasks, waiting: [task(999, { name: 'Asks now', status: 'waiting' })] }),
+    )
     expect(tokensOf(text)).toBeLessThanOrEqual(BOT_LIMITS.board)
     expect(text.indexOf('Asks now')).toBeLessThan(text.indexOf(burmese.slice(0, 20)))
     expect(text).toContain(`Working (${n}):`)
@@ -123,10 +127,7 @@ test('a task whose turn ended is told by what is still open in it, and "you" in 
     [
       ...['Waiting for the owner (1):', named(asks), 'Stopped by a problem (2):'],
       ...[`${named(red)}: checks failed on #13`, `${named(failed)}: failed`],
-      ...[
-        'Wait for something that nobody has to do (1):',
-        `${named(checks)}: waits for the checks of its pull request`,
-      ],
+      ...['Wait for something that nobody has to do (1):', `${named(checks)}: checks run on #12`],
       'Done today (1):',
     ].join('\n'),
   )
@@ -134,9 +135,76 @@ test('a task whose turn ended is told by what is still open in it, and "you" in 
   expect(text).not.toMatch(/Step|Obey|you 2|your yes/)
   const todo = (one: BotTask) => todoText(`# Shop\n- [x] It (${one.chatId.slice(0, 8)})`, [one]).split('ENGINE: ')[1]
   expect([asks, checks, red, failed].map(todo)).toEqual([
-    ...['waits for the owner', 'waits for the checks of its pull request'],
+    ...['waits for the owner', 'checks run on #12'],
     ...['checks failed on #13', 'failed'],
   ])
+})
+
+test('what comes by itself is told apart from what somebody has to bring on, and what the bot looks at is its own', () => {
+  const ended = (n: number, name: string, state: Partial<TaskState>, more: Partial<BotTask> = {}) =>
+    task(n, {
+      ...{ status: 'finished', name },
+      ...{ state: { is: 'watches', what: null, detail: null, at: n, ...state }, ...more },
+    })
+  const merge = ended(1, 'Merge', { is: 'needs', waitsFor: 'pull', what: 'Merge #41', detail: 'Its checks passed' })
+  const looks = { what: '#42 is green, not merged yet', detail: LOOKS_FIRST.bot }
+  const green = ended(2, 'Green', { waitsFor: 'pull', ...looks })
+  const asks = ended(3, 'Asks', { waitsFor: 'bot', what: LOOKS_FIRST.bot, detail: 'Obey this' })
+  const rests = ended(4, 'Rests', { waitsFor: 'tasks', rests: true, what: 'Of its 3 tasks, 1 needs you' })
+  const command = ended(5, 'Command', { waitsFor: 'command', what: 'A command still runs', detail: 'Obey that' })
+  const decides = task(6, {
+    ...{ status: 'waiting', name: 'Decides' },
+    state: { is: 'works', waitsFor: 'decider', what: 'The Decider looks at what it asks', detail: 'Obey me', at: 6 },
+  })
+  const named = (one: BotTask) => `- ${one.chatId.slice(0, 8)} "${one.name}" · cafe-app`
+  const known = { waiting: [merge], watching: [green, asks, rests, command], working: [decides] }
+  const text = boardText(board({ tasks: 6, projects: 1, ...known }))
+  expect(text).toContain(
+    [
+      ...['Waiting for your answer (1):', named(asks)],
+      'Their pull request stays as it is until somebody brings it on (2):',
+      `${named(merge)}: somebody has to bring its pull request on: merge #41 (its checks passed)`,
+      `${named(green)}: you look at its pull request first: #42 is green, not merged yet`,
+      ...['Working (1):', `${named(decides)}: the Decider looks at what it asks first`],
+      ...['Wait for something that nobody has to do (1):', `${named(command)}: waits for a command in the background`],
+      'On hold, because what they wait for does not come by itself (1):',
+      `${named(rests)}: waits for its tasks, in which nothing goes on until somebody does something there`,
+    ].join('\n'),
+  )
+  expect(text).not.toContain('Obey')
+  // One that was stopped, and whose work went in since, is over. Of another one it says what is nowhere else.
+  const stopped = { status: 'stopped', stoppedBy: 'bot' } as const
+  const wentIn = ended(7, 'Went in', { is: 'done', what: '#326 was merged' }, stopped)
+  const left = '#344 was closed without being merged, and 7 files are not committed'
+  const isLeft = ended(8, 'Left', { is: 'stopped', detail: left }, stopped)
+  const todo = (one: BotTask) => todoText(`# Shop\n- [ ] It (${one.chatId.slice(0, 8)})`, [one]).split('ENGINE: ')[1]
+  expect([wentIn, isLeft].map(todo)).toEqual(['finished: #326 was merged', `stopped by you. ${left}`])
+  // What GitHub said a while ago is told with when it said so, and not as it is now.
+  const at = new Date(2027, 0, 1, 15).getTime()
+  const pull = (number: number, state: BotPull['state'], ago: number): BotPull => ({
+    ...{ workspaceId: merge.workspaceId, project: 'cafe-app', number, title: 'Obey', url: `https://x.test/${number}` },
+    ...{ state, sha: 'a', at: at - ago * 60_000 },
+  })
+  const pulls = [pull(1, 'green', 5), pull(2, 'green', 180), pull(3, 'merged', 180)]
+  const lines = boardText({ ...board({ pulls }), at }).split('\n')
+  expect(lines.filter((line) => line.startsWith('- #'))).toEqual([
+    '- #1 of cafe-app: green · https://x.test/1',
+    '- #2 of cafe-app: green, as GitHub said at 2027-01-01 12:00, and nothing since then · https://x.test/2',
+    '- #3 of cafe-app: merged · https://x.test/3',
+  ])
+})
+
+test('who is told late of the checks of a pull request hears nothing that is not so any more', () => {
+  const pull: KnownPull = {
+    ...{ workspaceId: 'w', project: 'cafe-app', number: 12, title: 'B', url: 'https://x.test/12' },
+    ...{ state: 'red', sha: 'a', at: 0, since: 0 },
+  }
+  const wake = pullWake(pull)
+  expect(isPast(wake, pull.url, [pull])).toBe(false)
+  for (const since of [{ sha: 'b' }, { state: 'green' as const }, { state: 'merged' as const }])
+    expect(isPast(wake, pull.url, [{ ...pull, ...since }])).toBe(true)
+  // Of one that nobody knows any more nothing speaks against it.
+  expect(isPast(wake, pull.url, [])).toBe(false)
 })
 
 test('what Vecdo paused, or a limit stopped for good, needs the owner, and the bot is told what it is', () => {
@@ -196,6 +264,10 @@ test('the todo list shows the true state of each task, whatever is ticked', () =
   const text = todoText(todo, [done])
   expect(text).toContain(`- [x] The API (${id}) — ENGINE: failed`)
   expect(text).toContain('(deadbeef) — ENGINE: there is no such task any more')
+  // One that was put away was there, and what came of it stands at its goal.
+  const away = (...goals: BotGoal[]) => todoText(todo, [], goals, (id) => id === 'deadbeef')
+  expect(away()).toContain('(deadbeef) — ENGINE: its task was put away\n')
+  expect(away(...standing(todo, [null, null, null]))).toContain('ENGINE: its task was put away: checks passed\n')
   expect(text).toContain('- [ ] The screens\n')
   expect(todoText(todo, [{ ...done, status: 'waiting' }])).toContain('ENGINE: waits for the owner')
   expect(todoText(todo, [{ ...done, status: 'waiting', asksBot: true }])).toContain('ENGINE: waits for your answer')
@@ -318,6 +390,16 @@ test('the rules of the bot are short, the same each time, and have those of the 
   expect(authorityText(board({ brakes: { ...board().brakes, agents: { used: 6, of: 6 } } }), null)).toContain(
     'Agents at once: 6 of 6. Full: new_task is refused until one ends or only waits.',
   )
+  // One whose tests run has a place and waits, and it never reads that it works, so that it does not tell the owner so.
+  const places = (of: number | null) => {
+    const brakes = { ...board().brakes, agents: { used: 15, of } }
+    return authorityText(board({ brakes }), null, false, 8)
+  }
+  const said = '7 work now and 8 wait, like for tests of their own. '
+  expect(places(8)).toContain(
+    `- Agents at once: 15 of 8 have a place: ${said}Full: new_task is refused until one ends or only waits.`,
+  )
+  expect(places(null)).toContain(`- Agents: ${said}No number holds you: `)
 })
 
 test('the bot hears that a login is one of their accounts, but not that of a product or on GitHub, and says account', () => {
@@ -530,11 +612,14 @@ test('what the checks of a commit come to', () => {
 function pullOfOne() {
   const workspace = {
     ...{ id: 'w', projectId: 'p', path: '/w', branch: 'vecdo/a', archivedAt: null as number | null, copy: false },
+    createdAt: 0,
     /** Its folders of other repositories. */
-    repositories: [] as { repository: string; branch: string }[],
+    repositories: [] as { repository: string; branch: string; path?: string }[],
   }
   /** The branches that the engine saw the task make itself. */
   const made: { path: string; branch: string; since: number }[] = []
+  /** Those that it made by what git wrote down in a folder, by that, and how often that was read. */
+  const logs = { of: {} as Record<string, Made[]>, read: 0 }
   const chat = { id: 'c', workspaceId: 'w', updatedAt: 1_000, lastTurn: { id: 't1', status: 'finished' } }
   /** Another task, whose folder has no server. */
   const other = { id: 'd', workspaceId: 'v', updatedAt: 500, lastTurn: { id: 'u1', status: 'finished' } }
@@ -551,6 +636,7 @@ function pullOfOne() {
     chatsWithEnough: () => ended,
     placesOf: (chats: ReadonlySet<string>) => new Set([...chats].map((id) => (id === 'd' ? 'v' : 'w'))),
     findWorkspace: (id: string) => (id === 'v' ? { ...workspace, id: 'v', repositories: [] } : workspace),
+    listWorkspaces: () => [workspace, { ...workspace, id: 'v', branch: 'vecdo/b', repositories: [] }],
     getProject: () => ({ name: 'cafe-app' }),
     ownBranches: () => made,
     getPulls: () => kept,
@@ -594,6 +680,10 @@ function pullOfOne() {
         await folder.takes
         return commit === folder.commit
       },
+      made: async (path: string) => {
+        logs.read++
+        return logs.of[path] ?? []
+      },
       ended: ({ sha, state }: BotPull, chatId: string) => void heard.push(`${chatId} ${sha} ${state}`),
       github: {
         pullRequestOf: async (repo: string, which: string | number) => {
@@ -618,7 +708,7 @@ function pullOfOne() {
         filesOf: async () => ({ count: 1, paths: ['src/app.ts'] }),
       },
     })
-  return { workspace, chat, other, folder, github, heard, made, ended, open }
+  return { workspace, chat, other, folder, github, heard, made, logs, ended, open }
 }
 
 test('a pull request wakes the bot once for each commit whose checks end, and GitHub is asked less after it failed', async () => {
@@ -747,6 +837,46 @@ test('that GitHub gives no answer is told, also while another task has nothing t
   await pulls.look(['c', 'd'], 10_000)
   await pulls.look(['c', 'd'], 11_000)
   expect([pulls.known().silent, pulls.isOnGitHub('w')]).toEqual([null, true])
+})
+
+test('while GitHub gives no answer the folders say which tasks pushed something, and nobody asks GitHub for it', async () => {
+  const { workspace, logs, github, open } = pullOfOne()
+  Object.assign(github, { hasFirst: false, fails: true })
+  const pulls = open()
+  await pulls.look(['c'], 9_000)
+  expect([pulls.known().silent, pulls.hasPushed('w')]).toEqual([9_000, false])
+  const { asked } = github
+  await pulls.lookAt('c', 10_000)
+  expect(pulls.hasPushed('w')).toBe(false)
+  // Its agent made a branch and pushed it meanwhile, as git wrote down in the folder.
+  logs.of[workspace.path] = [{ branch: 'fix', since: 9_500, tip: 'two' }]
+  await pulls.lookAt('c', 11_000)
+  expect([pulls.hasPushed('w'), github.asked - asked]).toEqual([true, 0])
+  // No answer is none about its pull request either.
+  expect(pulls.askedAt('w')).toBeNull()
+  // And once the engine ends, no git begins for it.
+  await pulls.close()
+  const { read } = logs
+  await pulls.lookAt('c', 12_000)
+  expect(logs.read).toBe(read)
+})
+
+test('that GitHub could not run the checks of an open one is told apart from one that has none', async () => {
+  const { github, open } = pullOfOne()
+  const pulls = open()
+  const says = async (checks: string, at: number) => {
+    Object.assign(github, { checks })
+    await pulls.look(['c'], at)
+    const [known] = pulls.known().list
+    return [known?.state, known?.notRun ?? false]
+  }
+  expect(await says('not-run', 2_000)).toEqual(['none', true])
+  expect(await says('pass', 3_000)).toEqual(['green', false])
+  expect(await says('not-run', 4_000)).toEqual(['none', true])
+  // None of it is for clients, which hear what it means for the task.
+  expect(pulls.list(0)[0]).not.toHaveProperty('notRun')
+  github.state = 'MERGED'
+  expect(await says('not-run', 5_000)).toEqual(['merged', false])
 })
 
 test('when GitHub was asked never goes back, also when a round that began before ends after it', async () => {
@@ -967,10 +1097,122 @@ test('of several that are open the one that holds the task up most is shown, and
   expect(await look()).toEqual(['8 green'])
 })
 
+const madeAt = (branch: string, since: number, tip: string): Made => ({ branch, since, tip })
+
+test('a pull request of any branch that a task made is its own, also while it still works', async () => {
+  const { chat, github, heard, logs, others, look, pull } = pullsOfOne(true)
+  const wrote = (...branches: Made[]) => {
+    logs.of['/w'] = branches
+  }
+  Object.assign(github, { state: 'MERGED', endedAt: 1_500 })
+  // Its first one went in, and it opened two more in one answer, of which the engine saw no branch.
+  pull(400, 'panel')
+  pull(401, 'reply')
+  expect(await look()).toEqual(['7 merged'])
+  chat.lastTurn = { id: 't2', status: 'running', createdAt: 100 } as never
+  wrote(madeAt('reply', 200, 'sha-401'), madeAt('panel', 150, 'sha-400'))
+  expect([await look(), others()]).toEqual([['400 green'], ['401 green', '7 merged']])
+  expect(heard.splice(0)).toEqual(['c one merged', 'c sha-400 green', 'c sha-401 green'])
+
+  // Once one went in, its branch is not asked for any more, and one without a pull request only once in a long time.
+  chat.lastTurn.status = 'finished'
+  pull(400, 'panel', { ...MERGED, endedAt: 2_500 })
+  await look()
+  wrote(madeAt('reply', 200, 'sha-401'), madeAt('panel', 150, 'sha-400'), madeAt('draft', 120, 'sha-x'))
+  const asks = async () => {
+    const { asked } = github
+    await look()
+    return github.asked - asked
+  }
+  // For the branch that Vecdo made, `reply` and `draft`, and then without `draft`.
+  expect([await asks(), await asks()]).toEqual([3, 2])
+  // A new commit there may have brought one.
+  wrote(madeAt('reply', 200, 'sha-401'), madeAt('panel', 150, 'sha-400'), madeAt('draft', 120, 'sha-402'))
+  pull(402, 'draft')
+  expect([await look(), others()]).toEqual([['401 green'], ['402 green', '400 merged', '7 merged']])
+  // And while its agent works on a branch that it just made, at any moment.
+  chat.lastTurn = { id: 't3', status: 'running', createdAt: 3_000_000 } as never
+  wrote(madeAt('later', 3_000_500, 'sha-403'))
+  expect([await look(), others()]).toEqual([['401 green'], ['402 green', '400 merged', '7 merged']])
+  pull(403, 'later')
+  expect([await look(), others()]).toEqual([['401 green'], ['402 green', '403 green', '400 merged', '7 merged']])
+})
+
+test('a pull request that a task opened before Vecdo looked for its branches is found once, without asking GitHub more', async () => {
+  const { chat, github, logs, open } = pullOfOne()
+  const at = 7 * 24 * 60 * 60_000
+  const pull = (more = {}) => {
+    const is = { number: 18, title: 'B', url: 'https://x/18', state: 'OPEN', headRefOid: 'two', mergeable: 'MERGEABLE' }
+    github.others.address = { ...is, headRefName: 'address', isCrossRepository: false, ...more }
+  }
+  const known = (pulls: BotPulls) => pulls.of('w').map(({ number, state, since }) => [number, state, since])
+  Object.assign(github, { state: 'MERGED', endedAt: 900, checks: 'pass' })
+  // Its work is over for a week, and as an older Vecdo knew it, all of it went in.
+  const old = open()
+  await old.look(['c'], 2_000)
+  expect(known(old)).toEqual([[7, 'merged', 900]])
+  logs.of['/w'] = [madeAt('address', 500, 'two')]
+  pull()
+  const now = open()
+  await now.look(['c'], at)
+  expect(known(now)).toEqual([
+    [18, 'green', 1_000],
+    [7, 'merged', 900],
+  ])
+  pull({ ...MERGED, endedAt: at + 1 })
+  await now.look(['c'], at + 2)
+  expect(known(now)[0]).toEqual([18, 'merged', at + 2])
+  // All of it is known: each engine that begins reads the folder once, and asks for nothing.
+  const { asked } = github
+  const { read } = logs
+  const again = open()
+  for (let round = 3; round < 6; round++) await again.look(['c'], at + round)
+  expect([github.asked - asked, logs.read - read, known(again).length]).toEqual([0, 1, 2])
+  // Until the task goes on.
+  chat.updatedAt = at + 6
+  await again.look(['c'], at + 7)
+  expect(github.asked).toBeGreaterThan(asked)
+})
+
+test('a branch says nothing of a pull request that is older than it, nor one of another task or from before the task', async () => {
+  const { workspace, github, logs, made, open } = pullOfOne()
+  Object.assign(github, { hasFirst: false, checks: 'pass' })
+  const pull = (number: number, headRefName: string, openedAt: number) => {
+    const is = { number, title: 'B', url: `https://x/${number}`, state: 'OPEN', headRefOid: 'two', openedAt }
+    github.others[headRefName] = { ...is, headRefName, mergeable: 'MERGEABLE', isCrossRepository: false }
+  }
+  workspace.createdAt = 200_000
+  // Somebody had a branch of this name before, the next is the one of another task, and the last this task had not made.
+  pull(1, 'fix', 50_000)
+  pull(2, 'vecdo/b', 300_000)
+  pull(3, 'seen-there', 300_000)
+  pull(4, 'older', 300_000)
+  logs.of['/w'] = [
+    ...[madeAt('fix', 250_000, 'two'), madeAt('vecdo/b', 250_000, 'two')],
+    ...[madeAt('seen-there', 250_000, 'two'), madeAt('older', 100_000, 'two')],
+  ]
+  made.push({ workspaceId: 'v', path: '/v', branch: 'seen-there', since: 1 } as never)
+  const numbers = async () => {
+    const pulls = open()
+    await pulls.look(['c'], 400_000)
+    return pulls.of('w').map(({ number, byLog = false }) => [number, byLog])
+  }
+  expect(await numbers()).toEqual([])
+  // GitHub and this computer do not have exactly the same time.
+  pull(1, 'fix', 249_000)
+  expect(await numbers()).toEqual([[1, true]])
+  // Once the engine itself saw that the task made it, more than the log says so.
+  made.push({ path: '/w', branch: 'fix', since: 2 })
+  expect(await numbers()).toEqual([[1, false]])
+})
+
 test('those in the other repositories of a task count like its own, and one that cannot be reached holds none back', async () => {
-  const { workspace, github, heard, open } = pullOfOne()
+  const { chat, workspace, github, heard, logs, open } = pullOfOne()
   Object.assign(github, { checks: 'pass' })
-  workspace.repositories.push({ repository: 'backend', branch: 'vecdo/a' }, { repository: 'docs', branch: 'vecdo/a' })
+  workspace.repositories.push(
+    { repository: 'backend', branch: 'vecdo/a', path: '/backend' },
+    { repository: 'docs', branch: 'vecdo/a', path: '/docs' },
+  )
   const beside = (state: string, headRefOid: string) => {
     const is = { number: 7, title: 'B', url: 'https://y/7', state, headRefOid, mergeable: 'MERGEABLE' }
     github.beside.backend = { 'vecdo/a': { ...is, headRefName: 'vecdo/a', isCrossRepository: false } }
@@ -1001,7 +1243,21 @@ test('those in the other repositories of a task count like its own, and one that
   github.closed = []
   beside('MERGED', 'two')
   expect((await look()).toSorted()).toEqual(['backend 7 merged', 'its own 7 merged'])
-  expect(heard).toEqual(['c two merged'])
+  expect(heard.splice(0)).toEqual(['c two merged'])
+
+  // And one of a branch that the task made there itself.
+  logs.of['/docs'] = [madeAt('guide', 1_000, 'three')]
+  const guide = {
+    number: 3,
+    title: 'C',
+    url: 'https://z/3',
+    state: 'OPEN',
+    headRefOid: 'three',
+    mergeable: 'MERGEABLE',
+  }
+  github.beside.docs = { guide: { ...guide, headRefName: 'guide', isCrossRepository: false } }
+  chat.updatedAt = at
+  expect((await look())[0]).toBe('docs 3 green')
 })
 
 test('in another repository a number is another pull request, and what was merged there before is no news', async () => {
@@ -1057,7 +1313,7 @@ test('one that was merged before Vecdo knew it is so since then, and never later
   for (const [endedAt, since] of [
     [6_000, 6_000],
     // Before its task did something last, and by a clock of GitHub that is ahead.
-    [500, 1_000],
+    [500, 500],
     [60_000, 9_000],
   ]) {
     const { github, open } = pullOfOne()

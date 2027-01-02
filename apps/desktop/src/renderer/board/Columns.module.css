@@ -269,8 +269,10 @@
     display: flex;
   }
 
+  /* Four of them in two lines where one is too narrow: none loses a letter or its number. */
   .tabs {
     display: flex;
+    flex-wrap: wrap;
     gap: 2px;
     min-width: 0;
   }

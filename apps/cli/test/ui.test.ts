@@ -1105,6 +1105,57 @@ test('a review in a clean session is shown, and /review turns it off', async () 
   )
 })
 
+test('/enough says first what ends with it, which a second enter leaves as it is, and is taken back', async () => {
+  const { open, connect } = await setup()
+  const { terminal, sees, send, text } = await open({ columns: 120 })
+  await send('/enough')
+  await sees('Open a task first: /tasks')
+  // Its answer is there, and something of its own runs on in the background.
+  await send('job 3600000 Building the app')
+  await sees('It runs in the background.')
+  const client = await connect()
+  const stands = async () => {
+    const [chat] = await client.request('chat.list', {})
+    return chat && { is: stateOf(chat).is, byUser: stateOf(chat).byUser === true, works: chat.status === 'running' }
+  }
+  const asked = async (times: number) => {
+    await send('/enough')
+    await vi.waitFor(
+      async () => expect((await text(true)).split('This ends with it, and undo')).toHaveLength(times + 1),
+      {
+        timeout: 20_000,
+        interval: 20,
+      },
+    )
+    await sees(/This ends with it, and undo does not start it again:\s+.*Building the app[\s\S]+Mark job-\S+ as done\?/)
+    await sees(/ {2}Mark as done\s+→ Leave it as it is/)
+  }
+  await asked(1)
+  terminal.type(ENTER)
+  await sees('Nothing has changed.')
+  await asked(2)
+  terminal.type(ESC)
+  await vi.waitFor(async () => expect((await text(true)).split('Nothing has changed.')).toHaveLength(3), 20_000)
+  expect(await stands()).toMatchObject({ byUser: false, works: true })
+
+  await asked(3)
+  terminal.type(UP)
+  await sees(/→ Mark as done\s+Leave it as it is/)
+  terminal.type(ENTER)
+  await sees(/Marked job-\S+ as done\. Take it back: \/enough undo/)
+  await sees('You marked this as done.')
+  await vi.waitFor(async () => expect(await stands()).toEqual({ is: 'done', byUser: true, works: false }), 20_000)
+  await send('/enough')
+  await sees(/job-\S+ is marked as done already\. Take it back: \/enough undo/)
+  await send('/enough undo')
+  await sees(/job-\S+ is as it was before\. What was cut off does not start by itself\./)
+  expect(await stands()).toMatchObject({ byUser: false, works: false })
+  // Where nothing runs, it asks nothing.
+  await send('/enough')
+  await vi.waitFor(async () => expect((await text(true)).split(/Marked job-\S+ as done\./)).toHaveLength(3), 20_000)
+  expect((await text(true)).split('This ends with it, and undo')).toHaveLength(4)
+})
+
 test('documents that finished work left behind are asked about once under its answer, and /docs answers', async () => {
   const status = JSON.stringify({ docs: { files: ['README.md'], what: 'How orders are exported' } })
   let worked = 0

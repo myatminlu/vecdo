@@ -1,7 +1,7 @@
 import type { Stood } from '@vecdo/protocol'
 import type { Suggestion, Typed } from '../composer/mentions.ts'
 import type { Mentions } from '../composer/useMentions.ts'
-import { markOf, NAME_OF_MARK } from '../parts/task-marks.ts'
+import { markOf, NAME_OF_MARK, saysDone } from '../parts/task-marks.ts'
 import type { Member } from '../shell/lead.ts'
 
 // "@4" in a main chat, as the owner chose on 2026-12-23 (option 1, "Direct"): at the start of a message it goes straight
@@ -11,7 +11,7 @@ import type { Member } from '../shell/lead.ts'
 /** How a task is now, in a word or two, "" where there is nothing to say. */
 export function stateOf(chat: Stood): string {
   const is = markOf(chat)
-  if (is === 'new' || is === 'stopped' || is === 'done') return ''
+  if (is === 'new' || is === 'stopped' || saysDone(is)) return ''
   return NAME_OF_MARK[is].charAt(0).toLowerCase() + NAME_OF_MARK[is].slice(1)
 }
 

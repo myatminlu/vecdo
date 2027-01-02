@@ -376,11 +376,16 @@ test('what they write on a phone asks for nothing that somebody has to want, how
   const about = { projectId: SHOP, workspaceId: THEIRS.workspace, chatId: THEIRS.chat, accountId: LOGIN }
   const more = { chatIds: null, access: 'full', on: true, to: true, until: null, pause: null, fullPermission: true }
   // For what is done to many at once, where none loses a file.
-  const many = { tasks: [{ id: THEIRS.workspace }] }
+  const many = {
+    tasks: [{ id: THEIRS.workspace }],
+    chats: [{ id: THEIRS.chat, at: NOW - 1_000 }],
+  }
   const wanted = Object.entries(REQUESTS).flatMap(([method, row]) => {
     const { place, does, stops } = row as { place: Place | ((params: object) => Place); does: string; stops?: true }
     const id = /^(?:workspace|turn|pause|chat|followup)\./.test(method) ? THEIRS.workspace : HOME
-    const params = { id, ...about, ...more, ...many }
+    // What is done for good to some of them names each, and never takes all of them.
+    const each = method === 'chat.done' ? { chatIds: [THEIRS.chat] } : {}
+    const params = { id, ...about, ...more, ...many, ...each }
     const is = typeof place === 'function' ? place(params) : place
     return ['looks', 'inside', 'person'].includes(is) || stops ? [] : [{ method, params, does, is }]
   })
@@ -758,7 +763,11 @@ test('the check hears from GitHub which pull requests a task has, and never what
   })
   const pulls = {
     list: [pull(THEIRS.workspace, 12, 'merged'), pull(OURS.workspace, 7, 'green')],
-    others: [pull(THEIRS.workspace, 9, 'closed'), pull(THEIRS.workspace, 14, 'red', { repo: undefined })],
+    others: [
+      ...[pull(THEIRS.workspace, 9, 'closed'), pull(THEIRS.workspace, 14, 'red', { repo: undefined })],
+      // Only what its agent could have written itself says that this one is its own.
+      pull(THEIRS.workspace, 15, 'green', { byLog: true }),
+    ],
     silent: null,
   }
   const { place, turn, checked } = setup({ events: [wrote('Call the task of #12 Talk')], pulls })

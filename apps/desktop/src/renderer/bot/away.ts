@@ -86,7 +86,8 @@ export interface AwayRow {
 
 /** The rest in numbers, a row for each. What finished is always told, also that nothing did. */
 export function awayRows(away: BotAway, now: number): AwayRow[] {
-  const { finished, runs, pulls, working, allowed, done: passed, answered, off, spent, aside, leftOut = 0, to } = away
+  const { finished, runs, pulls, working, allowed, done: passed, answered, off, spent, aside, to } = away
+  const { watched = 0, leftOut = 0 } = away
   const tasks = [
     finished > 0 ? count(finished, 'task') : '',
     runs > 0 ? count(runs, 'run of automations', 'runs of automations') : '',
@@ -96,6 +97,7 @@ export function awayRows(away: BotAway, now: number): AwayRow[] {
   return [
     ...row('Finished', done.join(' · ')),
     ...row('Still works', working > 0 ? count(working, 'task') : ''),
+    ...row('Watching', watched > 0 ? `${count(watched, 'task')}, for what comes by itself` : ''),
     ...row('Allowed', allowed.all > 0 ? `${allowed.all} by Vecdo Bot${keptWords(allowed)}` : '', 'allowed'),
     ...row('Not asked', passed?.all ? `${count(passed.all, 'thing')} done${keptWords(passed)}` : '', 'done'),
     // What Vecdo answers after the time that the user set, and what the Decider answers, is not in the log of the bot.

@@ -5,6 +5,8 @@ import { useSideView } from '../board/side-view.ts'
 import type { Picker } from '../composer/Composer.tsx'
 import { PullChip } from '../parts/Pull.tsx'
 import { Button, KeyMark, WarnMark } from '../parts/parts.tsx'
+import { MarkCounts } from '../parts/TaskMark.tsx'
+import type { MarkCount } from '../parts/task-marks.ts'
 import styles from './Board.module.css'
 import { BotMark } from './BotMark.tsx'
 import { EverythingBeside, HandedMark } from './Everything.tsx'
@@ -12,7 +14,7 @@ import { Everything } from './everything.ts'
 import { Families } from './Families.tsx'
 import { type HandedRow, HandOvers } from './hand-overs.ts'
 import { useSaying } from './LearnedLine.tsx'
-import { BOT_NAME, keyWord, loginWord, pullHint, pullPlace, untilWord } from './plan.ts'
+import { agentsHint, BOT_NAME, keyWord, loginWord, pullHint, pullPlace, untilWord } from './plan.ts'
 import { WorksOn } from './WorksOn.tsx'
 
 /** How many of a kind show at most. The line below them says how many more there are. */
@@ -26,6 +28,7 @@ const SHOWN = 12
  */
 export function Board({
   bot,
+  places = null,
   handed,
   own,
   picker,
@@ -35,6 +38,8 @@ export function Board({
   onOpenProject,
 }: {
   bot: VecdoBot
+  /** The agents that have a place, by how the task of each stands (`agentsAt`). Without it only their number. */
+  places?: readonly MarkCount[] | null
   /** What the user handed over to it, to take back here (`handedRows`). */
   handed: readonly HandedRow[]
   /** Its settings: what is kept of every login, and what the user chose for the bot itself. */
@@ -59,7 +64,7 @@ export function Board({
       <SideHead part="bot" mark={<BotMark />} name={BOT_NAME}>
         {/* What counts now says so also while the rest is folded. */}
         <HandedMark />
-        {isReached(agents) && <Reached {...agents} what="agents" />}
+        {isReached(agents) && <Agents places={places} agents={agents} />}
         {isReached(tasks) && <Reached {...tasks} what="tasks today" />}
       </SideHead>
       {open && (
@@ -165,7 +170,10 @@ export function Board({
           </Part>
 
           <Part title="Today">
-            <Brake name={agents.of === null ? 'Agents now' : 'Agents at once'} {...agents} />
+            <div className={styles.line}>
+              <span className={styles.name}>{agents.of === null ? 'Agents now' : 'Agents at once'}</span>
+              <Agents places={places} agents={agents} />
+            </div>
             <Brake name="Tasks started" {...tasks} />
             <Brake name="Wake-ups" {...wakes} />
           </Part>
@@ -232,6 +240,27 @@ interface Used {
 const isReached = ({ used, of }: Used): boolean => of !== null && used >= of
 
 const HOLDS = 'This brake holds it now'
+
+/**
+ * How many agents have a place, each way in which their tasks stand by its mark, and how many the user allows: one whose
+ * tests run has one too and waits itself, so one number for all of them would say that they work.
+ */
+const Agents = ({
+  places,
+  agents,
+}: {
+  places: readonly MarkCount[] | null
+  agents: VecdoBot['board']['brakes']['agents']
+}) => (
+  <span className={styles.agents} title={agentsHint(places, agents)}>
+    {places && places.length > 0 ? <MarkCounts counts={places} /> : agents.used}
+    {agents.of !== null && (
+      <span className={styles.word} data-tone={isReached(agents) ? 'waiting' : undefined}>
+        limit {agents.of}
+      </span>
+    )}
+  </span>
+)
 
 /** A brake that holds the bot, in the heading of all that is about it. */
 const Reached = ({ used, of, what }: Used & { what: string }) => (

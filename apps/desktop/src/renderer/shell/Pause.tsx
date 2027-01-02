@@ -6,6 +6,7 @@ import iconResume from '../assets/icon-resume.svg'
 import { Confirm } from '../parts/Confirm.tsx'
 import type { MenuRow } from '../parts/Menu.tsx'
 import { Button } from '../parts/parts.tsx'
+import { MarkCounts } from '../parts/TaskMark.tsx'
 import styles from './Pause.module.css'
 import {
   bannerWords,
@@ -13,10 +14,10 @@ import {
   isPaused,
   jobsWords,
   type PauseView,
+  pausableCounts,
   pausedWords,
   pauseView,
   resumeButton,
-  workingWords,
 } from './pause-plan.ts'
 import type { Task } from './plan.ts'
 
@@ -45,13 +46,12 @@ export function PauseRow() {
 /**
  * "Pause all" and "Resume all" of the row: every task, also those that the list above it does not show, because it is
  * filtered or the user hid them. Then the button says how many they are, so that nobody takes them for only the ones in
- * the list, and so it does when they are more than the words beside it say (`said`), or when it is `counted`.
+ * the list, and so it does when it is `counted`, like where several numbers stand beside it.
  */
 function AllButton({
   words,
   counted = false,
   tasks,
-  said = tasks.length,
   look,
   title = '',
   disabled,
@@ -60,7 +60,6 @@ function AllButton({
   words: string
   counted?: boolean
   tasks: readonly Task[]
-  said?: number
   look: string | undefined
   title?: string
   disabled: boolean
@@ -68,20 +67,16 @@ function AllButton({
 }) {
   const notListed = useContext(NotListedContext)
   const more = tasks.filter(({ workspace }) => notListed.has(workspace.id)).length
-  const waits = tasks.length - said
-  const also = [
-    waits > 0 ? `Also ${waits} whose ${waits === 1 ? 'agent waits' : 'agents wait'} for you or for a command.` : '',
-    more > 0 ? `Also ${more} that the list does not show.` : '',
-  ]
+  const also = more > 0 ? `Also ${more} that the list does not show.` : ''
   return (
     <button
       type="button"
       className={`${styles.action} ${look}`}
-      title={[title, ...also].filter(Boolean).join('\n') || undefined}
+      title={[title, also].filter(Boolean).join('\n') || undefined}
       disabled={disabled}
       onClick={onClick}
     >
-      {more > 0 || waits > 0 || counted ? `${words} ${tasks.length}` : words}
+      {more > 0 || counted ? `${words} ${tasks.length}` : words}
     </button>
   )
 }
@@ -194,7 +189,7 @@ export function usePause({
       .finally(() => setBusy(false))
   }
 
-  const working = workingWords(view)
+  const working = pausableCounts(view)
   const resumes = resumeButton(view)
   /** Which ones go on, where the button names them and does not say so itself. */
   const resumed = resumes.chatIds ? resumes.tasks.map(({ chat }) => chat.title).join('\n') : ''
@@ -223,9 +218,11 @@ export function usePause({
           <span className={styles.words}>Pausing {view.pausing.length}…</span>
         </div>
       )}
-      {working.count > 0 && (
+      {working.length > 0 && (
         <div className={styles.row} data-pause="working">
-          <span className={styles.words}>{working.words}</span>
+          <span className={styles.words}>
+            <MarkCounts counts={working} />
+          </span>
           {onSelect && (
             <button type="button" className={styles.action} title="Choose which tasks to pause" onClick={onSelect}>
               Select
@@ -234,7 +231,7 @@ export function usePause({
           <AllButton
             words="Pause all"
             tasks={pausable}
-            said={working.count}
+            counted={working.length > 1}
             look={styles.secondary}
             title="Each agent ends the step that runs first. Questions are kept, and follow-ups and automations are held until you resume."
             disabled={busy}
@@ -367,7 +364,7 @@ export function usePause({
 
   return {
     view,
-    row: isPaused(view) || view.pausing.length > 0 || working.count > 0 ? row : null,
+    row: isPaused(view) || view.pausing.length > 0 || working.length > 0 ? row : null,
     banner,
     dialog,
     taskRows,
