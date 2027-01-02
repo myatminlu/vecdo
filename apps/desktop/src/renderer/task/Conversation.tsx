@@ -85,6 +85,7 @@ import type { MenuRow } from '../parts/Menu.tsx'
 import { useOptionKey } from '../parts/optionKey.ts'
 import { PixelV, StillV } from '../parts/PixelV.tsx'
 import { AccountTile, Button, Icon } from '../parts/parts.tsx'
+import { usePicture } from '../parts/picture.ts'
 import { QuoteLine } from '../parts/QuoteLine.tsx'
 import type { StopsLeft } from '../parts/StopLeft.tsx'
 import { TaskMark } from '../parts/TaskMark.tsx'
@@ -92,7 +93,7 @@ import type { AnswerLead } from '../parts/TaskNames.tsx'
 import { type MarkTone, markOf as markOfTask, NAME_OF_MARK, standsWords, toneOfMark } from '../parts/task-marks.ts'
 import { useRowMenu } from '../parts/useRowMenu.tsx'
 import { type Origin, Viewer } from '../parts/Viewer.tsx'
-import { kindOfFile, pictureType } from '../parts/viewer.ts'
+import { kindOfFile } from '../parts/viewer.ts'
 import type { Member } from '../shell/lead.ts'
 import { keysOf } from '../shell/shortcuts.ts'
 import { useAtEnd } from './at-end.ts'
@@ -2222,20 +2223,8 @@ function FileOfMessage({
   /** Opens it in the viewer. */
   onView?: () => void
 }) {
-  const [picture, setPicture] = useState<string | null>(null)
+  const picture = usePicture(file, read)
   const kind = kindOfFile(file.mediaType, file.name)
-  const isPicture = kind === 'picture'
-  useEffect(() => {
-    if (!isPicture || !read) return
-    let gone = false
-    read(file.id).then(
-      ({ mediaType, data }) => !gone && setPicture(`data:${pictureType(mediaType, file.name)};base64,${data}`),
-      () => {}, // it shows its name then
-    )
-    return () => {
-      gone = true
-    }
-  }, [file.id, file.name, isPicture, read])
   return picture ? (
     <button
       type="button"

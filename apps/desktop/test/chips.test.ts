@@ -31,7 +31,7 @@ import { pictureName, shortName } from '../src/renderer/composer/editor.ts'
 const folder: Chip = { k: 'folder', path: '/Users/me/Documents/VECDO Software' }
 const file = (id: string, name = 'vecdo-brand-kit.zip'): Chip => ({ k: 'file', id, name })
 const kept = (id: string, from: string | null = null): KeptFile => ({
-  ...{ id, name: 'vecdo-brand-kit.zip', mediaType: 'application/zip', data: 'UEsDBA==', size: 4, preview: null },
+  ...{ id, name: 'vecdo-brand-kit.zip', mediaType: 'application/zip', data: 'UEsDBA==', size: 4 },
   ...{ from, thumb: null },
 })
 

@@ -692,6 +692,8 @@ const ORDERS_KEPT = 50
 const WROTE_MS = 8 * 24 * 60 * 60_000
 const WROTE_TURNS = 500
 const WROTE_CHATS = 8
+/** Before the time of every event. */
+const EVER = -1
 
 /** Events after which a turn no longer only waits for the commands of its agent (`Rests`), besides those that end it. */
 const ENDS_REST = new Set<TurnEvent['type']>([
@@ -836,6 +838,8 @@ export class Store {
   readonly #stops = new Map<string, StoppedByAgent | null>()
   /** What was written in the chats that somebody asked about last, see `wroteBefore`. */
   readonly #wrote = new Map<string, WroteIn>()
+  /** When the user last wrote in a chat after `since`, as far as it was read until `seq`, see `#userWroteAfter`. */
+  readonly #wroteLast = new Map<string, { seq: number; since: number; at: number | null }>()
   /** When old checks of limits were last removed. */
   #prunedChecks = 0
   /**
@@ -3380,7 +3384,10 @@ export class Store {
       tx.delete(wakes).where(inArray(wakes.chatId, ofTask)).run()
       tx.update(turns).set({ text: '', result: null }).where(inArray(turns.chatId, ofTask)).run()
     })
-    for (const chat of ofTask.all()) for (const key of OF_CHATS) this.#keepOfChat(key, chat.id, null)
+    for (const chat of ofTask.all()) {
+      for (const key of OF_CHATS) this.#keepOfChat(key, chat.id, null)
+      this.#wroteLast.delete(chat.id)
+    }
     this.#changed({ kind: 'removed', what: 'workspace', id })
   }
 
@@ -3915,6 +3922,16 @@ export class Store {
       .where(and(sql`substr(${chats.id}, 1, ${start.length}) = ${start}`, notInArray(chats.id, this.#deletedChats())))
       .all()
     return new Set(rows.map(({ id }) => id))
+  }
+
+  /**
+   * The chats with a turn that runs, also one that waits for an answer, and those that wait for their turn to go on by
+   * themselves (`setLined`), in the order in which they were made: without reading how all the others are.
+   */
+  chatsInTurn(): Chat[] {
+    const running = this.#db.select({ id: turns.chatId }).from(turns).where(eq(turns.status, 'running')).all()
+    const ids = new Set([...running.map(({ id }) => id), ...this.#lined.keys()])
+    return [...ids].flatMap((id) => this.findChat(id) ?? []).toSorted((a, b) => a.createdAt - b.createdAt)
   }
 
   /** The tasks in which a chat works now or waits for an answer. */
@@ -6305,7 +6322,30 @@ export class Store {
 
   /** Whether the user wrote themselves in a chat after a time, or said it to Talk. */
   userWroteSince(chatId: string, since: number): boolean {
-    return this.#userWroteLast(sql`${eq(events.chatId, chatId)} and ${gt(events.at, since)}`) !== null
+    return this.#userWroteAfter(chatId, since) !== null
+  }
+
+  /**
+   * When the user last wrote themselves in a chat, where that was after a time. Timers ask that of many chats, twice a
+   * minute and after each change, so what was read stays known and only what came after it is read: an event never
+   * changes, and goes only with its task (`deleteWorkspace`).
+   */
+  #userWroteAfter(chatId: string, since: number): number | null {
+    const before = this.#wroteLast.get(chatId)
+    // Without a word of theirs after `before.since`, one from before that may still be after `since`.
+    const known = before && (before.at !== null || before.since <= since) ? before : { seq: 0, since, at: null }
+    const isTheirs = and(gt(events.at, known.since), this.#byUser())
+    const theirs = sql`max(case when ${isTheirs} then ${events.at} end)`
+    const came = this.#db
+      // Read as the time of an event: SQLite may give a big integer, with which nothing can be counted.
+      .select({ seq: max(events.seq), at: theirs.mapWith(events.at) as SQL<number | null> })
+      .from(events)
+      .where(and(eq(events.chatId, chatId), gt(events.seq, known.seq)))
+      .get()
+    const at = came?.at == null ? known.at : Math.max(came.at, known.at ?? came.at)
+    // What is read in a transaction may be taken back with it, and then another event gets the same number.
+    if (!this.#sqlite.inTransaction) this.#wroteLast.set(chatId, { ...known, seq: came?.seq ?? known.seq, at })
+    return at !== null && at > since ? at : null
   }
 
   /** When the user last wrote themselves in a turn, or said it to Talk, to begin it or meanwhile. `null`: they did not. */
@@ -6316,7 +6356,7 @@ export class Store {
 
   /** The same anywhere in a chat. */
   userWroteTo(chatId: string): number | null {
-    return this.#userWroteLast(eq(events.chatId, chatId))
+    return this.#userWroteAfter(chatId, EVER)
   }
 
   /** With what each of these tasks began, by its workspace: the beginning of what it was asked first. */

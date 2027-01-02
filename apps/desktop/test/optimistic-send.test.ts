@@ -149,6 +149,7 @@ function mockEngine(
       if (
         method === 'decision.list' ||
         method === 'automation.list' ||
+        method === 'followup.list' ||
         method === 'idea.list' ||
         method === 'preference.list' ||
         method === 'skill.list' ||
