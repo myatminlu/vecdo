@@ -149,8 +149,6 @@ function world({
       })
       return switching
     },
-    // What Settings asks once there is a bot.
-    'bot.notes': () => [],
     'account.pause': ({ id, pause }, tell) => change(String(id), { pause } as Partial<Account>, tell),
     // What a sign-in needs. It waits for the browser until the test brings the user back.
     'agent.list': () =>

@@ -1,6 +1,4 @@
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
 import {
   type Account,
   BOT_DEFAULTS,
@@ -20,14 +18,12 @@ import type { KnownPull, KnownPulls, Store } from '../src/store.ts'
 import {
   authorityText,
   BOT_LIMITS,
-  BotNotes,
   boardText,
   cutTo,
   dayStart,
   fitting,
   goalsOf,
   hasOpenSteps,
-  MEMORY_LETTERS,
   marksText,
   readTodo,
   todoText,
@@ -37,7 +33,6 @@ import { inLine } from '../src/vecdo-bot-lines.ts'
 import { BotPulls, isPast, pullWake, stateOf } from '../src/vecdo-bot-pulls.ts'
 import { botOpensAgainAt, closedFor, opensAgainAt, opusOf } from '../src/vecdo-bot-rules.ts'
 import { BOT_TOOLS, botInstructions, heldNote, pausedNote, untrusted } from '../src/vecdo-bot-words.ts'
-import { notOnWindowsYet, temporaryFolder } from './helpers.ts'
 import { gate } from './vecdo-bot-setup.ts'
 
 // What Vecdo Bot reads at each wake-up has a size that the number of tasks and the length of a chat never change.
@@ -462,35 +457,6 @@ test('what holds the bot is told with the button that ends it, and with no tool 
   )
   const named = [all, bot, both, paused].flatMap((note) => note.match(/[a-z]+(?:_[a-z]+)+/g) ?? [])
   expect(BOT_TOOLS.map(({ name }) => name)).toEqual(expect.arrayContaining(named))
-})
-
-notOnWindowsYet('the notes stay in their folder, also when something put a link there', () => {
-  const root = temporaryFolder()
-  const elsewhere = temporaryFolder()
-  writeFileSync(join(elsewhere, 'memory.md'), 'Of someone else')
-  writeFileSync(join(elsewhere, 'secret.md'), 'Of someone else')
-  mkdirSync(join(root, 'vecdo-bot'))
-  symlinkSync(join(elsewhere, 'memory.md'), join(root, 'vecdo-bot/memory.md'))
-  symlinkSync(elsewhere, join(root, 'vecdo-bot/plans'))
-  const notes = new BotNotes(root)
-  expect(notes.memory).toBe('')
-  expect(notes.plans()).toEqual([])
-  expect(notes.plan('secret')).toBe('')
-  notes.write('plans/secret', '')
-  notes.write('memory', 'Mine')
-  notes.write('plans/New plan / with ../ a path', 'Text')
-  expect(notes.memory).toBe('Mine')
-  expect(notes.plans()).toEqual(['new-plan-with-a-path'])
-  expect(readFileSync(join(elsewhere, 'memory.md'), 'utf8')).toBe('Of someone else')
-  expect(readFileSync(join(elsewhere, 'secret.md'), 'utf8')).toBe('Of someone else')
-  expect(() => notes.write('memory', 'x'.repeat(MEMORY_LETTERS + 1))).toThrow('12000 letters at most')
-  expect(() => notes.write('../rules', 'x')).toThrow('There is no note')
-  expect(() => notes.write('plans/...', 'x')).toThrow('Give the plan a name')
-  for (let n = 1; n < 30; n++) notes.write(`plans/p${n}`, 'x')
-  expect(() => notes.write('plans/more', 'x')).toThrow('30 plans already')
-  notes.write('plans/p1', '')
-  notes.write('plans/more', 'x')
-  expect(notes.plans()).toHaveLength(30)
 })
 
 const account = (more: object = {}, info: object = {}) =>

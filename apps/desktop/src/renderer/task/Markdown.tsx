@@ -252,6 +252,9 @@ function remarkPaths() {
 const urlOf = (url: string) =>
   /^file:/i.test(url) || taskIdOf(url) || pathOfHref(url) ? url : defaultUrlTransform(url)
 
+/** Of text that is only to read: a link is its words then, and a picture what it is of. */
+const nowhere = () => ''
+
 /**
  * Text as it was written, like a message of the user or a note, with its addresses of the web as links, and the names of
  * tasks as in an answer, like in what Vecdo Bot wrote to another task.
@@ -382,6 +385,7 @@ function componentsFor(
   onRun?: (command: string) => void,
   onReply?: (point: string) => void,
   decideApart = false,
+  plain = false,
 ): Components {
   return {
     // The only one that is made here: the place for the names above a passage (`remarkPassages`), as HTML is left out.
@@ -399,7 +403,7 @@ function componentsFor(
       const text = textOf(code?.children ?? children).replace(/\n$/, '')
       // Where the task stands, which the agent ends its answer with: a checklist. Half written, it is not shown yet;
       // whole but not a status, it is shown as it was written.
-      if (language === STATUS_FENCE) {
+      if (language === STATUS_FENCE && !plain) {
         // What asks the user shows apart, in the card of what is left to them, when the chat has one for it. What is only
         // a note for them stays here, and so does what the agent handed over, also when no other point is left.
         const status = readStatus(text)?.flatMap((section) => {
@@ -524,9 +528,12 @@ export const Markdown = memo(function Markdown({
   foot = null,
   over,
   decideApart = false,
+  plain = false,
   lead,
 }: {
   text: string
+  /** It is only to read, like a plan of Vecdo Bot, which a page may have had it write: no address in it leads anywhere. */
+  plain?: boolean
   /** The names of tasks stand above it and its passages, with this around the first of them. Without it, none do. */
   lead?: AnswerLead | null | undefined
   onRun?: ((command: string) => void) | undefined
@@ -549,14 +556,14 @@ export const Markdown = memo(function Markdown({
     () => (
       <ReactMarkdown
         remarkPlugins={[remarkGfm, ...(paths ? [remarkPaths] : []), ...(isNamed ? [remarkPassages] : [])]}
-        components={componentsFor(onRun, onReply, decideApart)}
-        urlTransform={urlOf}
+        components={componentsFor(onRun, onReply, decideApart, plain)}
+        urlTransform={plain ? nowhere : urlOf}
         skipHtml
       >
         {text}
       </ReactMarkdown>
     ),
-    [text, onRun, onReply, paths, isNamed, decideApart],
+    [text, onRun, onReply, paths, isNamed, decideApart, plain],
   )
   // The same while the answer and what belongs to it stay the same, so that the card is not drawn again.
   const withStatus = useMemo<WithStatus | null>(() => {

@@ -48,8 +48,11 @@ export type Route =
    * `log`: a part of what the bot did.
    */
   | { kind: 'decisions'; tab?: 'aside' | 'done'; step?: string; chatId?: string | null; log?: LogPart }
-  /** A page of Settings, which has a sidebar of its own. `skill`: a skill to open there, like one that an agent used. */
-  | { kind: 'settings'; page: SettingsPage; skill?: string }
+  /**
+   * A page of Settings, which has a sidebar of its own. `skill`: a skill to open there, like one that an agent used.
+   * `memory`: what Vecdo Bot remembers, in the place of its page.
+   */
+  | { kind: 'settings'; page: SettingsPage; skill?: string; memory?: true }
   /** A new conversation in a tab beside the open tasks of its project. */
   | { kind: 'draft'; id: string }
   /** The page of a project: its tasks by day. */

@@ -1764,6 +1764,8 @@ export function Shell({
           state={state}
           data={everything}
           settings={data.settings}
+          atMemory={route.memory === true}
+          onMemory={(opens) => go({ kind: 'settings', page: 'bot', ...(opens ? { memory: true } : {}) })}
           onOpen={() => go({ kind: 'bot' })}
           onStop={bots.stop}
           onResume={bots.resume}

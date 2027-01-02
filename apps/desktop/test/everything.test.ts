@@ -862,8 +862,8 @@ test('the settings begin it and take it back, and say that the bot answers while
   const client = { onTerminal: () => {}, request: async () => null } as unknown as EngineClient
   const page = (bot: VecdoBot) =>
     createElement(app.VecdoBotPage, {
-      ...{ state: new EngineState(client), data: { ...DATA, bot }, settings, busy: false },
-      ...{ onOpen: () => {}, onStop: () => {}, onResume: () => {} },
+      ...{ state: new EngineState(client), data: { ...DATA, bot }, settings, busy: false, atMemory: false },
+      ...{ onMemory: () => {}, onOpen: () => {}, onStop: () => {}, onResume: () => {} },
     })
   const { holder, says, asked, said } = await open(page)
   const answers = () => holder.querySelector('[role="switch"][aria-label="Vecdo Bot answers for you"]')

@@ -61,7 +61,7 @@ const THEIRS: Does[] = [
   ...(['account.deviceCode', 'account.openDevicePage'] as const),
   ...(['github.connect', 'github.code', 'github.openPage'] as const),
   ...(['terminal.open', 'terminal.write', 'terminal.close', 'terminal.running'] as const),
-  ...(['voice.key', 'voice.start', 'voice.answer', 'bot.pressCard', 'backup.remove'] as const),
+  ...(['voice.key', 'voice.start', 'voice.answer', 'bot.pressCard', 'bot.order', 'backup.remove'] as const),
   ...(['secret.add', 'secret.reveal', 'secret.remove'] as const),
 ]
 

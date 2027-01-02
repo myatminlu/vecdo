@@ -9,15 +9,19 @@ export function Folded({
   needs = false,
   words,
   title,
+  kept = null,
   children,
 }: {
   /** It needs the user, so its line has that colour. */
   needs?: boolean
   words: string
   title: string
+  /** Who keeps whether it is open, where that has to stay while it is gone. Else it is folded each time that it comes. */
+  kept?: { open: boolean; onOpen: (open: boolean) => void } | null
   children: ReactNode
 }) {
-  const [open, setOpen] = useState(false)
+  const [own, setOwn] = useState(false)
+  const open = kept?.open ?? own
   return (
     <div className={styles.folded}>
       <button
@@ -26,7 +30,7 @@ export function Folded({
         data-needs={needs ? '' : undefined}
         aria-expanded={open}
         title={title}
-        onClick={({ currentTarget }) => openInPlace(currentTarget.parentElement, !open, setOpen)}
+        onClick={({ currentTarget }) => openInPlace(currentTarget.parentElement, !open, kept?.onOpen ?? setOwn)}
       >
         <span className={styles.arrow}>
           <Icon src={iconDisclosure} size={12} colour="currentColor" />

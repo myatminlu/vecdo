@@ -13,6 +13,13 @@ export interface ComputerTab {
   kind: 'computer'
 }
 
+/** What Vecdo Bot remembers, opened from its line below the goals. */
+export interface MemoryTab {
+  name: 'memory'
+  title: string
+  kind: 'memory'
+}
+
 /** A page that a task showed for its question. */
 export interface ShownPageTab extends PageTab {
   /** Its name among the notes of its project. The tab has another one: two projects can have a page of the same name. */
@@ -20,10 +27,11 @@ export interface ShownPageTab extends PageTab {
   projectId: string
 }
 
-export type BotTab = ComputerTab | ShownPageTab | AttachmentTab
+export type BotTab = ComputerTab | MemoryTab | ShownPageTab | AttachmentTab
 export type BotPages = Pages<BotTab>
 
 export const COMPUTER: ComputerTab = { name: 'computer', title: 'Computer', kind: 'computer' }
+export const MEMORY: MemoryTab = { name: 'memory', title: 'Memory', kind: 'memory' }
 
 /** The tab of the page that a task of a project showed for its question in the chat `chatId`. */
 export const tabOfPage = ({ name, title, kind }: ShownPage, projectId: string, chatId?: string): ShownPageTab => ({

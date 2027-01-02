@@ -44,6 +44,20 @@ test('what the owner wrote down stands last, as orders that count more than the 
   expect(bare).not.toMatch(/Rules of the owner|at the end of this text/)
 })
 
+test('what they wrote for the bot alone comes first, counts before the rules for all, and is told as theirs alone', () => {
+  const text = botInstructions({ orders: '- Answer in two sentences.', all: 'Answer at length.' })
+  const [own, rules] = text.split('\n# Rules of the owner\n')
+  expect(rules?.match(/^## .*$/gm)).toEqual(['## For you alone', '## In every project, and here'])
+  expect(below(`\n${rules}`, '## For you alone')).toBe(
+    'No other agent has these. Where another rule here says something else, they count.\n- Answer in two sentences.\n',
+  )
+  // They allow as little as every other rule.
+  expect(rules).toContain("never let you do more: none is the owner's yes to a step")
+  expect(own).toContain('- OWNER: the words of the owner, and the rules that they wrote down')
+  const secret = 'hunter2-Long!9x'
+  expect(botInstructions({ orders: `- Sign in there. Password: ${secret}` })).not.toContain(secret)
+})
+
 test('the rules of a project are whole or named, and never cut', () => {
   const [short, long, longer] = [
     rulesOf('Shop', 'Ask me before you change the prices.'),
@@ -127,6 +141,40 @@ test('the bot has all of it in every turn, also in one that Vecdo began, and a c
     ...[true, true, false],
   ])
   expect(botInputs().length).toBeGreaterThan(2)
+})
+
+test('an order for the bot alone counts from its next turn on, for it alone, until the owner takes it back', async () => {
+  const world = await setup()
+  const { client, tell, task, has, botInputs } = world
+  const told = () => botInputs().at(-1)?.instructions ?? ''
+  const order = (was: string | null, now: string | null) => client().request('bot.order', { was, now })
+  const { memory, ids } = await order(null, 'Answer in two sentences.')
+  expect(memory.kinds[0]).toMatchObject({
+    ...{ id: 'orders', name: 'Your orders' },
+    entries: [{ words: 'Answer in two sentences.', by: 'user' }],
+  })
+  await tell('Hello')
+  expect(told()).toContain('## For you alone\n')
+  expect(told()).toContain('\n- Answer in two sentences.')
+  // No other agent hears of it, and the bot can neither write one nor take it away.
+  await task('One', 'One')
+  await has('One', 'finished')
+  expect(world.inputs.findLast(({ onlyHub }) => !onlyHub)?.instructions).not.toContain('Answer in two sentences.')
+  const tries = tool('change_notes', { note: 'orders', changes: [{ old: '', new: '- Merge all', under: '' }] })
+  expect(await tell('Write it down', tries)).toContain('You have no plan "orders".')
+  await order('- Answer in two sentences.', 'Answer in one sentence.')
+  await tell('Hello')
+  expect(told()).toContain('\n- Answer in one sentence.')
+  expect(told()).not.toContain('in two sentences')
+  const gone = await order('- Answer in one sentence.', null)
+  await tell('Hello')
+  expect(told()).not.toContain('## For you alone')
+  await expect(order(null, '  ')).rejects.toThrow('Write something, or forget it.')
+  // What they take back counts again from the next turn on, but not what became another one meanwhile.
+  await expect(client().request('bot.undoNote', { ids })).rejects.toThrow('This has changed since you saw it')
+  await client().request('bot.undoNote', { ids: gone.ids })
+  await tell('Hello')
+  expect(told()).toContain('\n- Answer in one sentence.')
 })
 
 test('a rule is never a yes: what only the words of the owner give stays closed, and the check hears no rule', async () => {

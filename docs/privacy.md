@@ -115,6 +115,7 @@ Nearly all of it is in the folder `vecdo` in your home folder, `~/vecdo` on a Ma
 | Temporary files of Claude Code, like what its commands in the background printed | `claude-tmp` | Vecdo removes those of a task when its engine starts and nothing in them changed for a week. A folder with very many files can stay |
 | Which containers a task started, and when, so that Vecdo can [stop them](../README.md#what-tasks-leave-running) once nobody uses them | `docker/started` | Until Vecdo sees that the container ended |
 | Notes, your rules, what agents learned, pages that they showed | `context` | Those of a task until you delete it. Rules and memory of a project also stay after **Remove from Vecdo** |
+| What Vecdo Bot, or you, took out of its notes or changed there, and when each entry was written | `data.db` | What went 30 days, and the time of an entry as long as it is there |
 | Files that you add to messages | `attachments` | Until you delete the task |
 | Passwords and keys of a task | `secrets`, readable only by your account | Until you delete the task |
 | The conversations that the agents keep themselves | Claude Code: `history`. Antigravity: `antigravity`. Codex: `~/.codex`, or the folder of the account | **Vecdo does not delete these with a task** |
