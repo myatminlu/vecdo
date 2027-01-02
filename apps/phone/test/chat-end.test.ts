@@ -367,6 +367,58 @@ test.each([
   }
 })
 
+test.each([
+  ['Android', true],
+  ['an iPhone', false],
+])(
+  'on %s the end comes to who went up a little as something goes, and that is no way of theirs to it',
+  (_name, late) => {
+    for (const by of [2, 12, 40, 59]) {
+      const { page, comes, drags, goesOn, left, stays } = phone(late)
+      drags(-by)
+      // While the bot thinks there are some points, and what it does comes in their place, and then what it says.
+      for (const [goes, more] of [
+        [-28, 1],
+        [-56, 30],
+      ] as const) {
+        comes(goes)
+        goesOn(200)
+        const at = page.at
+        comes(more - goes)
+        goesOn(200)
+        comes(24)
+        goesOn(1000)
+        expect([by, page.at, stays()]).toEqual([by, at, false])
+      }
+      // To its end they go themselves.
+      drags(900)
+      comes(24)
+      goesOn(1000)
+      expect([by, left(), stays()]).toEqual([by, 0, true])
+    }
+  },
+)
+
+test.each([
+  ['Android', true],
+  ['an iPhone', false],
+])(
+  'on %s who moves the page a little with the keyboard there, which goes then, sees its end and what comes',
+  (_name, late) => {
+    const { comes, drags, goesOn, left, stays } = phone(late)
+    comes(232)
+    goesOn(200)
+    drags(-40)
+    expect(stays()).toBe(false)
+    comes(-232)
+    goesOn(200)
+    expect([left(), stays()]).toEqual([0, true])
+    comes(140)
+    goesOn(1000)
+    expect([left(), stays()]).toEqual([0, true])
+  },
+)
+
 test('where the phone itself moves a page a little, without a finger on it, nobody has gone up', () => {
   for (const late of [true, false]) {
     const { comes, moves, drags, glides, goesOn, left, stays } = phone(late)
@@ -387,25 +439,43 @@ test('where the phone itself moves a page a little, without a finger on it, nobo
   }
 })
 
-test('a way back shows to who reads further up, and only once the end is far enough from there', () => {
+test('a way back shows to who went up once something came, and without that only from far enough', () => {
   const { chat, page, comes, drags, goesOn } = phone(true)
-  const isFar = () => chat.isFar(page.all - page.seen)
+  const needsWay = () => chat.needsWay(page.all - page.seen)
   // It is on its way there itself.
-  expect(chat.isFar(5000)).toBe(false)
+  chat.came()
+  expect(chat.needsWay(5000)).toBe(false)
   drags(-20)
-  expect(isFar()).toBe(false)
+  expect(needsWay()).toBe(false)
+  // What covers more of the page, like a second line in the message box, is nothing new.
   comes(39)
   goesOn(100)
-  expect(isFar()).toBe(false)
+  expect(needsWay()).toBe(false)
   comes(1)
   goesOn(100)
-  expect(isFar()).toBe(true)
+  expect(needsWay()).toBe(true)
   drags(1)
-  expect(isFar()).toBe(false)
+  expect(needsWay()).toBe(false)
   drags(-500)
-  expect(isFar()).toBe(true)
+  expect(needsWay()).toBe(true)
   drags(900)
-  expect(isFar()).toBe(false)
+  expect(needsWay()).toBe(false)
+  // Some points above its end, and something comes. They go nearer and up again, and then to the end.
+  drags(-5)
+  expect(needsWay()).toBe(false)
+  chat.came()
+  for (const by of [0, 3, -10]) {
+    drags(by)
+    expect([by, needsWay()]).toEqual([by, true])
+  }
+  for (const seen of [() => drags(900), chat.wanted]) {
+    seen()
+    expect(needsWay()).toBe(false)
+    drags(-5)
+    expect(needsWay()).toBe(false)
+    chat.came()
+    expect(needsWay()).toBe(true)
+  }
 })
 
 test('who reads on where the end was before is left there as well', () => {

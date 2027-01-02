@@ -12,6 +12,7 @@ import {
   isAllStopped,
   NO_FILTER,
   onlyColumn,
+  saidLast,
   urisIn,
 } from '@/data/views'
 import type { Attached, Idea, Item, New, Task } from '@/data/world'
@@ -189,6 +190,21 @@ describe('the bot of the demo', () => {
     expect(demo.now().tasks[0]).toMatchObject({ id: started?.taskId, name: 'Add gift cards', state: 'working' })
     expect(demo.now().tasks[0]?.at).toBeGreaterThan(now() - 10_000)
     expect(demo.now().tasks[0]?.said[0]?.files).toEqual([photo])
+  })
+  test('says something else with each word, and nothing while it only looks', () => {
+    const { demo, goOn } = begin()
+    const question = WORDS.en.bot.quick[0] ?? ''
+    const asked = demo.say(question, [])
+    const said = [saidLast(demo.now().bot.items)]
+    for (let beat = 0; beat < 9; beat += 1) {
+      goOn(1)
+      said.push(saidLast(demo.now().bot.items))
+    }
+    expect(said.slice(0, 3)).toEqual([expect.stringContaining(question), undefined, undefined])
+    const words = [...new Set(said.slice(3))]
+    expect(words.length).toBeGreaterThan(1)
+    expect(words.at(-1)).toContain(answerTo(asked, demo.now().bot.items)?.text)
+    expect(saidLast([])).toBeUndefined()
   })
   test('passes on what is about a task, and never answers what one asks the user', () => {
     for (const language of ['en', 'my'] as const) {

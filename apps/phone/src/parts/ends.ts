@@ -79,20 +79,28 @@ const SETTLES = 600
 
 /**
  * For a chat, which stands at its end until the user moves it away from there. An iPhone moves a page as well, when it
- * is shown and when its bars come over it: that says nothing about where the user reads.
+ * is shown and when its bars come over it: that says nothing about where the user reads. `last`: what was said last, another
+ * one with each word that comes.
  */
-export function useStaysAtEnd() {
+export function useStaysAtEnd(last: string | undefined) {
   const focused = useIsFocused()
   const { top, bottom } = useBars()
   const end = useChatEnd()
   const moved = useRef({ byHand: false, settled: 0 })
   const [below, setBelow] = useState(false)
   const { moves, endIs, toEnd, stands } = useEnds(() => stay())
-  const look = () => setBelow(end.isFar(endIs()))
+  const look = () => setBelow(end.needsWay(endIs()))
   const stay = () => {
     end.changed(() => toEnd(false))
     look()
   }
+  const came = useEffectEvent(() => {
+    end.came()
+    look()
+  })
+  useEffect(() => {
+    if (last) came()
+  }, [last])
   const settle = useEffectEvent(() => {
     moved.current = { byHand: false, settled: ticks() + SETTLES }
     stay()
@@ -123,7 +131,7 @@ export function useStaysAtEnd() {
       },
       scrollEventThrottle: EACH_PLACE,
     } satisfies Omit<PageProps, 'children'>,
-    /** Whether the user reads further up, and what was said last stands below that. */
+    /** Whether the user reads further up, and what was said last, or something new, stands below that. */
     below,
     toEnd: () => end.glides(toEnd),
     /** From now on it stands at its end again. */

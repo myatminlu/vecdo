@@ -1,5 +1,5 @@
 import { dayOf, daysAgo } from '@/words/time'
-import { type Agent, type Idea, STATES, type State, type Task, type World } from './world'
+import { type Agent, type Idea, type Item, STATES, type State, type Task, type World } from './world'
 
 // What the pages make of the tasks and the ideas. Nothing here knows a screen or a language.
 
@@ -93,6 +93,15 @@ export function countsOf(tasks: readonly Task[], now: number): Counts {
 /** Whether nothing is left to stop. A task may go on again while the bot is still stopped. */
 export const isAllStopped = ({ bot, tasks }: Pick<World, 'bot' | 'tasks'>): boolean =>
   bot.is === 'stopped' && !tasks.some(({ state }) => state === 'working')
+
+/**
+ * What was said last in the chat of the bot, which is another one with each word that comes. What the bot does before it
+ * answers is nothing that the user misses while they read further up.
+ */
+export function saidLast(items: readonly Item[]): string | undefined {
+  const last = items.at(-1)
+  return last && last.kind !== 'step' ? `${last.id} ${last.text}` : undefined
+}
 
 /** The ideas that still wait for the user, and those that became a task, each with the newest first. */
 export function ideasOf(ideas: readonly Idea[]): { open: Idea[]; used: Idea[] } {
