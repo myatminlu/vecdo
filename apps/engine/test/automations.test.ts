@@ -622,6 +622,11 @@ test('a run that only reports is refused what changes something, and one that fo
   const task = await save({ name: 'Morning brief 2', mode: 'report', prompt: 'tool new_task {"task": "Fix it"}' })
   expect((await runNow(client, task.id)).result).toMatch(/^Failed: This run only reads and reports/)
   expect((await client.request('workspace.list', {})).filter(({ name }) => name.startsWith('Fix it'))).toEqual([])
+  // It comes again by itself, so it plans no look of its own either.
+  const look = JSON.stringify({ when: '2099-01-01', title: 'Look again', task: 'ls' })
+  const again = await save({ name: 'Morning brief 3', mode: 'report', prompt: `tool follow_up ${look}` })
+  expect((await runNow(client, again.id)).result).toMatch(/^Failed: This run only reads and reports/)
+  expect(await client.request('followup.list', {})).toEqual([])
 
   // In a run that may ask, the agent says that there was nothing new: the run is put away with its empty branch.
   const quiet = await save({ name: 'Inbox check', prompt: 'tool nothing_new {}' })

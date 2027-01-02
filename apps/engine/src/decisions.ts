@@ -72,6 +72,7 @@ import {
 } from './instructions.ts'
 import { isKeptByUser, type Lesson } from './learned.ts'
 import type { LetDo } from './let-do.ts'
+import { isDoubt } from './line-fates.ts'
 import { asRead, type LineLook, type LinesRead, type LineToLookAt } from './lines-read.ts'
 import { listingIn } from './lists-here.ts'
 import type { LocalSetup } from './local-setup.ts'
@@ -794,18 +795,23 @@ export class Decisions {
     // What the policy cannot read is read before anybody is asked, or its agent writes it more plainly (lines-read.ts).
     const toRead = { ...asWritten, line: line.detail, finds: found.length > 0, held: guarded, full }
     const set = this.#setAs(turn)
-    const read = run === 'report' ? null : await this.#readBy(turn, { ...toRead, open: line.open })
+    // A run that only reports does nothing of which Vecdo knows that it changes something, and nobody is asked there. But
+    // what Vecdo only cannot tell is read for it too, and both have to find that it does nothing of their list.
+    const isReport = run === 'report'
+    const mayRead = !isReport || (found.length > 0 && found.every((one) => one.told === undefined && isDoubt(one)))
+    const ofRun = isReport ? { open: concerns, reports: true as const } : { open: line.open }
+    const read = mayRead ? await this.#readBy(turn, { ...toRead, ...ofRun }) : null
     if (!isThere()) throw new TurnEnded()
     let late: LineLook | null = null
     // That takes a while, and what the user turned on or off meanwhile counts at once.
     if (this.#setAs(turn) !== set) return again()
     if (read?.told) return { allowed: false, message: read.told, instead: 'way' }
     if (read) {
-      const now = asRead(concerns, line, read)
+      const now = asRead(concerns, { ...line, ...ofRun }, read)
       const each = read.each ? read.finds : []
       line = this.#judge(turn, command, bySeverity(now.concerns), { ...judging, read: now.read, each })
     }
-    const { worst, open, detail, fate } = line
+    const { open, detail, fate } = line
     const stays = keptIn(line)
     const becameOther = () => [read, late].some((look) => look?.still() === false)
     /** `asked`: somebody allowed it now. `goes`: what was kept of it already, as `kept`, or was not there. */
@@ -836,11 +842,11 @@ export class Decisions {
         throw error
       }
     }
-    if (run === 'report' && worst) {
-      return { allowed: false, message: onlyReports(worst.title.replace(/\?$/, '').toLowerCase()) }
+    if (isReport && line.changes) {
+      return { allowed: false, message: onlyReports(line.changes.title.replace(/\?$/, '').toLowerCase()) }
     }
     const [first, ...rest] = open
-    if (!first) return letRun(false)
+    if (!first || isReport) return letRun(false)
     // A refusal holds up the whole line, also the harmless parts that the agent still needs.
     const others =
       partsOf(detail, dialectOf(command, shell)) > 1
@@ -1256,12 +1262,15 @@ export class Decisions {
     const about = { line: detail, folder, held: held === true, dialect }
     const stays = staysInLine(this.#store, turn.chatId, concerns, about)
     for (const concern of concerns) {
-      if (stays.has(concern) || each.includes(concern) || (unmerged !== null && MERGES.has(concern.title))) {
+      const byRead = read?.get(concern)
+      // What Vecdo only could not tell is no deploy that they keep, once who read all of it found none.
+      const isNone = concern.untold === true && byRead !== undefined
+      const isKept = stays.has(concern) && !isNone
+      if (isKept || each.includes(concern) || (unmerged !== null && MERGES.has(concern.title))) {
         left.push(concern)
         continue
       }
       const { category, title, own, unread, rule = detail } = concern
-      const byRead = read?.get(concern)
       if (byRead) passes.set(concern, { concern, by: byRead })
       else if (concern.told) passes.set(concern, { concern, by: 'here' })
       else if (isGiven) passes.set(concern, { concern, by: 'task', given: { by: 'task' }, unread: true })
@@ -1289,7 +1298,7 @@ export class Decisions {
     )
     return {
       ...{
-        worst: concerns[0],
+        changes: concerns.find((concern) => !FOUND_NONE.has(read?.get(concern) ?? '')) ?? null,
         open,
         also,
         detail,
@@ -2611,9 +2620,13 @@ interface Outside {
   listing?: string[]
 }
 
+/** By what a part of a line goes that changes nothing at all: not that its own turn made what it takes away. */
+const FOUND_NONE: ReadonlySet<string> = new Set(['read', 'looks'])
+
 /** What a line does, as `#judge` says it. */
 interface Line {
-  worst: Concern | undefined
+  /** The worst that may change something: nobody who read all of the line found that it does not (`FOUND_NONE`). */
+  changes: Concern | null
   /** What the user has not allowed yet. */
   open: Concern[]
   /** What else a question about the first of them names. */

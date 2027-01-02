@@ -1,3 +1,4 @@
+import { isLater } from './parts.ts'
 import { ASSIGNMENT, type Call, callsIn, ownWords, programOf } from './shell.ts'
 import { isHarmlessName, showsWith, split, UNKNOWN } from './shows-only.ts'
 
@@ -88,7 +89,7 @@ export function onlyShown(calls: readonly Call[], line: string): ReadonlySet<Cal
     const { name = '', args = [] } = programs.get(call) ?? {}
     const counts = name === 'wc' || (/^(?:[ef]?grep|rg)$/.test(name) && args.some((arg) => COUNTS.test(arg)))
     const gets = takers.get(call) ?? []
-    const goesOn = () => (gets.length > 0 ? gets.every(isShown) : !call.inside && !isLater(call))
+    const goesOn = () => (gets.length > 0 ? gets.every(isShown) : !call.inside && !isLater(call.part))
     const shown = shows(call) && (counts || (!written.has(call) && goesOn()))
     known.set(call, shown)
     return shown
@@ -104,12 +105,6 @@ const isRenamed = (program: string, line: string): boolean =>
     `(?:^|[\\s;&|({'"\`])(?:function\\s+${escaped(program)}(?![\\w.:-])|${escaped(program)}\\s*\\(\\s*\\))`,
   ).test(line)
 const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-
-/** Whether a call stands in a function, whose output goes where something calls it. */
-function isLater({ part }: Call): boolean {
-  for (let at = part ?? null; at; at = at.within) if (at.runs === 'later') return true
-  return false
-}
 
 /** The words of these calls that reach nothing which could run them. */
 export const textsShown = (shown: ReadonlySet<Call>): string[] =>

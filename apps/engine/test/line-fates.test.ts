@@ -385,6 +385,42 @@ test('of a script on another computer only the doubt goes, and that it changes s
   for (const say of SAYS) for (const told of [false, true]) expect(together(open, say, told).does).not.toBe('runs')
 })
 
+test('where Vecdo only cannot tell what a line does there, both who read all of it may say that it does nothing', () => {
+  const untold = concern(THERE.title, { category: 'deploy', untold: true })
+  const how = (told: boolean) => ({ told, asks: { push: true } })
+  const nothing = reads([], { what: '' })
+  const changes = reads(['elsewhere'], { what: 'It starts the containers of shop.' })
+  expect([needOf([untold]), needOf([untold, UNREAD_THERE]), needOf([untold, THERE])]).toEqual([
+    'opens',
+    'less',
+    'words',
+  ])
+  for (const told of [false, true]) {
+    expect(together([untold], { does: 'runs' }, told)).toEqual({ does: 'runs' })
+    expect(lessOf([untold, UNREAD_THERE], [nothing, nothing], how(told))).toEqual({ does: 'runs' })
+    // One who finds something is enough for it to stay the owner's, and so is one who does not know or did not read.
+    for (const both of [
+      [changes, nothing],
+      [nothing, changes],
+      [changes, changes],
+    ])
+      expect(lessOf([untold, UNREAD_THERE], both, how(told))).toMatchObject({ does: 'less', open: [untold] })
+    for (const other of [
+      ...[null, reads([], { sure: false }), reads(['unseen'])],
+      ...every.filter((does) => does !== 'elsewhere').map((does) => reads([does])),
+    ])
+      for (const both of [
+        [nothing, other],
+        [other, nothing],
+      ])
+        expect([other?.does, lessOf([untold, UNREAD_THERE], both, how(told))]).toEqual([other?.does, null])
+    // What Vecdo knows to change something there nobody takes away.
+    expect(lessOf([THERE, UNREAD_THERE], [nothing, nothing], how(told))?.does).not.toBe('runs')
+    expect(together([THERE], { does: 'runs' }, told).does).not.toBe('runs')
+    expect(together([untold, THERE], { does: 'runs' }, told).does).not.toBe('runs')
+  }
+})
+
 test('what is taken away there is worse than that something changes there', () => {
   const erases = sayOf(reads(['elsewhere', 'erases'], { what: 'It empties the disk of shop-1.' }), SEEN, PROJECT)
   expect(erases).toMatchObject({ does: 'critical', kind: 'unkept', finds: ['erases', 'elsewhere'] })

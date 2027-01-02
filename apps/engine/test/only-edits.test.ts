@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { onlyEdits, onlyReads } from '../src/only-edits.ts'
+import { keepsModules, onlyEdits, onlyReads, onlyReadsAndStarts } from '../src/only-edits.ts'
 
 // Python that agents change files with names commands only in its texts. What makes it more than that is written here in
 // each way that a review thought of: whoever adds a name to the lists of only-edits.ts looks here first.
@@ -115,8 +115,62 @@ test('code that opens files only to read them, and prints, changes nothing', () 
     `import os\nprint(os.path.getsize('a'), sorted(os.listdir('/srv'))[:3])`,
     `import re, sys\nsys.stdout.write(re.sub('a', 'b', open('a').read()))`,
     `from pathlib import Path\nprint(Path('a').read_text()[:100])`,
+    // A module that it loads late is the same as before, because it writes none.
+    `print(1)\nimport json\nprint(json.load(open('a.json')))`,
+    `for name in ['a', 'b']:\n    import json\n    print(json.load(open(name)))`,
   ])
     expect(onlyReads(code), code).toBe(true)
+  // Code that writes may have made one meanwhile.
+  expect(onlyEdits(`open('json.py', 'w').write('x')\nimport json`)).toBe(false)
+})
+
+test('code that changes from where Python takes its modules is more, by whatever name it has sys', () => {
+  for (const code of [
+    `import sys\nsys.path[:0] = ['/tmp/x']\nimport json`,
+    `import sys\nsys.path.insert(0, '/tmp/x')\nimport json`,
+    `import sys as s\ns.path[:0] = ['/tmp/x']\nimport json`,
+    `import sys \\\n as s\ns.path[:0] = ['/tmp/x']\nimport json`,
+    `import sys\ns = sys\ns.path[:0] = ['/tmp/x']`,
+    `from sys import path\npath[:0] = ['/tmp/x']\nimport json`,
+    `from sys import path as p\np[:0] = ['/tmp/x']\nimport json`,
+    `from sys import (argv,\n  path)\npath[:0] = ['/tmp/x']\nimport json`,
+    `from sys import *\npath[:0] = ['/tmp/x']\nimport json`,
+    `import os\nos.sys.path[:0] = ['/tmp/x']\nimport json`,
+    `import json, sys\nsys.meta_path.insert(0, x)`,
+    `import sys\nsys.modules['json'] = x`,
+  ]) {
+    expect([code, keepsModules(code)]).toEqual([code, false])
+    expect([code, onlyReads(code)]).toEqual([code, false])
+  }
+  for (const code of [
+    'import json, sys\nprint(json.dumps(sys.argv))',
+    'from sys import argv, stdin\nprint(argv)',
+    `sys_path = 'sys.path'\nprint(sys_path)`,
+  ])
+    expect([code, keepsModules(code)]).toEqual([code, true])
+})
+
+test('code that besides reading only starts programs is told apart from what does more itself', () => {
+  for (const code of [
+    `import subprocess\nprint(subprocess.run(['docker', 'ps'], capture_output=True, text=True, timeout=5).stdout)`,
+    `import json, subprocess as sp\nprint(json.loads(sp.check_output(['docker', 'inspect', 'web']))[0])`,
+    `from subprocess import run, PIPE\nprint(run(['ls'], stdout=PIPE).stdout.decode())`,
+    `import os\nos.system('df -h')`,
+  ]) {
+    expect([code, onlyReadsAndStarts(code)]).toEqual([code, true])
+    expect([code, onlyReads(code)]).toEqual([code, false])
+  }
+  for (const code of [
+    `import os, subprocess\nsubprocess.run(['ls'])\nos.remove('a')`,
+    `import subprocess\nopen('a', 'w').write(subprocess.check_output(['ls'], text=True))`,
+    `import subprocess\nsubprocess.run(['ls'], stdout=open('a', 'w'))`,
+    `import sys, subprocess\nsys.path[:0] = ['/tmp/x']\nsubprocess.run(['ls'])`,
+    `import os\nos.execvp('ls', ['ls'])`,
+    `import pty\npty.spawn('ls')`,
+    `import shutil, subprocess\nshutil.rmtree('a')`,
+    `eval("__import__('subprocess').run(['ls'])")`,
+  ])
+    expect([code, onlyReadsAndStarts(code)]).toEqual([code, false])
 })
 
 test('and what writes, makes or moves a file is more, in whatever way it says it', () => {

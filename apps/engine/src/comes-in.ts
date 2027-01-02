@@ -1,5 +1,6 @@
 import { DOTTED, endOf, hasOne, lettersOf, nextOf, partsWith, setOf } from './letters.ts'
 import { onlyEdits } from './only-edits.ts'
+import { isLater } from './parts.ts'
 import { ASSIGNMENT, type Call, ownWords, programOf } from './shell.ts'
 import { showsWith, UNKNOWN } from './shows-only.ts'
 
@@ -333,7 +334,7 @@ class Line {
     if (files.some((file) => this.mayRunFile(file, call, seen))) return true
     if (call.inside && this.#mayRunValues(seen)) return true
     // What stands in a function goes where something calls it.
-    if (isInFunction(call)) return this.#calls.some((one) => one.piped === true && !this.#onlyTakes(one))
+    if (isLater(call.part)) return this.#calls.some((one) => one.piped === true && !this.#onlyTakes(one))
     return (this.#takers.get(call) ?? []).some((taker) => {
       const gets = INTO_VALUES.has(this.#programs.get(taker)?.name ?? '')
       return !this.#onlyTakes(taker) || (gets && this.#mayRunValues(seen)) || this.mayRunOutput(taker, seen)
@@ -404,12 +405,6 @@ const LONGEST = 10_000
 
 /** Whether code names a program that brings something in. */
 const namesOne = (code: string): boolean => partsWith(code, DOTTED).some((word) => NAMED.has(word))
-
-/** Whether a call stands in a function. */
-function isInFunction({ part }: Call): boolean {
-  for (let at = part ?? null; at; at = at.within) if (at.runs === 'later') return true
-  return false
-}
 
 /** Whether a letter that a text gives by its number, like \x67 or \147, is one that a command could have. */
 const isOfCommand = (code: number): boolean => code >= 0x20 && code < 0x7f

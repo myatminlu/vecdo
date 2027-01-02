@@ -88,7 +88,12 @@ export interface LineToLookAt {
   full: boolean
   /** The user did not ask for it in their own words either, so what the policy finds itself is asked or left out now. */
   late?: true
+  /** It is of a run that only reports: all that stands in the list of the readers counts, wherever it is done. */
+  reports?: true
 }
+
+/** Where a line of a run that only reports runs, for who judges it: as if nothing held it, and with nothing let go. */
+const NOTHING_GOES: Where = { held: false, computer: true, asks: { push: true, publish: true, branch: true } }
 
 type By = ReadsWith & { turn: string }
 
@@ -199,12 +204,14 @@ export class LinesRead {
     const { askBefore } = this.#store.getSettings()
     const temporary = temporaryOf(folders)
     const hides = (text: string) => this.#store.hides(chatId, text)
-    const where: Where = {
-      held: given.held,
-      computer: computer === true && !full,
-      // With full permission a task pushes its own branch, whatever they want to be asked about first.
-      asks: { ...askBefore, branch: askBefore.branch && !full },
-    }
+    const where: Where = given.reports
+      ? NOTHING_GOES
+      : {
+          held: given.held,
+          computer: computer === true && !full,
+          // With full permission a task pushes its own branch, whatever they want to be asked about first.
+          asks: { ...askBefore, branch: askBefore.branch && !full },
+        }
     const verdict = await this.#judge.judge({
       ...{ line, open, turn: turn.id, chat: chatId, system: SYSTEMS[process.platform] ?? process.platform },
       place: {

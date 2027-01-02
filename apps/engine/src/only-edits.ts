@@ -65,6 +65,13 @@ const HARMLESS = split(`
   ascii_letters ascii_lowercase ascii_uppercase digits punctuation whitespace printable hexdigits Template substitute
   safe_substitute args message msg lineno pos
 `)
+/** What starts a program, and what such a one is asked for: the module, and names after a dot. */
+const STARTS_BY = 'subprocess'
+const STARTS = split(`
+  run Popen call check_call check_output getoutput getstatusoutput system popen
+  communicate wait poll pid returncode output cmd timeout PIPE STDOUT DEVNULL
+  CompletedProcess CalledProcessError TimeoutExpired SubprocessError
+`)
 const OPENS: Readonly<Record<string, string>> = { '(': ')', '[': ']', '{': '}' }
 
 /** The longest code that it looks at, so that nobody waits for it. */
@@ -106,9 +113,34 @@ const MOVES_FILES = split('replace copy')
 
 /**
  * All of `code` only reads files, computes and prints: it opens a file with nothing but the words for reading it, so that
- * what it writes goes nowhere but to who runs it.
+ * what it writes goes nowhere but to who runs it. As it writes none, a module that it loads late is the same as before.
  */
-export const onlyReads = (code: string): boolean => opensOnly(code, opensToRead)
+export const onlyReads = (code: string): boolean =>
+  keepsModules(code) && opensOnly(code, opensToRead, { loadsLate: true })
+
+/** The same of code that besides starts programs: which ones these are, and that no other one is, code-starts.ts tells. */
+export const onlyReadsAndStarts = (code: string): boolean =>
+  keepsModules(code) && opensOnly(code, opensToRead, { loadsLate: true, starts: true })
+
+/** What code may use of sys: nothing that says where modules come from, nor sys itself by another name. */
+const OF_SYS = split('argv exit stdin stdout stderr version_info platform maxsize dont_write_bytecode')
+/** Whether code leaves it alone from where Python takes the modules that it loads, which a list in sys says. */
+export function keepsModules(code: string): boolean {
+  const tokens = tokensOfPython(code)
+  if (tokens === null) return false
+  const text = (at: number) => tokens[at]?.text
+  let begins = 0
+  return tokens.every((token, at) => {
+    if (token.kind === 'line' || token.text === ';') begins = at + 1
+    if (token.kind !== 'name' || token.text !== 'sys') return true
+    if (text(at + 1) === '.' && text(at - 1) !== '.') return OF_SYS.has(text(at + 2) ?? '')
+    if (text(begins) === 'import') return text(at + 1) !== 'as' && text(at - 1) !== '.'
+    if (text(begins) !== 'from' || at !== begins + 1) return false
+    const end = tokens.findIndex((each, n) => n > at && (each.kind === 'line' || each.text === ';'))
+    const named = tokens.slice(at + 2, end < 0 ? undefined : end)
+    return named.every(({ kind, text: each }) => (kind === 'name' ? OF_SYS.has(each) : each !== '*'))
+  })
+}
 
 /** The same, but it may also write what a word of its line names, like sys.argv[2]: no file by a name of its own. */
 export const writesItsWords = (code: string): boolean =>
@@ -117,10 +149,18 @@ export const writesItsWords = (code: string): boolean =>
     (all) => opensToRead(all) || /^sys\.argv\[\d+\]$/.test((all[0] ?? []).map(({ text }) => text).join('')),
   )
 
+/** What may stand in code besides what only edits. */
+interface Besides {
+  /** A module that is loaded after the code did something. */
+  loadsLate?: boolean
+  /** What starts a program (`STARTS`). */
+  starts?: boolean
+}
+
 /** All of `code` only edits, and opens only what `isFine` with the words of open( … ). */
-function opensOnly(code: string, isFine: (all: readonly Token[][]) => boolean): boolean {
-  if (!onlyEdits(code)) return false
-  const tokens = tokensOf(code, 0) ?? []
+function opensOnly(code: string, isFine: (all: readonly Token[][]) => boolean, besides: Besides = {}): boolean {
+  const tokens = tokensOfPython(code)
+  if (tokens === null || unknownIn(tokens, besides) !== null) return false
   const text = (at: number) => tokens[at]?.text
   let hasPaths = false
   let moves = false
@@ -294,7 +334,7 @@ function expressionsIn(body: string): string[] | null {
 }
 
 /** The first name that is not known to be harmless, or that can run a text; `null` where there is none. */
-function unknownIn(tokens: readonly Token[]): string | null {
+function unknownIn(tokens: readonly Token[], { loadsLate = false, starts = false }: Besides = {}): string | null {
   let hasCalled = false
   for (let at = 0; at < tokens.length; at++) {
     const { kind, text } = tokens[at] as Token
@@ -302,7 +342,7 @@ function unknownIn(tokens: readonly Token[]): string | null {
     if (kind !== 'name') continue
     const before = tokens[at - 1]
     if (before?.kind === 'sign' && before.text === '.') {
-      if (!HARMLESS.has(text)) return `.${text}`
+      if (!HARMLESS.has(text) && !(starts && STARTS.has(text))) return `.${text}`
       continue
     }
     const begins =
@@ -312,7 +352,8 @@ function unknownIn(tokens: readonly Token[]): string | null {
       let end = at
       while (end < tokens.length && tokens[end]?.kind !== 'line' && tokens[end]?.text !== ';') end++
       const words = tokens.slice(at, end)
-      if (!begins || hasCalled || !importsHarmless(words)) return words.map((word) => word.text).join(' ')
+      if (!begins || (hasCalled && !loadsLate) || !importsHarmless(words, starts))
+        return words.map((word) => word.text).join(' ')
       at = end - 1
       continue
     }
@@ -322,13 +363,15 @@ function unknownIn(tokens: readonly Token[]): string | null {
 }
 
 /** import a, b.c as d, and from a.b import c, d as e. */
-function importsHarmless(words: readonly Token[]): boolean {
+function importsHarmless(words: readonly Token[], starts: boolean): boolean {
   const names = words.map(({ text }) => text).filter((text) => text !== '(' && text !== ')')
   const isFrom = names[0] === 'from'
   const at = isFrom ? names.indexOf('import') : 0
   if (at < 0) return false
   const isModule = (parts: readonly string[]) =>
-    MODULES.has(parts[0] ?? '') && parts.slice(1).every((part) => part === '.' || HARMLESS.has(part))
+    (starts && parts.length === 1 && parts[0] === STARTS_BY) ||
+    (MODULES.has(parts[0] ?? '') && parts.slice(1).every((part) => part === '.' || HARMLESS.has(part)))
+  const isKnown = (name: string) => HARMLESS.has(name) || (starts && STARTS.has(name))
   if (isFrom && !isModule(names.slice(1, at))) return false
   const all: string[][] = [[]]
   for (const name of names.slice(at + 1))
@@ -341,6 +384,6 @@ function importsHarmless(words: readonly Token[]): boolean {
       const what = as < 0 ? each : each.slice(0, as)
       const called = as < 0 ? [] : each.slice(as + 1)
       if (called.length > 1 || called.some((name) => !/^[A-Za-z]\w*$/.test(name))) return false
-      return isFrom ? what.length === 1 && HARMLESS.has(what[0] ?? '') : isModule(what)
+      return isFrom ? what.length === 1 && isKnown(what[0] ?? '') : isModule(what)
     })
 }

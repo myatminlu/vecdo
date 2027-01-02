@@ -1,5 +1,6 @@
 import { type Piece, PUT_IN, piecesOfPython, piecesOfScript } from './code-pieces.ts'
 import { NAME, partsWith } from './letters.ts'
+import { onlyReadsAndStarts } from './only-edits.ts'
 
 // Which programs code of JavaScript or Python starts, like git of execFileSync('git', ['show', rev]). The code is taken apart
 // as its language reads it, so a text that only stands there, like a line that a test judges, is no command, and it makes no
@@ -170,6 +171,25 @@ function partedBy(pieces: Pieces, sign: string): Piece[][] {
   return parts
 }
 const inList = (pieces: Pieces): Piece[][] => partedBy(pieces, ',').filter((each) => each.length > 0)
+/** What a call gets besides its program and the words of that, like cwd=x and { cwd: x }. */
+const optionsOf = (rest: readonly Pieces[]): readonly Pieces[] =>
+  rest.flatMap((each) => (isSign(each[0], '{') ? inList(within(each) ?? []) : [each]))
+/** Shells that read a line as Vecdo does, by the names that code gives them. */
+const ARE_SHELLS = setOf(`sh bash dash zsh /bin/sh /bin/bash /bin/dash /bin/zsh /usr/bin/sh /usr/bin/bash /usr/bin/dash
+  /usr/bin/zsh`)
+const YES_OR_NO = setOf('true false undefined null True False None')
+/** Whether a value says only whether a shell gets the line, and not which one: yes or no, or two things compared. */
+const isWhether = (value: Pieces): boolean =>
+  value.length === 1
+    ? value[0]?.kind === 'name' && YES_OR_NO.has(value[0].text)
+    : value.some((piece, at) => isSign(piece, '=') && ['=', '!'].some((sign) => isSign(value[at - 1], sign))) &&
+      !value.some((piece) => ['?', '|', '&', '('].some((sign) => isSign(piece, sign)))
+/** Whether code hands on options that stand elsewhere, as in run(words, **more), so that any may be among them. */
+const handsOnOptions = (pieces: Pieces): boolean =>
+  pieces.some(
+    (piece, at) =>
+      isSign(piece, '*') && isSign(pieces[at + 1], '*') && ['(', ','].some((sign) => isSign(pieces[at - 1], sign)),
+  )
 /** What stands in brackets, where that is all there is, as in ['show', rev]. */
 const within = (pieces: Pieces): Pieces | null =>
   pieces[0]?.kind === 'sign' && CLOSES.has(pieces[0].text) && closeOf(pieces, 0) === pieces.length - 1
@@ -331,6 +351,7 @@ abstract class Code {
     }
     if (words === null) return null
     const hasShell = rest.some((each) => each.some((piece) => isName(piece, 'shell')))
+    if (!this.#isByItself(rest, hasShell)) return null
     // With a shell the words are one line for it, so what stands in them is read once more.
     const ways = [words.join(' '), ...(hasShell && line === null ? [words.map(textOfWord).join(' ')] : [])]
     // A program that reads what comes in, like a shell, may run that.
@@ -346,9 +367,41 @@ abstract class Code {
     return file === '' || file.startsWith(PUT_IN) ? null : ['node', quoted(file)]
   }
 
+  /**
+   * Whether the program is the one that its words name: with executable='/bin/x' another one gets these words, and with
+   * { shell: '/bin/x' } another one than a shell gets the line.
+   */
+  #isByItself(rest: readonly Pieces[], hasShell: boolean): boolean {
+    if (this.namesProgram(rest)) return false
+    return optionsOf(rest).every((option) => {
+      const [name] = option
+      const isProgram = isName(name, 'executable')
+      // { shell } alone is that of the code.
+      const value = this.valueOf(option.length === 1 ? option : option.slice(2))
+      if (!isProgram && (!isName(name, 'shell') || this.#saysWhether(value))) return true
+      const [only, ...more] = value
+      return (hasShell || !isProgram) && more.length === 0 && only?.kind === 'text' && ARE_SHELLS.has(only.text)
+    })
+  }
+
+  /** The same of a value, also by a name that the code gives it once and uses only there. */
+  #saysWhether(value: Pieces): boolean {
+    if (isWhether(value)) return true
+    const places = value.length === 1 && value[0]?.kind === 'name' ? (this.places.get(value[0].text) ?? []) : []
+    const [given] = places
+    if (places.length !== 2 || !given || !isSign(given.pieces[given.at + 1], '=') || !this.isGiven(given)) return false
+    const [only, next] = given.pieces.slice(given.at + 2)
+    return only !== undefined && isWhether([only]) && this.endsBefore(next)
+  }
+
+  /** Whether one of the words behind the first of a call is the program by its place alone. */
+  protected namesProgram(_rest: readonly Pieces[]): boolean {
+    return false
+  }
+
   /** How it goes to where it works: nowhere, as its words say, or either where they may only say so when they run. */
   #foldersOf(rest: readonly Pieces[]): string[] {
-    const options = rest.flatMap((each) => (isSign(each[0], '{') ? inList(within(each) ?? []) : [each]))
+    const options = optionsOf(rest)
     const folder = options.find(([name]) => isName(name, 'cwd'))
     if (folder) return [`cd ${quoted(this.textOf(folder.slice(2)) || PUT_IN)} && `]
     const mayHave = options.some((each) => each.length === 1 || isSign(each[0], '.') || isSign(each[0], '*'))
@@ -883,6 +936,11 @@ class Python extends Code {
     return program === '' || program.includes(MORE) ? null : [program, ...words]
   }
 
+  /** The third one of subprocess, whatever the first says: run(['ls'], 0, '/tmp/go'). */
+  protected override namesProgram([, third]: readonly Pieces[]): boolean {
+    return third !== undefined && !isSign(third[1], '=') && !isName(third[0], 'None') && !isSign(third[0], '*')
+  }
+
   protected isGiven({ pieces, at }: Place): boolean {
     return this.#begins(pieces, at)
   }
@@ -898,4 +956,16 @@ export function begunByScript(code: string, depth = 0): Begun | null {
 export function begunByPython(code: string, depth = 0): Begun | null {
   const parts = piecesOfPython(code)
   return parts && new Python(parts, depth).begun()
+}
+
+/**
+ * The lines that code of Python starts which only reads and prints besides, so that they are all that it does: `null`
+ * where it does more, or nobody can tell each of them.
+ */
+export function linesOfReader(code: string): readonly string[] | null {
+  const begun = onlyReadsAndStarts(code) ? begunByPython(code) : null
+  if (!begun || begun.isHidden || begun.runsWords || begun.reaches.length > 0) return null
+  if (piecesOfPython(code)?.some(handsOnOptions) !== false) return null
+  // By other variables, like PATH, the same name may be another program.
+  return begun.words.includes('env') ? null : begun.lines
 }

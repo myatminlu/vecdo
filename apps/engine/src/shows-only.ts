@@ -1,4 +1,5 @@
 import { composeStart, dockerGlobals } from './databases.ts'
+import { fits, form, split as setOf, takenApart } from './line-forms.ts'
 import { isScriptName } from './shell.ts'
 import { perlShows } from './shows-perl.ts'
 
@@ -30,6 +31,23 @@ const verb =
     const at = args.findIndex((arg) => !front.test(arg))
     return verbs.test(args[at] ?? '')
   }
+
+/** Each of its words is one of this form, and written out. `one of`: options of which it needs one. */
+const inForm = (parts: Parameters<typeof form>[0], needs: readonly string[] = []): Shows => {
+  const its = form(parts)
+  const has = (args: readonly string[]) => takenApart(args, its)?.options.some(({ name }) => needs.includes(name))
+  return (args) => known(args) && fits(args, its) && (needs.length === 0 || has(args) === true)
+}
+/** Its words are one of these lines. */
+const oneOf = (...lines: readonly string[]): Shows => {
+  const all = new Set(lines)
+  return (args) => all.has(args.join(' '))
+}
+/** Its first word is one of these, after options of `front` alone. */
+const firstOf = (words: string, front = ''): Shows => {
+  const [verbs, before] = [setOf(words), setOf(front)]
+  return (args) => verbs.has(args.find((arg) => !before.has(arg)) ?? '')
+}
 
 /** Programs that only show something whatever words they get. */
 const ALWAYS = split(
@@ -390,6 +408,9 @@ export const tellsMore = (program: string, args: readonly string[]): boolean =>
   (/awk$/.test(program) && !known(args)) ||
   (program === 'curl' && (!pagesOf(args)?.every(showsPage) || args.some((arg) => /^-[^-]*L|^--loc/.test(arg)))) ||
   (program === 'wget' && !others(args).every((page) => showsPage(page) && IS_NEAR.test(page)))
+/** Whether a program tells another computer a value of the server that the line does not have, or a name that find found. */
+export const tellsOfServer = (program: string, args: readonly string[]): boolean =>
+  asksAnother(program, args) && args.some((arg) => arg.includes('{}') || isOfServer(arg))
 /** Whether a program sends what comes in to another computer. */
 export const sendsInput = (program: string, args: readonly string[]): boolean =>
   asksAnother(program, args) && takesInput(program, args)
@@ -570,6 +591,33 @@ const SHOWS: Record<string, Shows> = {
     args.every((arg, n) => /^(-q?[tT]|-q|-C)$/.test(arg) || args[n - 1] === '-C'),
   dockerd: (args) => /^--validate( --config-file[ =]\/[\w./-]+)?$/.test(args.join(' ')),
   supervisorctl: (args) => args[0] === 'status',
+  // The fingerprints of keys, or which of them a host has. All else of it makes, changes or removes one.
+  'ssh-keygen': inForm({ letters: 'lBv', takes: 'fEF', most: 0 }, ['l', 'B', 'F']),
+  // What the system wrote down of itself. Never -o, which writes a file.
+  sar: inForm({ alone: '--human --pretty', letters: 'AbBdFHhpqrSuvWwyz', takes: 'fiImnPse' }),
+  // Never -u, -r and the like, which change what it has written down.
+  vnstat: inForm({
+    alone: '--oneline --short --json --xml --hours --days --months --years --top --iflist -hg',
+    ...{ valued: '--iface --begin --end --limit', letters: '5hdmytsq', takes: 'i' },
+  }),
+  chage: inForm({ letters: 'l', least: 2, most: 1 }, ['l']),
+  // Without a form of its own, in which #( … ) runs something.
+  tmux: oneOf('ls', 'list-sessions', 'list-clients', 'list-windows', 'list-windows -a', 'list-panes', 'list-panes -a'),
+  screen: oneOf('-ls', '-list'),
+  mailq: oneOf(''),
+  // Never -t, which starts a test, nor -s, -S, -o and -l, which may set something.
+  smartctl: inForm({
+    alone: '--all --health --info --xall --attributes --capabilities --scan',
+    ...{ valued: '--device', letters: 'aHixAc', takes: 'd' },
+  }),
+  // Never its parameters, in which the sign-ins to others stand.
+  rabbitmqctl: firstOf(
+    `status cluster_status version ping list_queues list_exchanges list_bindings list_connections list_channels
+    list_consumers list_users list_vhosts list_permissions list_user_permissions list_policies`,
+    '-q --quiet',
+  ),
+  // Never show, jlist and the like, which have all variables of a program.
+  pm2: firstOf('ls list status logs ping'),
   apt: apt(/^(list|show|search|policy)$/),
   'apt-cache': apt(/^(policy|show|showpkg|search|madison|depends|rdepends|stats|pkgnames)$/),
   'apt-mark': apt(/^(showhold|showauto|showmanual)$/),
@@ -586,11 +634,13 @@ const SHOWS: Record<string, Shows> = {
       args,
     ),
   openssl: (args) =>
-    args[0] === 'version' ||
+    (args[0] === 'version' && args.slice(1).every((arg) => OPENSSL_SAYS.has(arg))) ||
     (args[0] === 'x509' && only(X509)(args) && !args.some((arg) => arg.includes('://'))) ||
     (args[0] === 's_client' &&
       only(/^-(connect|servername|showcerts|brief|quiet|tls1_2|tls1_3|starttls|alpn|status)$/)(args)),
 }
+/** What openssl says of itself. */
+const OPENSSL_SAYS = setOf('-a -b -c -d -e -f -m -o -p -r -v')
 const X509 =
   /^-(in|noout|dates|subject|issuer|enddate|startdate|text|fingerprint|serial|sha1|sha256|ext|checkend|nameopt|inform|email|hash)$/
 function disks(args: readonly string[]): boolean {

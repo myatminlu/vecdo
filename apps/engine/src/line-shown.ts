@@ -208,6 +208,8 @@ export const mayStart = (name: string): boolean =>
 /** Whether the words of a program show all that it starts. `isFed`: xargs puts other words behind them. */
 export function isShown(name: string, args: readonly string[], call: Call, isFed: boolean): boolean {
   if (READS.has(name)) return true
+  // With this word alone a program says which one it is, and ends.
+  if (!isFed && args.length === 1 && args[0] === '--version') return true
   if (CLOSES.has(name)) return args.length === 0
   // In zsh a command may stand right behind the test after which it runs.
   if (name === '[[') return !args.slice(0, -1).includes(']]')

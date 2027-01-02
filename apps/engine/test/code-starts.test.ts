@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { type Begun, begunByPython, begunByScript } from '../src/code-starts.ts'
+import { type Begun, begunByPython, begunByScript, linesOfReader } from '../src/code-starts.ts'
 import { perlStartsNothing } from '../src/shows-perl.ts'
 
 // Which programs code starts, as lines of sh. $UNSAID is what only the code knows, and what nobody can follow is hidden.
@@ -41,7 +41,7 @@ describe('JavaScript', () => {
     expect(script(`${CP}execFileSync(process.execPath, ['y.mjs'])`)).toEqual(['node y.mjs'])
     // With a shell the words are one line for it.
     expect(script(`${CP}spawnSync('git log | head', { shell: true })`)).toContain('git log | head')
-    expect(script(`${CP}spawn('git', ['log', '; date'], { shell })`)).toContain('git log ; date')
+    expect(script(`${CP}const shell = true\nspawn('git', ['log', '; date'], { shell })`)).toContain('git log ; date')
   })
 
   test('in whatever way the code comes to the module that starts programs', () => {
@@ -335,6 +335,43 @@ describe('Perl', () => {
     ])
       expect(perlStartsNothing(code), code).toBe(false)
   })
+})
+
+test('the lines of code that only reads besides are told, and of any other none is enough', () => {
+  const SP = 'import os, subprocess, sys\n'
+  for (const [code, lines] of [
+    [`${SP}print(subprocess.run(['docker', 'ps', '-a'], capture_output=True).stdout)`, ['docker ps -a']],
+    [`${SP}os.system('df -h')\nprint(subprocess.getoutput('uptime | cut -c1-9'))`, ['df -h', 'uptime | cut -c1-9']],
+    [`${SP}subprocess.run('ls', shell=True, executable='/bin/bash')`, ['ls']],
+    ['import json\nprint(json.load(open("a")))', []],
+    // What only the code knows is no word that anybody takes for one that only looks.
+    [`${SP}for name in names: subprocess.run(['docker', name, 'web'])`, ['docker "$UNSAID" web']],
+  ] as const)
+    expect([code, linesOfReader(code)]).toEqual([code, lines])
+  for (const code of [
+    // It does more itself.
+    `${SP}subprocess.run(['ls'])\nos.remove('a')`,
+    `${SP}open('a', 'w').write(subprocess.getoutput('ls'))`,
+    // The name of the program says not which one runs.
+    `${SP}subprocess.run(['ls'], env={'PATH': '/tmp/x'})`,
+    `${SP}subprocess.run(['ls'], executable='/tmp/go')`,
+    `${SP}subprocess.run('ls', shell=True, executable='/tmp/go')`,
+    `${SP}subprocess.run('ls', shell=True, executable=sys.argv[1])`,
+    // The program is a word that it gets, or a list that nobody sees.
+    `${SP}subprocess.run(['ls'], 0, '/tmp/go')`,
+    `${SP}subprocess.run(['ls'], **options)`,
+    `${SP}subprocess.run(sys.argv[1:])`,
+    `${SP}subprocess.run(*given)`,
+    `${SP}run = subprocess.run\nrun(['ls'])\ngetattr(subprocess, name)(['ls'])`,
+  ])
+    expect([code, linesOfReader(code)]).toEqual([code, null])
+  expect(linesOfReader(`${SP}subprocess.run(['ls'], 0, None, timeout=2 ** 3)`)).toContain('ls')
+  // In JavaScript too another shell than one that is known may get the line.
+  for (const shell of [`'/bin/bash'`, 'true', `process.platform === 'win32'`])
+    expect([shell, script(`${CP}execSync('ls', { shell: ${shell} })`)]).toEqual([shell, ['ls']])
+  for (const shell of [`'/tmp/go'`, `process.argv[2] + 'x'`, 'SHELL', `a === b ? '/tmp/go' : 'sh'`])
+    expect([shell, script(`${CP}execSync('ls', { shell: ${shell} })`)]).toEqual([shell, 'hidden'])
+  expect(script(`${CP}const shell = '/tmp/go'\nexecSync('ls', { shell })`)).toBe('hidden')
 })
 
 test('too much to look at, too deep or too long is hidden or read once', { timeout: 20_000 }, () => {

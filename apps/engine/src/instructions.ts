@@ -954,12 +954,16 @@ export const dueFollowUp = ({ title, createdAt, dueAt, onlyReads }: FollowUp, no
     [
       `It is ${day(now)} now. Vecdo goes on here by itself with the follow-up "${title}", planned in this chat on ${day(createdAt)}${late}. The user is not watching.`,
       onlyReads
-        ? 'It only reads and reports: change no file, and use no command or tool that changes something, here or anywhere else, since Vecdo refuses them.'
+        ? 'It only reads and reports: change no file, and use no command or tool that changes something, here or anywhere else, since Vecdo refuses them. Where it is too early to tell, you may plan one more look with follow_up, without changes.'
         : `It works like any message: ${full ? NOBODY_IS_ASKED : 'Vecdo asks the user before what cannot be undone or leaves this computer'}.`,
       'Look at how things are now, not at what was said back then. Say first what you found and what it means, short, and then what the user should decide, if anything.',
     ].join(' '),
   )
 }
+
+/** What a look that only reads hears when it plans the next one, and so many went before it without the user. */
+export const looksInARow = (count: number) =>
+  `These are ${count} looks in a row here without a word of the user: plan one more only while something can still come of it, and say in your answer what is known by now.`
 
 /** One thing that a wake-up tells a chat, with all that the engine read about it in its database. */
 export interface WakeNews {

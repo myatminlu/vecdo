@@ -48,6 +48,8 @@ import { leavesClients } from './in-container.ts'
 import { endOf, hasOne, isOf, lettersOf, NAME, placesWith, setOf, wordsIn } from './letters.ts'
 import { elementsIn } from './line-runs.ts'
 import { mayBecomeMore } from './line-starts.ts'
+import { comesInto, askedThere as sshIn } from './line-there.ts'
+import { secretsOf } from './masking.ts'
 import { onlyEdits as onlyEditsFiles, onlyReads } from './only-edits.ts'
 import { onlyLookedFor, onlyShown, readsOf, textsShown } from './only-shown.ts'
 import { askedOfSsh, isGitServer, isHost } from './over-ssh.ts'
@@ -66,7 +68,7 @@ import {
   waysHere,
 } from './over-there.ts'
 import { readItself } from './own-files.ts'
-import type { Part } from './parts.ts'
+import { isLater, type Part } from './parts.ts'
 import { isInside as isWithin, realPath, SYSTEM_FOLDERS as SYSTEM_PLACES, withDrive } from './platform.ts'
 import { isRefName, type Push, pushWords, type Spec, type WrittenRef } from './pushes.ts'
 import { type GitFolders, writtenBy } from './refs.ts'
@@ -167,9 +169,9 @@ export interface Concern {
   /** How the same can be done so that Vecdo can tell more of it, and it may need nobody (`wayWords`). */
   way?: Way
   /**
-   * It says no more than that Vecdo cannot tell which files go, or in whose repository git works: nothing that it knows of
-   * that is the user's, and all that it may be stands in the line (said-in-line.ts). So whoever reads all of the line may
-   * tell it in its place (line-fates.ts).
+   * It says no more than that Vecdo cannot tell which files go, in whose repository git works, or whether a line for
+   * another computer only looks there: nothing that it knows of that is the user's, and all that it may be stands in the
+   * line (said-in-line.ts, changes-there.ts). So whoever reads all of the line may tell it in its place (line-fates.ts).
    */
   untold?: true
   /**
@@ -12523,6 +12525,7 @@ export const MAY_BE_UNTOLD: ReadonlySet<string> = new Set([
   ...['Delete files?', 'Delete folders?', 'Empty files?', 'Move to the Trash?'],
   'Discard changes in a checkout outside the task?',
   ...[...THROWN].filter((title) => title !== 'Work directly on the main branch?'),
+  'Run this on another computer?',
 ])
 
 /** Not on Windows yet, whose paths and links nobody tried this with: there it is asked as before. */
@@ -13859,9 +13862,15 @@ const UNSEEN_THERE: Done = { ...doneThere(':'), reads: false, unread: 'what come
  */
 function askedThere(
   done: readonly Done[],
-  { there, deletes, place, sure }: { there: Concern; deletes: string; place: string; sure: boolean },
+  {
+    there,
+    deletes,
+    place,
+    sure,
+    isAll = false,
+  }: { there: Concern; deletes: string; place: string; sure: boolean; isAll?: boolean },
 ): Concern[] | null {
-  const first = (what: 'deletes' | 'unread' | 'database' | 'over' | 'other') =>
+  const first = (what: 'deletes' | 'unread' | 'database' | 'over' | 'other' | 'known') =>
     done.map((one) => one[what]).find((found) => found !== null) ?? null
   const secrets = done.some((one) => one.secrets) ? [secret('Read a password or key?')] : []
   if (sure && done.every(({ reads }) => reads)) return secrets.length > 0 ? secrets : null
@@ -13880,7 +13889,10 @@ function askedThere(
   const changes = gone ?? database ?? first('other') ?? done.find((one) => one.over !== null && !one.couldAdd)?.over
   const isUnclear = !sure || unread !== null || over !== null || done.some((one) => one.unclear !== null)
   const way = changes == null && isUnclear ? { way: 'plain' as const } : {}
-  return [{ ...there, ...way }, ...(title === null ? [] : [{ ...data(title), ...way }]), ...secrets]
+  // Nothing of it is known to change anything there: Vecdo only does not know it as what looks.
+  const isUntold = isAll && (gone ?? database ?? over ?? first('known')) === null
+  const untold = isUntold ? { untold: true as const } : {}
+  return [{ ...there, ...way, ...untold }, ...(title === null ? [] : [{ ...data(title), ...way }]), ...secrets]
 }
 
 /**
@@ -13900,6 +13912,8 @@ const otherComputer: Rule = (args, at) => {
   let isSent = false
   /** Its files go to a computer that the user knows. */
   let isKnown = true
+  /** It says with which settings it would go to a host, like `ssh -G shop-1`, and goes to none. */
+  let isShown = false
   for (const way of ways) {
     const asked = askedOfSsh(way)
     const { host, line, settings } = asked
@@ -13912,12 +13926,23 @@ const otherComputer: Rule = (args, at) => {
       own !== null &&
       !/^\s*(match|include|proxycommand|localcommand|knownhostscommand|remotecommand)\b/im.test(own)
     if (!isPlain || asked.opens) more = true
-    if (asked.shows) continue
+    if (asked.shows) {
+      isShown = true
+      continue
+    }
     hosts.add(host)
     if (!asked.direct || !knowsHost(host)) isKnown = false
     for (const input of asked.closed ? (['nothing'] as const) : inputs) {
+      const all = line === null ? UNSEEN_THERE : doneThere(line, input)
+      const runsIt = input === 'unknown' && (line === null || all.runsInput)
+      // To a computer of which nobody says that it is the user's, no file goes by itself.
+      const scripts = runsIt && asked.direct && knowsHost(host) && !sendsKeys(at) ? scriptsSent(at) : []
+      if (scripts.length > 0) {
+        for (const text of scripts) done.push(doneThere(line ?? 'sh', { text }))
+        continue
+      }
       if (input === 'unknown') isSent = true
-      if (line !== null) done.push(doneThere(line, input))
+      if (line !== null) done.push(all)
       // It says who is known there, and runs nothing.
       else if (isGitServer(host) && input === 'nothing') continue
       else if (input === 'nothing') more = true
@@ -13927,7 +13952,7 @@ const otherComputer: Rule = (args, at) => {
   const there = deploy('Run this on another computer?')
   if (unseen) done.push(UNSEEN_THERE)
   if (done.length === 0)
-    return more || !sure || (hosts.size === 0 && !args.some((arg) => /^-[VQ]/.test(arg))) ? there : null
+    return more || !sure || (hosts.size === 0 && !isShown && !args.some((arg) => /^-[VQ]/.test(arg))) ? there : null
   const isAlone = sure && !more
   // What nobody can see may have a password or a key in it.
   const isData = isKnown && !sendsKeys(at) && (!isSent || isKnownData(at.call, at))
@@ -13938,10 +13963,57 @@ const otherComputer: Rule = (args, at) => {
     }
   const names = [...hosts]
   const place = names.length === 0 ? 'another computer' : names.length > 3 ? `${names.length} computers` : listed(names)
-  const asked = askedThere(done, { there, deletes: `Delete data on ${place}?`, place, sure: isAlone })
+  // Of a computer that the user's own ssh does not know nobody can say what goes there, whatever it does.
+  const how = { there, deletes: `Delete data on ${place}?`, place, sure: isAlone, isAll: !more && isKnown }
+  const asked = askedThere(done, how)
   // Data that Vecdo cannot see goes there, though the line there only reads: to a computer of which nobody says that it is
   // the user's, or it may have keys.
   return asked === null && isSent && !isData ? there : asked
+}
+
+/**
+ * The text in a file that goes with a call of ssh to run there, like look.sh of `ssh shop-1 sh < look.sh`, so that it
+ * counts like the same text in the line. Where the line itself writes it first, there are two: what it writes, and what is
+ * there now and goes where that fails. None for every other call, where anything else in the line may write into the file,
+ * and for a text with a password or a key in it.
+ */
+function scriptsSent(at: Place): readonly string[] {
+  const { call, dialect, line = '' } = at
+  const isAlone = (judgedNow()?.lineList ?? []).every((each) => each === line)
+  if (!call || dialect !== 'sh' || call.stdin !== '' || !isAlone) return []
+  const calls = callsOf(line, 'sh')
+  const own = calls.find(({ words, stdin }) => stdin === '' && words.join('\0') === call.words.join('\0'))
+  const comes = own && !own.appends && sshIn(own)?.known ? comesInto(own, calls) : null
+  if (comes === null || comes === 'unknown' || comes.file === undefined) return []
+  const path = placeSent(comes.file, at)
+  const now = path === null ? null : diskText(path)
+  if (comes.text === undefined ? !calls.every((each) => each === own || leavesFiles(each)) : path === null) return []
+  const isGone = comes.text !== undefined && path !== null && !existsSync(path)
+  if (now === null && !isGone) return []
+  const texts = [comes.text, now].filter((text) => typeof text === 'string')
+  return texts.some((text) => secretsOf(text).length > 0) ? [] : texts
+}
+
+/** Whether a call writes into no file, also not by another name, which may be a link to the same one. */
+function leavesFiles(call: Call): boolean {
+  const { own } = ownWords(call)
+  const [program = ''] = own
+  const isKnown = WRITES_NO_FILE.has(program) || showsAlways(program) || OF_LOOP.has(program) || onlyGives(own)
+  return isKnown && !isLater(call.part) && (call.outputs ?? []).every((file) => file === '/dev/null')
+}
+const OF_LOOP = new Set(['for', 'done'])
+
+/** Where a file lies that goes to another computer, by its name (`comesInto`), `null` where Vecdo cannot tell. */
+function placeSent(file: string, at: Place): string | null {
+  // In quotes a ~ is a folder of that name.
+  if (file.startsWith('~') && ["'~", '"~', '\\~'].some((sign) => (at.line ?? '').includes(sign))) return null
+  const temporary = '$TMPDIR/'
+  const name = file.startsWith(temporary)
+    ? join(temporaryOf(at.workspace) ?? tmpdir(), file.slice(temporary.length))
+    : file
+  // After cd "$X" a name may be any file.
+  const isWhole = isAbsolute(name) || name.startsWith('~/') || name.startsWith('$HOME/')
+  return at.unsure && !isWhole ? null : placeOf(name, at)
 }
 
 /**
@@ -14033,6 +14105,10 @@ const WRITES_NO_FILE = new Set(['cd', 'mkdir', 'set', 'test', '[', 'date', 'ssh'
 /** What changes the folder in sh, and whether it names it: only the shell knows where cd -, cd -P x and popd lead. */
 const MOVES = new Set(['cd', 'pushd', 'popd'])
 const namesFolder = ([, name = '-', ...more]: readonly string[]) => more.length === 0 && !'-+'.includes(name.charAt(0))
+/** Whether words only give variables a value, like H=shop-1, but not PATH=., by which cat may be another program. */
+const onlyGives = (words: readonly string[]): boolean =>
+  words.every((word) => ASSIGNMENT.test(word) && isHarmlessName(word.split('=')[0] ?? ''))
+
 /**
  * Whether a line writes no file but with what is known, and goes only to folders that it names, so that a name in it has
  * what stood there before.
@@ -14049,9 +14125,7 @@ function writesOnlyKnown(line: string, at: Place): boolean {
     const [program = ''] = own
     if (DUMPS.has(program) || HANDS_ON.has(program)) return isSource(call, at)
     if (MOVES.has(program) && !namesFolder(own)) return false
-    // H=shop-1 alone, but not PATH=., by which cat may be another program.
-    const isGiven = own.every((word) => ASSIGNMENT.test(word) && isHarmlessName(word.split('=')[0] ?? ''))
-    const isKnown = isGiven || WRITES_NO_FILE.has(program) || showsAlways(program)
+    const isKnown = onlyGives(own) || WRITES_NO_FILE.has(program) || showsAlways(program)
     return isKnown && (call.outputs ?? []).every((file) => file === '/dev/null')
   })
 }

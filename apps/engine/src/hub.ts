@@ -390,7 +390,9 @@ export class Hub {
     if (name === NOT_NEEDED.name && this.#steps)
       return this.#notNeeded(caller, this.#steps, String(args.step ?? '').trim(), String(args.why ?? '').trim())
     const own = [...(this.#tasks?.tools ?? []), ...(this.#browser?.tools ?? [])].find((tool) => tool.name === name)
-    if (own && caller.onlyReads && own.annotations?.readOnlyHint !== true && !GOES_TO_PAGE.has(name)) {
+    // One more look at a time to come that only reads too, which a run of an automation does not need: it comes again.
+    const isLook = name === 'follow_up' && args.changes !== true && caller.runId === null
+    if (own && caller.onlyReads && own.annotations?.readOnlyHint !== true && !GOES_TO_PAGE.has(name) && !isLook) {
       return failure(onlyReports(`use ${name}`))
     }
     if (this.#tasks?.has(name)) return this.#tasks.call(caller, name, args)

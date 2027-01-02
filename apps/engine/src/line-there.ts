@@ -1,8 +1,20 @@
 import { basename } from 'node:path'
+import { IN_NAMES, isWritten } from './line-forms.ts'
 import { leadIn } from './line-leads.ts'
-import { callsOf, getsToRun, isOwnStarter, type Language, looksInto, textInto, unseenIn } from './line-runs.ts'
+import {
+  around,
+  callsOf,
+  getsToRun,
+  type Into,
+  isOwnStarter,
+  type Language,
+  looksInto,
+  textInto,
+  unseenIn,
+} from './line-runs.ts'
 import { mayBecomeMore, startedBy } from './line-starts.ts'
-import { type Call, ownWords, programOf } from './shell.ts'
+import { isLater } from './parts.ts'
+import { AS_TEXT, type Call, ownWords, programOf } from './shell.ts'
 
 // What a command line runs on another computer through ssh, for its reader (line-files.ts).
 //
@@ -26,10 +38,14 @@ export interface Goes {
   host: string
   /** In which language it runs there, or `null` for data. */
   runs: Language | null
+  /** What runs it went into another folder before (`looksInto`). */
+  moves?: boolean
   /** What its reader is told of that, beside its name. */
   as: string
   /** What the text here has to be, so that it is the one there. */
   sum?: string
+  /** The line itself writes it first, with a text that is looked into already: only what is there now counts besides. */
+  isWritten?: true
 }
 
 /** What a line does on one other computer. */
@@ -130,7 +146,7 @@ export function thereIn(calls: readonly Call[], copyOf: CopyOf = () => null): Th
     const there: There = { host, files: [], hidden: [] }
     if (!known) there.hidden.push(`Where ${host} is, by the options of ssh in this line`)
     if (filled) there.hidden.push(`What a value of this line is when it goes to ${host}`)
-    const input = inputOf(call)
+    const input = comesInto(call, calls)
     const proven = provenIn(line, host, copyOf)
     if (proven) {
       const { path, copy, runs } = proven
@@ -138,25 +154,34 @@ export function thereIn(calls: readonly Call[], copyOf: CopyOf = () => null): Th
       if (input) there.hidden.push(`What comes into ${path} on ${host}`)
       return [there]
     }
-    const { hidden, reads } =
+    const into = (comesIn: Into['comesIn']) =>
       line === ''
-        ? { hidden: [], reads: 'sh' as const }
-        : looksInto(line, { language: 'sh', host, comesIn: input !== null })
-    there.hidden.push(...hidden)
+        ? { hidden: [], reads: 'sh' as const, moves: false }
+        : looksInto(line, { language: 'sh', host, comesIn })
+    // What a program gets may say that it only looks. Whoever runs it runs the file all the same, whatever is in that.
+    const { reads, moves } = into(input !== null)
+    there.hidden.push(...into(knownOf(input)).hidden)
     if (reads && !input) there.hidden.push(`What a program on ${host} gets to run`)
     if (input === 'unknown') there.hidden.push(`What comes in for ${host}`)
-    else if (input && 'text' in input && reads) there.hidden.push(...unseenIn(input.text, reads, host, true))
-    else if (input && 'file' in input)
-      there.files.push({
-        name: input.file,
-        ...{ host, runs: reads, as: reads ? `its text runs on ${host}` : `its text goes to ${host}` },
-      })
+    else if (input) {
+      const { file, text } = input
+      if (text !== undefined && reads) there.hidden.push(...unseenIn(text, reads, host, true, moves))
+      const as = reads ? `its text runs on ${host}` : `its text goes to ${host}`
+      const how = { ...(moves && { moves }), ...(text !== undefined && { isWritten: true as const }) }
+      if (file !== undefined) there.files.push({ name: file, host, runs: reads, as, ...how })
+    }
     return [there]
   })
 }
 
+const NOWHERE = '/dev/null'
+
 /** Commands that may stand beside ssh in a line, and cd: they start nothing, and what they do stands in their words. */
 const BESIDE = new Set(['cat', 'cut', 'date', 'echo', 'grep', 'head', 'printf', 'tail', 'tr', 'true', 'uniq', 'wc'])
+
+/** Whether a call is one of these, which also leaves every file as it is but one that its output goes to. */
+const isBeside = ({ words: [program = '', folder = '', ...more] }: Call): boolean =>
+  program === 'cd' ? isName(folder) && !folder.startsWith('-') && more.length === 0 : BESIDE.has(program)
 
 /**
  * Whether a line runs something on other computers through ssh and does nothing beside that. Only then is all that it
@@ -165,34 +190,105 @@ const BESIDE = new Set(['cat', 'cut', 'date', 'echo', 'grep', 'head', 'printf', 
  */
 export function isOnlyThere(calls: readonly Call[]): boolean {
   const others = calls.filter((call) => !askedThere(call))
-  const isBeside = ({ words: [program = '', folder = '', ...more] }: Call) =>
-    program === 'cd' ? isName(folder) && !folder.startsWith('-') && more.length === 0 : BESIDE.has(program)
-  const writes = calls.some(({ outputs = [] }) => outputs.some((file) => file !== '/dev/null'))
+  const writes = calls.some(({ outputs = [] }) => outputs.some((file) => file !== NOWHERE))
   return others.length < calls.length && others.every(isBeside) && !writes
 }
 
-/** What comes into a call: a text of the line, a file, what nobody can tell, or nothing. */
-function inputOf(call: Call): { text: string } | { file: string } | 'unknown' | null {
+/**
+ * What comes into a call: a text that stands in the line, a file, what nobody can tell, or nothing. One that the line
+ * itself writes first has both: where that fails, what is there already goes.
+ */
+export type Comes = { text: string; file?: string } | { text?: undefined; file: string } | 'unknown' | null
+
+/** What of that is told to who looks into the line there: its text, that something comes in, or that nothing does. */
+const knownOf = (input: Comes) =>
+  input === null ? false : input === 'unknown' || input.text === undefined ? true : { text: input.text }
+
+/** What comes into a call of a line. */
+export function comesInto(call: Call, calls: readonly Call[]): Comes {
   const { stdin, inputs = [], piped, producer } = call
-  const files = inputs.filter((file) => file !== '/dev/null')
+  const files = inputs.filter((file) => file !== NOWHERE)
+  const ofFile = (file: string, by: Call): Comes => {
+    const how = by.marked?.get(file)
+    // In single quotes a $ leads nowhere.
+    if (!isName(file) || how === null || how?.includes(AS_TEXT) || leadsAway(file, calls)) return 'unknown'
+    const text = writtenBefore(file, by, calls)
+    return text === null ? { file } : { text, file }
+  }
   if (piped) {
     const [program, file = '', ...more] = producer?.words ?? []
-    const isOneFile = program === 'cat' && isName(file) && !file.startsWith('-') && more.length === 0
-    return isOneFile && files.length === 0 && stdin === '' ? { file } : 'unknown'
+    const isOneFile = program === 'cat' && !file.startsWith('-') && more.length === 0
+    return producer && isOneFile && files.length === 0 && stdin === '' ? ofFile(file, producer) : 'unknown'
   }
   const [file] = files
-  if (file !== undefined) return files.length === 1 && stdin === '' && isName(file) ? { file } : 'unknown'
+  if (file !== undefined) return files.length === 1 && stdin === '' ? ofFile(file, call) : 'unknown'
   const text = textInto(call)
   return stdin === '' ? null : text === null ? 'unknown' : { text }
 }
 
-/** Signs that the shell reads in the name of a file, but for the home folder in front of it. */
+/**
+ * The text that a line itself writes into a file before that goes to another computer, as in `cat > go.sh <<'EOF'`, where
+ * this is surely all of it then. `null` for every other file: one that is there already, one that another command of the
+ * line may write, and one whose name may mean another file by then.
+ */
+function writtenBefore(file: string, by: Call, calls: readonly Call[]): string | null {
+  const own = basename(file)
+  const [writer, ...more] = calls.filter(({ outputs = [] }) => outputs.some((each) => basename(each) === own))
+  if (!writer || more.length > 0 || !isWritten(own) || writer.marked?.get(file) !== by.marked?.get(file)) return null
+  const { stdin, piped, inputs, outputs = [], appends } = writer
+  const isPlain = ownWords(writer).join(' ') === 'cat' && stdin !== '' && !piped && !inputs && !appends && !by.appends
+  const [from, to] = [calls.indexOf(writer), calls.indexOf(by)]
+  const isSure = from < to && around(writer.part).every(({ runs }) => runs === 'surely')
+  // From another folder a name means another file.
+  const isWhole = ['/', '$HOME/', '$TMPDIR/'].some((start) => file.startsWith(start))
+  const goes = calls.slice(from, to).some(({ words }) => words[0] === 'cd')
+  if (!isPlain || !isSure || outputs.join('\n') !== file || !(isWhole || (isPlainName(file) && !goes))) return null
+  // Another name may be a link to the same file, and uniq writes into its second one.
+  const leaves = (call: Call) =>
+    !isLater(call.part) &&
+    (askedThere(call) !== null || call.words[0] === 'mkdir' || (isBeside(call) && call.words[0] !== 'uniq')) &&
+    (call.outputs ?? []).every((each) => each === NOWHERE)
+  return calls.every((call) => call === writer || call === by || leaves(call)) ? textInto(writer) : null
+}
+
+/** Signs that the shell reads in the name of a file, but for the home folder or the temporary one in front of it. */
 const SIGNS = '$`*?[]{}()<>|&;!"\'\\\n'
 const isName = (file: string): boolean => {
   const rest = HOMES.find((home) => file.startsWith(home)) ?? ''
   return file !== '' && ![...file.slice(rest.length)].some((letter) => SIGNS.includes(letter))
 }
-const HOMES = ['~/', '$HOME/']
+const HOMES = ['~/', '$HOME/', '$TMPDIR/']
+/** Not in the home folder, which in quotes is a folder of that name. */
+const isPlainName = (file: string): boolean => !file.startsWith('~')
+
+/** What may set any variable, by what stands elsewhere. */
+const SETS_ANY = new Set(['.', 'source', 'eval'])
+
+/** Whether the line may make another folder of the home folder or the temporary one with which a name begins. */
+function leadsAway(file: string, calls: readonly Call[]): boolean {
+  const folder = file.startsWith('$TMPDIR/') ? 'TMPDIR' : HOMES.some((home) => file.startsWith(home)) ? 'HOME' : null
+  return (
+    folder !== null &&
+    calls.some((call) => {
+      const all = ownWords(call)
+      const { words } = startedBy(all)
+      // What stands behind ssh counts for the computer there.
+      const own = askedThere(call) ? all.slice(0, all.length - words.length) : call.words
+      return SETS_ANY.has(words[0] ?? '') || own.some((word) => names(word, folder))
+    })
+  )
+}
+
+/** Whether a word has the name of a variable, and not only its value: `HOME=/tmp`, `-vHOME` or `HOME`, but not `$HOME`. */
+function names(word: string, variable: string): boolean {
+  const pieces = word.split(variable)
+  return pieces.slice(1).some((after, n) => {
+    const before = pieces[n]?.at(-1) ?? ''
+    if (IN_NAMES.has(after[0] ?? '') || (IN_NAMES.has(before) && !word.startsWith('-'))) return false
+    // ${HOME:=/tmp} gives it a value too.
+    return before === '{' ? after.startsWith('=') || after.startsWith(':=') : before !== '$'
+  })
+}
 
 /** The copy that a line there compares first and then runs, alone and once. */
 function provenIn(line: string, host: string, copyOf: CopyOf): { path: string; copy: Copy; runs: Language } | null {

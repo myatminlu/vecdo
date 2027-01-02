@@ -33,6 +33,8 @@ const STARTERS: ReadonlyMap<string, Form> = formsOf({
   lockf: LOCKF,
   nice: form({ valued: '--adjustment', takes: 'n', numbers: true }),
   nohup: form({}),
+  // Not -m and the like, with which the files are those of a container, nor -a, which has all of it.
+  nsenter: form({ alone: '--net --ipc --uts', valued: '--target', letters: 'niu', takes: 't' }),
   'sandbox-exec': form({ takes: 'Dfnp' }),
   stdbuf: form({ valued: '--input --output --error', takes: 'ioe' }),
   // Not -i, -s and -e, which start a shell and an editor, -A and -R, which name a program and a folder of programs, -h,
@@ -64,6 +66,11 @@ const STARTERS: ReadonlyMap<string, Form> = formsOf({
 })
 /** After the options of these may stand variables for the program. */
 const GIVES = new Set(['env', 'sudo'])
+/** The options by which these start it in another folder. */
+const LEADS = new Map([
+  ['env', new Set(['C', '--chdir'])],
+  ['sudo', new Set(['D', '--chdir'])],
+])
 
 /** Whether a program starts the command after it, by its name. */
 export const isStarter = (program: string): boolean => STARTERS.has(programOf(program))
@@ -79,6 +86,8 @@ export interface Started {
   fills: readonly string[]
   /** The values of the options of what starts it, like the folder in which it runs. */
   values: readonly string[]
+  /** That folder alone, where one of them names it. */
+  folders: readonly string[]
 }
 
 /** What a command starts in the end, whatever that is. */
@@ -86,10 +95,11 @@ export function startedBy(all: readonly string[]): Started {
   const by: string[] = []
   const fills: string[] = []
   const values: string[] = []
+  const folders: string[] = []
   const from = withoutValues(all)
   const started = (words: readonly string[], end = words): Started => ({
     ...{ words, before: from.slice(0, from.length - end.length) },
-    ...{ by, fills, values },
+    ...{ by, fills, values, folders },
   })
   let words = from
   for (;;) {
@@ -110,6 +120,7 @@ export function startedBy(all: readonly string[]): Started {
       // `command -v docker` only asks where it is.
       if (name === 'command' && option.toLowerCase() === 'v') return started([], words)
       values.push(value)
+      if (LEADS.get(name)?.has(option)) folders.push(value)
       if (name !== 'xargs') continue
       if (option === 'I') fills.push(value)
       if (option === 'i' || option === '--replace') fills.push(value || '{}')
