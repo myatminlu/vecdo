@@ -190,16 +190,17 @@ export function BotPage(props: PageProps) {
     watch.observe(box)
     return () => watch.disconnect()
   }, [chatId])
-  // A page or a file is as wide as in the panel of a task. The computer was too wide so, as the owner said on 2027-01-02: it
-  // is as wide as the tasks. The user drags the edge of both, also without tabs, and what they choose is kept for each.
+  // The tabs are as wide as the panel of a task, and the user drags the same edge.
+  const [chosenWidth, setChosenWidth] = useState(keptPanelWidth)
+  // The computer was too wide so, as the owner said on 2027-01-02. It is as wide as the tasks, whose edge the user drags too,
+  // also without tabs, and what they choose for these two is kept apart.
   const isPage = pages.list.some(({ name, kind }) => name === pages.shown && kind !== 'computer')
-  const [pageWidth, setPageWidth] = useState(keptPanelWidth)
-  const [ownWidth, setOwnWidth] = useState(() => keptPanelWidth(LIST_WIDTH_KEY))
+  const [listChosen, setListChosen] = useState(() => keptPanelWidth(LIST_WIDTH_KEY))
   const [resizing, setResizing] = useState(false)
-  const width = panelWidth(isPage ? pageWidth : (ownWidth ?? listWidth(wide)), true, wide, useWindowWidth())
+  const width = panelWidth(isPage ? chosenWidth : (listChosen ?? listWidth(wide)), true, wide, useWindowWidth())
   const chooseWidth = (chosen: number | null) => {
-    if (isPage) setPageWidth(chosen)
-    else setOwnWidth(chosen)
+    if (isPage) setChosenWidth(chosen)
+    else setListChosen(chosen)
     keepPanelWidth(chosen, isPage ? undefined : LIST_WIDTH_KEY)
   }
   const tabs = pages.list.length > 0
