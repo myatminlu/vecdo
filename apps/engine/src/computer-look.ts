@@ -603,6 +603,9 @@ $all | ForEach-Object {
  * What WINDOWS_PROGRAMS prints: when it looked, because PowerShell takes a while to start, and then the programs, with
  * their times in units of 100 nanoseconds. The names are those of files, which can have spaces, but Windows says the
  * folder only of some.
+ *
+ * Of a program whose starter has ended Windows still says the number of that, which another program may have by now. So one
+ * that began later is never taken for the starter: the programs of Windows itself were once told as those of a task.
  */
 export function windowsProgramsIn(out: string): Programs | null {
   const [first = '', ...lines] = out.trim().split(/\r?\n/)
@@ -622,7 +625,10 @@ export function windowsProgramsIn(out: string): Programs | null {
       },
     ]
   })
-  return { at, all, placed: true }
+  // Of one that began at this very moment Windows did not say when.
+  const began = new Map(all.filter(({ started }) => started < at).map(({ id, started }) => [id, started]))
+  const isLater = ({ parent, started }: Running) => (began.get(parent) ?? 0) > started
+  return { at, all: all.map((one) => (isLater(one) ? { ...one, parent: 0 } : one)), placed: true }
 }
 
 /** `netstat -ano`: its state is in the language of Windows, but only what listens has no other side, 0.0.0.0:0. */
