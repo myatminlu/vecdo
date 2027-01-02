@@ -54,7 +54,8 @@ function leaves(call: Call, index: number, calls: readonly Call[], inside: Insid
   const { start, env, split: line } = withoutWrappers(words)
   if (line !== undefined || !Object.keys(env).every(isOwn)) return false
   // Not through xargs, whose client gets words that come in.
-  if (words.slice(0, start).some((word) => WRAPPERS.has(programOf(word)) && !STARTS.has(programOf(word)))) return false
+  const isOther = (name: string) => (WRAPPERS.has(name) || name === 'perl') && !STARTS.has(name)
+  if (words.slice(0, start).some((word) => isOther(programOf(word)))) return false
   // Only variables, or command -v of a program.
   if (start >= words.length) return true
   const name = words[start] ?? ''

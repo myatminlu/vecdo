@@ -24,6 +24,7 @@ import {
 import { openAsks, stillOpen } from './asks.ts'
 import { plain, reportOf, wordsOf } from './goal-report.ts'
 import { firstOf, isByAccount, isMoving, StandsLook } from './goal-stands.ts'
+import { same } from './letters.ts'
 import { isUnderWay, type Member, membersOf } from './managing.ts'
 import type { KnownGoal, KnownGoals, KnownPull, KnownPulls, KnownStep, Store } from './store.ts'
 import { readStep } from './todo-marks.ts'
@@ -31,7 +32,7 @@ import { readTodo, type WrittenGoal } from './vecdo-bot-board.ts'
 import { count, lowerFirst, upperFirst } from './vecdo-bot-lines.ts'
 import { isOver, nameOf } from './vecdo-bot-pulls.ts'
 import { endedAs, hasPassed, notFine, overWith, type Stands, standsNow } from './while-away.ts'
-import { type By, keptOf, type Rewritten, same, type WithPhones, withPhones } from './whose-goals.ts'
+import { type By, keptOf, type Rewritten, type WithPhones, withPhones } from './whose-goals.ts'
 import { isAllIn, type Left, leftWords } from './work-left.ts'
 
 // How the goals of the user go on that Vecdo Bot works at, as the owner asked on 2026-12-26: they say once what they want,
@@ -307,8 +308,11 @@ export class BotGoals {
     })
     const gone = [...left].flatMap((goal): KnownGoal[] => {
       if (goal.gone) return now - goal.gone.at < KNOWN_MS ? [goal] : []
-      // What the user took out themselves is as they want it, and a goal without a step was never begun.
-      if ('user' in by || goal.steps.length === 0) return []
+      // A goal without a step was never begun.
+      if (goal.steps.length === 0) return []
+      // What the user took out themselves is as they want it. Where its end was told that stays known, so that one which they
+      // bring back is not told once more.
+      if ('user' in by) return goal.reportedAt === null ? [] : [{ ...goal, gone: { at: now, asked: true } }]
       return [{ ...goal, gone: { at: now, asked: by.asked } }]
     })
     const rewritten = goals.map(({ title, steps }, index) => rewrittenAs(found.get(index), title, steps))

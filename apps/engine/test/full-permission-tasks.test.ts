@@ -215,7 +215,20 @@ test('what the policy does not know is looked for only with full permission, and
   expect((await askedOf(world, shop.id)).map(({ aside }) => aside?.times)).toEqual([1, 1, 1, 1])
 })
 
-test('a task is told once in a turn how it goes without the user, and then it is left out', async () => {
+test('each step that could be done in another way is told so, and when there are too many at once it is left out', async () => {
+  const world = await free()
+  const lines = [TO_MAIN, 'git push origin main:release', 'git push origin HEAD:main', 'git push origin HEAD:release']
+  const shop = await world.task('Shop', together(...lines.map((line) => `run ${line}`)))
+  await world.has('Shop', 'finished')
+  expect((await askedOf(world, shop.id)).map(({ detail, way, aside }) => [detail, way ?? aside?.state])).toEqual([
+    [lines[0], 'own'],
+    [lines[1], 'own'],
+    [lines[2], 'own'],
+    [lines[3], 'left'],
+  ])
+})
+
+test('a task is told once in a turn how one step goes without the user, and then it is left out', async () => {
   const world = await free()
   const hidden = 'git $(echo push) origin main'
   const two = 'git stash clear && git branch -D old'

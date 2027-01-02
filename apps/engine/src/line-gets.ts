@@ -266,7 +266,7 @@ export class Functions {
 }
 
 /** What stands behind the word function in a text, up to the signs with which such a function begins. */
-function namesOfFunctions(text: string): Set<string> {
+export function namesOfFunctions(text: string): Set<string> {
   const words = [...' \t\r;']
     .reduce((all, sign) => all.split(sign).join('\n'), text)
     .split('\n')

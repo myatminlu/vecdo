@@ -145,6 +145,10 @@ posix('what takes something away goes once it is kept, and only alone in its lin
   const cwd = folder()
   for (const [line, what] of [
     ['git branch -D old', 'kept'],
+    ['git update-ref -d refs/tmp/pull-7', 'kept'],
+    ['git update-ref refs/heads/old HEAD', 'kept'],
+    ['git update-ref -d refs/tags/v1', 'unkept'],
+    ['git update-ref -d refs/vecdo/x', 'unkept'],
     ['git stash clear', 'kept'],
     ['git worktree remove ../x', 'kept'],
     ['git push origin --delete old', 'kept'],

@@ -31,7 +31,9 @@ test('a script whose text goes there with the line is seen, in each way in which
     // The shell that a computer starts by itself may be any.
     ['ssh shop-1 < go.sh', 'sh'],
     ["ssh shop-1 'sh -s' < go.sh", 'sh'],
-    ['ssh shop-1 python3 - a < go.sh', 'python'],
+    // In the home folder there nobody else put a module.
+    ['ssh shop-1 python3 - a < go.sh', 'python -I'],
+    ["ssh shop-1 'cd /tmp/x && python3 - a' < go.sh", 'python'],
     ["ssh shop-1 'python3 -I - a' < go.sh", 'python -I'],
   ] as const)
     expect([line, there(line)]).toEqual([
@@ -39,7 +41,15 @@ test('a script whose text goes there with the line is seen, in each way in which
       [
         {
           host: 'shop-1',
-          files: [{ name: 'go.sh', host: 'shop-1', runs, as: 'its text runs on shop-1' }],
+          files: [
+            {
+              name: 'go.sh',
+              host: 'shop-1',
+              runs,
+              as: 'its text runs on shop-1',
+              ...(line.includes('cd ') && { moves: true }),
+            },
+          ],
           hidden: [],
         },
       ],
@@ -111,6 +121,45 @@ test('what comes in is seen only when it is one file or a text of the line', () 
   // A file in the home folder, or with a gap in its name.
   for (const file of ['~/go.sh', '"$HOME/go.sh"', "'my script.sh'"])
     expect([file, hidden(`ssh shop-1 bash -s < ${file}`)]).toEqual([file, []])
+})
+
+test('a script that the line itself writes first is seen as it stands in the line', () => {
+  const sends = (name: string, text = 'docker ps\n') =>
+    `cat > ${name} <<'EOF'\n${text}EOF\nssh shop-1 'bash -s' < ${name}`
+  const written = (line: string) => there(line).flatMap(({ files }) => files.map((file) => file.isWritten === true))
+  for (const line of [
+    ...[sends('go.sh'), sends('/tmp/go.sh'), sends('deploy/go.sh'), sends('"$TMPDIR/x/go.sh"'), sends('$HOME/go.sh')],
+    ...[`mkdir -p deploy; ${sends('deploy/go.sh')} 2>&1 | tail -5; date`, `cd deploy\n${sends('go.sh')} > /tmp/out`],
+    `cat > go.sh <<'EOF'\ndocker ps\nEOF\ncat go.sh | ssh shop-1 bash -s`,
+  ]) {
+    expect([line, hidden(line)]).toEqual([line, []])
+    expect([line, written(line)]).toEqual([line, [true]])
+  }
+  expect(hidden(sends('go.sh', '/tmp/next.sh\n'))).toEqual(['What /tmp/next.sh runs on shop-1'])
+  const text = "cat > go.sh <<'EOF'\ndocker ps\nEOF\n"
+  const goes = 'ssh shop-1 bash -s < go.sh'
+  for (const line of [
+    // What is in it then the line does not say: a value, more of it, a second time, or only sometimes.
+    `cat > go.sh <<EOF\ndocker ps $X\nEOF\n${goes}`,
+    `cat >> go.sh <<'EOF'\ndocker ps\nEOF\n${goes}`,
+    ...[`${text}${text}${goes}`, `false && ${text}${goes}`, `for n in 1 2; do ${text}${goes}; done`],
+    ...[`cat a.sh - > go.sh <<'EOF'\nls\nEOF\n${goes}`, `ls | cat > go.sh; ${goes}`, `${goes}; ${text}`],
+    // Something else may write there too, also by another name for it, and a cat of its own is another one.
+    ...[`${text}node make.mjs; ${goes}`, `${text}cp a.sh go.sh; ${goes}`, `${text}echo a >> go.sh; ${goes}`],
+    ...[`${text}echo a > other.sh; ${goes}`, `${text}uniq a.sh go.sh; ${goes}`, `${text}${goes} >> go.sh`],
+    `cat() { ./other.sh; }; ${text}${goes}`,
+    // From another folder the name means another file, and so does one of another folder.
+    ...[`${text}cd deploy; ${goes}`, `cat > /tmp/go.sh <<'EOF'\nls\nEOF\n${goes}`],
+  ])
+    expect([line, written(line).includes(true)]).toEqual([line, false])
+  // Where such a folder is another one by then, nobody can tell the file at all.
+  for (const line of [
+    ...['TMPDIR=/tmp/x; ssh shop-1 bash -s < $TMPDIR/go.sh', 'export TMPDIR; ssh shop-1 bash -s < $TMPDIR/go.sh'],
+    ...['. ./env; ssh shop-1 bash -s < $TMPDIR/go.sh', `: \${HOME:=/tmp/x}; ssh shop-1 bash -s < $HOME/go.sh`],
+    ...["ssh shop-1 bash -s < '$TMPDIR/go.sh'", 'TMPDIR=/tmp/x ssh shop-1 bash -s < $TMPDIR/go.sh'],
+  ])
+    expect([line, hidden(line)]).toEqual([line, ['What comes in for shop-1']])
+  expect(hidden('echo $TMPDIR $TMPDIRS; ssh shop-1 bash -s < $TMPDIR/go.sh')).toEqual([])
 })
 
 test('a computer is only the one that its name says, with options that Vecdo knows', () => {
@@ -241,6 +290,21 @@ posix('the reader gets the script that goes there, with the name of that compute
   writes('docker ps\n/tmp/next.sh\n')
   expect(look(line)).toMatchObject({ hidden: ['What /tmp/next.sh runs on shop-1'], whole: false })
 })
+
+posix(
+  'where the line writes the script first, its reader gets what is there already too, because that may fail',
+  () => {
+    const { look, writes } = task('docker ps\n/tmp/next.sh\n')
+    const line = (name: string) => `cat > ${name} <<'EOF'\ndocker ps\nEOF\nssh shop-1 'bash -s' < ${name}`
+    expect(look(line('new.sh'))).toMatchObject({ files: [], hidden: [], whole: true })
+    expect(look(line('go.sh'))).toMatchObject({
+      files: [{ name: 'go.sh, its text runs on shop-1', text: 'docker ps\n/tmp/next.sh\n' }],
+      ...{ hidden: ['What /tmp/next.sh runs on shop-1'], whole: false },
+    })
+    writes('docker ps -a\n')
+    expect(look(line('go.sh'))).toMatchObject({ files: [{ text: 'docker ps -a\n' }], hidden: [], whole: true })
+  },
+)
 
 posix('a file here is not taken for the one of its name there', () => {
   const { cwd, look } = task('sh next.sh\n')

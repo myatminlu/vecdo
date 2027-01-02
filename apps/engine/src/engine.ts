@@ -13,6 +13,7 @@ import {
   type Settings,
   type Turn,
 } from '@vecdo/protocol'
+import { AccessMerges } from './access-merges.ts'
 import { AccountPauses } from './account-pauses.ts'
 import { Attachments } from './attachments.ts'
 import { Authority } from './authority.ts'
@@ -758,7 +759,7 @@ export async function startEngine(
   if (services) runner.useServices(services)
   // What Vecdo Bot may answer for the user, and the independent check before what it lets go on in some cases.
   const checker = new Checker({
-    ...{ store, adapters, dataDir, folder: join(dataDir, 'check') },
+    ...{ store, adapters, dataDir, folder: join(dataDir, 'check'), attachments },
     ...{ checkMs: options.vecdoBot?.checkMs, now: options.vecdoBot?.now },
   })
   // What a line of an agent runs is read before anybody is asked about it, with the login with which that agent works.
@@ -930,11 +931,12 @@ export async function startEngine(
   })
   decisions.useMerges(ownMerges)
   decisions.useOrder(order)
+  const theirMerges = new TheirMerges({ store, github, workspaces, merging })
+  // With Full access agents merge by themselves, so what the engine leaves of that goes on as its line stands.
+  const access = { store, github, branches: ownBranches, merges: ownMerges, theirs: theirMerges, widens, checker }
+  decisions.useAccess(new AccessMerges({ ...access, now: options.vecdoBot?.now }))
   // And what they asked for in their own words is done there, without a press.
-  decisions.useWords(
-    new TheirWords({ store, checker, now: options.vecdoBot?.now }),
-    new TheirMerges({ store, github, workspaces, merging }),
-  )
+  decisions.useWords(new TheirWords({ store, checker, now: options.vecdoBot?.now }), theirMerges)
   decisions.useWidens(widens)
   // It goes on with the account, model and effort of the turn it answers.
   // Not while the task is held, like after "Pause all": then it goes on when the hold ends.

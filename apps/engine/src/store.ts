@@ -199,6 +199,7 @@ import {
   botCards,
   botCarried,
   botLog,
+  botNoteChanges,
   CARRIED_SURE,
   chats,
   costs,
@@ -247,6 +248,8 @@ const MIGRATIONS = fileURLToPath(new URL('../drizzle', import.meta.url))
 const DAY_MS = 24 * 60 * 60_000
 /** How long what the CLIs said about limits is kept, for the lines of weeks and months. */
 const LIMIT_CHECKS_MS = 60 * DAY_MS
+/** So many of the newest changes that Vecdo Bot made in its notes are looked at for those that the user may take back. */
+const NOTES_LOOKED_AT = 1_000
 
 export type StoredMcpServer = typeof mcpServers.$inferSelect
 /** A device with how it came: the signature of the key of the terminal for an app that came with it. */
@@ -254,6 +257,8 @@ export type StoredDevice = Device & { introduction: string | null }
 export type StoredProof = typeof proofs.$inferSelect
 /** What the user allowed again and again, as the engine counts it (learned.ts). */
 export type LearnedRow = typeof learned.$inferSelect
+/** What became of an entry in a note of Vecdo Bot, and when. */
+export type NoteChangeRow = typeof botNoteChanges.$inferSelect
 
 /** The phone of the user that a message was written on. */
 export type OfPhone = Pick<Device, 'id' | 'name'>
@@ -350,6 +355,8 @@ export interface OwnerWords {
   at: number
   text: string
   chips?: TextChip[] | undefined
+  /** The files that they added to it. */
+  attachments?: Attachment[] | undefined
   byVoice: boolean
   onPhone: boolean
 }
@@ -1388,6 +1395,71 @@ export class Store {
       .delete(botLog)
       .where(and(lt(botLog.at, before), notInArray(botLog.id, keeps)))
       .run()
+  }
+
+  /** Keeps what becomes of entries in the notes of Vecdo Bot, before the notes are written (bot-notes.ts). */
+  keepNoteChanges(rows: readonly NoteChangeRow[]): void {
+    if (rows.length > 0)
+      this.#db
+        .insert(botNoteChanges)
+        .values([...rows])
+        .run()
+  }
+
+  /** What became of them, the newest first: of all notes or of one, since a time, and only what the user did or the bot. */
+  noteChanges({ note, since, by }: { note?: string; since?: number; by?: 'user' | 'bot' }): NoteChangeRow[] {
+    const some = and(
+      note === undefined ? undefined : eq(botNoteChanges.note, note),
+      since === undefined ? undefined : gte(botNoteChanges.at, since),
+      by && (by === 'user' ? isNull(botNoteChanges.turnId) : isNotNull(botNoteChanges.turnId)),
+    )
+    return this.#db.select().from(botNoteChanges).where(some).orderBy(desc(botNoteChanges.at), desc(sql`rowid`)).all()
+  }
+
+  /** Some of them, in the order in which they were written down. */
+  noteChangesOf(ids: readonly string[]): NoteChangeRow[] {
+    const some = inArray(botNoteChanges.id, [...ids])
+    return this.#db.select().from(botNoteChanges).where(some).orderBy(sql`rowid`).all()
+  }
+
+  /**
+   * What the user may want to see of it since a time, the newest first: all that they did themselves and that became of words
+   * of theirs. Of the rest what became of the memory, and of the todo list and the plans, which the bot words anew all the
+   * time, only what went, and as much of that as is ever looked at.
+   */
+  noteChangesToShow(since: number): NoteChangeRow[] {
+    const isTheirs = or(
+      isNull(botNoteChanges.turnId),
+      sql`json_extract(${botNoteChanges.about}, '$.was.theirs') is not null`,
+    )
+    const isOther = or(eq(botNoteChanges.note, 'memory'), isNull(botNoteChanges.now))
+    // By its time and not by its row, so that what was written at once is there whole, like a goal with its steps.
+    const last = this.#db
+      .select({ at: botNoteChanges.at })
+      .from(botNoteChanges)
+      .where(and(gte(botNoteChanges.at, since), isOther))
+      .orderBy(desc(botNoteChanges.at))
+      .limit(1)
+      .offset(NOTES_LOOKED_AT - 1)
+      .get()
+    const those = and(
+      gte(botNoteChanges.at, since),
+      or(isTheirs, and(gte(botNoteChanges.at, last?.at ?? since), isOther)),
+    )
+    return this.#db.select().from(botNoteChanges).where(those).orderBy(desc(botNoteChanges.at), desc(sql`rowid`)).all()
+  }
+
+  dropNoteChanges(ids: readonly string[]): void {
+    if (ids.length > 0)
+      this.#db
+        .delete(botNoteChanges)
+        .where(inArray(botNoteChanges.id, [...ids]))
+        .run()
+  }
+
+  /** Forgets what an entry said before, and not when it was written. */
+  emptyNoteChange(id: string): void {
+    this.#db.update(botNoteChanges).set({ was: null }).where(eq(botNoteChanges.id, id)).run()
   }
 
   /**
@@ -4241,6 +4313,14 @@ export class Store {
     return this.#db.select({ start: turns.createdAt, end: turns.endedAt }).from(turns).all()
   }
 
+  /** The tasks in which an agent worked at some moment between two times. */
+  workedBetween(from: number, until: number): Set<string> {
+    const then = and(lte(turns.createdAt, until), or(isNull(turns.endedAt), gte(turns.endedAt, from)))
+    const ids = this.#db.selectDistinct({ id: chats.workspaceId }).from(turns)
+    const all = ids.innerJoin(chats, eq(turns.chatId, chats.id)).where(then).all()
+    return new Set(all.map(({ id }) => id))
+  }
+
   /** How many turns run now, also those that wait for a decision. */
   runningTurns(): number {
     return this.#db.select({ id: turns.id }).from(turns).where(eq(turns.status, 'running')).all().length
@@ -5486,15 +5566,34 @@ export class Store {
       return rows.flatMap(({ event, at, seq, turnId }) => {
         if ((event.type !== 'turn.started' || event.woke) && event.type !== 'message.added') return []
         const id = event.type === 'message.added' ? event.id : turnId
-        const { text, chips, byVoice, fromPhone } = event
+        const { text, chips, attachments, byVoice, fromPhone } = event
         const heard = { byVoice: byVoice === true, onPhone: fromPhone !== undefined }
-        return event.byCorrection ? [] : [{ id, seq, at, text, chips, ...heard }]
+        return event.byCorrection ? [] : [{ id, seq, at, text, chips, attachments, ...heard }]
       })
     }
     const phone = sql`json_extract(${events.event}, '$.fromPhone')`
     const all = last()
     const words = all.some(({ onPhone }) => onPhone) ? [...last(isNull(phone)), ...last(isNotNull(phone))] : all
     return words.toSorted((a, b) => a.seq - b.seq)
+  }
+
+  /**
+   * What the user wrote in a chat between two times, the oldest first. By its turns, so that in a chat of years nothing else
+   * is read for it.
+   */
+  ownerWordsBetween(chatId: string, from: number, to: number): { seq: number; at: number; text: string }[] {
+    const during = and(
+      ...[eq(turns.chatId, chatId), lt(turns.createdAt, to)],
+      or(isNull(turns.endedAt), gte(turns.endedAt, from)),
+    )
+    const some = this.#db.select({ id: turns.id }).from(turns).where(during)
+    const those = and(inArray(events.turnId, some), this.#byUser(), gte(events.at, from), lt(events.at, to))
+    const rows = this.#db.select().from(events).where(those).orderBy(asc(events.seq)).all()
+    return rows.flatMap(({ event, at, seq }) =>
+      (event.type === 'turn.started' || event.type === 'message.added') && isOwners(event)
+        ? [{ seq, at, text: event.text }]
+        : [],
+    )
   }
 
   /**
@@ -5511,9 +5610,9 @@ export class Store {
     if (!row || (row.event.type !== 'turn.started' && row.event.type !== 'message.added') || !isOwners(row.event))
       return null
     const { event, at, turnId } = row
-    const { text, chips, byVoice, fromPhone } = event
+    const { text, chips, attachments, byVoice, fromPhone } = event
     return {
-      ...{ id: event.type === 'message.added' ? event.id : turnId, seq, at, text, chips },
+      ...{ id: event.type === 'message.added' ? event.id : turnId, seq, at, text, chips, attachments },
       ...{ byVoice: byVoice === true, onPhone: fromPhone !== undefined },
     }
   }

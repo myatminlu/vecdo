@@ -42,6 +42,8 @@ export interface Call {
   group?: Call[]
   /** The calls of the group whose output a pipe gives it, like (crontab -l; echo '…') | crontab -. */
   fromGroup?: Call[]
+  /** The first call of the loop, if or case that it ends, like done: what these print goes where its > or a pipe takes it. */
+  since?: Call
   /**
    * The other calls of a group whose heredoc or herestring it reads: one that reads some of it leaves this one the rest,
    * like head -1 in { head -1; sh; } <<'EOF'.
@@ -340,6 +342,8 @@ function readSh(text: string, outer?: LineParts): Call[] {
     const fed =
       (ended.inputs?.length ?? 0) > 0 || ended.stdin !== '' || heredocs.some((heredoc) => heredoc.call === ended)
     if (closing && fed) feeds.push({ from: ended, to: calls.slice(closing.start) })
+    const first = closing && !writing ? calls[closing.start] : undefined
+    if (first) ended.since = first
     closing = undefined
     // The calls of the group that it ends or follows, whose output goes where its > or >> or its pipe takes it, like
     // ( echo; echo '…' ) >> ~/.zshrc, as the re-check of #267 found such lines asked as if their text were unknown.
@@ -524,9 +528,14 @@ function readSh(text: string, outer?: LineParts): Call[] {
             ? pipeOf()
             : (groups.at(-1)?.pipe ?? null)
       endWord()
-      // The name before the () of a function, not that of a list, like a=().
-      const { words } = call
-      names = words[0] === 'function' || (words.length === 1 && files[0] !== true && !words[0]?.includes('='))
+      // The name before the () of a function, not that of a list, like a=(). It may stand behind a word of sh, like { or
+      // then, where a function makes one of its own.
+      const from = Math.max(
+        call.words.findIndex((each) => !RESERVED.has(each)),
+        0,
+      )
+      const words = call.words.slice(from)
+      names = words[0] === 'function' || (words.length === 1 && files[from] !== true && !words[0]?.includes('='))
       const runs = isBody ? 'later' : 'maybe'
       const isList = /^(?:for|foreach|select)$/.test(words.at(-2) ?? '')
       endCall()
@@ -1054,14 +1063,24 @@ export function cmdLine(args: readonly string[]): string | null {
   return null
 }
 
+/** The programs of GNU that Homebrew installs with a g before their names, beside those of macOS, like gtimeout. */
+const WITH_G: ReadonlySet<string> = new Set(
+  `b2sum base32 base64 basename cat chgrp chmod chown chroot cksum comm cp csplit cut date dd df dirname du echo egrep
+  env expand expr false fgrep find fmt fold grep head id install join kill link ln locate ls make md5sum mkdir mkfifo
+  mktemp mv nice nl nohup nproc numfmt od paste patch printenv printf pwd readlink realpath rm rmdir seq sha1sum sha256sum
+  sha512sum shred shuf sleep sort split stat stdbuf stty sum sync tac tail tar tee test time timeout touch tr true truncate
+  tsort tty uname unexpand uniq unlink uptime users wc which who whoami xargs yes`.split(/\s+/),
+)
+
 /**
  * The name of a program as the rules know it: without its folder, written with either slash, and on Windows without
- * its ending, like `git` for `C:\Program Files\Git\cmd\git.exe`, in small letters there.
+ * its ending, like `git` for `C:\Program Files\Git\cmd\git.exe`, in small letters there. And timeout for gtimeout.
  */
 export function programOf(path: string): string {
   const name = path.split(/[\\/]/).at(-1) ?? ''
   const bare = name.replace(/\.(exe|cmd|bat|com|ps1)$/i, '')
-  return bare === name ? name : bare.toLowerCase()
+  const known = bare === name ? name : bare.toLowerCase()
+  return known.startsWith('g') && WITH_G.has(known.slice(1)) ? known.slice(1) : known
 }
 
 /** The shells of macOS and Linux, by their names. */

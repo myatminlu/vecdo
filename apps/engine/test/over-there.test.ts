@@ -116,6 +116,15 @@ const LOOKS = [
   'python3 -I -c "\nimport json\nprint(json.load(open(\\"/srv/shop/status.json\\"))[\\"slots\\"])\n" | cut -c1-300',
   "python3 - <<'PY'\nimport json\nprint(json.load(open('/srv/shop/status.json')))\nPY\ndate",
   "cat /srv/shop/a.json | python3 -c 'import json, sys; print(json.load(sys.stdin)[0])'",
+  // Also where it starts programs that only look.
+  `python3 -c 'import subprocess; print(subprocess.run(["docker", "ps"], capture_output=True, text=True).stdout)'`,
+  `python3 -c 'import os; os.system("df -h")'`,
+  // Who signs in there, what the disks and the network did, and what waits.
+  'ssh-keygen -lf /root/.ssh/authorized_keys | wc -l; chage -l root; tmux ls; screen -ls',
+  'sar -u | tail -3; vnstat -d; smartctl -a /dev/sda | grep -i wear; mailq | tail -1',
+  'pm2 ls; rabbitmqctl list_queues; openssl version',
+  // In the network of a container, where its ports are.
+  'nsenter -t 4711 -n ss -tlnp',
   // Loops that wait, or go over numbers.
   'for i in $(seq 1 20); do c=$(pgrep -fc "[d]ocker-compose -p shop"); [ "$c" = 0 ] && break; sleep 5; done; echo "running: $c"',
   'i=0; until curl -sf http://localhost:3000/health || [ $i -ge 30 ]; do i=$((i+1)); sleep 2; done; echo "$i $((i * 2)) seconds"',
@@ -797,6 +806,126 @@ test('options of ssh and of the tools of containers count as these read them', (
     RUNS_THERE,
     'data: Delete data in a container on ssh://shop-1?',
   ])
+})
+
+/** Whether the question says that Vecdo only cannot tell what a line does, so that who reads it may say it. */
+const untold = (line: string) => asked(line).map((concern) => concern.untold === true)
+
+test('what Vecdo only cannot tell is said apart from what it knows to change something', () => {
+  for (const line of [
+    'shopctl report',
+    './report.sh',
+    'docker exec api node dist/report.js',
+    '/opt/tool --show | head',
+  ])
+    expect([line, untold(over(line))[0]]).toEqual([line, true])
+  const changes = [
+    ...['systemctl restart nginx', 'docker stop web', 'docker compose up -d', 'kill 12', 'reboot', 'crontab -r'],
+    ...['apt-get install -y jq', 'cd /srv/shop && git pull', 'curl -X POST http://localhost/x', 'sed -i s/a/b/ x'],
+    ...['mv a b', 'echo a > /srv/a', 'echo a >> /srv/a', 'sysctl vm.swappiness=1', 'nginx -s reload', 'touch a'],
+    ...['rm -rf /srv/shop', "psql shop -c 'update a set b = 1'", "psql shop -c 'delete from a'", 'redis-cli set a b'],
+    // Also beside what it cannot tell, and however it comes to it.
+    ...['./report.sh && systemctl restart nginx', "sh -c 'docker stop web'", 'ls | xargs docker stop'],
+    ...['find /srv -exec chmod 600 {} +', 'timeout 5 sudo systemctl restart nginx', 'cat a | tee /srv/b'],
+    `python3 -c 'import subprocess; subprocess.run(["systemctl", "restart", "shop"])'`,
+    `python3 -c 'import os; os.system("docker stop web")'`,
+    `python3 -c 'open("/srv/shop/a.json", "w").write("{}")'`,
+    ...['gzip /srv/a.log', 'tar -xzf /srv/a.tgz -C /srv/shop', 'sort -o /srv/a /srv/a', 'hostname shop-2'],
+    ...['curl -so /srv/a http://localhost/a', `awk '{print > "/srv/a"}' b`, 'date -s 10:00', 'uniq a b'],
+  ]
+  for (const line of changes) expect([line, untold(over(line)).includes(true)]).toEqual([line, false])
+  for (const line of [
+    // At a computer that the user's ssh does not know, through a tunnel, with a shell, and in a cluster.
+    ...['ssh shop-9 ./report.sh', 'ssh -L 1:x:2 shop-1 ./report.sh', 'ssh shop-1', 'ssh -J shop-9 shop-1 ./report.sh'],
+    ...['ssh -o ProxyCommand=./go shop-1 ./report.sh', 'kubectl exec api -- ./report.sh'],
+  ])
+    expect([line, untold(line).includes(true)]).toEqual([line, false])
+})
+
+test('what a shell there gets by <<< or from xargs counts as it is then', () => {
+  for (const line of ['bash <<< "ls /srv"', 'X=/srv; bash <<< "ls $X"', 'ls /srv | xargs -n1 du -sh'])
+    expect([line, doneThere(line).reads]).toEqual([line, true])
+  for (const line of [
+    'X="; rm -rf /srv"; bash <<< "ls $X"',
+    'bash <<< "ls $(cat /tmp/next)"',
+    // The word itself is what comes in.
+    ...['ls /srv | xargs -I ls ls', 'echo stop | xargs -I ps docker ps', 'ls | xargs -I{} sh -c {}'],
+    // In another folder of files, or as more than a network.
+    ...['nsenter -t 1 -m ls /', 'nsenter -t 1 -a ls /', 'nsenter -t 1 -n ./go.sh'],
+    // The same programs with words by which they start, store or load something.
+    ...['tmux new -d ./go.sh', 'tmux ls -F "#(./go.sh)"', 'sar -o /srv/a 1 1', 'smartctl -t long /dev/sda'],
+    ...['chage -E 0 root', 'ssh-keygen -f /srv/key', 'openssl version -engine ./x.so', 'pm2 delete all'],
+  ])
+    expect([line, doneThere(line).reads]).toEqual([line, false])
+})
+
+test('ssh that only says its settings for a computer goes to none', () => {
+  for (const line of ['ssh -G shop-1', 'ssh -G shop-9 | grep -i hostname', 'ssh -V', 'ssh -Q cipher'])
+    expect([line, ALL_TITLES(asked(line))]).toEqual([line, []])
+  expect(ALL_TITLES(asked('ssh -G shop-1; ssh shop-1 systemctl restart nginx'))).toEqual([RUNS_THERE])
+})
+
+const FILES = {
+  'look.sh': 'docker ps\nuptime\n',
+  'look.py': 'import json, sys\nprint(json.dumps(sys.argv))\n',
+  'look.sql': 'select count(*) from orders;\n',
+  'stop.sh': 'docker ps\nsystemctl stop shop\n',
+  'stop.py': 'import subprocess\nsubprocess.run(["systemctl", "stop", "shop"])\n',
+  'wipe.sh': 'docker ps\nrm -rf /srv/shop\n',
+  'wipe.sql': 'delete from orders;\n',
+  'next.sh': 'docker ps\nbash /srv/next.sh\n',
+  'keys.sh': 'cat /root/.ssh/id_rsa\n',
+  'signed.sh': `export DB_${'PASSWORD'}=k3Xv9Qz7Lw2Rt8Yb\ndocker ps\n`,
+}
+
+test('a script that goes there from a file counts by its text, like one in the line', () => {
+  for (const [name, text] of Object.entries(FILES)) writeFileSync(join(folder, name), text)
+  for (const line of [
+    ...["ssh shop-1 'bash -s' < look.sh", 'ssh shop-1 < look.sh', 'cat look.sh | ssh shop-1 bash -s -- a'],
+    ...["ssh shop-1 'python3 -I - a' < look.py", "ssh shop-1 'docker exec -i db psql -U shop -At' < look.sql"],
+    `for n in 1 2 3; do date; ssh -o BatchMode=yes shop-1 'bash -s' < ${folder.replaceAll('\\', '/')}/look.sh; sleep 5; done`,
+    // Written by the line itself, where nothing of that name is there yet.
+    `${HEREDOC('cat > new.sh', 'docker ps')}\nssh shop-1 'bash -s' < new.sh 2>&1 | tail -5`,
+    `${HEREDOC('mkdir -p look; cat > look/new.sql', 'select 1;')}\nssh shop-1 psql shop < look/new.sql; date`,
+  ]) {
+    expect([line, ALL_TITLES(asked(line))]).toEqual([line, []])
+    expect([line, ALL_TITLES(asked(line, true))]).toEqual([line, []])
+  }
+  const lines: Record<string, string[]> = {
+    'ssh shop-1 bash -s < stop.sh': [RUNS_THERE],
+    'ssh shop-1 python3 - < stop.py': [RUNS_THERE],
+    'ssh shop-1 bash -s < wipe.sh': [RUNS_THERE, DELETES],
+    'cat wipe.sql | ssh shop-1 psql shop': [RUNS_THERE, DELETES],
+    'ssh shop-1 bash -s < next.sh': [RUNS_THERE, unread('bash /srv/next.sh')],
+    'ssh shop-1 bash -s < keys.sh': ['secret: Read a password or key?'],
+    // The first of two says nothing of the second.
+    'ssh shop-1 bash -s < look.sh; ssh shop-1 bash -s < wipe.sh': [RUNS_THERE, DELETES],
+    // What the line writes counts, and where that fails what is there already goes.
+    [`${HEREDOC('cat > new.sh', 'rm -rf /srv/shop')}\nssh shop-1 bash -s < new.sh`]: [RUNS_THERE, DELETES],
+    [`${HEREDOC('cat > wipe.sh', 'docker ps')}\nssh shop-1 bash -s < wipe.sh`]: [RUNS_THERE, DELETES],
+  }
+  for (const [line, titles] of Object.entries(lines)) {
+    expect([line, ALL_TITLES(asked(line))]).toEqual([line, titles])
+    expect([line, untold(line).every((is) => !is)]).toEqual([line, !titles.includes(unread('bash /srv/next.sh'))])
+  }
+  const unseen = [
+    // Something else in the line may write into it first, also by another name for it.
+    ...['cp wipe.sh look.sh; ssh shop-1 bash -s < look.sh', 'node make.mjs; ssh shop-1 bash -s < look.sh'],
+    ...['echo "rm -rf /srv" > other.sh; ssh shop-1 bash -s < look.sh', 'uniq a look.sh; ssh shop-1 bash -s < look.sh'],
+    ...['echo a >> look.sh; ssh shop-1 bash -s < look.sh', 'ssh shop-1 bash -s < look.sh >> look.sh'],
+    ...['cat() { ./go.sh; }; cat look.sh | ssh shop-1 bash -s', 'f() { ssh shop-1 bash -s < look.sh; }; f'],
+    `${HEREDOC('false && cat > new.sh', 'docker ps')}\nssh shop-1 bash -s < new.sh`,
+    `${HEREDOC('cat > new.sh', 'docker ps')}\ncd /tmp; ssh shop-1 bash -s < new.sh`,
+    // Its name may lead to another file.
+    ...['cd "$X" && ssh shop-1 bash -s < look.sh', 'ssh shop-1 bash -s < "$X"', 'ssh shop-1 bash -s < look*'],
+    // Another computer than the user's ssh knows, or maybe another one.
+    ...['ssh shop-9 bash -s < look.sh', 'sudo ssh shop-1 bash -s < look.sh', 'ssh -F x shop-1 bash -s < look.sh'],
+    // One with a password in it is no text for anybody.
+    'ssh shop-1 bash -s < signed.sh',
+    // Only a part of it runs there.
+    ...["ssh shop-1 'head -1; bash -s' < look.sh", 'ssh shop-1 bash -s < not-there.sh'],
+  ]
+  for (const line of unseen) expect([line, ALL_TITLES(asked(line)).includes(RUNS_THERE)]).toEqual([line, true])
 })
 
 test('a line counts as read only where every shell reads it as Vecdo does', () => {

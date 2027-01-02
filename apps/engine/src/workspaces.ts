@@ -74,6 +74,7 @@ import {
 import { isInside, isWindows, realPath, sameIn, samePath, serverEnv, whatGitSaid } from './platform.ts'
 import { endingIn, execFile, goingOn, spawn } from './processes.ts'
 import type { ProjectFolder } from './project-containers.ts'
+import { isVecdos } from './pushes.ts'
 import type { Store } from './store.ts'
 import { vecdoChanges } from './turn-git.ts'
 import { type Holder, holdersOf } from './windows-helper.ts'
@@ -1191,16 +1192,17 @@ export class Workspaces {
 
   /**
    * The repository of a task that `folder` is in, as the backups know it, for what a command takes away there
-   * (`Backups.keep`): also one that the task has in its own folder. `null` when the folder is of none of them, or of a
-   * copy of a folder without git.
+   * (`Backups.keep`): also one that the task has in its own folder, and the history that Vecdo has of a folder without
+   * git, in which a task may make branches too. There the folder itself is a branch, which counts as the main one.
+   * `null` when the folder is of none of them.
    */
   async keptOf(workspaceId: string, folder: string): Promise<KeptRepository | null> {
     const common = real(resolve(folder, await git(folder, 'rev-parse', '--git-common-dir')))
     for (const part of this.#parts(workspaceId)) {
-      if (isPlain(part)) continue
       const { backup, source, plain, path, branch } = this.#kept(part)
       if (real(source) !== common) continue
-      return { backup, source, plain, path, branch, main: (await mainOf(path))?.name ?? null }
+      const main = plain ? FOLDER : ((await mainOf(path))?.name ?? null)
+      return { backup, source, plain, path, branch, main }
     }
     return this.#insideOf(workspaceId, common)
   }
@@ -1267,6 +1269,12 @@ export class Workspaces {
     const head = await git(part.path, 'rev-parse', 'HEAD')
     const [files, committed] = await Promise.all([this.#afresh(part), git(part.path, 'rev-parse', 'HEAD^{tree}')])
     return { head, clean: files === committed }
+  }
+
+  /** What of the task's own folder is not committed, by the names that git has for it. Nothing where it does not say. */
+  async openFileNames(workspaceId: string): Promise<string[]> {
+    const open = await notCommitted(this.#part(workspaceId).path).catch(() => [])
+    return open.map(({ path }) => path)
   }
 
   /**
@@ -2871,34 +2879,42 @@ export class Workspaces {
   }
 
   /**
-   * What the commits since `head` that no server has yet wrote into the files that `paths` name, by file: the lines that a
-   * push takes along, also those that a later one of them took out again.
+   * What the commits since `head` that no server has yet wrote into the files that `paths` name, by commit and file: the
+   * lines that a push takes along, also those that a later one of them took out again.
    */
   async committedSince(
     workspaceId: string,
     head: string,
     paths: readonly string[],
     repository?: string | null,
-  ): Promise<Map<string, string[]>> {
+  ): Promise<Committed[]> {
     const { path } = this.#part(workspaceId, repository)
-    const plain = ['--no-show-signature', '--no-merges', '--format=', '--no-renames', '--no-ext-diff', '--no-textconv']
+    const plain = [
+      '--no-show-signature',
+      '--no-merges',
+      '--format=%x00%h',
+      '--no-renames',
+      '--no-ext-diff',
+      '--no-textconv',
+    ]
     const lines = ['--patch', '--unified=0', '--text', '--no-color', '--src-prefix=a/', '--dst-prefix=b/']
     const range = [`${head}..HEAD`, '--not', '--remotes', '--', ...paths]
     const patch = await git(path, '-c', 'core.quotePath=false', 'log', ...plain, ...lines, ...range)
-    const added = new Map<string, string[]>()
-    let file: string[] = []
+    const added: Committed[] = []
+    let commit = ''
+    let wrote: string[] = []
     // So many added lines of the part that is read still come, which may look like the name of a file themselves.
     let rest = 0
     for (const line of patch.split('\n')) {
       const part = rest === 0 ? /^@@ -\S+ \+\d+(?:,(\d+))? @@/.exec(line) : null
       if (part) rest = Number(part[1] ?? 1)
       else if (rest > 0 && line.startsWith('+')) {
-        file.push(line.slice(1))
+        wrote.push(line.slice(1))
         rest--
-      } else if (rest === 0 && line.startsWith('+++ ')) {
-        const name = namedIn(line.slice('+++ '.length)).slice('b/'.length)
-        file = added.get(name) ?? []
-        added.set(name, file)
+      } else if (rest === 0 && line.startsWith('\0')) commit = line.slice(1)
+      else if (rest === 0 && line.startsWith('+++ ')) {
+        wrote = []
+        added.push({ commit, file: namedIn(line.slice('+++ '.length)).slice('b/'.length), lines: wrote })
       }
     }
     return added
@@ -3542,6 +3558,14 @@ export class Workspaces {
     await run(['update-ref', `refs/heads/${FOLDER}`, commit, ...(last ? [last] : [])])
     return commit
   }
+}
+
+/** What one commit wrote into a file. */
+export interface Committed {
+  /** Its short name. */
+  commit: string
+  file: string
+  lines: readonly string[]
 }
 
 /** What `leftIn` found in the folders of a task. */
@@ -4491,9 +4515,6 @@ export async function workIn(cwd: string, commit: string, into: string, also?: s
 /** Where a branch is now, `null` when it is gone. */
 const headOfBranch = (cwd: string, branch: string): Promise<string | null> =>
   git(cwd, 'rev-parse', '--verify', '--quiet', `refs/heads/${branch}`).catch(() => null)
-
-/** Whether Vecdo made a branch for a task, by its name. */
-const isVecdos = (branch: string): boolean => branch.startsWith('vecdo/')
 
 type Main = Awaited<ReturnType<typeof mainOf>>
 

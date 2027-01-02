@@ -703,13 +703,6 @@ export function problemHere(bot: VecdoBot, accounts: readonly Account[], ticked:
   return bot.problem.replace(' in Settings › Vecdo Bot', '')
 }
 
-/** How a note of it is called for the user: "Memory", "Todo list", or "Plan: name". */
-export function noteName(name: string): string {
-  if (name === 'memory') return 'Memory'
-  if (name === 'todo') return 'Todo list'
-  return name.startsWith('plans/') ? `Plan: ${name.slice('plans/'.length).replace(/\.md$/, '')}` : name
-}
-
 /** How a question of one of its tasks is called in its chat: the project, then the task. */
 export function askerName(project: string | undefined, task: string): string {
   return project ? `${project} · ${task}` : task

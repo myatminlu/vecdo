@@ -15,7 +15,7 @@ import {
   statSync,
 } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, dirname, join, relative } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { stripVTControlCharacters } from 'node:util'
 import {
@@ -57,7 +57,7 @@ import {
   runLogin,
   signInCode,
 } from '../agent-process.ts'
-import { PICTURES } from '../attachments.ts'
+import { isPicture } from '../attachments.ts'
 import { type Guard, inTemporary } from '../guard.ts'
 import { HUB_NAME, toolTitle } from '../hub.ts'
 import { BACKGROUND } from '../instructions.ts'
@@ -163,6 +163,15 @@ const RECONNECT_TRIES = 40
 const ASK_TIMEOUT_MS = 20_000
 const TOKEN_VARIABLE = 'VECDO_HUB_TOKEN'
 /**
+ * Claude Code says with a command in which folder its shell stands only where it is asked to call back before it: the
+ * question whether it may run does not have that (2.1.358). It keeps a `cd` for the commands after it, so without this
+ * nobody knows which files their names mean. It changes nothing else of a run.
+ */
+const SAYS_WHERE = {
+  subtype: 'initialize',
+  hooks: { PreToolUse: [{ matcher: 'Bash|PowerShell', hookCallbackIds: ['where'] }] },
+}
+/**
  * A tool of the hub can wait for the user. Claude Code gives up a call that says nothing for five minutes, unless its
  * server has a longer `timeout` (2.1.203 and later), and `MCP_TOOL_TIMEOUT` alone does not change that (2.1.357).
  */
@@ -171,6 +180,7 @@ const TOOL_TIMEOUT_MS = 24 * 60 * 60_000
 export class ClaudeAdapter implements AgentAdapter {
   readonly keyPattern = /^sk-ant-(?!admin)[\w-]+$/
   readonly reaches = 'api.anthropic.com'
+  readonly showsPictures = true
   readonly #options: Options
   /** The program the user has chosen, `null` to look for it. */
   #chosen: string | null = null
@@ -311,6 +321,7 @@ export class ClaudeAdapter implements AgentAdapter {
       // A conversation also counts what it has cost before, so the cost of this run starts from there.
       if (input.key) process.send(COST_SO_FAR)
       else if (known) process.send(SESSION_COST)
+      if (!input.onlyHub) process.send({ type: 'control_request', request_id: randomUUID(), request: SAYS_WHERE })
       // With an id the CLI says what becomes of a message. So it shows early whether it does that, and the run waits while
       // the message is in its queue.
       const text = known ? input.text : input.withoutConversation + input.text
@@ -944,12 +955,12 @@ function showSkills(linkDir: string, { builtin, user, project }: SkillFolders): 
   })
 }
 
-/** The largest picture that goes to the model itself. A larger one it reads from its file. */
-const PICTURE_BYTES = 5 * 1024 * 1024
-
-/** The words, and the pictures of the message for the model itself. Their files are named in the words as well. */
+/**
+ * The words, and the pictures of the message for the model itself. Their files are named in the words as well, from which
+ * it reads one that is too large for that.
+ */
 function withPictures(text: string, files: TurnInput['attachments']): string | object[] {
-  const pictures = files.filter(({ mediaType, size }) => PICTURES.has(mediaType) && size <= PICTURE_BYTES)
+  const pictures = files.filter(isPicture)
   if (pictures.length === 0) return text
   return [
     ...pictures.map(({ path, mediaType }) => ({
@@ -1538,7 +1549,13 @@ function isRefusedKey(line: string): boolean {
 
 interface ControlRequest {
   request_id: string
-  request: { subtype: string; tool_name: string; input: Record<string, unknown>; tool_use_id?: unknown }
+  request: {
+    subtype: string
+    tool_name: string
+    /** What the tool gets, or of `SAYS_WHERE` what the CLI says before it runs, with `cwd`. */
+    input: Record<string, unknown>
+    tool_use_id?: unknown
+  }
 }
 
 function requestIn(line: string): ControlRequest | null {
@@ -1552,23 +1569,34 @@ const FILE_TOOLS = ['Read', 'Grep', 'Glob', 'NotebookRead']
 
 /**
  * Where the shell of Claude stands. It keeps a `cd` into a folder of the task for the commands after it, and goes back to
- * the first folder only after one that leads out of those, as its own tool says it (2.1.358). It never says so with a
- * command, so after a line that may have left the folder of the task, that of the next ones is not known until the CLI
- * starts anew. That they went back is not believed either: another command may have run in between.
+ * the first folder only after one that leads out of those. The CLI says it before each command (`SAYS_WHERE`), also of
+ * those that run side by side and of the agents that it started itself (measured with 2.1.358). Of one that does not, it
+ * is not known any more after a line that may have left the folder of the task, until the CLI starts anew. That they went
+ * back is not believed then either: another command may have run in between.
  */
 export class ShellFolder {
   readonly #root: string
   #left = false
+  /** What it said of commands that it has not asked about yet, by the id of their tool. */
+  readonly #said = new Map<string, string>()
 
   constructor(root: string) {
     this.#root = root
   }
 
+  /** What the CLI says right before a command. One that is not there any more it leaves for its first folder. */
+  says(tool: unknown, folder: unknown): void {
+    if (typeof tool !== 'string' || typeof folder !== 'string') return
+    if (isAbsolute(folder) && existsSync(folder)) this.#said.set(tool, folder)
+  }
+
   /** The folder of a command that is about to run, as `permit` takes it, before what that one changes. */
-  of(command: string, dialect: Dialect): undefined | null {
-    const folder = this.#left ? null : undefined
+  of(command: string, dialect: Dialect, tool = ''): string | undefined | null {
+    const said = this.#said.get(tool)
+    this.#said.delete(tool)
+    const unsaid = this.#left ? null : undefined
     this.#left ||= mayLeave(command, this.#root, dialect)
-    return folder
+    return said === undefined ? unsaid : samePath(said, this.#root) ? undefined : said
   }
 
   /** Its own tool for a worktree takes the whole conversation to another folder. */
@@ -1583,6 +1611,11 @@ async function answerRequest(
   { ask, permit, direct, useTool, cwd, readable = [] }: TurnInput,
   folder: ShellFolder,
 ) {
+  if (request.subtype === 'hook_callback') {
+    folder.says(request.input?.tool_use_id, request.input?.cwd)
+    // Nothing is decided here: the CLI asks for that next.
+    return { subtype: 'success', request_id, response: {} }
+  }
   if (request.subtype !== 'can_use_tool') {
     return { subtype: 'error', request_id, error: `Not supported by this client: ${request.subtype}` }
   }
@@ -1616,7 +1649,7 @@ async function answerRequest(
     const about = typeof input.description === 'string' ? input.description : null
     const shell = tool_name === 'PowerShell' ? 'powershell' : 'sh'
     const tool = typeof request.tool_use_id === 'string' ? request.tool_use_id : undefined
-    const permission = await permit(input.command, folder.of(input.command, shell), about, shell, tool)
+    const permission = await permit(input.command, folder.of(input.command, shell, tool), about, shell, tool)
     if (!permission.allowed) response = { behavior: 'deny', message: permission.message }
   } else {
     // A tool of a server it connects to itself: those that only read run, the others ask, like the hub's.

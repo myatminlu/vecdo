@@ -213,8 +213,12 @@ const NEED: { [M in Method]: Need | ((params: Params<M>) => Need) } = {
   'asks.wait': 'work',
   'asks.goOn': 'work',
   'bot.notes': 'read',
-  // Its notes are what it goes by the next time, like those of an automation.
+  'bot.memory': 'read',
+  // Its notes are what it goes by the next time, like those of an automation, and the orders of the user for it even more.
   'bot.note': 'authority',
+  'bot.changeNote': 'authority',
+  'bot.order': 'authority',
+  'bot.undoNote': 'authority',
   'turn.switch': 'work',
   'chat.switchMany': 'work',
   'bot.switchBack': 'work',

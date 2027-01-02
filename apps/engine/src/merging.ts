@@ -1,6 +1,6 @@
 import type { DeciderMerge, MergeStep, Turn } from '@vecdo/protocol'
 import { type CiCheck, type GitHub, type MergeMethod, type PullRequest, repositoryOf } from './github.ts'
-import { andList, COMMIT_FIRST, isMergedAlready, OPEN_FIRST, PUSH_FIRST, THEN_END } from './instructions.ts'
+import { andList, commitFirst, goOntoFirst, isMergedAlready, OPEN_FIRST, PUSH_FIRST, THEN_END } from './instructions.ts'
 import type { OwnBranches, Stands } from './own-branches.ts'
 import { MERGE_PULL } from './policy.ts'
 import type { GreenForMerge, LocalCiResult } from './runner.ts'
@@ -23,9 +23,20 @@ export type Merged = { kind: 'merged'; merge: DeciderMerge } | NotMerged
 export type NotMerged =
   /**
    * Not yet: the agent fixes what `work` says first, and the Decider decides again at the end of its turn. `commit`: what
-   * it was looked at on. `number`: the pull request of the task that it is about, where its folder has all of that.
+   * it was looked at on. `number`: the pull request of the task that it is about, where its folder has or had all of that.
+   * `isElsewhere`: it stands on another branch now, so nothing that is so there says anything of this one. `pushed`: the
+   * commit that the pull request has on GitHub, whatever its folder has besides.
    */
-  | { kind: 'fix'; merge: DeciderMerge | null; why: string; work: string; commit?: string; number?: number }
+  | {
+      kind: 'fix'
+      merge: DeciderMerge | null
+      why: string
+      work: string
+      commit?: string
+      number?: number
+      isElsewhere?: true
+      pushed?: string
+    }
   /** The user decides, for `why`. `done`: this one is merged already, so there is nothing to decide, and `work` says so. */
   | { kind: 'left'; merge: DeciderMerge | null; why: string; work?: string; done?: Pick<Found, 'repo' | 'pr'> }
   /** No pull request into the main branch, like one into another branch or none yet: as if merging was not allowed. */
@@ -133,7 +144,7 @@ export class Merging {
   readonly #store: Store
   readonly #workspaces: Workspaces
   readonly #github: GitHub
-  readonly #ownBranches: Pick<OwnBranches, 'standsOn' | 'hasPushed'>
+  readonly #ownBranches: Pick<OwnBranches, 'standsOn' | 'hasPushed' | 'hadAll'>
   readonly #green: Green
   readonly #localCi: LocalCi
   readonly #asleep: Asleep
@@ -156,7 +167,7 @@ export class Merging {
     store: Store
     workspaces: Workspaces
     github: GitHub
-    ownBranches: Pick<OwnBranches, 'standsOn' | 'hasPushed'>
+    ownBranches: Pick<OwnBranches, 'standsOn' | 'hasPushed' | 'hadAll'>
     green: Green
     localCi: LocalCi
     asleep?: Asleep | undefined
@@ -181,8 +192,8 @@ export class Merging {
    * The pull request of the task of `turn` that may be verified for a merge into the main branch, else why not. It is that
    * of the branch that Vecdo made for the task, or, where its folder stands on another one that the engine saw it make
    * (own-branches.ts), like for what comes after the first was merged, the one of that. `named`: the number of the one
-   * that is asked for. Where that of its branch is not open, this is the task's own too, when the task itself pushed the
-   * branch of it, while its folder stayed on the one before.
+   * that is asked for. A task may have several open at once, so this is its own too where it is that of the branch that
+   * Vecdo made for it, or of one that the task itself pushed, wherever its folder stands now.
    */
   async find(turn: Turn, named: number | null = null): Promise<Found | NotMerged> {
     const left = (why: string): NotMerged => ({ kind: 'left', merge: null, why })
@@ -200,19 +211,25 @@ export class Merging {
     let found: [Awaited<ReturnType<GitHub['repository']>>, PullRequest | null, string]
     /** Why the pull request of the branch that the task made is not told as its own. */
     let notOwn: string | null = null
-    /** The one that is asked for, from a branch that the task only pushed. */
-    let pushed: PullRequest | null = null
+    /** The one that is asked for, where that is another one of the task than the one of the branch on which it is. */
+    let beside: PullRequest | null = null
+    /** That one is open as well, so what its folder has belongs there. */
+    let isNext = false
     try {
+      const ofBranch = (name: string) => this.#github.pullRequestOf(repo, name)
       const [repository, login, next] = await Promise.all([
         this.#github.repository(repo),
         this.#github.login(),
-        other?.since ? this.#github.pullRequestOf(repo, other.branch) : null,
+        other?.since ? ofBranch(other.branch) : null,
       ])
-      const pr = next ?? (await this.#github.pullRequestOf(repo, workspace.branch))
-      if (named !== null && pr?.state !== 'OPEN' && pr?.number !== named)
-        pushed = await this.#pushed(turn, repo, named, login)
-      if (other && next && !pushed) notOwn = await this.#notOwn(repo, next, other, login)
-      found = [repository, pushed ?? pr, login]
+      const pr = next ?? (await ofBranch(workspace.branch))
+      if (named !== null && pr?.number !== named) {
+        const first = next && (await ofBranch(workspace.branch))
+        beside = first?.number === named ? first : await this.#pushed(turn, repo, named, login)
+        isNext = pr?.state === 'OPEN'
+      }
+      if (other && next && !beside) notOwn = await this.#notOwn(repo, next, other, login)
+      found = [repository, beside ?? pr, login]
     } catch (error) {
       return left(`GitHub could not be asked: ${messageOf(error)}`)
     }
@@ -220,13 +237,13 @@ export class Merging {
     const [{ defaultBranch: base, methods }, pr, login] = found
     // None yet, or into another branch: like without the switch, the merge asks the user.
     if (!pr) return { kind: 'other', why: 'The task has no pull request.', work: OPEN_FIRST }
-    const branch = pushed?.headRefName ?? (other?.branch === pr.headRefName ? other.branch : workspace.branch)
+    const branch = beside?.headRefName ?? (other?.branch === pr.headRefName ? other.branch : workspace.branch)
     if (pr.state === 'OPEN' && pr.baseRefName !== base)
       return { kind: 'other', why: `Pull request #${pr.number} goes into ${pr.baseRefName}, not into ${base}.` }
     if (pr.state === 'MERGED') {
       const why = `Pull request #${pr.number} is merged already.`
       // Its work went on on another branch: that is what it wants merged now.
-      if (other && !pushed && branch !== other.branch) {
+      if (other && !beside && branch !== other.branch) {
         if (other.since) return { kind: 'other', why: `${why} ${other.branch} has none yet.`, work: OPEN_FIRST }
         return left(`${why} Its folder is on ${other.branch} now, and Vecdo did not see the task make that branch.`)
       }
@@ -242,11 +259,20 @@ export class Merging {
     const { head, clean } = await this.#workspaces.committed(workspaceId)
     const isSame = pr.headRefOid === head
     const hasAll = isSame || (await this.#workspaces.contains(workspaceId, pr.headRefOid))
+    if (beside && !isSame && stands?.branch !== branch && (isNext || !hasAll)) {
+      const { number, headRefOid: commit } = pr
+      if (!hasAll && !(await this.#ownBranches.hadAll(turn, commit)))
+        return left(`Pull request #${number} has commits that the task does not have.`)
+      const why = `Its folder stands on another branch than that of pull request #${number}.`
+      const work = goOntoFirst(number, branch)
+      return { ...{ kind: 'fix', why, work, merge: null, commit, number }, isElsewhere: true }
+    }
     const fix = (why: string, work: string): NotMerged => ({
       ...{ kind: 'fix', why, work, merge: null, commit: head },
-      ...(hasAll && { number: pr.number }),
+      ...(hasAll && { number: pr.number, pushed: pr.headRefOid }),
     })
-    if (!clean) return fix('Not everything is committed.', COMMIT_FIRST)
+    if (!clean)
+      return fix('Not everything is committed.', commitFirst(await this.#workspaces.openFileNames(workspaceId)))
     if (!hasAll) return left(`Pull request #${pr.number} has commits that the task does not have.`)
     if (!isSame) return fix('The newest commits are not pushed.', PUSH_FIRST)
     return { kind: 'found', repo, pr, login, branch, base, head, methods }

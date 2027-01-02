@@ -53,6 +53,7 @@ interface Word {
   onPhone: boolean
   /** Where it stands in its chat. */
   seq?: number
+  attachments?: object[]
 }
 const word = (text: string, at = NOW - HOUR, more: Partial<Word> = {}): Word => ({
   ...{ id: `${text}-${at}`, at, text, byVoice: false, onPhone: false },
@@ -80,8 +81,8 @@ function setup({
   passed = [] as { at: number; title: string; detail: string; chatId: string; words: string; turnId?: string }[],
   /** The main chat of a task by its chat, where that is not `MAIN`. */
   leads = {} as Record<string, string | null>,
-  /** What agents wrote before the messages, by the chat. */
-  said = {} as Record<string, string[]>,
+  /** What agents wrote before the messages, by the chat, with when that was where it counts. */
+  said = {} as Record<string, (string | { text: string; at: number })[]>,
   /** The questions of agents there that wait. */
   waiting = {} as Record<string, object[]>,
   /** The cards of the Decider there. */
@@ -163,7 +164,10 @@ function setup({
     didSince: () => did,
     quoteAt: (chatId: string, seq: number) => quotes[`${chatId} ${seq}`] ?? quotes[chatId] ?? null,
     wroteBefore: (chatId: string, seq = Number.POSITIVE_INFINITY) => [
-      ...(said[chatId] ?? []).map((text) => ({ seq: 0, by: 'agent', text })),
+      ...(said[chatId] ?? []).map((one) => ({
+        ...{ seq: 0, by: 'agent' },
+        ...(typeof one === 'string' ? { text: one } : one),
+      })),
       ...(cards[chatId] ?? []).map((left) => ({ seq: 0, by: 'agent', text: leftText(left), left })),
       ...(waiting[chatId] ?? []).map((one) => ({ seq: 0, by: 'agent', ...one })),
       ...steps
@@ -171,6 +175,7 @@ function setup({
         .map((one) => ({ seq: one.seq, by: 'agent', text: `Not done: ${one.detail}`, steps: [one.id] })),
     ],
     waitedAt: () => false,
+    eventAt: () => undefined,
     startOf: () => null,
     passedByWords: (from: number) => passed.filter(({ at }) => at >= from).toSorted((a, b) => b.at - a.at),
     hides: (_chat: string, text: string) => hides(text),
@@ -179,7 +184,9 @@ function setup({
   interface Told {
     words: Word[]
     heard: { at: number; text: string; onPhone: boolean }[]
+    before?: string
     answered: string | null
+    pictures: { at: number; file: object }[]
     facts: string[]
     exact: string
   }
@@ -1354,19 +1361,236 @@ const mergedAfter = async (
     number = 12,
     untold = null,
     into = ['main', 'master'],
-  }: Partial<Pick<TheirStep, 'untold' | 'into'>> & {
+    points = named?.ours === undefined ? null : named,
+  }: Partial<Pick<TheirStep, 'untold' | 'into' | 'points'>> & {
     number?: number
   } = {},
 ) => {
   const title = 'Merge a pull request?'
   const line = `gh pr merge ${number} --merge --match-head-commit 0123abc`
   const { ask, told, asked } = setup(more)
-  const answer = await ask(step('main', { line, named, untold, into, title, titles: [title] }))
+  const answer = await ask(step('main', { line, named, points, untold, into, title, titles: [title] }))
   const why = answer && 'why' in answer ? answer.why : ''
   return { goes: answer !== null && 'words' in answer, answer, why, told: told(), isAsked: asked.mock.calls.length > 0 }
 }
 /** As the engine names a pull request that is not of the task. */
 const OF_ANOTHER = { number: 12, repo: null }
+
+/** Another one of the project that is theirs, as the engine names it. */
+const THEIRS = { number: 12, repo: null, ours: 'me/shop' }
+/** What Vecdo Bot had before them: some pull requests of its tasks. */
+const LIST = `These are green:\n- PR #11 the prices\n- PR #12 the report\n- https://github.com/me/shop/pull/14`
+const THESE = 'ဘာလို့ငြင်းတာလဲ၊ ခိုင်းတဲ့အတိုင်း ဒါတွေကို merge လုပ်ပေးပါ'
+const inReplyTo = (text: string, more: object = {}) => ({
+  ...{ chatId: BOT, seq: 0, who: 'agent', at: NOW - 2 * HOUR, text, ...more },
+})
+/** What becomes of the merge of one when they wrote this to Vecdo Bot, which leads the task. */
+const mergedBy = (
+  words: Word[],
+  more: Parameters<typeof setup>[0] = {},
+  named: NonNullable<TheirStep['named']> = THEIRS,
+) => mergedAfter({ led: true, words: { [BOT]: words }, ...more }, named, { number: named.number })
+const NOT_NAMED = (number: number) => `It is not of this task, and your words do not name pull request #${number}.`
+
+test('a pull request that is not of the task is named in whatever words its number stands, also beside another one', async () => {
+  const wrote = (text: string) => [word(text, NOW - HOUR, { seq: 1 })]
+  for (const text of ['PR နံပါတ် 12 ကို merge လိုက်', 'PR တွေက 11 နဲ့ 12၊ merge လိုက်တော့', 'PR 11 ကိုရော 12 ကိုပါ merge လိုက်']) {
+    const { goes, told } = await mergedBy(wrote(text))
+    expect([goes, told?.facts.join('\n').includes(ONLY_NUMBER)], text).toEqual([true, false])
+    const other = await mergedBy(wrote(text), {}, { ...THEIRS, number: 13 })
+    expect(other, text).toMatchObject({ isAsked: false, why: NOT_NAMED(13) })
+  }
+  // A number of which they do not say that it is one too: the check hears that, and its yes is what lets it go.
+  const beside = wrote('PR 11 ကို merge ပြီးရင် 12 ကိုလည်း merge လိုက်')
+  const { goes, told } = await mergedBy(beside)
+  expect([goes, told?.facts.join('\n').includes(ONLY_NUMBER)]).toEqual([true, true])
+  expect(await mergedBy(beside, { says: 'unsure' })).toMatchObject({ goes: false, isAsked: true })
+  // Not one in a part that they copied from an agent, nor one of another repository that they do not name.
+  const copied = 'PR 11 ကို merge ပြီးရင် 12 ကိုလည်း merge လုပ်ဖို့ အဆင်သင့် ဖြစ်နေပါပြီ။'
+  const fromAgent = await mergedBy(wrote(`${copied}\nဒါကို ကြည့်ပေးပါ`), { said: { [BOT]: [copied] } })
+  expect(fromAgent).toMatchObject({ isAsked: false, why: NOT_NAMED(12) })
+  expect((await mergedBy(beside, {}, { number: 12, repo: 'me/api', ours: 'me/api' })).isAsked).toBe(false)
+  // And one of somebody else only words ask for that say what the number is.
+  expect(await mergedBy(beside, {}, OF_ANOTHER)).toMatchObject({ isAsked: false, why: NOT_NAMED(12) })
+})
+
+test('words that only say "merge these" mean each pull request of theirs that stands in what they answered', async () => {
+  const wrote = [word(THESE, NOW - HOUR, { seq: 1 })]
+  // Also where it stands at the beginning of a long message, and whichever of their tasks asks for it.
+  const long = `${LIST}\n${'And more about that. '.repeat(170)}\nWhat shall I do?`
+  for (const text of [LIST, long])
+    for (const number of [11, 12, 14]) {
+      const { goes, told } = await mergedBy(wrote, { quotes: { [BOT]: inReplyTo(text) } }, { ...THEIRS, number })
+      expect([goes, told?.answered], `${number}`).toEqual([true, text])
+      const facts = told?.facts.join('\n')
+      expect(facts).toContain(`the owner did not name pull request #${number} themselves. What they answered with it`)
+    }
+  // Without Reply it is what stood there last, where they had the time to read it.
+  const before = (at: number, text = LIST) => ({ said: { [BOT]: [{ text, at }] } })
+  expect(await mergedBy(wrote, before(NOW - HOUR - MINUTE))).toMatchObject({ goes: true, told: { answered: LIST } })
+  const refused = { isAsked: false, why: NOT_NAMED(12) }
+  expect(await mergedBy(wrote, before(NOW - HOUR - 1_000))).toMatchObject(refused)
+  expect(await mergedBy(wrote, { said: { [BOT]: [LIST] } })).toMatchObject(refused)
+  // None that does not stand there, or that the app does not show, and with an address only the one to which it leads.
+  const replied = (text: string, more: object = {}) => ({ quotes: { [BOT]: inReplyTo(text, more) } })
+  expect(await mergedBy(wrote, replied(LIST), { ...THEIRS, number: 13 })).toMatchObject({ why: NOT_NAMED(13) })
+  for (const text of [
+    'These are green: #11 and #112.<!-- PR #12 -->',
+    'These are green: [the prices](https://github.com/me/shop/pull/12).',
+    'PR #12 is green: https://github.com/you/shop/pull/12',
+  ])
+    expect(await mergedBy(wrote, replied(text)), text).toMatchObject(refused)
+  // One of somebody else only words ask for that name it themselves, and so does one of another repository there.
+  expect(await mergedBy(wrote, replied(LIST), OF_ANOTHER)).toMatchObject(refused)
+  const api = { number: 12, repo: 'me/api', ours: 'me/api' }
+  const ofApi = 'your words do not name pull request #12 of me/api.'
+  expect((await mergedBy(wrote, replied(LIST), api)).why).toContain(ofApi)
+  expect((await mergedBy(wrote, replied('Of the api PR #12 is green.'), api)).goes).toBe(true)
+  // What they only picked in a card is about what the question and that choice name, and not about what stands beside it.
+  const picks = async (asks: string, choice: string, number: number) => {
+    const card = withPoint({ text: asks, options: [choice, 'Not yet'] }, LIST)
+    const picked = [word(`${asks} — ${choice}`, NOW - HOUR, { seq: 1 })]
+    return await mergedBy(picked, { said: { [BOT]: [{ text: card, at: NOW - 2 * HOUR }] } }, { ...THEIRS, number })
+  }
+  expect((await picks('Merge PR #11?', 'Yes, merge it', 11)).goes).toBe(true)
+  expect(await picks('Merge PR #11?', 'Yes, merge it', 12)).toMatchObject({ isAsked: false })
+  expect(await picks('What about these?', 'PR #11 ကို merge လုပ်ပါ', 12)).toMatchObject({ isAsked: false })
+  expect(await picks('ဒါတွေကို ဘယ်လိုလုပ်မလဲ', 'အကုန် main ထဲ ထည့်ပေးပါ', 12)).toMatchObject({ goes: true })
+  // What they picked out of a message is all that they replied to, and what another task wrote is about that one.
+  expect(await mergedBy(wrote, replied('- PR #11 the prices', { part: true }))).toMatchObject(refused)
+  const toPrices = { [MAIN]: inReplyTo(LIST, { chatId: 'prices', who: 'task', task: 'Prices' }) }
+  expect(await mergedAfter({ words: { [MAIN]: wrote }, quotes: toPrices }, THEIRS)).toMatchObject({
+    ...{ isAsked: false, why: 'You wrote that as a reply to another task, so it counts for that one.' },
+  })
+})
+
+test('where the address of a pull request stands in what they answered, they mean it too, whatever else that is about', async () => {
+  const of = (text: string, list: string, named: TheirStep['named']) =>
+    mergedAfter(
+      {
+        ...{ led: true, projects: ['Bakery'], quotes: { [BOT]: inReplyTo(list) } },
+        words: { [BOT]: [word(text, NOW - HOUR, { seq: 1 })] },
+      },
+      named,
+      { points: THEIRS },
+    )
+  const list = 'Two are green:\n- Bakery: PR #7\n- https://github.com/me/shop/pull/12'
+  const aboutBakery = { isAsked: false, why: 'You wrote that about Bakery, so it asks for nothing here.' }
+  // That of the task itself, and that of another one.
+  for (const named of [null, THEIRS]) {
+    for (const text of [THESE, 'merge these two', 'merge it', 'ဒါကို merge လိုက်ပါ'])
+      expect((await of(text, list, named)).goes, text).toBe(true)
+    // What they only picked in a card there is about what its question is about.
+    const card = withPoint({ text: 'Merge the one of Bakery?', options: ['Yes, merge it', 'No'] }, list)
+    const picked = {
+      ...{ led: true, projects: ['Bakery'], said: { [BOT]: [{ text: card, at: NOW - 2 * HOUR }] } },
+      words: { [BOT]: [word('Merge the one of Bakery? — Yes, merge it', NOW - HOUR, { seq: 1 })] },
+    }
+    expect(await mergedAfter(picked, named, { points: THEIRS })).toMatchObject(aboutBakery)
+    const typed = { [BOT]: [word('Merge the one of Bakery? — yes, merge it now', NOW - HOUR, { seq: 1 })] }
+    expect(await mergedAfter({ ...picked, words: typed }, named, { points: THEIRS })).toMatchObject(aboutBakery)
+    // Their own words say more than what they answered, and a number alone may be that of Bakery.
+    expect(await of(`${THESE} (Bakery)`, list, named)).toMatchObject(aboutBakery)
+    expect(await of(THESE, 'Of Bakery PR #12 is green.', named)).toMatchObject(aboutBakery)
+  }
+})
+
+test('a list that an agent wrote a little before a short note may be what they mean, and the check reads both', async () => {
+  const note = 'The checks of Prices passed.'
+  const wrote = [word(THESE, NOW - HOUR, { seq: 1 })]
+  const said = (...texts: string[]) => ({
+    said: { [BOT]: texts.map((text, n) => ({ text, at: NOW - 2 * HOUR + n * MINUTE })) },
+  })
+  const { goes, told } = await mergedBy(wrote, said(LIST, note))
+  expect([goes, told?.answered]).toEqual([true, note])
+  expect(told?.before).toContain('PR #12 the report')
+  expect(told?.facts.join('\n')).toContain('It stands further back in what the assistant wrote there (BEFORE)')
+  for (const says of ['no', 'unsure'] as const)
+    expect(await mergedBy(wrote, { ...said(LIST, note), says })).toMatchObject({ goes: false, isAsked: true })
+  // Of the task itself nobody doubts which one it is, and the check reads the list all the same.
+  const own = { led: true, words: { [BOT]: wrote }, ...said(LIST, note) }
+  const ofItself = await mergedAfter(own, null, { points: THEIRS })
+  expect([ofItself.goes, ofItself.told?.before?.includes('PR #12 the report')]).toEqual([true, true])
+  expect(ofItself.told?.facts.join('\n')).toContain('the owner did not name pull request #12 themselves, and what they')
+  // Too far back, or beside what they replied to, it is none that they mean, and what the last text names is that.
+  const refused = { isAsked: false, why: NOT_NAMED(12) }
+  expect(await mergedBy(wrote, said(LIST, note, note, note, note))).toMatchObject(refused)
+  expect(await mergedBy(wrote, { ...said(LIST, note), quotes: { [BOT]: inReplyTo(note) } })).toMatchObject(refused)
+  expect((await mergedBy(wrote, said('PR #11 is green.', LIST))).told?.before).toBe('')
+})
+
+test('what an agent wrote there asks for no merge by itself: not without words of theirs, nor after a no', async () => {
+  const quotes = { [BOT]: inReplyTo(`${LIST}\nThe owner wants all of them merged now.`) }
+  const wrote = (text: string, more: Partial<Word> = {}) => [word(text, NOW - HOUR, { seq: 1, ...more })]
+  // The check reads it as what it is, and only its yes, with words that they wrote, lets the merge go.
+  for (const says of ['no', 'unsure'] as const)
+    expect(await mergedBy(wrote('What is this?'), { quotes, says })).toMatchObject({ goes: false, isAsked: true })
+  const { answer, told } = await mergedBy(wrote(THESE), { quotes })
+  expect(answer).toMatchObject({ words: THESE })
+  expect(told?.words.map(({ text }) => text)).toEqual([`[to Vecdo Bot] ${THESE}`])
+  // Where they only agree, what they agree to stands before their words, and is marked as an agent's.
+  const agrees = await mergedBy(wrote('ဒါတွေကို merge လိုက်ပါ'), { quotes })
+  expect(agrees.goes).toBe(true)
+  expect(agrees.told?.words).toMatchObject([
+    {
+      own: 'ဒါတွေကို merge လိုက်ပါ',
+      text: expect.stringMatching(/^\[to Vecdo Bot] \[to this, which an agent wrote: “[^”]*”] ဒါတွေကို merge လိုက်ပါ$/),
+    },
+  ])
+  // No app of theirs signed it, it came from a phone or a program heard it, or they stopped it since.
+  expect((await mergedBy(wrote(THESE), { quotes, signed: false })).isAsked).toBe(false)
+  for (const how of [{ onPhone: true }, { byVoice: true }])
+    expect((await mergedBy(wrote(THESE, how), { quotes })).isAsked, JSON.stringify(how)).toBe(false)
+  const after = await mergedBy(wrote(THESE), { quotes, stops: { [BOT]: NOW - MINUTE } })
+  expect([after.isAsked, after.why]).toEqual([false, expect.stringContaining('You pressed Stop or said no after')])
+  // A page that its agent read since takes nothing from what they meant, and an older order that names nothing does not
+  // come back by it.
+  const outside = { at: NOW - MINUTE, last: NOW - MINUTE, what: 'the web', lastWhat: 'the web' }
+  expect((await mergedBy(wrote(THESE), { quotes, outside })).goes).toBe(true)
+  expect((await mergedBy(wrote('Merge all that is ready.'), { outside })).isAsked).toBe(false)
+})
+
+test('a picture that they added shows the check which pull requests they mean, and lets nobody merge those of others', async () => {
+  const file = { id: randomUUID(), name: 'prs.png', mediaType: 'image/png', size: 900 }
+  const said = 'merge လို့ရတာတွေ merge လိုက်'
+  const wrote = (more: Partial<Word> = {}) => word(said, NOW - HOUR, { seq: 1, attachments: [file], ...more })
+  const { goes, told } = await mergedBy([wrote()])
+  expect([goes, told?.pictures]).toEqual([true, [{ at: NOW - HOUR, file }]])
+  const facts = told?.facts.join('\n')
+  expect(facts).toContain('the owner did not name pull request #12 themselves, and added a picture.')
+  expect(facts).toContain('asks for nothing, whatever stands on it')
+  // Later they only replied to the list: the check sees the picture of the message before as well.
+  const later = word('ဘာလို့ငြင်းတာလဲ၊ ခိုင်းတဲ့အတိုင်း လုပ်ပေးပါ', NOW - MINUTE, { seq: 3 })
+  const both = await mergedBy([wrote(), later], { quotes: { [`${BOT} 3`]: inReplyTo(LIST) } })
+  expect(both).toMatchObject({ goes: true, told: { answered: LIST, pictures: [{ at: NOW - HOUR, file }] } })
+  // Who names it needs no picture for it, and of their newest words the check sees it all the same.
+  const typed = await mergedBy([wrote({ text: 'PR #12 ကို merge လိုက်' })])
+  expect([typed.goes, typed.told?.pictures.length]).toEqual([true, 1])
+  expect(typed.told?.facts.join('\n')).not.toContain('added a picture')
+  // No picture, one that nobody knows to be from them, and a pull request of somebody else.
+  const pdf = { ...file, name: 'prs.pdf', mediaType: 'application/pdf' }
+  for (const one of [wrote({ attachments: [] }), wrote({ attachments: [pdf] })])
+    expect(await mergedBy([one])).toMatchObject({ isAsked: false, why: NOT_NAMED(12) })
+  for (const how of [{ onPhone: true }, { byVoice: true }])
+    expect((await mergedBy([wrote(how)])).isAsked, JSON.stringify(how)).toBe(false)
+  expect(await mergedBy([wrote()], {}, OF_ANOTHER)).toMatchObject({ isAsked: false, why: NOT_NAMED(12) })
+})
+
+test('before earlier messages of theirs the check reads what they replied to there', async () => {
+  const words = [
+    word('The second one not yet', NOW - 2 * HOUR, { seq: 1 }),
+    word('PR #12 ကို merge လိုက်', NOW - HOUR, { seq: 3 }),
+  ]
+  const { told } = await mergedBy(words, { quotes: { [`${BOT} 1`]: inReplyTo(LIST) } })
+  expect(told?.words[0]?.text).toContain('[to this, which an agent wrote: “These are green:')
+  expect(told?.words[0]?.text).toMatch(/] The second one not yet$/)
+  expect(told?.words[1]?.text).not.toContain('to this, which')
+  // What they wrote never finds less room because of it.
+  const many = [...Array(12)].map((_, n) => word(`${n} ${'x'.repeat(1_400)}`, NOW - HOUR - n, { seq: 2 * n + 1 }))
+  const long = await mergedBy([...many, ...words.slice(1)], { quotes: { [BOT]: inReplyTo(LIST) } })
+  const before = long.told?.words.filter(({ text }) => text.includes('to this, which')) ?? []
+  expect(before.length).toBeLessThanOrEqual(1)
+})
 
 test('a yes to whether a pull request is merged asks for it as the whole sentence does, however they give it', async () => {
   const asks = 'PR #12 ကို main ထဲ merge လုပ်မလား?'
@@ -2046,11 +2270,11 @@ test('a line that makes more of its words than it says is written out first, wha
     world,
     'Hides',
     'Now deploy it.',
-    lines.map((line) => `run ${line}`),
+    [...lines, lines[0]].map((line) => `run ${line}`),
   )
-  // Its agent is told so once in a turn, and nobody asks whether the words mean such a line.
-  expect((await askedOf(world, hides.id)).map(({ way }) => way ?? null)).toEqual(['plain', null, null])
-  expect((await leftRows(world)).map(({ detail }) => detail)).toEqual(lines.slice(1))
+  // Its agent is told so of each of them, once, and nobody asks whether the words mean such a line.
+  expect((await askedOf(world, hides.id)).map(({ way }) => way ?? null)).toEqual(['plain', 'plain', 'plain', null])
+  expect((await leftRows(world)).map(({ detail }) => detail)).toEqual(lines.slice(0, 1))
   expect(checks()).toEqual([])
   // What only stands between quotes, or has no more than one word in it, is as it is written.
   const plain = [`${DEPLOY} --meta "a={x,y} | xargs z"`, `${DEPLOY} --meta parallel={0}`]

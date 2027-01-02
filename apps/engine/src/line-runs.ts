@@ -1,12 +1,14 @@
 import { posix } from 'node:path'
 import { form, IN_NAMES, IN_PLAIN, isNumber, setBy, split, takenApart } from './line-forms.ts'
-import { isPrinted, leadIn, speaksOfLead } from './line-leads.ts'
-import { hiddenInPython } from './line-python.ts'
-import { isShown, isSpread, mayRunLater } from './line-shown.ts'
+import { isPrinted, leadIn, namesSetBy, speaksOfLead } from './line-leads.ts'
+import { inPython } from './line-python.ts'
+import { isShown, isSpread, mayRunLater, startsInAwk } from './line-shown.ts'
 import { mayBecomeMore, startedBy, startedIn } from './line-starts.ts'
+import { readsThere } from './over-there.ts'
 import type { Part } from './parts.ts'
 import { FIND_ALONE, FIND_VALUED } from './plain-lines.ts'
 import { type Call, callsIn, type Dialect, ownWords, programOf, SPREADS } from './shell.ts'
+import { printsNumbers } from './shell-sums.ts'
 
 // What a text runs on another computer that is not shown, for line-there.ts: the line that ssh starts there, a script that
 // goes there with it, and the code in these. Every program in it has to stand there by its name, and on the list of those
@@ -17,11 +19,16 @@ import { type Call, callsIn, type Dialect, ownWords, programOf, SPREADS } from '
 // What a value among the words turns out to be, like $1, is left to who reads the text, who sees that it is one, but not
 // where it may be the program or becomes code, as in `sh -c "ls $X"`. Left to them is also what a program reads that stands
 // before the end of a script which itself comes in, but for those that read a line of it.
+//
+// What the policy itself lets run there without a question hides nothing either, because it knows each word of it as one
+// that only reads (`readsThere` of over-there.ts). Else such a command would be in the way only beside another one. But
+// where a command goes to, and a module that Python takes from there, is looked at here alone.
 
 /**
  * In what a text is written that runs there. `sh`: for a shell that may be any, like the one that ssh starts, so that it
- * is read as all of them read it. `python -I`: it loads no module from the folder where it runs. `own`: as its first line
- * says it, like #!/bin/sh.
+ * is read as all of them read it. `python -I`: it loads no module from a folder in which somebody else may have put one,
+ * with this option or because it runs in the home folder of who signs in there. `own`: as its first line says it, like
+ * #!/bin/sh.
  */
 export type Language = 'sh' | 'bash' | 'python' | 'python -I' | 'own'
 
@@ -83,13 +90,17 @@ function nameOf(program: string): string | null {
 /** Whether what starts another program is one that is known by its name. */
 export const isOwnStarter = (program: string): boolean => nameOf(program) === programOf(program)
 
-/** What runs in a text on another computer and is not shown. `isInput`: a shell reads the text while it runs. */
-export function unseenIn(text: string, language: Language, host: string, isInput = false): string[] {
+/**
+ * What runs in a text on another computer and is not shown. `isInput`: a shell reads the text while it runs. `moves`: what
+ * runs the text went into another folder before.
+ */
+export function unseenIn(text: string, language: Language, host: string, isInput = false, moves = false): string[] {
   if (language === 'python' || language === 'python -I') {
-    const what = hiddenInPython(text, language === 'python -I', host)
-    return what === null ? [] : [what]
+    const { hidden, starts } = inPython(text, language === 'python -I', host)
+    const inside = starts.flatMap((line) => looksInto(line, { language: 'sh', host, moves }).hidden)
+    return [...new Set([...(hidden === null ? [] : [hidden]), ...inside])]
   }
-  if (language !== 'own') return looksInto(text, { language, host, isInput }).hidden
+  if (language !== 'own') return looksInto(text, { language, host, isInput, moves }).hidden
   const [first = '', ...code] = text.split('\n')
   const words = first.startsWith('#!') ? first.slice('#!'.length).trim().split(' ') : []
   // The system puts the file itself behind these words, so that one with another file in them runs that one.
@@ -99,19 +110,21 @@ export function unseenIn(text: string, language: Language, host: string, isInput
   const gets = isSure ? getsToRun(own[0] ?? '', own.slice(1)) : null
   if (gets === 'nothing') return []
   return gets && 'file' in gets && gets.file === file
-    ? unseenIn(code.join('\n'), gets.language, host)
+    ? unseenIn(code.join('\n'), gets.language, host, false, moves)
     : [`What runs it on ${host}: its first line names no shell and no Python`]
 }
 
-interface Into {
+export interface Into {
   language: Language
   host: string
   /** A shell reads the text itself while it runs, so that a command in it may read some of it too. */
   isInput?: boolean
-  /** Something else comes into it, which one of its programs may run. */
-  comesIn?: boolean
+  /** Something else comes into it, which one of its programs may run: its text, where that is known. */
+  comesIn?: boolean | { text: string }
   /** Whether a name is a function that the script around it has by then. */
   isOwn?: (name: string) => boolean
+  /** What runs the text went into another folder before. */
+  moves?: boolean
 }
 
 /** Commands that leave alone what comes in. */
@@ -120,25 +133,64 @@ const LEAVES = split('cd echo printf export set umask true : mkdir date test [ [
 const READS_SOME = split('read mapfile readarray select')
 /** What starts a program for each file that find finds. */
 const STARTS = split('-exec -execdir -ok -okdir')
+/** What goes into another folder, and words of find by which it starts something in one. */
+const GOES = split('cd pushd popd')
+const IN_FOLDERS = split('-execdir -okdir')
+const goesElsewhere = (call: Call): boolean => {
+  const { words, folders } = startedIn(call)
+  const [program = '', ...args] = words
+  const name = programOf(program)
+  return GOES.has(name) || folders.length > 0 || (name === 'find' && args.some((arg) => IN_FOLDERS.has(arg)))
+}
 /** Further words of find that start nothing and write no file. */
 const OF_FIND = split('-delete -mount -nouser -nogroup -readable -writable -executable -daystart')
 const OF_FIND_VALUED = split('-printf -group -uid -gid -samefile -links -regextype')
 
-/** The commands of a text that runs there. `reads`: in which language what comes in runs, once one of them runs it. */
+/** What starts another program only once the word behind its option is a number, and else nothing. */
+const COUNTS_FIRST = split('nsenter timeout nice ionice')
+
+/** The names to which a text gives nothing but numbers, like P of `P=$(docker inspect -f '{{.State.Pid}}' web)`. */
+function numbersIn(calls: readonly Call[]): ReadonlySet<string> {
+  const names = new Map<string, boolean>()
+  const gives = (name: string, isNumber: boolean) => names.set(name, isNumber && names.get(name) !== false)
+  for (const [at, { words }] of calls.entries()) {
+    const [first = '', ...more] = words
+    let from = at
+    while (calls[from - 1]?.inside) from--
+    const isPrintedAlone = more.length === 0 && setBy(first)?.value === '$()'
+    for (const word of words) {
+      const name = setBy(word)?.name
+      if (name !== undefined) gives(name, isPrintedAlone && printsNumbers(calls.slice(from, at)))
+    }
+    const others = namesSetBy(first, more)
+    if (others === null) return new Set()
+    for (const name of others) gives(name, false)
+  }
+  return new Set([...names].flatMap(([name, isNumber]) => (isNumber ? [name] : [])))
+}
+
+/**
+ * The commands of a text that runs there. `reads`: in which language what comes in runs, once one of them runs it, and
+ * `moves`: whether one of them went into another folder.
+ */
 export function looksInto(
   text: string,
-  { language, host, isInput = false, comesIn = false, isOwn: isOwnAround = () => false }: Into,
-): { hidden: string[]; reads: Language | null } {
+  { language, host, isInput = false, comesIn = false, isOwn: isOwnAround = () => false, moves: isMoved = false }: Into,
+): { hidden: string[]; reads: Language | null; moves: boolean } {
   const isBash = language === 'bash'
   const calls = hasPlainEnds(text) ? callsOf(readable(text, isBash)) : null
-  if (!calls) return { hidden: [`A command for ${host} that Vecdo cannot take apart`], reads: null }
+  if (!calls) return { hidden: [`A command for ${host} that Vecdo cannot take apart`], reads: null, moves: isMoved }
+  const moves = isMoved || calls.some(goesElsewhere)
+  const onlyReads = readsThere(text, calls)
   const hidden = new Set<string>()
   const hides = (words: readonly string[]) => {
     hidden.add(`What ${beginningOf(words)} runs on ${host}`)
   }
+  const numbers = numbersIn(calls)
   let reads: Language | null = null
   /** Nothing has read yet what comes in. */
-  let isThere = comesIn
+  let isThere = comesIn !== false
+  const comes = isInput || comesIn === true ? 'unknown' : comesIn === false ? 'nothing' : comesIn
 
   const functions = functionsIn(calls)
   const named = new Set([...functions.values()].map(({ name }) => name))
@@ -161,17 +213,18 @@ export function looksInto(
 
   const runsCode = (words: readonly string[], gets: Gets, call: Call, isFed: boolean) => {
     if ('file' in gets) return hides(words)
+    const written = gets.language === 'python' && !moves ? 'python -I' : gets.language
     if ('code' in gets) {
-      for (const each of unseenIn(gets.code, gets.language, host)) hidden.add(each)
+      for (const each of unseenIn(gets.code, written, host, false, moves)) hidden.add(each)
       return
     }
     const text = call.piped || call.inputs ? null : textInto(call)
     if (text) {
-      for (const each of unseenIn(text, gets.language, host, true)) hidden.add(each)
+      for (const each of unseenIn(text, written, host, true, moves)) hidden.add(each)
       return
     }
     if (hasInput(call) || isFed || !isThere) return hides(words)
-    reads = gets.language
+    reads = written
   }
 
   /** `fills`: what find puts the name of a file in the place of. */
@@ -180,8 +233,12 @@ export function looksInto(
     const { words, by, values } = started
     const [program, ...args] = words
     const isFed = by.some((each) => programOf(each) === 'xargs')
+    // A value that is a number, or nothing, makes no other word the program there.
+    const isNumber = (word: string) => word.startsWith('$') && numbers.has(word.slice(1))
+    const isCounted = by.every((each) => COUNTS_FIRST.has(programOf(each)))
+    const before = isCounted ? started.before.filter((word) => !isNumber(word)) : started.before
     // A program that starts in another folder writes there, and time writes a file itself.
-    if (!by.every(isOwnStarter) || mayBecomeMore(started.before, call) || values.some(mayRunLater)) {
+    if (!by.every(isOwnStarter) || mayBecomeMore(before, call) || values.some(mayRunLater)) {
       hides(all)
       return
     }
@@ -196,18 +253,26 @@ export function looksInto(
     const gets = getsToRun(program, args)
     if (gets === 'nothing') return
     const code = gets && 'code' in gets ? gets.code : ''
-    const isFilled =
-      hasValueIn(code, call) ||
-      [...fills, ...started.fills].some((fill) => program.includes(fill) || code.includes(fill))
+    const marks = [...fills, ...started.fills].filter((mark) => mark !== '')
+    const isFilled = hasValueIn(code, call) || marks.some((mark) => program.includes(mark) || code.includes(mark))
+    // Nobody knows what comes into the place of such a word, like the ps of `xargs -I ps docker ps`.
+    const open = args.map((word) => marks.reduce((all, mark) => all.split(mark).join('{}'), word))
     const readsSome = isInput && !hasInput(call)
     // In zsh a } ends a group wherever it stands, and what comes behind it runs, as in { ls } always { … }.
     const isGroup = !isBash && args.some((word) => word === '{' || word === '}')
-    if (name === null || gets === null || isFilled || isGroup) hides(words)
+    const takesSome = readsSome && (READS_SOME.has(name ?? '') || (name === 'head' && args.every(isOption)))
+    // Where it goes, and from where Python takes its modules then, the policy does not ask.
+    const isLed = GOES.has(name ?? '') || (moves && gets !== null && gets?.language === 'python')
+    if (isGroup || takesSome) hides(words)
+    else if (fills.length === 0 && !isLed && onlyReads(call, comes)) return
+    else if (name === null || gets === null || isFilled) hides(words)
     else if (gets) runsCode(words, gets, call, isFed)
-    else if (readsSome && (READS_SOME.has(name) || (name === 'head' && args.every(isOption)))) hides(words)
     else if (name === 'find' && !isFed) looksIntoFind(words, call)
     else if (name === 'trap') looksIntoTrap(words, call)
-    else if (!isShown(name, args, call, isFed)) hides(words)
+    else if (!isShown(name, open, call, isFed)) hides(words)
+    else if (name === 'awk')
+      for (const line of startsInAwk(args))
+        for (const each of looksInto(line, { language: 'sh', host, moves }).hidden) hidden.add(each)
   }
 
   const looksIntoFind = (words: readonly string[], call: Call) => {
@@ -232,7 +297,7 @@ export function looksInto(
     const [code = '', ...signals] = taken?.others ?? []
     if (!taken || hasValueIn(code, call)) return hides(words)
     if (signals.length === 0 || code === '-') return
-    for (const each of looksInto(code, { language, host, isOwn }).hidden) hidden.add(each)
+    for (const each of looksInto(code, { language, host, isOwn, moves }).hidden) hidden.add(each)
   }
 
   const noCommands = new Set([...[...elementsIn(calls).values()].flat(), ...(isBash ? testsIn(calls) : [])])
@@ -252,7 +317,7 @@ export function looksInto(
     if (program === 'unset') for (const name of names) own.delete(name)
     if (reads || (program !== undefined && !LEAVES.has(program) && !hasInput(call))) isThere = false
   }
-  return { hidden: [...hidden], reads }
+  return { hidden: [...hidden], reads, moves }
 }
 
 /** Whether a call has an input of its own, so that it leaves alone what comes into the text. */

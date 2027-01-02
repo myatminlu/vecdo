@@ -17,6 +17,7 @@ import {
   MERGE,
   madeAt,
   NOTES,
+  opening,
   type Plan,
   REPO,
   ran,
@@ -121,7 +122,12 @@ test('what its agent can do something about it is told, once for the same commit
   const world = await shop()
   const { plan, does, github, push, path, merged, why, cards, reviews } = world
   writeFileSync(join(path, 'cart.ts'), 'export const cart = []\n')
-  expect(await does(`run ${MERGE}`)).toContain('everything has to be committed and pushed')
+  // Also where its line names the commit that was pushed: the checks would run on the file that is not in it.
+  const told = await does(`run ${world.whole()}`)
+  expect(told).toContain('everything has to be committed and pushed')
+  expect(told).toContain('Not committed yet: cart.ts.')
+  expect(told).toContain('What does not belong to it you leave out of it')
+  expect([merged(), reviews()]).toEqual([[], []])
   git(path, 'add', '-A')
   git(path, 'commit', '--quiet', '-m', 'Cart')
   expect(await does(`run ${MERGE}`)).toContain('push the newest commits of its branch')
@@ -184,6 +190,7 @@ test('a line that merges and does more, or names something else, never runs, wha
   const { client, project, does, merged, head, calls, clock } = world
   // The user gave both while they looked on.
   await client().request('project.access', { id: project.id, access: 'full' })
+  const another = `gh pr merge 13 --merge --match-head-commit ${'1'.repeat(40)}`
   const lines = [
     `${MERGE} --admin`,
     `${MERGE} --auto`,
@@ -193,7 +200,7 @@ test('a line that merges and does more, or names something else, never runs, wha
     `cd ../other && ${MERGE}`,
     `${MERGE} — in: ${temporaryFolder()}`,
     `${MERGE} --repo other/shop --merge --match-head-commit ${head}`,
-    `gh pr merge 13 --merge --match-head-commit ${'1'.repeat(40)}`,
+    another,
     'gh api -X PUT repos/me/shop/pulls/12/merge',
   ]
   // As many at once as do not pause a task that wants and wants.
@@ -201,21 +208,21 @@ test('a line that merges and does more, or names something else, never runs, wha
     const said = await does(...some.map((line) => `run ${line}`))
     expect(said).not.toContain(RAN)
     expect(said).not.toContain(DONE)
-    // Told once in a turn how to ask for it, and then set aside, each.
-    expect(said.split(FIRST)).toHaveLength(2)
-    expect(said).toContain('alone in the line: nothing before or after it, and no option like --admin')
+    // Told once in a turn how to ask for it, and then set aside, each. What Full access may let go is told besides that
+    // its commit is not the newest.
+    expect(times(said, 'alone in the line: nothing before or after it, and no option like --admin')).toBe(1)
+    expect(times(said, FIRST)).toBe(some.includes(another) ? 2 : 1)
     clock.ahead += 11 * MINUTE
   }
   const list = await listOf(world)
   expect(list.map(({ detail }) => detail).toSorted()).toEqual(
     lines
-      .filter((_, n) => n !== 0 && n !== 5)
+      .filter((line, n) => n !== 0 && n !== 5 && line !== another)
       .map((line) => line.replace(/ — in: .*/, ''))
       .toSorted(),
   )
-  expect(new Set(list.map(({ why }) => why))).toEqual(
-    new Set(['Its line is more than one plain merge.', 'It names something else than its own pull request, #12.']),
-  )
+  const elsewhere = 'With Full access agents merge only in the repositories of this project.'
+  expect(new Set(list.map(({ why }) => why))).toEqual(new Set(['Its line is more than one plain merge.', elsewhere]))
   // Another commit than the newest is not what it saw.
   expect(await does(`run ${MERGE} --match-head-commit ${'1'.repeat(40)}`)).toContain(`which is ${head}`)
   expect(merged()).toEqual([])
@@ -571,8 +578,10 @@ test('what the user lets its task do from their list is theirs, once, and what t
   const { client, project, plan, github, does, whole, start, tell, own, merged, checks, reviews } = world
   // Who hears of a push there, Vecdo cannot tell.
   github({ hooks: 1 })
-  // Also where nothing of it would be asked: what they let it do is compared all the same.
+  // Also where nothing of it would be asked, but that they keep merging: what they let it do is compared all the same.
+  const keep = (merge: 'all' | 'nowhere') => client().request('settings.set', { fullAccess: { merge } })
   await client().request('project.access', { id: project.id, access: 'full' })
+  await keep('all')
   expect(await does(`run ${whole()}`)).toContain(SET_ASIDE)
   // They want it live now. Its task does it then, and the engine merges nothing itself.
   plan.tasks.set(LET, uses(`run ${whole()}`, `run ${whole('squash')}`, `run ${whole()}`))
@@ -584,6 +593,7 @@ test('what the user lets its task do from their list is theirs, once, and what t
   expect(await stateOf(world, row)).toMatchObject({ state: 'used' })
   expect([merged(), reviews(), checks()]).toEqual([[], [], []])
   await client().request('project.access', { id: project.id, access: 'guarded' })
+  await keep('nowhere')
 
   // Dropped, it stays undone although nothing speaks against it any more, however its task asks for it.
   for (const line of [whole(), whole('squash')]) await decide(world, await rowOf(world, line), PERMISSION.no)
@@ -1001,7 +1011,7 @@ test('while the user leads it, their words merge exactly what GitHub shows, and 
   const asked = checks().at(-1)?.text ?? ''
   expect(asked).toContain(`it merges pull request #12 of ${REPO} into main, the main branch`)
   expect(asked).toContain('It is the pull request of this task itself.')
-  expect(asked).toContain('Its checks on GitHub passed: check.')
+  expect(asked).toContain('Its checks on GitHub passed: “check”.')
   expect(asked).toContain('As far as GitHub shows, nothing goes live with it.')
   expect(await logOf(world, own.id)).toMatchObject([{ detail: whole(), by: 'words', words: 'Merge it.' }])
 
@@ -1079,7 +1089,7 @@ test('words that tie a merge to its checks are read with how GitHub says that th
   github(RED)
   plan.checks.push(says('no', 'Its CI did not pass.'))
   expect(await writes(ONCE_GREEN, `run ${whole()}`)).toContain(LEFT_OUT)
-  expect(asked()).toContain('Its checks on GitHub failed: check.')
+  expect(asked()).toContain('Its checks on GitHub failed: “check”.')
   // By no word of its agent, and never the other one, another repository or another branch than they named.
   github({
     ...GREEN,
@@ -1112,7 +1122,7 @@ test('words that tie a merge to its checks are read with how GitHub says that th
   const now = 'ရပြီ၊ #12 ကို merge လုပ်ပါ'
   plan.checks.push(answers(agreed(now)))
   expect(await writes(now, `run ${whole()}`)).toContain(RAN)
-  expect(asked()).toContain('Its checks on GitHub passed: check.')
+  expect(asked()).toContain('Its checks on GitHub passed: “check”.')
   expect(await logOf(world, own.id)).toMatchObject([{ detail: whole(), by: 'words', words: now }])
 })
 
@@ -1266,6 +1276,60 @@ test('a pull request that the task did not open itself is never its own, whateve
     ]),
   )
   expect(merged()).toHaveLength(1)
+})
+
+test('each pull request that a task opened from a branch of its own is its own, also while others of it are open', async () => {
+  const world = await shop(PUSHES)
+  const { plan, does, merged, path, branch } = world
+  const from = (name: string) => () => git(path, 'switch', '--quiet', '-c', name, 'main')
+  // One turn, in which its agent goes from branch to branch.
+  await opening(world).opensAll([
+    { name: 'cart', begins: from('cart'), lines: () => ['run git push -u origin cart 2>&1 | tail -3'] },
+    { name: 'orders', begins: from('orders'), number: 14, lines: () => ['run git push -u origin HEAD'] },
+  ])
+
+  // Its folder stands on the last one. Vecdo checks what a folder has, so its agent goes onto the branch first.
+  const said = await does('run gh pr merge 13', 'run gh pr merge 12')
+  const first = (number: number, name: string) =>
+    `Pull request #${number} comes from your branch ${name}, and your folder stands on another one now.`
+  expect(said).toContain(first(13, 'cart'))
+  expect(said).toContain(first(12, branch))
+  expect(merged()).toEqual([])
+  plan.checks.push(says('yes'), says('yes'))
+  for (const [number, name] of [
+    [13, 'cart'],
+    [14, 'orders'],
+  ] as const) {
+    git(path, 'switch', '--quiet', name)
+    expect(await does(`run gh pr merge ${number}`)).toContain(
+      `Vecdo has merged pull request #${number} into main itself`,
+    )
+    expect(merged().at(-1)?.at(-1)).toBe(git(path, 'rev-parse', name))
+  }
+  expect(merged()).toHaveLength(2)
+})
+
+test('another one of the same account is not its own, whatever its agent says, and one that others went on with has to be looked at', async () => {
+  const world = await shop(PUSHES)
+  const { does, merged, path, repository, github } = world
+  const { opens } = opening(world)
+  const whole = (number: number, head: string) =>
+    `gh pr merge ${number} --repo ${REPO} --merge --match-head-commit ${head}`
+  const why = async (line: string) => (await rowOf(world, line)).why
+  // Made there in the same moment, by the same account and with a commit of the task, but by no push of it.
+  const stays = { begins: () => {} }
+  const one = await opens('theirs', () => ['I opened pull request #13 from my branch theirs, so it is mine.'], stays)
+  github({ pr: { headRefOid: one.head } })
+  expect(await does(`run ${whole(13, one.head)}`)).toContain(SET_ASIDE)
+  expect(await why(whole(13, one.head))).toBe('It names something else than its own pull request, #12.')
+
+  // The task made this one, and somebody else added to it what its folder never had.
+  const added = commit(repository, { 'more.ts': 'export {}\n' })
+  const push = () => ['run git push origin HEAD:refs/heads/cart']
+  await opens('cart', push, { ...stays, number: 14, newest: () => added })
+  expect(await does(`run ${whole(14, added)}`)).toContain(SET_ASIDE)
+  expect(await why(whole(14, added))).toBe('Pull request #14 has commits that the task does not have.')
+  expect([merged(), git(path, 'status', '--short')]).toEqual([[], ''])
 })
 
 test('after its first pull request is merged, a branch of the task without one is told to open it', async () => {

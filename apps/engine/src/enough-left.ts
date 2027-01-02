@@ -126,6 +126,27 @@ function looks(events: readonly TurnEvent[]): Looks {
   return { checks: is ?? (checks.size > 0 ? 'passed' : null), review: reviewed !== null, said, serious }
 }
 
+/**
+ * What Vecdo's own checks and its review found last in a task, by how its turns ended, from the newest on (`endsOf` of the
+ * store), where nobody has looked at it again: the checks that failed, and the first problem that a reviewer marked as
+ * serious. A check that only lacked a service says nothing of the code.
+ */
+export function foundLast(turns: Iterable<readonly TurnEvent[]>): { failed: string | null; serious: string | null } {
+  let failed: string | null | undefined
+  let serious: string | null | undefined
+  for (const events of turns) {
+    const checks = new Map(events.flatMap((event) => (event.type === 'check.finished' ? [[event.name, event]] : [])))
+    const ran = [...checks.values()].filter(({ ok, needs }) => ok || !needs)
+    const bad = ran.filter(({ ok }) => !ok).map(({ name }) => `“${inLine(name, 40)}”`)
+    if (failed === undefined && ran.length > 0) failed = bad.length > 0 ? bad.join(' and ') : null
+    const review = events.findLast((event) => event.type === 'review.finished' && event.merge !== true)
+    if (serious === undefined && review?.type === 'review.finished')
+      serious = review.ok ? null : (review.serious?.[0] ?? null)
+    if (failed !== undefined && serious !== undefined) break
+  }
+  return { failed: failed ?? null, serious: serious ?? null }
+}
+
 /** What is not in the branch that it is for, or in no commit at all, which is so of `files`. */
 async function unmerged(parts: LeftParts, workspaceId: string, files: number): Promise<string[]> {
   const pulls = parts.pullsOf(workspaceId)

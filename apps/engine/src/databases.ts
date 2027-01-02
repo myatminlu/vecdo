@@ -7,6 +7,7 @@ import { withoutSecrets } from './masking.ts'
 import { readItself } from './own-files.ts'
 import { isInside } from './platform.ts'
 import { ASSIGNMENT, type Call, isScriptName, ownWords, programOf } from './shell.ts'
+import { behindPerl } from './shell-words.ts'
 
 // What looks at this computer, for the tests that replace it.
 export { listenersIn, probe }
@@ -875,6 +876,10 @@ const WRAPPER_VALUES: Record<string, Set<string>> = {
   time: new Set(['-f', '-o', '--format', '--output']),
   doas: new Set(['-a', '-C', '-u']),
   flock: new Set(['-w', '--wait', '--timeout', '-E', '--conflict-exit-code']),
+  lockf: new Set(['-t']),
+  taskpolicy: new Set(['-c', '-d', '-g', '-j', '-l', '-m', '-p', '-P', '-S', '-t']),
+  arch: new Set(['-arch', '-d', '-e']),
+  'sandbox-exec': new Set(['-D', '-f', '-n', '-p']),
   wsl: new Set(['-d', '--distribution', '--distribution-id', '-u', '--user', '--cd', '--shell-type']),
 }
 
@@ -914,6 +919,11 @@ export const WRAPPERS = new Set([
   // As the re-review of ead0d89 found setsid rm -rf ~/Documents free; flock with the file that it locks.
   'setsid',
   'flock',
+  // Of macOS: flock there, and what starts a program with another priority, for another processor or in a sandbox.
+  'lockf',
+  'taskpolicy',
+  'arch',
+  'sandbox-exec',
   'doas',
   'unbuffer',
   'chronic',
@@ -945,6 +955,13 @@ export function withoutWrappers(words: readonly string[]): {
       i++
       continue
     }
+    const behind = behindPerl(words, i)
+    if (behind > 0) {
+      i = behind
+      if (i < words.length - 1) continue
+      // One word alone perl gives a shell, as a line.
+      return { start: words.length, env, split: words[i] ?? '' }
+    }
     const program = programOf(word)
     if (!WRAPPERS.has(program)) break
     i++
@@ -957,8 +974,9 @@ export function withoutWrappers(words: readonly string[]): {
       if (program === 'command' && /^-[a-zA-Z]*[vV]/.test(next)) return { start: words.length, env }
       // A cluster of letters, like -iu postgres or -uroot of sudo and -iS '…' of env: a letter that takes a value
       // takes the rest of the word, or the next word, as the re-review of the freedom fixes found. Also after -0, like
-      // xargs -0I {} sh -c '{}', whose {} was taken for the program.
-      const cluster = /^-[a-zA-Z0]/.test(next) && !next.startsWith('--') ? next.slice(1) : null
+      // xargs -0I {} sh -c '{}', whose {} was taken for the program. But arch has names of processors, like -arm64e.
+      const isCluster = program !== 'arch' && /^-[a-zA-Z0]/.test(next) && !next.startsWith('--')
+      const cluster = isCluster ? next.slice(1) : null
       // Of xargs, what stands right behind -i, -e and -l is their value, like the P of -iP.
       const letters = [...((program === 'xargs' ? cluster?.replace(/[iel].*$/s, '') : cluster) ?? '')]
       const at = letters.findIndex((letter) => valued.has(`-${letter}`) || `-${letter}` === short)
@@ -971,8 +989,14 @@ export function withoutWrappers(words: readonly string[]): {
         const rest = cluster.slice(at + 1)
         if (`-${cluster[at]}` === short) split = rest !== '' ? rest : (words[i + 1] ?? '')
         i += rest !== '' ? 1 : 2
-      } else if (valued.has(next)) i += 2
-      else if (next.startsWith('-') && next !== '-' && next !== '--') i++
+      } else if (valued.has(next)) {
+        // By this one arch gives the program a variable.
+        if (program === 'arch' && next === '-e') {
+          const [name = '', ...value] = (words[i + 1] ?? '').split('=')
+          env[name] = value.join('=')
+        }
+        i += 2
+      } else if (next.startsWith('-') && next !== '-' && next !== '--') i++
       else if (next === '--') {
         i++
         break
@@ -986,7 +1010,7 @@ export function withoutWrappers(words: readonly string[]): {
         env[name] = value.join('=')
         i++
       } else if (program === 'timeout' && /^\d+(\.\d+)?[smhd]?$/.test(next)) i++
-      else if (program === 'flock' && !locked) {
+      else if ((program === 'flock' || program === 'lockf') && !locked) {
         // The file or folder that it locks, before what it runs.
         locked = true
         i++

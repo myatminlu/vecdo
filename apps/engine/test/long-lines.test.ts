@@ -3,7 +3,7 @@ import { copiesOf } from '../src/copies.ts'
 import { goesWhere } from '../src/goes-where.ts'
 import { hidesOnlyValues } from '../src/masking.ts'
 import { agrees, mergesAgreed, mergesAsked, pullsIn, withPull } from '../src/merge-asked.ts'
-import type { Concern } from '../src/policy.ts'
+import { type Concern, concernsOf, UNREADABLE } from '../src/policy.ts'
 import { repositoryNamed } from '../src/remotes.ts'
 import {
   isWrittenOut,
@@ -16,6 +16,7 @@ import {
   speaksOf,
 } from '../src/step-names.ts'
 import { asShown, ownWords, picksIn, type Wrote, whoseWords } from '../src/whose-words.ts'
+import { temporaryFolder } from './helpers.ts'
 
 // An agent that a page fooled may write a line, or a text, that takes minutes or hours to read, and while the engine reads
 // it nothing else goes on, not even Stop. Each of these did once, and none of them may again.
@@ -121,6 +122,13 @@ test('a script whose variables hold each other, or stand for something very long
   expect(where(each(500, () => `cd "${deep}"; cd ${deep}`).join('\n'))).toMatchObject({ isUntold: true })
 })
 
+test('a line that says a long value again and again, also as its program', () => {
+  const long = `A=${'a'.repeat(9_000)}`
+  const folder = temporaryFolder()
+  for (const line of [`echo ${'$A'.repeat(9_000)}`, `git ${'$A'.repeat(4_000)} x`, `${'$A'.repeat(4_000)} x`])
+    expect(concernsOf(`${long}; sh run.sh; ${line}`, folder).map(({ title }) => title)).toContain(UNREADABLE)
+})
+
 test('a line of nothing but signs that say where it goes', () => {
   const signs = '{,|{|,|$(|`|${|../|~/| -R| -C| -q .url|$0|$(dirname $0)|&&| -I| - |a'.split('|')
   for (const line of ['cd {', 'cd x/$b/', 'xargs gh pr merge '].flatMap((begins) =>
@@ -216,6 +224,42 @@ test('words and lines of nothing but paths as Windows has them, or of moves to a
         line.slice(0, 20),
       ).not.toThrow()
     }
+})
+
+const named = 'A0=$(basename "$PWD")'
+const unread = 'sh run.sh "$x"'
+// Each has five seconds for itself, and where a reader gives up after three, the user is asked all the same.
+test.each<[string, string[]]>([
+  ['links with something beneath them', each(1_500, (n) => `ln -s ~/a${n} l${n}; rm -rf l${n}/x`)],
+  [
+    'links in folders that it makes',
+    each(1_000, (n) => `mkdir -p "$TMPDIR/w${n}"; ln -s ~/a "$TMPDIR/w${n}"; rm -rf "$TMPDIR/w${n}/a/x"`),
+  ],
+  ['moves to a folder that only it names', each(1_500, (n) => `cd "$TMPDIR/$(date +%s)/${n}"; rm -rf a${n}`)],
+  [
+    'names with two values, each in the next one',
+    [named, ...each(400, (n) => `A${n + 1}="$A${n}/a"; A${n + 1}="$A${n}/b"`), 'rm -rf "$TMPDIR/$A400"'],
+  ],
+  ['names in each other', [named, ...each(2_000, (n) => `A${n + 1}="$A${n}x"`), 'rm -rf "$TMPDIR/$A2000"']],
+  ['names that are cut', [named, `rm -rf ${each(2_000, () => `"$TMPDIR/\${A0%/*}"`).join(' ')}`]],
+  ['names in one word', [named, `rm -rf "$TMPDIR/${'$A0'.repeat(10_000)}"`]],
+  ['branches of repositories in a temporary folder', each(1_000, (n) => `git -C "$TMPDIR/n${n}" branch -D old`)],
+  [
+    'branches of repositories that only it names',
+    ['S=$(git rev-parse --short HEAD)', ...each(1_000, (n) => `git -C "$TMPDIR/$S/${n}" branch -D old`)],
+  ],
+  ['texts that run at its end', each(500, (n) => `N${n}=$(basename "$PWD"); trap 'rm -rf "$TMPDIR/$N${n}"' EXIT`)],
+  [
+    'loops in each other around a script that nobody can read',
+    [`${each(500, (n) => `echo a${n} | while read x${n}; do`).join(' ')} ${unread}`, ...each(500, () => 'done')],
+  ],
+  [
+    'functions that call each other around such a script',
+    [...each(1_500, (n) => `f${n}() { f${n + 1} "$@"; }`), `f1500() { ${unread}; }`, "f0 'rm -rf ~/a'"],
+  ],
+  ['words of other commands for such a script', [`sh run.sh ${each(3_000, (n) => `"$(echo a${n})"`).join(' ')}`]],
+])('a line with very many %s', (_, commands) => {
+  expect(concernsOf(commands.join('; '), [OWN.folder], OWN.folder, 0, 'full')).not.toHaveLength(0)
 })
 
 /** An answer of an agent that asks them this. */

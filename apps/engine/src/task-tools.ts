@@ -42,6 +42,7 @@ import {
   HELD_THERE,
   handedArtifacts,
   handedAsides,
+  looksInARow,
   repositoryComing,
   repositoryOpened,
   savedSecret,
@@ -131,6 +132,8 @@ type Brakes = Pick<VecdoBot, 'is' | 'leads' | 'mayAct' | 'mayStart' | 'failsNote
 export interface Caller {
   turn: Turn
   projectId: string
+  /** A run that only reads and reports. */
+  onlyReads?: boolean
   /** What stood on the list of the user and one call of a tool does now, of which its end is written down. */
   used?: string[]
 }
@@ -1159,7 +1162,9 @@ export class TaskTools {
    * permission.
    */
   async #followUp(caller: Caller, when: string, title: string, prompt: string, changes: boolean): Promise<string> {
-    const at = this.#followUps.check(caller.turn.chatId, { when, title, prompt })
+    const asked = this.#followUps.check(caller.turn.chatId, { when, title, prompt })
+    const next = caller.onlyReads ? this.#followUps.nextLook(caller.turn) : null
+    const at = Math.max(asked, next?.earliest ?? 0)
     const day = new Date(at).toLocaleString('en-US', { dateStyle: 'full', timeStyle: 'short' })
     if (changes)
       await this.#allow(caller, `Plan a follow-up for ${day} that may change something`, `${title}\n${prompt}`, {
@@ -1168,7 +1173,8 @@ export class TaskTools {
       })
     this.#followUps.add(caller.turn, { dueAt: at, title, prompt, onlyReads: !changes })
     const waiting = this.#followUps.waiting(caller.turn.chatId).map((one) => `- ${one.title}`)
-    return `Planned for ${day}. Vecdo starts it here by itself then, and the user sees it in the chat.\nThis chat waits for:\n${waiting.join('\n')}`
+    const often = next && next.inARow > 1 ? ` ${looksInARow(next.inARow)}` : ''
+    return `Planned for ${day}. Vecdo starts it here by itself then, and the user sees it in the chat.${often}\nThis chat waits for:\n${waiting.join('\n')}`
   }
 
   #cancelFollowUp(caller: Caller, which: string): string {

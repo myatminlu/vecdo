@@ -138,7 +138,7 @@ export function echoAdapter({ delayMs = 50 } = {}): AgentAdapter {
           } else if (verb === 'run') {
             // "run <command> — <what it does>", like the words of a real agent about its command. Like a CLI, it says
             // that the command starts, asks, and says how it ended. With "— in: <folder>" at the end it also says where
-            // the command runs, like the CLIs that do, or with "?" that it does not say it, like Claude after a cd.
+            // the command runs, like the CLIs that do, or with "?" that it does not say it.
             // "— fails: <words>" and "— prints: <words>" are how it ended there.
             const [command = '', ...notes] = rest.split(' — ')
             const folder = notes.find((note) => note.startsWith('in: '))?.slice(4)

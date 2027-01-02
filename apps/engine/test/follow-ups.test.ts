@@ -123,9 +123,9 @@ test('a follow-up that only reads is planned without a question, and goes on in 
   expect((await list())[0]?.status).toBe('started')
 })
 
-test('one that only reads changes nothing and plans no other, also after a limit; the user writes as always', async () => {
+test('one that only reads changes nothing and plans none that may, also after a limit; the user writes as always', async () => {
   const { clock, inputs, events, say, list, followUp } = await setup()
-  await followUp(tool('follow_up', { when: '2030-01-01', title: 'Again', task: 'again' }))
+  await followUp(tool('follow_up', { when: '2030-01-01', title: 'Again', task: 'again', changes: true }))
   clock.now += 7 * DAY
   await ended(events, 2)
   expect(textOf(events)).toContain('This run only reads and reports')

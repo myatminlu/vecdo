@@ -10,6 +10,7 @@ import {
   type TextChip,
   type TurnEvent,
 } from '@vecdo/protocol'
+import { inOneForm } from './letters.ts'
 import { plainYes } from './plain-yes.ts'
 import type { Store } from './store.ts'
 
@@ -202,7 +203,7 @@ const withoutUnseen = (text: string): string =>
     .join('')
 
 /** Only up to the last sign that ends one: a long text of nothing but beginnings would hold up the engine. */
-function withoutTags(text: string): string {
+export function withoutTags(text: string): string {
   const end = text.lastIndexOf('>') + 1
   const upTo = text.slice(0, end).replace(/<(?![a-z][a-z0-9+.-]*:|[\w.+-]+@)[/!?]?[a-z][^>]*>/gi, ' ')
   return upTo + text.slice(end)
@@ -235,6 +236,8 @@ export interface Wrote {
 export interface SaidLast {
   /** What an agent had written last, which their "yes" may be about. */
   text: string | undefined
+  /** When the last of that was written, where they did not reply to it: what came so shortly before they had not read. */
+  at?: number | undefined
   /**
    * The steps that Vecdo had shown them last there and asked them about (left-steps.ts), however long before. `isNew`:
    * since the message that they wrote before this one. `isClear`: and since that message no agent wrote anything there, so
@@ -274,14 +277,15 @@ export function saidLast(all: readonly Wrote[]): SaidLast | null {
   // Of a card of the Decider they had the answer above it before them too, but not what the card asks in its place.
   const above = last?.left && since.findLast((one) => isAgents(one) && !one.left)
   const text = above ? `${asShown(above.text, { asksApart: true })}\n\n${last.text}` : last?.text
+  const written = { text, ...(last?.at === undefined ? {} : { at: last.at }) }
   const shown = before.findLast((one) => one.steps)
-  if (!shown?.steps) return { text }
+  if (!shown?.steps) return written
   // Whatever stands there besides, above the steps or below them, may be what a "yes" is to: an offer has no question mark,
   // like 'Say "yes" and I translate the page', and an "ok" may only take note of the next message of Vecdo. No list of
   // words tells that in every language, so then the check reads all of it, and what Vecdo tells them to write for the steps
   // is not a "yes" alone but one that names them (`yesTo`).
   const isNew = since.some(({ steps }) => steps)
-  return { text, shown: { steps: shown.steps, isNew, isClear: all.at(-1) === shown && !since.some(asksThem) } }
+  return { ...written, shown: { steps: shown.steps, isNew, isClear: all.at(-1) === shown && !since.some(asksThem) } }
 }
 
 /**
@@ -322,7 +326,7 @@ export function besides(all: readonly Wrote[], own: string): string[] {
   const at = all.findLastIndex(({ steps }) => steps?.length)
   const from = all.slice(0, Math.max(at, 0)).findLastIndex(({ by }) => by === 'user')
   const theirs = all.slice(from + 1).filter(asksThem)
-  return theirs.flatMap(({ text }) => partOf(asShown(text))).slice(-BESIDES)
+  return theirs.flatMap(({ text }) => partOf(inOneForm(asShown(text)))).slice(-BESIDES)
 }
 
 /**
@@ -566,13 +570,77 @@ function readOf(one: Wrote): { plain: string; points: Point[] } {
   return read
 }
 
-/** What an agent wrote, in one line and without the signs that would end the place where it stands. */
-export const quoted = (text: string): string =>
+/** What an agent wrote, in one line and without the signs that would end the place where it stands, so much of it. */
+export const quotedTo = (text: string, most: number): string =>
   text
     .replace(/\s+/g, ' ')
     .replace(/["“”[\]]/g, "'")
     .trim()
-    .slice(0, SHOWN)
+    .slice(0, most)
+export const quoted = (text: string): string => quotedTo(text, SHOWN)
+
+/** How much of each quote stays where a message is too long, and how long the pieces of their own words are. */
+const QUOTE = 200
+const PIECE = 400
+
+/** What stands in brackets, with no more than the beginning of each quote in it. */
+const shortened = (mark: string): string =>
+  mark
+    .split('“')
+    .map((part, n) => {
+      const end = part.indexOf('”')
+      return n > 0 && end > QUOTE ? `${part.slice(0, QUOTE)}…${part.slice(end)}` : part
+    })
+    .join('“')
+
+/** A message in parts: each bracket whole, in which an agent's words stand, and the rest in pieces that end at a gap. */
+function piecesOf(text: string): string[] {
+  const pieces: string[] = []
+  const add = (own: string) => {
+    for (let at = 0; at < own.length; ) {
+      const gap = own.lastIndexOf(' ', at + PIECE)
+      const end = at + PIECE >= own.length ? own.length : gap > at + PIECE / 2 ? gap + 1 : at + PIECE
+      pieces.push(own.slice(at, end))
+      at = end
+    }
+  }
+  let from = 0
+  for (let at = text.indexOf('['); at >= 0; at = text.indexOf('[', from)) {
+    const end = text.indexOf(']', at)
+    if (end < 0) break
+    add(text.slice(from, at))
+    pieces.push(shortened(text.slice(at, end + 1)))
+    from = end + 1
+  }
+  add(text.slice(from))
+  return pieces
+}
+
+/**
+ * A message in so much room, as a check reads it: of a long one the beginning, the end, and of what is between them what
+ * `names` something. No bracket is cut open, or what an agent wrote would stand there as if the user had written it.
+ */
+export function inRoom(text: string, room: number, names: (part: string) => boolean = () => false): string {
+  if (text.length <= room) return text
+  const pieces = piecesOf(text)
+  const taken = new Set<number>()
+  const take = (order: number[], most: number, isOne: (piece: string) => boolean = () => true) => {
+    let letters = 0
+    for (const n of order) {
+      const piece = pieces[n] ?? ''
+      if (taken.has(n) || !isOne(piece)) continue
+      letters += piece.length
+      if (letters > most) return
+      taken.add(n)
+    }
+  }
+  const all = [...pieces.keys()]
+  take(all, room / 4)
+  take(all.toReversed(), room / 2)
+  take(all, room / 4, names)
+  const read = all.filter((n) => taken.has(n))
+  return read.map((n, at) => `${at > 0 && read[at - 1] !== n - 1 ? '\n…\n' : ''}${pieces[n]}`).join('')
+}
 
 /** Something that can be picked, with what is said of it there. */
 export interface Offered {

@@ -117,6 +117,10 @@ const FIXED: Concern[][] = [
   [concern('Deploy?', { category: 'deploy' })],
   // Beside something that it could open.
   [UNREAD, concern('Delete files?', { category: 'data' })],
+  [concern('Delete files?', { category: 'data', untold: true }), concern('Delete files?', { category: 'data' })],
+  // Where Vecdo keeps first what goes, and where no guard holds what runs later.
+  [concern('Delete or move a branch?', { untold: true, goes: { kind: 'stash', folder: '/shop', entries: 'all' } })],
+  [concern('Delete files?', { category: 'data', untold: true, later: true })],
   // What runs later, when no guard holds it, and what may reach a database that people use.
   [concern(UNREADABLE, { unread: true, later: true })],
   [concern(UNREADABLE, { still: { live: true } })],
@@ -166,7 +170,13 @@ test('what both find too is asked at once, and whoever decides reads what the li
 })
 
 test('where the policy only cannot read a line, the readers let it run or find what is theirs', () => {
-  for (const open of [[UNREAD], [concern(CHANGED_GIT, { still: { says: null } })]]) {
+  for (const open of [
+    [UNREAD],
+    [concern(CHANGED_GIT, { still: { says: null } })],
+    // Nor tell which files go, or whose branches, while all of that stands in the line.
+    [concern('Delete files?', { category: 'data', untold: true })],
+    [concern('Delete or move a branch?', { category: 'history', untold: true, notAlone: true }), UNREAD],
+  ]) {
     expect(needOf(open)).toBe('opens')
     for (const told of [false, true]) {
       expect(together(open, RUNS, told)).toEqual({ does: 'runs' })
@@ -373,6 +383,42 @@ test('of a script on another computer only the doubt goes, and that it changes s
   }
   // By itself it is no "runs" either: the table lets nothing of it go.
   for (const say of SAYS) for (const told of [false, true]) expect(together(open, say, told).does).not.toBe('runs')
+})
+
+test('where Vecdo only cannot tell what a line does there, both who read all of it may say that it does nothing', () => {
+  const untold = concern(THERE.title, { category: 'deploy', untold: true })
+  const how = (told: boolean) => ({ told, asks: { push: true } })
+  const nothing = reads([], { what: '' })
+  const changes = reads(['elsewhere'], { what: 'It starts the containers of shop.' })
+  expect([needOf([untold]), needOf([untold, UNREAD_THERE]), needOf([untold, THERE])]).toEqual([
+    'opens',
+    'less',
+    'words',
+  ])
+  for (const told of [false, true]) {
+    expect(together([untold], { does: 'runs' }, told)).toEqual({ does: 'runs' })
+    expect(lessOf([untold, UNREAD_THERE], [nothing, nothing], how(told))).toEqual({ does: 'runs' })
+    // One who finds something is enough for it to stay the owner's, and so is one who does not know or did not read.
+    for (const both of [
+      [changes, nothing],
+      [nothing, changes],
+      [changes, changes],
+    ])
+      expect(lessOf([untold, UNREAD_THERE], both, how(told))).toMatchObject({ does: 'less', open: [untold] })
+    for (const other of [
+      ...[null, reads([], { sure: false }), reads(['unseen'])],
+      ...every.filter((does) => does !== 'elsewhere').map((does) => reads([does])),
+    ])
+      for (const both of [
+        [nothing, other],
+        [other, nothing],
+      ])
+        expect([other?.does, lessOf([untold, UNREAD_THERE], both, how(told))]).toEqual([other?.does, null])
+    // What Vecdo knows to change something there nobody takes away.
+    expect(lessOf([THERE, UNREAD_THERE], [nothing, nothing], how(told))?.does).not.toBe('runs')
+    expect(together([THERE], { does: 'runs' }, told).does).not.toBe('runs')
+    expect(together([untold, THERE], { does: 'runs' }, told).does).not.toBe('runs')
+  }
 })
 
 test('what is taken away there is worse than that something changes there', () => {

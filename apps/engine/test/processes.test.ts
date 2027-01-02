@@ -49,11 +49,17 @@ test('nothing of the engine, the app or vecdo starts a program but through proce
     .flatMap((folder) => sources(join(root, folder)))
     .filter((file) => !/\/(?:test|dist)\//.test(file))
   expect(files.length).toBeGreaterThan(50)
-  const direct = files
-    .filter((file) => relative(root, file) !== join('apps', 'engine', 'src', 'processes.ts'))
+  const own = (name: string) => join('apps', 'engine', 'src', name)
+  // One looks for the name of the module in the code of agents, and loads it nowhere.
+  const looksFor = own('code-starts.ts')
+  const named = files
+    .filter((file) => relative(root, file) !== own('processes.ts'))
     .filter((file) => /["'](?:node:)?child_process["']/.test(readFileSync(file, 'utf8')))
     .map((file) => relative(root, file))
-  expect(direct).toEqual([])
+  expect(named.filter((file) => file !== looksFor)).toEqual([])
+  const code = readFileSync(join(root, looksFor), 'utf8').split('\n')
+  const loads = /\b(?:from|import|require|getBuiltinModule)\s*\(?\s*["'](?:node:)?child_process/
+  expect(code.filter((line) => loads.test(line) && !/^\s*(?:\/\*|\*|\/\/)/.test(line))).toEqual([])
   // Nor does one start with a window of its own on purpose.
   const shown = files.filter((file) => /windowsHide:\s*false/.test(readFileSync(file, 'utf8')))
   expect(shown.map((file) => relative(root, file))).toEqual([])

@@ -35,6 +35,7 @@ const CHECKS_IT = [/^\.github\//, /(^|\/)action\.ya?ml$/, /^(docs\/)?CODEOWNERS$
 /** How many webhooks work, of those in an answer of GitHub. */
 const COUNT_ACTIVE = '[.[] | select(.active)] | length'
 const WORKFLOW = /^\.github\/workflows\/[^/]+\.ya?ml$/
+export const isWorkflow = (path: string): boolean => WORKFLOW.test(path)
 
 /** Apps of GitHub that build and deploy nothing. */
 const HARMLESS_APPS = new Set(
@@ -179,7 +180,7 @@ export async function goesLive(
 
   const workflows: Workflow[] = []
   for (const path of files.tip.keys()) {
-    if (!WORKFLOW.test(path)) continue
+    if (!isWorkflow(path)) continue
     const text = await github.textAt(repo, path, tip).catch(() => null)
     const workflow = text === null ? null : readWorkflow(path, text)
     if (!workflow) return unknown(`it cannot read ${path}`)

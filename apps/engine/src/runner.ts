@@ -208,6 +208,7 @@ import type { Brought, Lack, ProjectServices } from './project-services.ts'
 import { quoteFor } from './replies.ts'
 import { soFar } from './reports.ts'
 import type { Secrets } from './secrets.ts'
+import { filesOf, type InDocs } from './secrets-in-text.ts'
 import { sharedWith } from './shared-folders.ts'
 import { type Dialect, withoutShell } from './shell.ts'
 import { type Asker, SignIns } from './sign-ins.ts'
@@ -382,7 +383,7 @@ type Gate = Pick<SaidEnough, 'hears' | 'weighs' | 'read' | 'closes' | 'holds' | 
 /** What becomes of the documents of a project that the work of a turn leaves behind (docs-offer.ts). */
 type Docs = Pick<
   DocsOffers,
-  'due' | 'isDoing' | 'isWriting' | 'began' | 'isText' | 'secretsIn' | 'finds' | 'ends' | 'stops'
+  'due' | 'isDoing' | 'isWriting' | 'began' | 'isText' | 'secretsIn' | 'unheard' | 'tells' | 'finds' | 'ends' | 'stops'
 >
 
 /** The agent that writes the title of a chat. */
@@ -406,7 +407,8 @@ type Session = NonNullable<TurnInput['session']> & { turnId: string }
 export type GreenForMerge =
   /** `tree`: the files that both of them saw. */
   | { ok: true; tree: string }
-  | { ok: false; fix: true; why: string; work: string }
+  /** `holds`: a check of the project failed, so nothing that was allowed for all of it merges this either. */
+  | { ok: false; fix: true; why: string; work: string; holds?: true }
   | { ok: false; fix: false; why: string }
 
 /** What the CI of a project on this computer said, before a merge of the Decider. Not green: why, for the user. */
@@ -1418,6 +1420,7 @@ export class Runner {
         shell?: Dialect,
         tool?: string,
       ): Promise<Permission> => {
+        const asked = Date.now()
         const isThere = this.#decisions.whileThere(turn)
         await this.untilPlace(turn)
         if (!isThere()) throw new TurnEnded()
@@ -1428,7 +1431,7 @@ export class Runner {
         if (instead) return { allowed: false, message: instead.message }
         const waits = this.waitsForUser(turn, command, said)
         if (waits) return { allowed: false, message: waits }
-        const leaks = readOnly ? null : await this.leaksInPush(turn, command, paths, folder, shell)
+        const leaks = readOnly ? null : await this.leaksInPush(turn, command, paths, folder, shell, asked)
         if (leaks) return { allowed: false, message: leaks }
         const where = { folders: paths, folder: said === null ? null : resolve(cwd, said ?? ''), dialect: shell }
         // Only by the id of its step it is known when it ends.
@@ -3020,14 +3023,16 @@ export class Runner {
    * have looked at. It takes out what the engine finds, and what is there after that is told.
    */
   async #withoutSecretsInDocs(turn: Turn, running: Running, input: TurnInput): Promise<End> {
-    const found = await this.#secretsInDocs(turn)
+    const all = await this.#secretsInDocs(turn)
+    const found = this.#docs?.unheard(turn.chatId, all) ?? []
     let end: End = { type: 'turn.finished' }
     if (found.length > 0 && !running.stoppedBy) {
       this.#inRound(turn, running)
-      this.#notice(turn, docsHadSecret(docsNames(found)))
+      this.#notice(turn, docsHadSecret(docsNames(filesOf(found))))
+      this.#docs?.tells(turn.chatId, found)
       end = await this.#goesOnWith(turn, running, input, docsHaveSecret(found))
       this.#saySecretsInDocs(turn, await this.#secretsInDocs(turn))
-    } else this.#saySecretsInDocs(turn, found)
+    } else this.#saySecretsInDocs(turn, all)
     return running.stoppedBy ?? end
   }
 
@@ -3035,7 +3040,7 @@ export class Runner {
    * The documents in which the agent of a turn wrote something like a password or a key for the user, as it is now. Also
    * where it did that before a limit, a failure or a restart cut it off: it goes on with that here.
    */
-  async #secretsInDocs(turn: Turn): Promise<string[]> {
+  async #secretsInDocs(turn: Turn): Promise<InDocs[]> {
     if (!this.#docs?.isWriting(turn.chatId)) return []
     const { workspaceId } = this.#store.getChat(turn.chatId)
     const first = this.#cutOffBefore(turn) ?? turn
@@ -3053,13 +3058,14 @@ export class Runner {
     return first
   }
 
-  #saySecretsInDocs(turn: Turn, found: readonly string[]): void {
-    if (found.length > 0) this.#notice(turn, docsKeepSecret(docsNames(found)), true)
+  #saySecretsInDocs(turn: Turn, found: readonly InDocs[]): void {
+    if (found.length > 0) this.#notice(turn, docsKeepSecret(docsNames(filesOf(found))), true)
   }
 
   /**
    * What an agent hears in place of a push with which a password or a key in such a document would reach a server, also of
-   * one that it wants to run outside the guard. `null`: there is none.
+   * one that it wants to run outside the guard. `null`: there is none, or none that its agent has not looked at already.
+   * `asked`: when it wanted that.
    */
   async leaksInPush(
     turn: Turn,
@@ -3067,11 +3073,14 @@ export class Runner {
     folders: string[],
     folder?: string,
     shell?: Dialect,
+    asked = Date.now(),
   ): Promise<string | null> {
     if (!this.#docs?.isWriting(turn.chatId)) return null
     if (!concernsOf(command, folders, folder, 0, false, shell).some(isPush)) return null
-    const found = await this.#secretsInDocs(turn)
-    return found.length > 0 ? docsBeforePush(found) : null
+    const found = this.#docs.unheard(turn.chatId, await this.#secretsInDocs(turn), asked)
+    if (found.length === 0) return null
+    this.#docs.tells(turn.chatId, found)
+    return docsBeforePush(found)
   }
 
   /**
@@ -3631,7 +3640,7 @@ export class Runner {
       if (wrong.length > 0) {
         const fail = `${andList(wrong.map(({ name }) => name))} ${wrong.length === 1 ? 'fails' : 'fail'}`
         step({ kind: 'checks', state: 'failed', text: fail })
-        return { ok: false, fix: true, why: `${fail}.`, work: checksFailed(wrong, '') }
+        return { ok: false, fix: true, why: `${fail}.`, work: checksFailed(wrong, ''), holds: true }
       }
       if (failed.length > 0) {
         step({ kind: 'checks', state: 'failed', text: 'a service that they need is not there' })
@@ -3715,7 +3724,7 @@ export class Runner {
     if (!ok) {
       const count = problemsIn(findings)
       step({ kind: 'review', state: 'failed', text: `found ${count === 1 ? 'a problem' : `${count} problems`}` })
-      return { ok: false, fix: true, why: 'The review found problems.', work: reviewFound(findings) }
+      return { ok: false, fix: true, why: 'The review found problems.', work: reviewFound(findings), holds: true }
     }
     green.reviewed = { from, to: tree }
     step({ kind: 'review', state: 'ok', text: 'found nothing' })

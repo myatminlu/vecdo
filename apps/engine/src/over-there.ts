@@ -1,5 +1,9 @@
+import { changesThere } from './changes-there.ts'
+import { linesOfReader } from './code-starts.ts'
 import { type Client, clientIn, composeStart, dockerGlobals, withoutWrappers, wordsShown } from './databases.ts'
-import { onlyReads, textsOfPython } from './only-edits.ts'
+import { form, takenApart } from './line-forms.ts'
+import { startedBy } from './line-starts.ts'
+import { onlyEdits, onlyReads, textsOfPython } from './only-edits.ts'
 import { askedOfSsh, isHost } from './over-ssh.ts'
 import { secretWords, USES_KEYS } from './secret-paths.ts'
 import {
@@ -30,6 +34,7 @@ import {
   split,
   takesInput,
   tellsMore,
+  tellsOfServer,
   UNKNOWN,
 } from './shows-only.ts'
 import { clientEffect, clientEscapes, isUnseen } from './sql.ts'
@@ -56,7 +61,7 @@ export interface Done {
   deletes: string | null
   /** Vecdo cannot read it first: a script there, code, or what comes in from elsewhere to run. */
   unread: string | null
-  /** What it runs comes in, like for sh without a file. */
+  /** What it runs comes in, like for sh without a file, or for a client of a database without a statement. */
   runsInput: boolean
   /** It changes a database there. */
   database: string | null
@@ -64,6 +69,11 @@ export interface Done {
   over: string | null
   /** Something else that Vecdo does not know as only reading, like systemctl restart. */
   other: string | null
+  /**
+   * What of that, or of what Vecdo cannot tell, it knows all the same: it surely changes something there, or tells one more
+   * computer what only that one has. No reader of the line takes this away (line-fates.ts).
+   */
+  known: string | null
   /** Vecdo cannot tell all of it by its words, like ls "$X": the same written out may turn out to only read. */
   unclear: string | null
   /** It names files there that have passwords or keys. */
@@ -81,6 +91,20 @@ export const doneWith = (words: readonly string[], input: Input = 'nothing'): Do
     ...{ text: wordsShown(words), clear: true, forces: false, input, depth: 0, values: new Map(), ofTool: true },
     calls: [{ words: [...words], stdin: '', marked: new Map(words.map((word) => [word, asText(word)])) }],
   })
+
+/**
+ * Which commands of a text that runs there visibly only read, each by itself and whatever stands beside it. The variables
+ * that the text gives them count where every shell reads it as Vecdo does. `input`: what comes into the text.
+ */
+export function readsThere(text: string, calls: readonly Call[]): (call: Call, input: Input) => boolean {
+  const values: Values = asShellsRead(text) === null ? new Map() : valuesIn(calls)
+  // One text goes to the first that reads it, and nobody can tell what is left for the next.
+  const isShared = calls.filter(takesFromLine).length > 1
+  return (call, comes) => {
+    const input = isShared && typeof comes === 'object' ? 'unknown' : comes
+    return judged({ text, clear: true, forces: false, calls: [call], input, depth: 1, values }).reads
+  }
+}
 
 /** Whether a command of this computer visibly only reads, here or through ssh on another one, and no password or key. */
 export function readsOnly(command: string): boolean {
@@ -545,7 +569,7 @@ const NOWHERE = /^\/dev\/(null|stdout|stderr|tty|fd\/[12])$/
 /** What does nothing at all. */
 const NOTHING: Done = {
   ...{ reads: false, adds: null, deletes: null, unread: null, database: null, over: null, other: null, unclear: null },
-  ...{ runsInput: false, secrets: false, couldAdd: false },
+  ...{ known: null, runsInput: false, secrets: false, couldAdd: false },
 }
 
 function doneBy(text: string, input: Comes, depth: number, isHere = false): Done {
@@ -585,6 +609,7 @@ function judged(given: Omit<Line, 'found' | 'writes' | 'makes'>): Done {
     isQuiet && depth === 0 && writes.length > 0 && writes.every(({ file, call }) => isNewData(line, file, call))
   found.over ??= writes[0]?.by ?? null
   found.other ??= makes[0]?.by ?? null
+  found.known ??= writes[0]?.by ?? makes[0]?.by ?? null
   return found
 }
 
@@ -617,8 +642,10 @@ function judge(line: Line, call: Call): void {
   ].join(' ')
   for (const file of files) {
     // What is added to a file takes nothing away.
-    if (call.appends?.includes(file)) line.found.other ??= by
-    else line.writes.push({ file, call, by })
+    if (call.appends?.includes(file)) {
+      line.found.other ??= by
+      line.found.known ??= by
+    } else line.writes.push({ file, call, by })
   }
   if (secretWords(call.inputs ?? [], '/', { onDisk: false }).length > 0) line.found.secrets = true
   runs(line, words, call, inputOf(line, call))
@@ -627,10 +654,10 @@ function judge(line: Line, call: Call): void {
 /** What comes into a call. */
 function inputOf(line: Line, call: Call): Comes {
   if (call.stdin !== '') {
-    // After <<<, or << with a word without quotes, the shell may put something in.
+    // After <<, whose end stands without quotes, and after <<< the shell may put something in.
+    if (call.expands) return /[$`\\]/.test(call.stdin) ? 'unknown' : { text: call.stdin }
     const word = call.stdin.slice(0, -1)
-    const isText = call.expands ? !/[$`\\]/.test(call.stdin) : [word, asText(word)].includes(markedOf(call, word) ?? '')
-    return isText ? { text: call.stdin } : 'unknown'
+    return markedOf(call, word) === asText(word) ? { text: call.stdin } : asOne(given(line, [word], call))
   }
   if (call.inputs?.length) return call.inputs.every((file) => file === '/dev/null') ? 'nothing' : 'unknown'
   if (call.piped) {
@@ -638,12 +665,16 @@ function inputOf(line: Line, call: Call): Comes {
     const [program, ...rest] = call.producer ? ownWords(call.producer) : []
     if (program !== 'echo' || call.producer?.outputs?.length || rest.some((word) => /^-|\\/.test(word)))
       return 'unknown'
-    const said = given(line, rest, call.producer ?? call)
-    const text = said?.length === 1 ? said[0]?.join(' ') : undefined
-    return text === undefined || text.includes(UNKNOWN) ? 'unknown' : { text: `${text}\n` }
+    return asOne(given(line, rest, call.producer ?? call))
   }
   // One text goes to the first that reads it, and nobody can tell what is left for the next.
   return typeof line.input === 'object' && line.calls.filter(takesFromLine).length > 1 ? 'unknown' : line.input
+}
+
+/** What comes in as these words, where there is one way alone to fill them and nothing in it that nobody knows. */
+function asOne(ways: readonly string[][] | null): Comes {
+  const text = ways?.length === 1 ? ways[0]?.join(' ') : undefined
+  return text === undefined || text.includes(UNKNOWN) ? 'unknown' : { text: `${text}\n` }
 }
 
 /** Whether a call may read what comes into its line. */
@@ -665,9 +696,13 @@ const SHAPES = split('for fi done } esac')
 const SYSTEM_FOLDERS = /^\/(usr\/(local\/)?)?s?bin\/[\w.[-]+$/
 const isScript = (path: string) => path.includes('/') && !SYSTEM_FOLDERS.test(path)
 
+/** What nsenter takes from a container with the files of the server: never -m, by which its programs are others. */
+const NETWORK_OF = form({ alone: '--net --ipc --uts', valued: '--target', letters: 'niu', takes: 't' })
+
 /**
  * Where the program of a call starts, after the variables in front of it and what only runs it with other rights, for a
- * time or with less weight; `null` with a variable or an option that Vecdo does not know as harmless.
+ * time, with less weight or in the network of a container; `null` with a variable or an option that Vecdo does not know
+ * as harmless.
  */
 function programAt(words: readonly string[]): number | null {
   let n = 0
@@ -677,6 +712,11 @@ function programAt(words: readonly string[]): number | null {
       else if (!alone.test(words[n] ?? '')) return false
     }
     return true
+  }
+  const skipsInto = () => {
+    const taken = takenApart(words.slice(n), NETWORK_OF, true)
+    n = words.length - (taken?.others.length ?? 0)
+    return taken !== null
   }
   for (;;) {
     const word = words[n]
@@ -688,7 +728,7 @@ function programAt(words: readonly string[]): number | null {
     }
     if (isScript(word)) return n
     const program = programOf(word)
-    if (!/^(sudo|timeout|nice|ionice|env|command|stdbuf)$/.test(program)) return n
+    if (!/^(sudo|timeout|nice|ionice|env|command|stdbuf|nsenter)$/.test(program)) return n
     n++
     // command -v only says where a program is. Alone, env shows all variables, with their passwords.
     if (program === 'command' && /^-[vV]$/.test(words[n] ?? '')) return words.length
@@ -707,7 +747,9 @@ function programAt(words: readonly string[]): number | null {
                     /^--(preserve-status|foreground|verbose|(signal|kill-after)=\w+)$/,
                     /^(-[ks]|--signal|--kill-after)$/,
                   ) && /^\d+(\.\d+)?[smhd]?$/.test(words[n++] ?? '')
-                : !/^-/.test(words[n] ?? '')
+                : program === 'nsenter'
+                  ? skipsInto()
+                  : !/^-/.test(words[n] ?? '')
     if (!isKnown) return null
   }
 }
@@ -803,7 +845,7 @@ function ofProgram(line: Line, words: readonly string[], call: Call, input: Come
   const { found } = line
   const [program = '', ...args] = words
   if (!USES_KEYS.has(program) && secretWords(args, '/', { program, onDisk: false }).length > 0) found.secrets = true
-  if (/^python[23]?(\.\d+)?$/.test(program) && ofPython(line, args, call, input)) return
+  if (/^python[23]?(\.\d+)?$/.test(program) && ofPython(line, args, call, input, shown)) return
   // What it takes of the script itself is missing there for the shell, which then reads on in the middle of it.
   if (input === 'script' && takesInput(program, args)) runsWhatComes(found, shown)
   if (clientIn({ words: [...words], stdin: '' })) ofClient(line, words, call, input, shown)
@@ -816,8 +858,14 @@ function ofProgram(line: Line, words: readonly string[], call: Call, input: Come
     else if (/^(mkdir|chmod)$/.test(program)) line.makes.push({ words: [...words], by: shown })
     else if (!showsSome(program) || !ways?.every((way) => showsThere(program, way)))
       ofOther(line, words, { ways, input, shown })
-    else if (sendsInput(program, args) && input !== 'nothing' && (typeof input !== 'object' || isOfServer(input.text)))
+    else if (
+      sendsInput(program, args) &&
+      input !== 'nothing' &&
+      (typeof input !== 'object' || isOfServer(input.text))
+    ) {
       found.other ??= shown
+      found.known ??= shown
+    }
   }
 }
 
@@ -831,6 +879,8 @@ function ofOther(
   { ways, input, shown }: { ways: string[][] | null; input: Comes; shown: string },
 ): void {
   const { found } = line
+  const sends = sendsInput(program, args) && input !== 'nothing'
+  if (changesThere(program, args) || sends || tellsOfServer(program, args)) found.known ??= shown
   if (deletesThere(program, args)) found.deletes ??= shown
   else if (replaces(program, args)) found.over ??= shown
   else if (runsUnread(program, args)) found.unread ??= shown
@@ -867,27 +917,47 @@ const RUNS_ANOTHER = split(
   `nohup time setsid watch doas exec busybox chroot flock parallel su runuser strace ltrace unshare nsenter systemd-run
   chrt taskset setpriv script expect ssh at batch entr find env sudo timeout nice ionice stdbuf command trap alias`,
 )
-/** What a program runs that stands among the words of another: only what deletes, because the other is asked anyway. */
+/** What a program runs that stands among the words of another: what deletes or surely changes something. */
 function ofRunner({ found, depth }: Line, args: readonly string[], input: Comes, shown: string): void {
   for (const [n, arg] of args.entries()) {
+    if (changesThere(arg, args.slice(n + 1))) found.known ??= shown
     if (deletesThere(programOf(arg), args.slice(n + 1))) found.deletes ??= shown
-    else if (/\s/.test(arg)) found.deletes ??= doneBy(arg.replace(/^\w+=/, ''), input, depth + 1).deletes
+    else if (/\s/.test(arg)) {
+      const inner = doneBy(arg.replace(/^\w+=/, ''), input, depth + 1)
+      found.deletes ??= inner.deletes
+      found.known ??= inner.known ?? inner.database ?? inner.over
+    }
   }
 }
 
-/** Python with code that opens files only to read them, whose text stands in the line or comes in with it. */
-function ofPython(line: Line, args: readonly string[], call: Call, input: Comes): boolean {
+/**
+ * Python with code that opens files only to read them, whose text stands in the line or comes in with it. Each program that
+ * it starts counts as one of the line.
+ */
+function ofPython(line: Line, args: readonly string[], call: Call, input: Comes, shown: string): boolean {
+  let left = input
   const codes = given(line, args, call)?.map((way) => {
     const at = way.findIndex((word) => !/^-[IEsSuBq]+$/.test(word))
     if (way[at] === '-c') return way[at + 1]
-    return (at < 0 || way[at] === '-') && typeof input === 'object' ? input.text : undefined
+    const isFed = at < 0 || way[at] === '-'
+    if (isFed && input === 'unknown') runsWhatComes(line.found, shown)
+    const isInput = isFed && typeof input === 'object'
+    // Python has read all of it before it starts anything.
+    if (isInput) left = 'nothing'
+    return isInput ? input.text : undefined
   })
   // What it reads of a script that comes in is missing there for its shell.
   const isKnown = (code?: string): code is string =>
-    code !== undefined && !code.includes(UNKNOWN) && !(input === 'script' && code.includes('stdin')) && onlyReads(code)
+    code !== undefined && !code.includes(UNKNOWN) && !(input === 'script' && code.includes('stdin'))
   if (!codes?.every(isKnown)) return false
+  const starts = codes.map((code) => (onlyReads(code) ? [] : linesOfReader(code)))
+  // Code that only reads, compares and writes files, and not only reads them.
+  if (codes.some((code, n) => starts[n] === null && onlyEdits(code))) line.found.known ??= shown
+  if (starts.includes(null)) return false
   const texts = codes.flatMap((code) => textsOfPython(code) ?? []).map(({ text }) => text)
   if (secretWords(texts, '/', { onDisk: false }).length > 0) line.found.secrets = true
+  for (const started of new Set(starts.flatMap((lines) => lines ?? [])))
+    join(line.found, doneBy(started, left, line.depth + 1))
   return true
 }
 
@@ -1019,6 +1089,7 @@ function join(found: Done, inner: Done): void {
   found.database ??= inner.database
   found.over ??= inner.over
   found.other ??= inner.other
+  found.known ??= inner.known
   found.unclear ??= inner.unclear
   found.secrets ||= inner.secrets
 }
@@ -1028,9 +1099,13 @@ function ofXargs(found: Done, args: readonly string[], shown: string): void {
   let n = 0
   while (/^(-[rt0]+|-[nILPdsE]\S*|--(null|no-run-if-empty|verbose|max-args=\d+|max-procs=\d+))$/.test(args[n] ?? ''))
     n += /^-[nILPdsE]$/.test(args[n] ?? '') ? 2 : 1
-  const [path = 'echo', ...rest] = args.slice(n)
-  const program = isScript(path) ? '' : programOf(path)
+  // With -I ls each `ls` among its words is what comes in, also the program itself.
+  const { fills } = startedBy(['xargs', ...args])
+  const filled = args.slice(n).map((word) => (fills.some((fill) => word.includes(fill)) ? UNKNOWN : word))
+  const [path = 'echo', ...rest] = filled
+  const program = isScript(path) || path === UNKNOWN ? '' : programOf(path)
   if (showsAlways(program) || (/^(docker|podman)$/.test(program) && showsThere(program, [...rest, UNKNOWN]))) return
+  if (changesThere(program, rest)) found.known ??= shown
   if (deletesThere(program, rest)) found.deletes ??= shown
   else found.unread ??= shown
 }
@@ -1054,6 +1129,7 @@ function ofFind(line: Line, ways: readonly string[][] | null, args: readonly str
         const [path = '', ...rest] = words.slice(n + 1, end < 0 ? undefined : end)
         const program = isScript(path) ? '' : programOf(path)
         if (showsThere(program, rest)) continue
+        if (changesThere(program, rest)) found.known ??= shown
         if (deletesThere(program, rest)) found.deletes ??= shown
         else if (program === '' || SHELLS.has(program) || runsUnread(program, rest)) found.unread ??= shown
         else found.over ??= shown
@@ -1155,15 +1231,20 @@ function ofClient(line: Line, words: readonly string[], call: Call, input: Comes
       found.other ??= shown
       return
     }
-    if (tellsDatabase(client, input)) found.other ??= shown
+    if (tellsDatabase(client, input)) {
+      found.other ??= shown
+      found.known ??= shown
+    }
     // What it runs besides its statements, like \! of psql.
     const { commands, server, unreadable } = clientEscapes(client, [asked], 0, null)
     for (const command of [...commands, ...server]) join(found, doneBy(command, 'nothing', line.depth + 1))
     if (unreadable) found.unread ??= shown
     const effect = clientEffect(client, [asked], 0, null)
     if (effect === 'delete') found.deletes ??= shown
-    else if (effect === 'change' && isUnseen(client, [asked], 0, null)) found.unread ??= shown
-    else if (effect === 'change') found.database ??= shown
+    else if (effect === 'change' && isUnseen(client, [asked], 0, null)) {
+      if (input === 'unknown') runsWhatComes(found, shown)
+      found.unread ??= shown
+    } else if (effect === 'change') found.database ??= shown
     else if (ways === null) found.unclear ??= shown
     else if (!showsOnly(client)) found.other ??= shown
   }

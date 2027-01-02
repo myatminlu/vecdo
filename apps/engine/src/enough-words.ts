@@ -332,8 +332,8 @@ export const ENDED_NOTE =
 export const ENDED_THERE = 'The user ended the work there.'
 export const STOPPED_THERE = 'The user stopped the work there, and it goes on only when they say so.'
 /** Why Vecdo does not merge its pull request, also where they allowed that before. */
-export const notMerged = (kept: Pick<EnoughKept, 'how'>): string =>
-  `You ${did(kept)} the work here, so nothing of it is merged by itself.`
+export const notMerged = (kept: Pick<EnoughKept, 'how'>, where = 'here'): string =>
+  `You ${did(kept)} the work ${where}, so nothing of it is merged by itself.`
 /** What stands in place of what the Decider would have said about it. */
 export const nothingToDecide = (kept: Pick<EnoughKept, 'how'>): string =>
   `You ${did(kept)} the work here, so there is nothing to decide.`

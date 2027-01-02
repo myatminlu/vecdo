@@ -56,6 +56,14 @@ const ALLOWED: { why: string; in: Record<string, string[]> }[] = [
     in: { 'apps/engine/src/line-reader-words.ts': ['the logins of a browser', 'a program that uses its own login'] },
   },
   {
+    why: 'Commands of other programs, endings of files and names of fields by which the engine reads a text. Nobody is told them',
+    in: {
+      'apps/engine/src/changes-there.ts': ['login logout up down prune'],
+      'apps/engine/src/comes-in.ts': ['txt log out err csv'],
+      'apps/engine/src/secrets-in-text.ts': ['email login id'],
+    },
+  },
+  {
     why: 'macOS calls it so',
     in: {
       'apps/engine/src/instructions.ts': ['crontab, at or a login item'],

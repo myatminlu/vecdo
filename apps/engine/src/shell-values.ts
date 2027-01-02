@@ -181,7 +181,7 @@ const CUTS = setOf('head tail cut')
 const PICKS = setOf('grep sed awk jq')
 const BEFORE_SLASH = lettersOf([...NAME, '.'].join(''))
 /** Whether a command only takes something out of what a pipe gives it: a file would be one word more. */
-function takesOut([first = '', ...args]: readonly string[]): boolean {
+export function takesOut([first = '', ...args]: readonly string[]): boolean {
   const program = programOf(first)
   const words = args.filter((word) => word[0] !== '-' && !isOf(word, DIGITS))
   if (program === 'tr') return true
@@ -275,6 +275,9 @@ class Values {
       return read
     })
   }
+
+  /** What runs in a $( … ), by its number. */
+  inside = (number: number): readonly Call[] => this.#inside[number] ?? []
 
   /** The command that the policy shows with such words. */
   shown = (words: string): Call | undefined => this.#shown.get(words)
@@ -381,6 +384,16 @@ class Values {
     this.#found.set(number, found)
     return found
   }
+}
+
+/**
+ * The commands of a text of sh, each in its place, in whose words a $( … ) stands by its number, and `inside` what runs in
+ * that. `null`: nobody can read it.
+ */
+export function numberedIn(text: string): { calls: Call[]; inside: (number: number) => readonly Call[] } | null {
+  const values = new Values([])
+  const calls = values.read(text, 'sh')
+  return calls && { calls, inside: values.inside }
 }
 
 /**

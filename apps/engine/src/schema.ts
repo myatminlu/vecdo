@@ -34,6 +34,7 @@ import { sql } from 'drizzle-orm'
 import type { Where } from './databases.ts'
 import type { DatabaseAt } from './databases-taken.ts'
 import type { IdeaAddition } from './idea-additions.ts'
+import type { NoteAbout } from './note-entries.ts'
 
 /**
  * What the watcher of an automation knows, kept between its looks: when it looked last, the keys of what it has seen,
@@ -1067,6 +1068,31 @@ export const botLog = sqliteTable(
     at: integer().notNull(),
   },
   (t) => [index('bot_log_at').on(t.at)],
+)
+
+/**
+ * What became of the notes of Vecdo Bot (bot-notes.ts): each entry that was added, changed or taken out, written down before
+ * the note is. So nothing goes without a copy, and it is known when each entry was noted and in which turn.
+ */
+export const botNoteChanges = sqliteTable(
+  'bot_note_changes',
+  {
+    id: text().primaryKey(),
+    at: integer().notNull(),
+    /** `memory`, `todo`, or `plans/<name>`. */
+    note: text().notNull(),
+    /** The heading that the entry stands under, empty for none. */
+    under: text().notNull(),
+    /** What stood there before. `null`: nothing did, or it is so long ago that it was forgotten. */
+    was: text(),
+    /** What stands there since. `null`: it was taken out. */
+    now: text(),
+    /** The turn in which the bot wrote it, without a reference. `null`: the user did. */
+    turnId: text('turn_id'),
+    /** Where each of the two is from, and where what went stood, so that it can come back. */
+    about: text({ mode: 'json' }).$type<NoteAbout>(),
+  },
+  (t) => [index('bot_note_changes_at').on(t.at)],
 )
 
 /** How sure a mark is, the surest first, see `Authority.said`. */

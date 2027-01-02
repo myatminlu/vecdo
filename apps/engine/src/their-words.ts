@@ -1,11 +1,11 @@
 import { resolve } from 'node:path'
-import type { Passed, TextChip, Turn } from '@vecdo/protocol'
+import type { Attachment, Passed, TextChip, Turn } from '@vecdo/protocol'
 import { answerSubject, CONTINUE, wordsSubject, writerOf } from '@vecdo/protocol'
 import { type Checker, TOO_MUCH } from './checker.ts'
 import { type Critical, DONE_BY } from './full-permission.ts'
 import { repositoryOf } from './github.ts'
 import { madeOf } from './known-words.ts'
-import { BLANKS, folded, inOneLine, lettersOf, NAME, PLAIN, setOf, standsBetween, withDigits } from './letters.ts'
+import { BLANKS, folded, inOneLine, lettersOf, NAME, setOf, standsBetween, withDigits } from './letters.ts'
 import { endOfPassed, isKept, isKeptOf } from './log-lines.ts'
 import { hidesOnlyValues, withoutSecrets } from './masking.ts'
 import { agrees, mergesAgreed, withPull } from './merge-asked.ts'
@@ -13,12 +13,28 @@ import type { Order } from './order.ts'
 import { readsOnly } from './over-there.ts'
 import { plainYes } from './plain-yes.ts'
 import { isInside } from './platform.ts'
+import {
+  answeredBy,
+  MOST_BEFORE,
+  mostOf,
+  type Names,
+  namesOurs,
+  namesRepository,
+  picturesOf,
+  saidBefore,
+  textBefore,
+  toThis,
+  wroteLast,
+} from './pointed-at.ts'
+import { namesAnyPull, namesPull, standsAlone, standsBesidePulls } from './pull-numbers.ts'
 import { type Push, unsaidOf } from './pushes.ts'
 import { taskGoesBy } from './references.ts'
-import { ownRepository, remotesOf, repositoriesOf, repositoryNamed } from './remotes.ts'
+import { isOnlyTheirs, ownRepository, remotesOf, repositoriesOf, repositoryNamed } from './remotes.ts'
+import { wholeQuote } from './replies.ts'
 import {
   namesFile,
   namesPlace,
+  type Own,
   type Place,
   pathsTo,
   placesAt,
@@ -30,18 +46,19 @@ import {
 import type { OwnerWords, ShownStep, Store } from './store.ts'
 import type { NamedPull } from './their-merges.ts'
 import { lastNo } from './their-no.ts'
-import { areApart, factsOfPush, type KnownPush, knownPushes, whyNotPushed } from './their-pushes.ts'
+import { areApart, factsOfPush, type KnownPush, knownPushes, whyNotPushed, workOf } from './their-pushes.ts'
 import { clock, cutTo, personTime } from './vecdo-bot-board.ts'
 import { inLine } from './vecdo-bot-lines.ts'
 import {
-  answeredFor,
   answersTo,
   askedThere,
+  asShown,
   besides,
   isToAnother,
   lastShown,
   ownWords,
   quoted,
+  quotedTo,
   READ_MS,
   saidSo,
   TO_ANOTHER,
@@ -134,9 +151,11 @@ const SHOWN_SET = 5
 const GOES_BY_SETTINGS: readonly Critical[] = ['deploy', 'publish', 'main', 'send', 'unkept']
 /** How long a yes stands to a step that Vecdo had shown: its task does it now, or has to get something ready first. */
 const YES_MS = 24 * 60 * 60_000
-/** How much the check reads of what the agent was given to do, and of what an agent said before their words. */
+/** How much the check reads of what the agent was given to do. */
 const WORK = 1_000
-const ANSWER = 3_000
+/** Of so many earlier messages it reads what they replied to as well, while all that they wrote is no longer than this. */
+const REPLIES = 6
+const WITH_REPLIES = 16_000
 
 /** A step of a task that only the user decides, as the engine read it, never as the agent says it. */
 export interface TheirStep {
@@ -163,8 +182,10 @@ export interface TheirStep {
   folder?: string | null
   /** What else the engine knows, like why it did not merge itself, or that nothing takes it back. */
   facts?: readonly string[]
-  /** Of a merge that is not of the task's own pull request: only words that name that one count (their-merges.ts). */
+  /** Of a merge that is not of the task's own pull request: only words that mean that one count (their-merges.ts). */
   named?: NamedPull | null
+  /** The same of the pull request of the task itself too, for what they answered, which may mean it (pointed-at.ts). */
+  points?: NamedPull | null
   /** Of a merge, what a question about it may have left out: that something may go live, or into which branch it goes. */
   untold?: string | null
   /**
@@ -195,6 +216,7 @@ interface Said extends Whose {
   at: number
   text: string
   chips?: TextChip[] | undefined
+  attachments?: Attachment[] | undefined
   /**
    * Of what they said, as a program heard it, or wrote on a phone, what the check reads apart: it may say no, and asks for
    * nothing. `null`: they wrote it in an app of theirs.
@@ -220,6 +242,11 @@ interface Said extends Whose {
   answers?: string | null
   /** Of words that only agree, for a merge: all of the answer of an agent that had asked them (`#withAsked`). */
   around?: string
+  /**
+   * All of what they answered or replied to, where that names the pull request of theirs that a line merges and they had
+   * surely read it (pointed-at.ts). `isLinked`: with its address.
+   */
+  points?: { text: string; isLinked: boolean; isOlder?: boolean }
   /** Vecdo had shown them exactly this step where they wrote it, and asked for their answer. */
   isShown?: boolean
   /**
@@ -249,10 +276,13 @@ interface Counts {
   /** What its agent read from outside, and when last. `null`: that does not matter. */
   outside: { last: number; what: string } | null
   /**
-   * What only words ask for that name it, and which do. `isBare`: they only wrote its number, and not that it is a pull
-   * request. `null`: other words may ask for it too.
+   * What only words ask for that mean it, and by what they say so. `number`: they only wrote its number, and not that it is
+   * a pull request. `answered` and `picture`: they do not name it, but what they answered does, or they added a picture, so
+   * the check has to find it there. `null` for `only`: other words may ask for it too.
    */
-  only: { what: string; names: (one: Said) => boolean; isBare: (one: Said) => boolean } | null
+  only: { what: string; by: (one: Said) => 'words' | 'number' | 'answered' | 'picture' | null } | null
+  /** The pull request that what they answered may mean, also where it is the task's own. */
+  points: NamedPull | null
   /** Whether words name what the step is done to. */
   names: (text: string, one: Pick<Said, 'chips'>) => boolean
   /** Whether they say what is done at all. */
@@ -305,13 +335,24 @@ export class TheirWords {
     // The same that may ask for it once the check looks, or a merge would go on that nobody asked GitHub about.
     const written = this.#said(chatId, step).filter(({ heard, onlyBack }) => heard === null && !onlyBack)
     const newest = written.at(-1)
-    if (newest) newest.answers = this.#answered(newest).text
+    if (newest) newest.answers = this.#answered(newest, step).text
     return written.some((one) => whyItCounts(one, counts) === null)
   }
 
   /** Whether a step surely does nothing but push branches on which nobody else works, so that nothing is merged by it. */
   isApart({ chatId }: Turn, step: TheirStep): boolean {
     return step.pushes?.isAll === true && areApart(this.#from(chatId, step).pushes)
+  }
+
+  /**
+   * What a push from another repository in the folder of a task is (`workOf`): work of the task itself, by what the user's
+   * own folders say, or `null`. `isHeld`: the data guard holds its agent, else these may be written by it too.
+   */
+  pushOf(chatId: string, push: Push, isHeld: boolean): ReturnType<typeof workOf> {
+    const { workspace, project, folders, own, copies, inside } = this.#ownOf(chatId, null, isHeld)
+    if (push.isOfTask || !isOnlyTheirs(project, folders, isHeld)) return null
+    const [known] = knownPushes([push], withThose(own, inside), [...copies, ...inside]) ?? []
+    return known ? workOf(known, workspace.branch) : null
   }
 
   /**
@@ -400,7 +441,7 @@ export class TheirWords {
     const written = read.filter(({ onlyBack }) => !onlyBack)
     const newest = written.at(-1)
     if (!newest) return null
-    const answered = this.#answered(newest)
+    const answered = this.#answered(newest, step)
     newest.answers = answered.text
     const counts = this.#from(chatId, step)
     const whyNot = (one: Said) => whyItCounts(one, counts)
@@ -432,23 +473,39 @@ export class TheirWords {
     const exact = withoutSecrets(this.#store.hides(chatId, step.line))
     if (!hidesOnlyValues(step.line, exact)) return { why: HIDES_MORE }
     const came = (await step.since?.(written.map(({ at }) => at))) ?? null
+    const replied = this.#repliedIn(read, newest, step)
+    const mayAsk = written.filter((one) => whyNot(one) === null)
+    // Where the list that they may mean stands before something else, the check reads both, and what was said between them.
+    const pointing = mayAsk.findLast(({ points }) => points?.isOlder)
+    const placed = read.flatMap(({ chatId: of, seq }) => (of === pointing?.chatId && seq !== undefined ? [seq] : []))
 
     const check = await this.#checker.asked(
       turn,
       {
         words: read.map((one) => {
           const { id, at, shown, own, chatId: of, isToAnother: another, onlyBack } = one
+          const where = onlyBack ? ASKS_NOT[onlyBack].mark : this.#to(of, chatId)
           return {
             id,
             mayAsk: whyNot(one) === null,
             beside: onlyBack !== undefined,
             at,
-            text: `${onlyBack ? ASKS_NOT[onlyBack].mark : this.#to(of, chatId)}${another ? TO_ANOTHER : ''}${shown}`,
+            text: `${where}${another ? TO_ANOTHER : ''}${replied.get(id) ?? ''}${shown}`,
             own,
           }
         }),
         heard: said.flatMap(({ heard, at, onPhone }) => (heard === null ? [] : [{ at, text: heard, onPhone }])),
+        before:
+          pointing?.seq === undefined
+            ? ''
+            : saidBefore(
+                this.#store,
+                { chatId: pointing.chatId, seq: pointing.seq },
+                { names: isAbout(step), elsewhere: placed },
+              ),
         answered: answered.text,
+        // Those of their newest words, and where only a picture can say which pull request they mean.
+        pictures: mayAsk.filter((one) => one === newest || counts.only?.by(one) === 'picture').flatMap(picturesIn),
         what: `A step of a task: ${step.titles.map((title) => title.replace(/\?$/, '')).join(', ')}`,
         exact,
         facts: [
@@ -577,33 +634,17 @@ export class TheirWords {
     // What goes out by their order the engine found itself, on the main branch, so no text that was read chose it. What
     // they wrote before such text was read stays older than it, also when that came through the bot and holds no more.
     const outside = isOnMain(step) || step.order ? null : this.#store.outsideOf(chatId, 'ever')
-    const workspace = this.#store.getWorkspace(this.#store.getChat(chatId).workspaceId)
+    const { all: pushes, isAll, isHeld } = step.pushes ?? { all: [], isAll: false, isHeld: false }
+    const { workspace, project, copies, inside, ...of } = this.#ownOf(chatId, step.folder ?? null, isHeld)
     const { projectId } = workspace
-    const project = this.#store.getProject(projectId)
     const target = { projectId, project: project.name, tasks: [chatId, workspace.id], line: step.line }
     const { named, outside: beyond } = step
     const names = (text: string, { chips }: Pick<Said, 'chips'>) => namesIt({ text, chips }, target)
-    const folders = [workspace.path, ...workspace.repositories.map(({ path }) => path)]
-    // As the settings of the projects themselves say it, and never those of a folder that agents write in.
-    const copies = [project.path, ...workspace.repositories.map(({ repository }) => repository)].flatMap((folder) => {
-      const repository = ownRepository(folder)
-      return repository === null ? [] : [{ folder, repository }]
-    })
-    const own = {
-      folders: [...folders, project.path],
-      folder: resolve(workspace.path, step.folder ?? '.'),
-      names: [project.name],
-      // Which one of those in the folder of the project it is, words have to say with the pull request itself (`only`).
-      repositories: [
-        ...copies.map(({ repository }) => repository),
-        ...(named?.isInFolder && named.repo !== null ? [repositoryNamed(named.repo)] : []),
-      ],
-      remotes: folders.flatMap((path) => remotesOf(path)),
-    }
+    // Which one of those in the folder of the project it is, words have to say with the pull request itself (`only`).
+    const asNamed = named?.isInFolder && named.repo !== null ? [{ repository: repositoryNamed(named.repo) }] : []
+    const own = withThose(of.own, asNamed)
     const places = beyond && beyond !== 'exactly' ? placesAt(beyond, own) : placesOf(step.line, own, step.runs)
-    const { all: pushes, isAll, isHeld } = step.pushes ?? { all: [], isAll: false, isHeld: false }
-    const inside = repositoriesOf(project, folders, isHeld)
-    const wide = { ...own, repositories: [...own.repositories, ...inside.map(({ repository }) => repository)] }
+    const wide = withThose(own, inside)
     return {
       names,
       namesOnly: ({ chatId: of, own, chips }) =>
@@ -620,27 +661,52 @@ export class TheirWords {
       // One that is over is no wider than while it stood: without a name it never asks for a step by itself.
       orders: { all: this.#store.getBot().ordered, covers: step.order?.messageId ?? null },
       no: this.#noIn(chatId),
-      only: named ? this.#only(named) : null,
+      only: named ? this.#only(named, step) : null,
+      points: step.points ?? null,
       outside: outside && { last: outside.last ?? outside.at, what: outside.lastWhat ?? outside.what },
     }
   }
 
-  /** How words have to name a pull request that is not the task's own. */
-  #only({ number, repo }: NonNullable<TheirStep['named']>): Counts['only'] {
-    const isNamed = (text: string) => namesPull(text, number)
+  /**
+   * What is of a task and its project, with the repositories on a server that the user has for it: `copies` are those of
+   * the project itself, and `inside` those that lie in its folder. As the settings of the projects themselves say it, and
+   * never those of a folder that agents write in.
+   */
+  #ownOf(chatId: string, folder: string | null, isHeld: boolean) {
+    const workspace = this.#store.getWorkspace(this.#store.getChat(chatId).workspaceId)
+    const project = this.#store.getProject(workspace.projectId)
+    const folders = [workspace.path, ...workspace.repositories.map(({ path }) => path)]
+    const copies = [project.path, ...workspace.repositories.map(({ repository }) => repository)].flatMap((folder) => {
+      const repository = ownRepository(folder)
+      return repository === null ? [] : [{ folder, repository }]
+    })
+    const own: Own = {
+      folders: [...folders, project.path],
+      folder: resolve(workspace.path, folder ?? '.'),
+      names: [project.name],
+      repositories: copies.map(({ repository }) => repository),
+      remotes: folders.flatMap((path) => remotesOf(path)),
+    }
+    return { workspace, project, folders, own, copies, inside: repositoriesOf(project, folders, isHeld) }
+  }
+
+  /** How words have to say that they mean a pull request that is not the task's own. */
+  #only({ number, repo, ours }: NamedPull, step: Pick<TheirStep, 'line'>): Counts['only'] {
     // Of a number alone nobody knows the repository, so it is that of the task, in whose chat they wrote it.
     const isBare = (one: Said) =>
-      repo === null &&
-      one.isHere &&
-      !isNamed(namedIn(one)) &&
-      meansPull(one.byHand, number, [...one.seen, this.#answered(one).text ?? ''])
+      repo === null && one.isHere && meansPull(one.byHand, number, [...one.seen, this.#answered(one, step).text ?? ''])
     return {
       what: `pull request #${number}${repo === null ? '' : ` of ${repo}`}`,
-      names: (one) => {
+      by: (one) => {
         const text = namedIn(one)
-        return isNamed(text) ? repo === null || namesRepository(text, repo) : isBare(one)
+        const isThere = repo === null || namesRepository(text, repo)
+        if (isThere && namesPull(text, number)) return 'words'
+        // What may be another thing is none of somebody else's.
+        const isBeside = ours !== undefined && isThere && standsBesidePulls(one.byHand, number)
+        if (!namesPull(text, number) && (isBeside || isBare(one))) return 'number'
+        if (one.points) return 'answered'
+        return ours !== undefined && picturesIn(one).length > 0 ? 'picture' : null
       },
-      isBare,
     }
   }
 
@@ -654,8 +720,12 @@ export class TheirWords {
     const projects = this.#store.listProjects().filter(({ name }) => name.trim().length >= 3)
     const refs = (one.chips ?? []).flatMap(({ ref }) => (ref ? [ref] : []))
     if (refs.some(({ id }) => id === projectId || tasks.includes(id))) return null
-    // After Vecdo showed them the step itself, what an agent wrote before that says nothing of what they mean.
-    for (const text of [namedIn(one), (one.isShown ? null : (one.around ?? one.answers)) ?? '']) {
+    // After Vecdo showed them the step itself, what an agent wrote before that says nothing of what they mean. Where the
+    // address of this very pull request stands there it is about that one too, whatever else that text speaks of. But what
+    // they answered on a card is about what its question is about.
+    const isLinked = one.points?.isLinked === true
+    const there = one.isShown || isLinked ? null : (one.around ?? one.answers ?? one.points?.text)
+    for (const text of [isLinked && one.around !== undefined ? one.byHand : namedIn(one), there ?? '']) {
       const said = withDigits(text)
       const about = projects.filter(({ id, name }) => saysName(said, name) || refs.some((ref) => ref.id === id))
       if (about.some(({ id }) => id === projectId)) return null
@@ -711,10 +781,10 @@ export class TheirWords {
    */
   #said(
     chatId: string,
-    step: Pick<TheirStep, 'order' | 'line' | 'title' | 'folder' | 'named' | 'pushes'>,
+    step: Pick<TheirStep, 'order' | 'line' | 'title' | 'folder' | 'named' | 'points' | 'pushes'>,
     from = Number.POSITIVE_INFINITY,
   ): Said[] {
-    const { order } = step
+    const { order, points } = step
     const isMerge = mergeOf(step.line) !== null
     const isNow = ({ at }: { at: number }) => this.#now() - at < STANDS_MS || (order && at >= order.at)
     const { chatId: bot } = this.#store.getBot()
@@ -768,7 +838,8 @@ export class TheirWords {
                   ? this.#afterShown({ ...one, chatId: id }, shown)
                   : { onlyBack: 'notSigned' as const }),
           }))
-          .map((one) => (isMerge ? this.#withAsked(one) : one)),
+          .map((one) => (isMerge ? this.#withAsked(one) : one))
+          .map((one) => (points ? this.#withPoints(one, points) : one)),
         ...this.#answersIn(id, from)
           .filter(isNow)
           .map((one) => ({ ...one, isHere: id === chatId })),
@@ -795,6 +866,52 @@ export class TheirWords {
       ...{ seen: asked, to: asked, around: there.all.join('\n') },
       exchanges: [{ asked, typed: own, picks: [], after: there.after }],
     }
+  }
+
+  /**
+   * A message that answers or replies to what names a pull request of theirs, which "merge these" may mean (pointed-at.ts).
+   * Not one that an agent wrote in the moment in which they wrote theirs, because nobody knows whether they had read it.
+   * What they only picked in a card is about the pull requests that its question and that choice name, where these name any,
+   * and about none that stands elsewhere in the same answer. Where the text that they answer names it not, a list that an
+   * agent wrote a little before that may be what they mean (`isOlder`), but never what stands beside something that they
+   * replied to.
+   */
+  #withPoints(one: Said, named: NamedPull): Said {
+    const { chatId, seq, at, onlyBack, heard, isToAnother: another, picks, byHand, seen } = one
+    if (seq === undefined || onlyBack || heard !== null || another) return one
+    if (picks.length > 0 && byHand.trim() === '' && namesAnyPull(seen.join('\n'))) return one
+    const said = textBefore(this.#store, { chatId, seq, at })
+    const isRead = (when: number | undefined) => when !== undefined && at - when >= READ_MS
+    const found = said?.text !== undefined && (said.isQuote || isRead(said.at)) ? namesOurs(said.text, named) : null
+    if (found && said?.text !== undefined) return { ...one, points: { text: asShown(said.text), ...found } }
+    if (!said || said.isQuote || said.shown) return one
+    for (const { text, at: when } of wroteLast(this.#store, { chatId, seq })) {
+      const older = isRead(when) ? namesOurs(text, named) : null
+      if (older) return { ...one, points: { text: asShown(text), ...older, isOlder: true } }
+    }
+    return one
+  }
+
+  /**
+   * What stands before earlier messages of theirs in what the check reads, by their ids: what they replied to, or what
+   * names the pull request that they may mean. What the newest one answers it reads by itself. Never so much that anything
+   * that they wrote finds no room any more.
+   */
+  #repliedIn(read: readonly Said[], newest: Said, step: Pick<TheirStep, 'line'>): Map<string, string> {
+    const marks = new Map<string, string>()
+    let letters = read.reduce((sum, { shown }) => sum + shown.length, 0)
+    for (const one of read.toReversed()) {
+      const { id, chatId, seq, at, isToAnother: another, around, points } = one
+      if (one === newest || seq === undefined || another || around !== undefined || marks.size === REPLIES) continue
+      const quote = this.#store.quoteAt(chatId, seq)
+      // What stands further back is told apart (`saidBefore`).
+      if (quote?.steps || (!quote && (!points || points.isOlder))) continue
+      const text = quote ? textBefore(this.#store, { chatId, seq, at })?.text : points?.text
+      const mark = toThis({ who: quote?.who ?? 'agent', text: text ?? '' }, isAbout(step))
+      letters += mark.length
+      if (mark && letters <= WITH_REPLIES) marks.set(id, mark)
+    }
+    return marks
   }
 
   /**
@@ -854,7 +971,10 @@ export class TheirWords {
     // What Vecdo told them to write is meant for what it showed, also as a reply to something else: the check reads both.
     const isTold = isToElse && (yes === 'step' || yes === 'steps')
     const isShown = repliesTo === undefined || isTold ? before.some(isRead) : repliesTo === 'this'
-    const how = { isShown, repliesTo, ...(isToElse ? { repliedTo: quote.text } : {}) }
+    const how = {
+      ...{ isShown, repliesTo },
+      ...(isToElse ? { repliedTo: asShown(wholeQuote(this.#store, chatId, quote)) } : {}),
+    }
     if (yes === null) return how
     const wrote = this.#store.wroteBefore(chatId, seq)
     const steps = yesTo(quote ? (replied ?? []) : lastShown(wrote), text, answersTo(this.#store, { chatId, seq, at }))
@@ -909,14 +1029,13 @@ export class TheirWords {
    * What an agent had said when they wrote their newest words, which may only be "yes". Only its text: a step that it
    * wanted and that nobody was asked about is nothing that they answered.
    */
-  #answered(one: Said): { text: string | null; facts: string[] } {
+  #answered(one: Said, step: Pick<TheirStep, 'line'>): { text: string | null; facts: string[] } {
     const { chatId, seq, at, isToAnother: another } = one
     // Their answer to a question itself has that beside it, and what another task said is nothing for this one.
     if (seq === undefined || another) return { text: null, facts: [] }
-    const said = answersTo(this.#store, { chatId, seq, at })
+    const said = textBefore(this.#store, { chatId, seq, at })
     // Of a step that was shown to them `#shownFacts` says what a yes is about, and here is what an agent wrote besides.
-    const { text, facts } = answeredFor(said && one.isShown ? { text: said.text } : said, one.own)
-    return { text: text ? withoutSecrets(text).trim().slice(-ANSWER) : null, facts }
+    return answeredBy(said && one.isShown ? { text: said.text } : said, one.own, isAbout(step))
   }
 
   #facts(
@@ -949,7 +1068,6 @@ export class TheirWords {
     const goes = this.#goesNow(since).filter((one) => this.#hears(one.chatId).some((id) => heard.includes(id)))
     const refused = [...this.#refused.values()].filter((one) => one.chatId === chatId && one.of === of)
     const set = this.setBefore(chatId, step)
-    const byNumber = written.filter((one) => !one.isShown && counts.only?.isBare(one)).map(({ at }) => clock(at))
     const merges = step.named?.repo ? null : pullOf(step.line)
     const { into = [], untold = null } = step
     // A question with nothing in it but whether that one is merged makes nothing less than it is.
@@ -991,11 +1109,7 @@ export class TheirWords {
         : [`${set} Where that is somewhere else than what the owner means, the answer is not "yes".`]),
       ...this.#toBotFacts(chatId, written),
       ...this.#shownFacts(chatId, written, step),
-      ...(byNumber.length > 0
-        ? [
-            `In the message of ${byNumber.join(', ')} the owner wrote only the number of this pull request, and not that it is one. The answer is "yes" only when it is plain that they meant exactly this pull request.`,
-          ]
-        : []),
+      ...this.#meantFacts(written, counts),
       ...(merges === null ? [] : written.flatMap((one) => agreedFacts(one, merges, into))),
       ...(mergeOf(step.line) === null || isTold
         ? []
@@ -1044,6 +1158,42 @@ export class TheirWords {
     ]
   }
 
+  /** By what their words say that they mean a pull request, where they do not name it in full. */
+  #meantFacts(written: readonly Said[], { only, points }: Counts): string[] {
+    const timesOf = (isOne: (one: Said) => boolean) => {
+      const those = written.filter((one) => !one.isShown && !one.onlyBack && isOne(one))
+      return those.map(({ at }) => clock(at)).join(', ')
+    }
+    const by = (how: string) => timesOf((one) => only?.by(one) === how && !one.points?.isOlder)
+    const [number, answered, picture] = [by('number'), by('answered'), by('picture')]
+    // Of the task's own one too: what they answered last may have been about others.
+    const isNamed = (one: Said) => (only ? only.by(one) !== 'answered' : namesPull(namedIn(one), points?.number ?? 0))
+    const older = timesOf((one) => one.points?.isOlder === true && !isNamed(one))
+    const want = 'The answer is "yes" only when their own words there plainly want a merge, and'
+    return [
+      ...(number
+        ? [
+            `In the message of ${number} the owner wrote only the number of this pull request, and not that it is one. The answer is "yes" only when it is plain that they meant exactly this pull request.`,
+          ]
+        : []),
+      ...(answered
+        ? [
+            `In the message of ${answered} the owner did not name ${only?.what} themselves. What they answered with it names it, and that alone asks for nothing. ${want} this pull request is plainly one of those that they want merged with them.`,
+          ]
+        : []),
+      ...(older
+        ? [
+            `In the message of ${older} the owner did not name ${only?.what ?? `pull request #${points?.number}`} themselves, and what they answered with it does not either. It stands further back in what the assistant wrote there (BEFORE), which asks for nothing. ${want} this pull request is plainly one of those that they want merged with them. Where they may mean only something that was written there after it, it is not.`,
+          ]
+        : []),
+      ...(picture
+        ? [
+            `In the message of ${picture} the owner did not name ${only?.what} themselves, and added a picture. That shows what their words are about, and asks for nothing, whatever stands on it. ${want} the picture plainly shows this very pull request, by its number or its title, as one of those that they want merged with them.`,
+          ]
+        : []),
+    ]
+  }
+
   /**
    * That Vecdo had shown them exactly this step before some of these words, so that a "yes" may be about it: with what
    * else it showed them in the same message, and since then, which a bare "yes" is about as well, or instead.
@@ -1066,7 +1216,7 @@ export class TheirWords {
         repliedTo === undefined
           ? []
           : [
-              `The message of ${clock(at)} is a reply to this, which stood there: “${quoted(withoutSecrets(repliedTo))}”. A "yes" in it, or "this", is about that, and about this step only where it says so itself.`,
+              `The message of ${clock(at)} is a reply to this, which stood there: “${quotedTo(mostOf(withoutSecrets(repliedTo), isAbout(step), MOST_BEFORE), 2 * MOST_BEFORE)}”. A "yes" in it, or "this", is about that, and about this step only where it says so itself.`,
             ],
       ),
     ]
@@ -1183,6 +1333,12 @@ export class TheirWords {
   }
 }
 
+/** The same with more repositories that are its own too. */
+const withThose = (own: Own, more: readonly { repository: string }[]): Own => ({
+  ...own,
+  repositories: [...own.repositories, ...more.map(({ repository }) => repository)],
+})
+
 const HIDES_MORE =
   'What looks like a password or a key in it is more than one word, so nobody can tell what else that does.'
 const WITH_VALUE =
@@ -1269,15 +1425,15 @@ function whyItCounts(one: Said, counts: Counts): string | null {
     return 'You said yes in the moment in which Vecdo showed you this, so that may have been to something else.'
   if (one.repliesTo === 'others' && !names(one.byHand, one) && !speaks(one.byHand))
     return 'You wrote that as a reply to other steps, so it counts for those alone.'
-  const isAbout = (text = '') => names(text, one) || speaks(text)
-  if (one.repliesTo === 'else' && !one.isShown && !isAbout(one.byHand) && !isAbout(one.repliedTo))
+  const isOfIt = (text = '') => names(text, one) || speaks(text)
+  if (one.repliesTo === 'else' && !one.isShown && !isOfIt(one.byHand) && !isOfIt(one.repliedTo))
     return 'You wrote that as a reply to something else, so it counts for that alone.'
   const others = agreedToOthers(one, counts.line)
   if (others.length > 0)
     return `You said yes there to the merge of ${numbered(others)}, and this merges #${pullOf(counts.line)}.`
   // They saw the line itself, with all that it names.
   if (one.isShown) return null
-  if (only && !only.names(one)) return `It is not of this task, and your words do not name ${only.what}.`
+  if (only && only.by(one) === null) return `It is not of this task, and your words do not name ${only.what}.`
   const said = saidIn(one)
   // Not what an agent wrote, or asked them, and they only agreed to: they get to see such a command from Vecdo itself.
   if (exactly !== null && !hasLine(one.wrote, exactly))
@@ -1386,20 +1542,17 @@ export function namesIt({ text, chips = [] }: Pick<Said, 'text' | 'chips'>, targ
  */
 const namedIn = ({ wrote, seen }: Pick<Said, 'wrote' | 'seen'>): string => [wrote, ...seen].join('\n')
 /** The same with what an agent had written last before it, which the check reads beside it too. */
-const saidIn = (one: Said): string => [namedIn(one), one.answers ?? ''].join('\n')
+const saidIn = (one: Said): string => [namedIn(one), one.answers ?? one.points?.text ?? ''].join('\n')
+/** The pictures that they added to it, where they wrote it in an app of theirs. */
+const picturesIn = (one: Said) => (one.heard === null ? picturesOf(one) : [])
 /** A message without the points of an agent that it answers, and without what they only picked of these. */
 const without = (text: string, points: readonly string[]): string =>
   points.reduce((rest, point) => rest.replaceAll(point, ' '), withoutSigns(text))
 
-/** Numbers of pull requests in a row, of which only the first has to say what they are, like "PR 68 and 56". */
-const PULLS =
-  /(?:#|\b(?:prs?|pull(?: requests?)?|pull\/)\s*#?)\d{1,7}(?:\s*(?:[,&+၊]|\band\b|နဲ့|နှင့်)\s*(?:pr\s*)?#?\d{1,7})*(?!\d)/gi
-
-/** Whether words name a pull request by its number: as #12, PR 12 or its address, or a long one by the number alone. */
-function namesPull(text: string, number: number): boolean {
-  const said = withDigits(text)
-  if ([...said.matchAll(PULLS)].some(([row]) => row.match(/\d+/g)?.includes(String(number)))) return true
-  return number > 99 && new RegExp(`(?<![\\d.])${number}(?![\\d.]\\d|\\d)`).test(said)
+/** Whether a part of a text names the pull request that a step merges. */
+const isAbout = ({ line }: Pick<TheirStep, 'line'>): Names => {
+  const pull = pullOf(line)
+  return (part) => pull !== null && namesPull(part, pull)
 }
 
 /** What says in an order that something is merged, and what else may stand in one, in English and in Burmese. */
@@ -1409,8 +1562,6 @@ const BESIDE = setOf(
   ဟုတ်ကဲ့ အိုကေ အခု ကို လည်း လဲ ပါ ရော ပဲ တော့ လိုက် ပေး လုပ်`,
 )
 const SIGNS = [...BLANKS, ...'.,!()“”"\'`၊။']
-/** Between two letters or digits these make one thing of them, like a time, a version or a name. */
-const JOINS = lettersOf('.,:/-_')
 
 /**
  * Whether they mean a pull request by a number alone: they typed an order to merge that has this one number and nothing
@@ -1421,18 +1572,6 @@ function meansPull(typed: string, number: number, before: readonly string[]): bo
   const words = madeOf(withDigits(folded(typed)), new Set([...MERGES, ...BESIDE, ...SIGNS, own])) ?? []
   if (!words.some((word) => MERGES.has(word)) || words.filter((word) => word === own).length !== 1) return false
   return before.every((text) => namesPull(text, number) || !standsAlone(withDigits(text), own))
-}
-
-/** Whether a number stands in a text by itself, and is no part of a time, a version, a share or a name. */
-function standsAlone(text: string, number: string): boolean {
-  const isJoined = (sign: string, beyond: string) => JOINS.has(sign) && PLAIN.has(beyond)
-  const isPart = (sign = '', beyond = '') => PLAIN.has(sign) || sign === '%' || isJoined(sign, beyond)
-  return standsBetween(
-    text,
-    number,
-    (at) => !isPart(text[at - 1], text[at - 2]),
-    (at) => !isPart(text[at], text[at + 1]),
-  )
 }
 
 /** Whether a question about a merge names no other branch than the one into which that goes (`TheirStep.into`). */
@@ -1487,9 +1626,6 @@ function agreedFacts({ at, exchanges }: Said, pull: number, into: readonly strin
     ),
   ]
 }
-
-/** Whether words name a repository, like shop of me/shop. */
-const namesRepository = (text: string, repo: string): boolean => saysName(text, repo.split('/').at(-1) ?? repo)
 
 /**
  * Whether a step only starts a workflow as it stands on the main branch: what runs then was merged by its own rules, so it

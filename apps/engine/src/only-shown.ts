@@ -1,3 +1,4 @@
+import { isLater } from './parts.ts'
 import { ASSIGNMENT, type Call, callsIn, ownWords, programOf } from './shell.ts'
 import { isHarmlessName, showsWith, split, UNKNOWN } from './shows-only.ts'
 
@@ -37,6 +38,12 @@ function programIn(call: Call): Program | null {
     call.literal?.get(word) === true ? word : word.replace(/\$(?:\w+|\{[^}]*\}|\(\))|[$`]/g, UNKNOWN),
   )
   return { name: programOf(first), given, args }
+}
+
+/** Whether a call only shows or looks for something by its words, so that it writes no file itself. */
+export function onlyShows(call: Call): boolean {
+  const own = programIn(call)
+  return own !== null && showsWith(own.name, own.args)
 }
 
 /** Options of grep and rg that let it print a number or the names of files, and none of the text that it finds. */
@@ -82,7 +89,7 @@ export function onlyShown(calls: readonly Call[], line: string): ReadonlySet<Cal
     const { name = '', args = [] } = programs.get(call) ?? {}
     const counts = name === 'wc' || (/^(?:[ef]?grep|rg)$/.test(name) && args.some((arg) => COUNTS.test(arg)))
     const gets = takers.get(call) ?? []
-    const goesOn = () => (gets.length > 0 ? gets.every(isShown) : !call.inside && !isLater(call))
+    const goesOn = () => (gets.length > 0 ? gets.every(isShown) : !call.inside && !isLater(call.part))
     const shown = shows(call) && (counts || (!written.has(call) && goesOn()))
     known.set(call, shown)
     return shown
@@ -99,12 +106,6 @@ const isRenamed = (program: string, line: string): boolean =>
   ).test(line)
 const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
-/** Whether a call stands in a function, whose output goes where something calls it. */
-function isLater({ part }: Call): boolean {
-  for (let at = part ?? null; at; at = at.within) if (at.runs === 'later') return true
-  return false
-}
-
 /** The words of these calls that reach nothing which could run them. */
 export const textsShown = (shown: ReadonlySet<Call>): string[] =>
   [...shown].flatMap((call) => (programIn(call)?.given ?? []).filter((word) => isText(word, call)))
@@ -118,9 +119,10 @@ export const readsOf = (name: string): RegExp =>
 
 /**
  * Whether a line of sh names a variable only in such texts, like DOCKER_HOST of env | grep DOCKER_HOST, and in $NAME:
- * then it does not set it. Each place where the name stands has to be one of these.
+ * then it does not set it. Each place where the name stands has to be one of these, or of those that `besides` counts in
+ * a call, like the one of unset DOCKER_HOST.
  */
-export function onlyLookedFor(name: string, line: string): boolean {
+export function onlyLookedFor(name: string, line: string, besides: (call: Call) => number = () => 0): boolean {
   const names = new RegExp(`(?<![\\w$])${name}(?!\\w)`, 'g')
   const count = (text: string) => text.replace(readsOf(name), '').match(names)?.length ?? 0
   let calls: Call[]
@@ -134,7 +136,7 @@ export function onlyLookedFor(name: string, line: string): boolean {
   for (const call of calls) {
     const texts = shown.has(call) ? textsShown(new Set([call])) : []
     const all = [...call.words, call.stdin].reduce((sum, text) => sum + count(text), 0)
-    const looked = texts.reduce((sum, text) => sum + count(text), 0)
+    const looked = texts.reduce((sum, text) => sum + count(text), 0) + besides(call)
     if (all > looked) return false
     found += looked
   }

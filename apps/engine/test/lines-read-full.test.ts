@@ -144,7 +144,9 @@ posix('where nobody can read it the task goes on with the rest, and nothing runs
   world.plan.readers = () => atLimit
   const shop = await inShop(world)
   const other = 'npm run b'
-  await world.start(shop.id, together(`run ${READ}`, `run ${other}`, `run ${READ}`, 'run ls', 'The rest.'))
+  // Told that nobody can read it now, and then once in which other way it could do that step.
+  const lines = [READ, other, READ, READ, 'ls']
+  await world.start(shop.id, together(...lines.map((line) => `run ${line}`), 'The rest.'))
   await world.has('Shop', 'finished')
   const { said, told, ran } = await toldOf(world, shop.id)
   expect([told, ran]).toEqual([1, 1])
@@ -184,8 +186,8 @@ posix('what the words of a line say of a script no reader takes away, and apart 
   // A text beside the script, and the words that the script gets.
   const note = "echo 'vercel deploy --prod' > note.txt"
   const [beside, given] = [`${note}; cat go.sh | sh`, 'S=sh; $S go.sh "gh pr merge 5 --squash"']
-  // Told by who read it, and once in a turn by the words that it had before there was somebody who reads.
-  const lines = [beside, note, 'sh go.sh', beside, beside, given, given]
+  // Of each it is told by who read it, and once by the words that it had before there was somebody who reads.
+  const lines = [beside, note, 'sh go.sh', beside, beside, given, given, given]
   await world.start(shop.id, together(...lines.map((line) => `run ${line}`), 'The rest.'))
   await world.has('Shop', 'finished')
   const { said, told, ran } = await toldOf(world, shop.id)

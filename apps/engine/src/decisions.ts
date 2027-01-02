@@ -30,6 +30,7 @@ import {
   type Way,
   type WordsPlace,
 } from '@vecdo/protocol'
+import type { AccessMerges } from './access-merges.ts'
 import type { Permission, Question, TurnInput } from './adapter.ts'
 import { allows, isUndecided, noOf, ownAnswer, recommendedIn, refusedByBot } from './aside.ts'
 import { type Authority, type Judged, type Part, SITE_ACTS } from './authority.ts'
@@ -72,6 +73,7 @@ import {
 } from './instructions.ts'
 import { isKeptByUser, type Lesson } from './learned.ts'
 import type { LetDo } from './let-do.ts'
+import { isDoubt } from './line-fates.ts'
 import { asRead, type LineLook, type LinesRead, type LineToLookAt } from './lines-read.ts'
 import { listingIn } from './lists-here.ts'
 import type { LocalSetup } from './local-setup.ts'
@@ -87,6 +89,7 @@ import {
   MERGES,
   onlyTakes,
   PUSH_ELSEWHERE,
+  PUSHES_OWN,
   sinceChat,
   takingDatabases,
   UNREADABLE,
@@ -110,7 +113,7 @@ import { mayGo, type TheirStep, type TheirWords, unsaidIn } from './their-words.
 import { bytesInWords, TRASH, totalOf, trashLines } from './trash.ts'
 import { inLine } from './vecdo-bot-lines.ts'
 import { accessOf } from './vecdo-bot-rules.ts'
-import { CHANGES_RIGHTS, NAMED, type Widens } from './widens.ts'
+import { CHANGES_RIGHTS, NAMED, type Widens, withoutNamed } from './widens.ts'
 import { worktreeRemoval } from './worktree-removal.ts'
 
 /** The answers that bypass all permissions of a task, also the one of older versions. */
@@ -229,7 +232,8 @@ export class Decisions {
   #backups: Backups | null = null
   #local: Pick<LocalSetup, 'before'> | null = null
   #merges: Pick<OwnMerges, 'instead' | 'asLet' | 'runEnded' | 'cancel'> | null = null
-  #words: Pick<TheirWords, 'ask' | 'may' | 'isApart' | 'goesNot' | 'setBefore'> | null = null
+  #access: Pick<AccessMerges, 'look'> | null = null
+  #words: Pick<TheirWords, 'ask' | 'may' | 'isApart' | 'pushOf' | 'goesNot' | 'setBefore'> | null = null
   #order: Pick<StandingOrder, 'look' | 'forTask' | 'cancel'> | null = null
   #theirMerges: Pick<TheirMerges, 'look' | 'inFull' | 'cancel'> | null = null
   #widens: Pick<Widens, 'ofLine' | 'ofTool'> | null = null
@@ -281,9 +285,14 @@ export class Decisions {
     this.#merges = merges
   }
 
+  /** But in a project with Full access, where agents merge by themselves, this looks at what that leaves. */
+  useAccess(access: Pick<AccessMerges, 'look'>): void {
+    this.#access = access
+  }
+
   /** Finds what the user asked for in their own words, for what only they decide with full permission. */
   useWords(
-    words: Pick<TheirWords, 'ask' | 'may' | 'isApart' | 'goesNot' | 'setBefore'>,
+    words: Pick<TheirWords, 'ask' | 'may' | 'isApart' | 'pushOf' | 'goesNot' | 'setBefore'>,
     merges: Pick<TheirMerges, 'look' | 'inFull' | 'cancel'>,
   ): void {
     this.#words = words
@@ -765,7 +774,7 @@ export class Decisions {
     const at = placeIn(workspace, folder)
     // Nobody hears any more what becomes of it, and none of that may count for the run that goes on.
     if (!isThere()) throw new TurnEnded()
-    const merged = run === 'report' ? null : await this.#mergeOf(turn, command, found, at, shell)
+    const merged = run === 'report' ? null : await this.#mergeOf(turn, command, found, at, shell, guarded)
     if (merged && 'told' in merged) return { allowed: false, message: merged.told, instead: 'way' }
     if (!isThere()) throw new TurnEnded()
     const { aside: unmerged = null, dropped } = merged ?? {}
@@ -797,18 +806,23 @@ export class Decisions {
     // What the policy cannot read is read before anybody is asked, or its agent writes it more plainly (lines-read.ts).
     const toRead = { ...asWritten, line: line.detail, finds: found.length > 0, held: guarded, full }
     const set = this.#setAs(turn)
-    const read = run === 'report' ? null : await this.#readBy(turn, { ...toRead, open: line.open })
+    // A run that only reports does nothing of which Vecdo knows that it changes something, and nobody is asked there. But
+    // what Vecdo only cannot tell is read for it too, and both have to find that it does nothing of their list.
+    const isReport = run === 'report'
+    const mayRead = !isReport || (found.length > 0 && found.every((one) => one.told === undefined && isDoubt(one)))
+    const ofRun = isReport ? { open: concerns, reports: true as const } : { open: line.open }
+    const read = mayRead ? await this.#readBy(turn, { ...toRead, ...ofRun }) : null
     if (!isThere()) throw new TurnEnded()
     let late: LineLook | null = null
     // That takes a while, and what the user turned on or off meanwhile counts at once.
     if (this.#setAs(turn) !== set) return again()
     if (read?.told) return { allowed: false, message: read.told, instead: 'way' }
     if (read) {
-      const now = asRead(concerns, line, read)
+      const now = asRead(concerns, { ...line, ...ofRun }, read)
       const each = read.each ? read.finds : []
       line = this.#judge(turn, command, bySeverity(now.concerns), { ...judging, read: now.read, each })
     }
-    const { worst, open, detail, fate } = line
+    const { open, detail, fate } = line
     const stays = keptIn(line)
     const becameOther = () => [read, late].some((look) => look?.still() === false)
     /** `asked`: somebody allowed it now. `goes`: what was kept of it already, as `kept`, or was not there. */
@@ -839,14 +853,14 @@ export class Decisions {
         throw error
       }
     }
-    if (run === 'report' && worst) {
-      return { allowed: false, message: onlyReports(worst.title.replace(/\?$/, '').toLowerCase()) }
+    if (isReport && line.changes) {
+      return { allowed: false, message: onlyReports(line.changes.title.replace(/\?$/, '').toLowerCase()) }
     }
     // Nothing else is in its way, so it waits for its turn here, and is judged anew after that. What two models read
     // `letRun` looks at once more, whether it still is what they read.
     if (open.length === 0 && (await hasWaited()) && (read === null || this.#setAs(turn) !== set)) return again()
     const [first, ...rest] = open
-    if (!first) return letRun(false)
+    if (!first || isReport) return letRun(false)
     // A refusal holds up the whole line, also the harmless parts that the agent still needs.
     const others =
       partsOf(detail, dialectOf(command, shell)) > 1
@@ -959,6 +973,7 @@ export class Decisions {
             order: covers?.order ?? null,
             facts: [...(step.facts ?? []), ...more],
             named: merge?.named ?? null,
+            points: merge?.points ?? null,
             untold: merge?.untold ?? null,
             into: merge?.into ?? [],
             since: merge?.since ?? null,
@@ -1205,7 +1220,10 @@ export class Decisions {
 
   /**
    * What becomes of a line that merges a pull request while the user is not asked (own-merges.ts): the engine merges the
-   * task's own itself once all of it is green, and no line does. `null` where the line merges nothing, or they are asked.
+   * task's own itself once all of it is green, and no line does, but by the Full access of its project, which means that
+   * too (access-merges.ts). `null` where the line merges nothing, they are asked, or it goes on as what they allowed.
+   * `isHeld`: the data guard holds its agent, `null` for a line that would run outside every guard, where its agent has to
+   * ask for it as an ordinary command first.
    */
   async #mergeOf(
     turn: Turn,
@@ -1213,13 +1231,19 @@ export class Decisions {
     concerns: readonly Concern[],
     folder: string | null,
     shell: Dialect,
+    isHeld: boolean | null = null,
   ): Promise<Merged | null> {
     if (!this.#merges || !concerns.some(({ title }) => MERGES.has(title))) return null
     const line = withoutShell(command)
     // What they let the task do from their list is their own answer, once (let-do.ts), and of nothing else.
     const dialect = dialectOf(command, shell)
     if (this.#letDo?.hasLet(turn.chatId, line, folder)) return this.#merges.asLet(line, dialect)
-    return this.#merges.instead(turn, line, { folder, dialect })
+    const merged = await this.#merges.instead(turn, line, { folder, dialect })
+    if (!merged || 'told' in merged || merged.holds || isHeld === null) return merged
+    const access = (await this.#access?.look(turn, line, { folder, dialect, isHeld, left: merged.aside })) ?? null
+    if (access === null) return merged
+    if ('goes' in access) return null
+    return 'told' in access ? access : { aside: access.why }
   }
 
   /**
@@ -1252,12 +1276,15 @@ export class Decisions {
     const about = { line: detail, folder, held: held === true, dialect }
     const stays = staysInLine(this.#store, turn.chatId, concerns, about)
     for (const concern of concerns) {
-      if (stays.has(concern) || each.includes(concern) || (unmerged !== null && MERGES.has(concern.title))) {
+      const byRead = read?.get(concern)
+      // What Vecdo only could not tell is no deploy that they keep, once who read all of it found none.
+      const isNone = concern.untold === true && byRead !== undefined
+      const isKept = stays.has(concern) && !isNone
+      if (isKept || each.includes(concern) || (unmerged !== null && MERGES.has(concern.title))) {
         left.push(concern)
         continue
       }
       const { category, title, own, unread, rule = detail } = concern
-      const byRead = read?.get(concern)
       if (byRead) passes.set(concern, { concern, by: byRead })
       else if (concern.told) passes.set(concern, { concern, by: 'here' })
       else if (isGiven) passes.set(concern, { concern, by: 'task', given: { by: 'task' }, unread: true })
@@ -1285,7 +1312,7 @@ export class Decisions {
     )
     return {
       ...{
-        worst: concerns[0],
+        changes: concerns.find((concern) => !FOUND_NONE.has(read?.get(concern) ?? '')) ?? null,
         open,
         also,
         detail,
@@ -1380,7 +1407,13 @@ export class Decisions {
   ): Promise<{ concerns: Concern[]; taken: Taken[]; reached: Reached[] }> {
     const { found: read, reached: inVecdo } = this.#read(turn.chatId, command, workspace, folder, shell, unguarded)
     const { computer } = this.#store.getProject(this.#store.projectOf(turn.chatId))
-    const { judged, starts, ...databases } = read
+    const { judged: byPolicy, starts, ...databases } = read
+    // Which repositories are of the project, and what is main there, its settings say and no policy for a line.
+    const judged = byPolicy.map((concern) => {
+      const { pushes, ...rest } = concern
+      const is = pushes ? this.#words?.pushOf(turn.chatId, pushes, !unguarded) : null
+      return is === 'own' ? { ...rest, ...PUSHES_OWN } : is === 'apart' ? { ...concern, apart: true as const } : concern
+    })
     const more = this.#more(turn, command, workspace, folder ?? undefined, shell, { unguarded, judged, starts })
     const concerns = [...judged, ...more]
     if (inVecdo) this.#gate?.touched(turn.chatId)
@@ -2530,9 +2563,6 @@ const addedTo = (before: string, { why }: IsTheirs): string => (why.startsWith(b
 const MAY_BE_WRONG =
   'That may be wrong, and it is no word of the owner. Where it does something else there than what they asked for, the answer is not "yes".'
 
-/** What a merge changes for agents, without what only words that they write have to do (`NAMED`). */
-const withoutNamed = (rights: string): string => rights.replace(NAMED, '').trim()
-
 /** Why something in a line stays with the user, `null` for nothing. */
 const keptIn = ({ stays }: Line): string | null => [...stays.values()][0] ?? null
 
@@ -2604,9 +2634,13 @@ interface Outside {
   listing?: string[]
 }
 
+/** By what a part of a line goes that changes nothing at all: not that its own turn made what it takes away. */
+const FOUND_NONE: ReadonlySet<string> = new Set(['read', 'looks'])
+
 /** What a line does, as `#judge` says it. */
 interface Line {
-  worst: Concern | undefined
+  /** The worst that may change something: nobody who read all of the line found that it does not (`FOUND_NONE`). */
+  changes: Concern | null
   /** What the user has not allowed yet. */
   open: Concern[]
   /** What else a question about the first of them names. */

@@ -13,6 +13,7 @@ import { expect, onTestFinished, test, vi } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { terminalSigner } from '../src/device-key.ts'
 import { type Engine, startEngine } from '../src/engine.ts'
+import { botInstructions } from '../src/vecdo-bot-words.ts'
 import { DEPLOY, logOf } from './full-permission-setup.ts'
 import {
   addAccount,
@@ -23,7 +24,7 @@ import {
   temporaryRepository,
   writeDatabase,
 } from './helpers.ts'
-import { agreed, says, setup, tool, uses, type World, windowOf, write } from './vecdo-bot-setup.ts'
+import { agreed, type Script, says, setup, tool, uses, type World, windowOf, write } from './vecdo-bot-setup.ts'
 
 // Full access for every project with one switch or one sentence, as the owner asked on 2026-12-29, also for those that
 // they add later, and what they left out of it.
@@ -294,6 +295,76 @@ test('one sentence to Vecdo Bot gives it, and the chat says how it was and what 
   expect(Object.values(await accesses(client()))).not.toContain('full')
   expect(noticesOf(world).at(-1)).toMatch(
     /Before: Every project has it.*Now: No project has it: agents work in the data guard\. Still yours/s,
+  )
+})
+
+test('a "yes" is enough to exactly that offer of Vecdo Bot, and one to another offer gives nothing', async () => {
+  const world = await setup({ settings: { fullPermission: true } })
+  const { client, plan, checks } = world
+  const cards = await windowOf(client())
+  const offer = 'Agents merge by themselves then. Shall I give every project Full access?'
+  const other = 'The shop needs Full access for that. Shall I give it to the shop?'
+  const all = async () => (await client().request('settings.get', {})).fullAccess?.all
+  /** The check says yes where that offer is what they answered. */
+  const check: Script = (input, stopped) => {
+    const [, answered = ''] = input.text.split('# ANSWERED')
+    const isIt = answered.split('# OWNER')[0]?.includes(offer)
+    return uses(isIt ? agreed('ဟုတ်ကဲ့') : says('no', 'They agreed to one project.'))(input, stopped)
+  }
+  plan.checks = [check, check]
+  await write(world, 'Give all of them more?', offer)
+  await write(world, 'And what does the shop need?', other)
+  expect(await write(world, 'ဟုတ်ကဲ့', asks({ all: true }))).toContain('They agreed to one project.')
+  expect(await all()).toBe(false)
+  await write(world, 'And all of them?', offer)
+  await write(world, 'ဟုတ်ကဲ့', asks({ all: true }))
+  expect(await all()).toBe(true)
+  // Their app signed it for that word, and an older offer never stands before one.
+  expect(cards.at(-1)).toMatchObject({ method: 'settings.set', asked: { words: 'ဟုတ်ကဲ့' } })
+  for (const { text } of checks()) expect(text).not.toContain('# BEFORE')
+})
+
+// What the owner wrote on 2027-01-02, after Vecdo Bot had told them which line to write: it was refused as a copy.
+const LINE = 'Project အားလုံးအတွက် Full access ဖွင့်ပါ။ merge၊ deploy၊ publish အကုန် ခွင့်ပြုတယ်။'
+const TOLD = `အခု ငြင်းနေတာ မရှိအောင် ဒီစာကြောင်းကို ကူးပြီး ရေးပေးပါ: "${LINE}"`
+
+test('the line that Vecdo Bot told them to write gives it, also in quotation marks between other words', async () => {
+  const world = await setup({ settings: { fullPermission: true } })
+  const { client, plan, checks } = world
+  const cards = await windowOf(client())
+  const words = `အကုန်လုံးအတွက် ဖွင့်ခိုင်းထားပြီးသားလေ။ "${LINE}" ဒီလိုရေးလည်း ဘာမှ အလုပ်မလုပ်ဘူး၊ တခါတည်း ပြင်ပေးလိုက်`
+  await write(world, 'ငါ ခွင့်ပြုထားတာကို ဘာလို့ ငြင်းနေတာလဲ', TOLD)
+  // The words that the check names stand only in what they copied, and count all the same.
+  plan.checks = [agreed(LINE)]
+  await write(world, words, asks({ all: true }))
+  expect((await client().request('settings.get', {})).fullAccess).toMatchObject({ all: true, merge: 'nowhere' })
+  expect(cards.at(-1)).toMatchObject({ method: 'settings.set', asked: { words: expect.stringContaining(LINE) } })
+  const { text = '', instructions = '' } = checks().at(-1) ?? {}
+  expect(instructions).toContain('Words that an agent told the owner to write are theirs once they write them')
+  // It reads all of what they wrote, with what Vecdo says that it brings, and nothing about what is not in the request.
+  for (const part of [LINE, 'ဒီလိုရေးလည်း ဘာမှ အလုပ်မလုပ်ဘူး', 'Vecdo tells the owner of it: ']) expect(text).toContain(part)
+  expect(text).not.toContain('is the opposite of allowing it')
+})
+
+test('what is kept for them is told to the check as that, because its name sounds like what is allowed', async () => {
+  const world = await setup({ settings: { fullPermission: true } })
+  const { client, plan, checks } = world
+  await windowOf(client())
+  const now = async () => (await client().request('settings.get', {})).fullAccess
+  const before = await now()
+  await write(world, 'ငါ ခွင့်ပြုထားတာကို ဘာလို့ ငြင်းနေတာလဲ', TOLD)
+  // They allow all of it, and the bot asks for the opposite.
+  plan.checks = [says('no', 'They allow merging, and this keeps it from agents.')]
+  const said = await write(world, `"${LINE}"`, asks({ all: true, merge: 'all', deploy: 'all', publish: 'all' }))
+  expect(said).toContain('They allow merging, and this keeps it from agents.')
+  expect(await now()).toEqual(before)
+  const text = checks().at(-1)?.text ?? ''
+  expect(text).toContain('"all" keeps it from agents in every project')
+  expect(text).toContain('So "all" is the opposite of allowing it, and only "nowhere" allows it.')
+  // The bot knows what gives it before it asks, and reads in the list of what Vecdo can what the rest of it says.
+  expect(botInstructions({ all: '', style: '', likes: [] })).toContain('{"fullAccess": {"all": true}} alone')
+  expect(await world.tell('What can you do?', tool('what_vecdo_can', { find: 'settings.set' }))).toContain(
+    '"all" keeps it from agents in every project',
   )
 })
 

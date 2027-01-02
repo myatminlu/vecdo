@@ -21,8 +21,10 @@ import { BY_AI, inQuotes } from './reader-says.ts'
 // too. What the agent writes then is read in any case, so that no word of why helps anybody past the policy.
 //
 // Of a script that runs on another computer the policy says two things: that something changes there, and that it cannot
-// read it, so that it may delete data. Of the first no reader takes anything away. The second is only a doubt, and where
-// both read all of the script and find nothing that it takes away there, only the first is left to decide (`lessOf`).
+// read it, so that it may delete data. The second is only a doubt, and where both read all of the script and find nothing
+// that it takes away there, only the first is left to decide (`lessOf`). The first is a doubt too where the policy only does
+// not know a command as one that looks (`Concern.untold`): then it goes where both find that nothing changes there. What
+// the policy knows to change something there, like a restart (changes-there.ts), no reader takes away.
 
 /** Where a line runs, as far as it matters here. */
 export interface Where {
@@ -129,8 +131,15 @@ const saidIn = ({ still }: Concern): readonly Concern[] => still?.says ?? []
 const isOnlyDoubt = (concern: Concern): boolean =>
   !concern.later && concern.still?.live !== true && saidIn(concern).length === 0
 
+/**
+ * Whether it cannot tell what goes, or in whose repository, while all of that stands in the line for who reads it. Where
+ * Vecdo keeps first what goes, nobody has to.
+ */
+const isUntold = ({ untold, goes }: Concern): boolean => untold === true && goes === undefined
+
 /** Whether what the policy finds is only that it cannot read something, which a reader can do in its place. */
-export const onlyUnread = (concern: Concern): boolean => CANNOT_READ.has(concern.title) && isOnlyDoubt(concern)
+export const onlyUnread = (concern: Concern): boolean =>
+  (CANNOT_READ.has(concern.title) || isUntold(concern)) && isOnlyDoubt(concern)
 
 /** What the policy asks of all that changes something on another computer. */
 const CHANGES_THERE = new Set(['Run this on another computer?', 'Copy files to another computer?'])
@@ -268,6 +277,7 @@ export function lessOf(
   // Who does not want to be asked about changes elsewhere has nothing left to decide. But an earlier answer, by which that
   // is not asked here, was one to what ran then: what they find in this script is a question of its own (`together`).
   if (rest.length === 0) return changes && asks.push ? null : { does: 'runs' }
+  if (!changes && rest.every(onlyUnread)) return { does: 'runs' }
   if (!told && !changes) return { does: 'plainer', why: ONLY_LOOKS }
   return { does: 'less', open: rest, what: fuller(both) }
 }

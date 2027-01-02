@@ -234,6 +234,22 @@ const askUs = (tool_name, input, tool_use_id) =>
     say({ type: 'control_request', request_id, request })
   })
 
+/** The ids that are called back before a command, for a client that asked for it when it began. */
+let calledBack = []
+/** Like the real one: before it asks whether a command may run, it says where its shell stands. */
+const askToRun = async (input, tool_use_id, cwd = process.cwd()) => {
+  for (const callback_id of calledBack) {
+    const told = { session_id: session, cwd, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: input }
+    await new Promise((resolve) => {
+      const request_id = `r${asked.size}`
+      asked.set(request_id, resolve)
+      const request = { subtype: 'hook_callback', callback_id, input: { ...told, tool_use_id }, tool_use_id }
+      say({ type: 'control_request', request_id, request })
+    })
+  }
+  return askUs('Bash', input, tool_use_id)
+}
+
 /** What the session does now, for a client that asked for it, unless "leaves" plays an older CLI. */
 function sayState(state) {
   if (process.env.CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS !== '1' || plan.states === false) return
@@ -433,6 +449,8 @@ for await (const line of createInterface({ input: process.stdin })) {
       const response = { subtype: 'error', request_id: message.request_id, error, error_code: 'unsupported_request' }
       say({ type: 'control_response', response })
     } else {
+      if (subtype === 'initialize')
+        calledBack = (message.request.hooks?.PreToolUse ?? []).flatMap(({ hookCallbackIds }) => hookCallbackIds)
       if (
         ['get_usage', 'get_session_cost'].includes(subtype) &&
         unfinished !== null &&
@@ -513,7 +531,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       parent_tool_use_id: null,
       message: { content: [{ type: 'tool_use', id, name: 'Bash', input }] },
     })
-    askUs('Bash', input, id).then(({ behavior, message: reason }) => {
+    askToRun(input, id).then(({ behavior, message: reason }) => {
       const is_error = behavior !== 'allow'
       say({
         type: 'user',
@@ -523,6 +541,17 @@ for await (const line of createInterface({ input: process.stdin })) {
       text(behavior === 'allow' ? 'it ran' : reason)
       end('ok')
     })
+  } else if (request.startsWith('shell ')) {
+    // "shell [[<command>, <folder in which it runs>], …]": one after the other, as its shell keeps a `cd`.
+    void (async () => {
+      const said = []
+      for (const [n, [command, cwd]] of JSON.parse(request.slice(6)).entries()) {
+        const { behavior, message: reason } = await askToRun({ command }, `shell-${n}`, cwd)
+        said.push(behavior === 'allow' ? 'it ran' : reason)
+      }
+      text(said.join('\n'))
+      end('ok')
+    })()
   } else if (request === 'servers') {
     // The servers of --mcp-config, and the tools it asks about first.
     const config = JSON.parse(option('--mcp-config') ?? '{"mcpServers":{}}')

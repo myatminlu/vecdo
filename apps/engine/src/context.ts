@@ -56,6 +56,7 @@ import {
 } from './reports.ts'
 import { staysTold } from './stays-yours.ts'
 import type { Store } from './store.ts'
+import { givesNotes } from './temporaries.ts'
 import { toldAccess } from './vecdo-bot-rules.ts'
 
 /** The file of each kind of artifact. */
@@ -728,6 +729,7 @@ async function link(workspace: string, folders: Notes): Promise<Notes> {
     ...{ project: '.context/project', task: '.context/task' },
     ...(folders.automation ? { automation: '.context/automation' } : {}),
   }
+  givesNotes(workspace, [folders.task, ...(folders.automation ? [folders.automation] : [])])
   try {
     await exclude(workspace, Object.values(inside))
     const parent = join(workspace, '.context')

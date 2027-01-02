@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { statSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { basename, dirname, extname, resolve } from 'node:path'
+import { homedir, tmpdir } from 'node:os'
+import { basename, dirname, extname, join, resolve } from 'node:path'
 import { isSecretFile } from './attachments.ts'
 import { isEnvFile } from './env-files.ts'
 import { type Asks, type Brought, Trail } from './line-brought.ts'
@@ -193,9 +193,12 @@ function look(line: string, place: LinePlace, judged: Judged, left: () => number
     there.add(each)
     for (const what of each.hidden) lacks(inLine(what, 200))
     return each.files.flatMap(({ name, ...how }) => {
-      const meant = new Set([...from.map((place) => resolve(place, name)), ...wholeNames(name)])
+      const ofTemporary = name.startsWith(IN_TEMPORARY)
+        ? [join(temporary ?? tmpdir(), name.slice(IN_TEMPORARY.length))]
+        : wholeNames(name)
+      const meant = new Set([...from.map((place) => resolve(place, name)), ...ofTemporary])
       const paths = [...meant].filter((path) => statOf(path)?.isFile())
-      if (paths.length === 0) lacks(`${inLine(name, 200)}: it is not there now`)
+      if (paths.length === 0 && !how.isWritten) lacks(`${inLine(name, 200)}: it is not there now`)
       for (const path of paths) {
         goes.set(path, [...(goes.get(path) ?? []), how])
         // It was shown before anybody knew that it runs there as well.
@@ -283,10 +286,11 @@ function look(line: string, place: LinePlace, judged: Judged, left: () => number
       if (SCRIPTS_OF_WINDOWS.has(extname(path).toLowerCase())) lacks(`${name}: ${NOT_FOLLOWED}`)
       const sent = goes.get(path) ?? []
       files.push({ ...own, name: [name, ...sent.map(({ as }) => as)].join(', '), text: seenText })
-      for (const { host, runs, sum: copied } of sent) {
+      for (const { host, runs, moves, sum: copied } of sent) {
         if (copied !== undefined && copied !== sum) lacks(`${name}: it has changed since it was copied to ${host}`)
         // What was not copied before goes there with the line, into the shell that runs it.
-        if (runs) for (const what of unseenThere(text, runs, host, copied === undefined)) lacks(inLine(what, 200))
+        const unseen = runs ? unseenThere(text, runs, host, copied === undefined, moves) : []
+        for (const what of unseen) lacks(inLine(what, 200))
       }
       // What it names lies on the other computer, and a file of that name here is another one.
       if (sent.length > 0 && !here.has(path)) continue
@@ -429,6 +433,9 @@ export function bytesOf(path: string): Buffer | null {
     return null // it is gone
   }
 }
+
+/** How the name of a file in the temporary folder begins. */
+const IN_TEMPORARY = '$TMPDIR/'
 
 const NOT_APART = 'The line itself: Vecdo cannot take it apart'
 const TOO_LONG = 'The line itself: it is longer than Vecdo reads'

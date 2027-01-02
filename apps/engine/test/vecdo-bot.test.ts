@@ -8,7 +8,7 @@ import { VecdoBot } from '../src/vecdo-bot.ts'
 import { BOT_TOOLS, BOT_WRITES, CARD_TOOL } from '../src/vecdo-bot-words.ts'
 import { isEnd, temporaryRepository, textOf } from './helpers.ts'
 import { pretendEyes } from './pretend-computer.ts'
-import { HOUR, MINUTE, PATIENTLY, type Script, settled, setup, tool, works } from './vecdo-bot-setup.ts'
+import { HOUR, MINUTE, PATIENTLY, type Script, settled, setup, tool, uses, works } from './vecdo-bot-setup.ts'
 
 // Vecdo Bot (phase P1 of its design): one chat that starts, watches and tells, woken by the engine and never in a
 // loop, in a new session each time, with tools of its own and no others.
@@ -656,7 +656,7 @@ test('its notes are its own, in files of Vecdo, and the user reads, changes and 
   const { text } = botInputs().at(-1) ?? { text: '' }
   expect(text).toContain('## Memory\nThe owner likes short answers.')
   expect(text).toContain(`- [x] The API (${task.id.slice(0, 8)}) — ENGINE: finished`)
-  expect(text).toContain('## Plans, which read_plan gives you\n- evil')
+  expect(text).toContain('## Plans, which read_notes gives you\n- evil')
   // Too long is refused, not cut, and the old one stays.
   expect(await tell('More', tool('write_memory', { text: 'x'.repeat(12_001) }))).toContain('12000 letters at most')
   await client().request('bot.note', { name: 'memory', text: '' })
@@ -665,6 +665,97 @@ test('its notes are its own, in files of Vecdo, and the user reads, changes and 
     ['memory', ''],
     ['todo', todo],
   ])
+})
+
+test('it reads a long note to its end and changes single entries, and nothing goes that it was not shown', async () => {
+  const { tell, client, botInputs } = await setup()
+  const words = 'အော်ဒါစာမျက်နှာကို ပြန်ရေးပြီး စစ်ဆေးမှုအားလုံး အောင်အောင်လုပ်ပါ'
+  const entries = Array.from({ length: 150 }, (_, at) => `- Entry ${at + 1}: ${words}`)
+  const memory = `# What the owner decided\n- Short answers.\n\n# Facts\n${entries.join('\n')}`
+  const now = async () => (await client().request('bot.notes', {}))[0]?.text
+  const reads = (args: object) => tool('read_notes', { note: 'memory', ...args })
+  const changes = (...some: object[]) => tool('change_notes', { note: 'memory', changes: some })
+  await client().request('bot.note', { name: 'memory', text: memory })
+  // At a turn it gets whole entries from the top on and hears that there are more, so it does not write them away.
+  expect(await tell('Tidy up', tool('write_memory', { text: '# Facts\n- Nothing' }))).toMatch(
+    /Nothing was written: \d+ lines of your memory would go that you have not read in this turn: "- Entry \d+: /,
+  )
+  const { text } = botInputs().at(-1) ?? { text: '' }
+  expect(text).toContain('# What the owner decided\n- Short answers.')
+  expect(text).toMatch(
+    /\(ENGINE: \d+ more, not shown\)\n\(ENGINE: this is not all of it: read_notes with note "memory" /,
+  )
+  expect(text).not.toContain('- Entry 150:')
+  expect(await tell('Change it', changes({ old: '- Entry 150: ', new: '- The last: ' }))).toContain('Read them first')
+  // What it says without words to put there is asked back, and never taken for "take it out".
+  expect(await tell('Change it', changes({ old: 'Short answers.' }))).toContain('Say in new of each change')
+  expect(await now()).toBe(memory)
+  // It reads on to the end, and then changes only what it names.
+  const [, from = '0'] = /from (\d+)\.$/m.exec(await tell('Read it', reads({}))) ?? []
+  expect(Number(from)).toBeGreaterThan(1_000)
+  const said = await tell(
+    'Note it',
+    uses(
+      reads({ from: Number(from) }),
+      changes(
+        { old: '- Entry 150: ', new: '- The last: ' },
+        { under: 'What the owner decided', new: 'Releases only on their word.' },
+      ),
+      reads({ find: 'the last' }),
+    ),
+  )
+  expect(said).toContain('- Entry 150: ')
+  expect(said).toContain('Kept your memory: 1 added, 1 changed.')
+  expect(said).toContain(`Your memory, under "Facts":\n- The last: ${words}`)
+  expect(await now()).toBe(
+    memory
+      .replace('- Entry 150: ', '- The last: ')
+      .replace('- Short answers.', '- Releases only on their word.\n- Short answers.'),
+  )
+})
+
+test('the owner sees what it remembers entry by entry, with their own words behind it, and has each change back', async () => {
+  const { tell, client, botInputs, get } = await setup()
+  const memory = () => client().request('bot.memory', {})
+  const notes = (note: string, ...changes: object[]) => tool('change_notes', { note, changes })
+  const told = () => botInputs().at(-1)?.text ?? ''
+  const before = (await get()).notes?.rev ?? 0
+  await tell(
+    'Sort the board by the newest',
+    notes('memory', { under: 'The owner decided', new: 'Sort by the newest.' }),
+  )
+  await tell('The shop has a form', notes('todo', { under: 'The shop', new: '- [ ] The form\n- [ ] The mail' }))
+  const [, decided] = (await memory()).kinds
+  expect(decided).toMatchObject({ name: 'You decided', under: 'The owner decided' })
+  expect(decided?.entries).toMatchObject([
+    { words: 'Sort by the newest.', by: 'said', noted: { isDay: false }, changed: null },
+  ])
+  // What stands behind it is their message as the database has it, and not what the bot says of it.
+  const { said } = decided?.entries[0] ?? {}
+  expect(said?.text).toContain('Sort the board by the newest')
+  // The app hears that there is something else to read, and how much it is.
+  const { notes: mark } = await get()
+  expect(mark).toMatchObject({ count: 1 })
+  expect(mark?.rev).toBeGreaterThan(before)
+
+  // They word it anew and forget a step: the bot reads both in its next turn, and the board hears of the step at once.
+  const was = decided?.entries[0]?.text ?? ''
+  const given = { note: 'memory', under: 'The owner decided', was }
+  expect((await client().request('bot.changeNote', { ...given, now: 'Sort by the oldest.' })).ids).toHaveLength(1)
+  const gone = await client().request('bot.changeNote', {
+    ...{ note: 'todo', under: 'The shop', was: '- [ ] The mail', now: null },
+  })
+  expect((await get()).board.goals.map(({ steps }) => steps.map(({ text }) => text))).toEqual([['The form']])
+  await tell('Hello')
+  expect(told()).toContain('Sort by the oldest.')
+  expect(told()).not.toMatch(/by the newest\.|The mail/)
+  // It has not seen that the step is theirs to forget, and does not write it again by itself.
+  const [latest] = (await memory()).lately
+  expect(latest).toMatchObject({ where: 'Todo list', was: 'The mail', now: null, byUser: true })
+  // What somebody else changed meanwhile is not written over.
+  await expect(client().request('bot.changeNote', { ...given, now: 'Never' })).rejects.toThrow()
+  expect((await client().request('bot.undoNote', { ids: gone.ids })).memory.todo[0]?.steps).toHaveLength(2)
+  expect((await get()).board.goals[0]?.steps).toHaveLength(2)
 })
 
 test('what tasks say never looks like words of Vecdo or of the user', async () => {

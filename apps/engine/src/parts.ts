@@ -22,6 +22,12 @@ export interface Part {
   fails?: true
 }
 
+/** Whether something stands in a function, so that it runs only once that is called. */
+export function isLater(part: Part | null | undefined): boolean {
+  for (let at = part ?? null; at; at = at.within) if (at.runs === 'later') return true
+  return false
+}
+
 export type More = Partial<Pick<Part, 'after' | 'loops' | 'tries'>>
 
 /** What stands between two commands: ; also for the end of a line. */

@@ -403,8 +403,7 @@ export class OpenHere {
     const { program } = opened
     if (opened.how === 'among') return { shown: false, message: openAlone(program) }
     // Where a name without its folder is: where the CLI says that the command runs, by a whole path, and the folder of
-    // the task after a `cd` to it. A CLI that says nothing, like Claude Code, may have gone to another folder with an
-    // earlier command.
+    // the task after a `cd` to it. A CLI that says nothing may have gone to another folder with an earlier command.
     const told = folder !== undefined && isAbsolute(folder) ? folder : undefined
     const at = text === written ? told : workspace
     const targets = opened.named.map((named) => targetOf(named, at ?? workspace))

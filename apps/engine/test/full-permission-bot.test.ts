@@ -184,7 +184,17 @@ test('nothing waits either while the bot does not answer, or is off', async () =
   expect(idOf('Saya')).toBeTruthy()
 })
 
-test('a task of its own is told once in a turn how it goes without the user', async () => {
+test('a task of its own is told of each step that could be done in another way, and of a few at once', async () => {
+  const world = await withBot()
+  const lines = [TO_MAIN, 'git push origin main:release', 'git push origin HEAD:main', 'git push origin HEAD:release']
+  const shop = await world.led('Shop', together(...lines.map((line) => `run ${line}`)))
+  await world.has('Shop', 'finished')
+  expect((await askedOf(world, shop.id)).map(({ bot, aside }) => bot?.way ?? aside?.state)).toEqual([
+    ...['own', 'own', 'own', 'left'],
+  ])
+})
+
+test('a task of its own is told once in a turn how one step goes without the user', async () => {
   const world = await withBot()
   const hidden = 'git $(echo push) origin main'
   const shop = await world.led('Shop', together(...[TO_MAIN, TO_MAIN, hidden, hidden].map((line) => `run ${line}`)))

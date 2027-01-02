@@ -42,16 +42,34 @@ export function refusedByBot(why: string | null): string {
 /** Whether that is why it was left to them, and not that nobody has decided it. */
 export const isRefusedByBot = (left: string | null | undefined): boolean => left?.includes(REFUSED) === true
 
+/** Within this time it is counted what a task asks, what it wants and does not get, and how often it is told another way. */
+export const COUNTS_MS = 10 * 60_000
+/** So many steps within that time a task is told how to do in another way, before one more is left out. */
+const MOST_TOLD = 3
+/** So many steps of one run are remembered. */
+const MOST_KEPT = 100
+
+/** What a permission is about, as one step of its task: the same words ask for the same. */
+export const stepOf = ({ category, title, detail }: Pick<Decision, 'category' | 'title' | 'detail'>): string =>
+  JSON.stringify([category, title, detail])
+
 /**
- * How tasks were told to do something in another way first, for which nobody has to be asked: once in a run of their agent
- * for each, because a run that is cut off may not have read what it was told last.
+ * How tasks were told to do something in another way first, for which nobody has to be asked. Each step once in a run of
+ * their agent, because a run that is cut off may not have read what it was told last. Such a run may take hours, and that
+ * an earlier step could be done otherwise tells its agent nothing of the next one, which would be left out for no reason.
+ * A task that only writes the same in more and more ways hears it a few times, and then that it is left out.
  */
 export class WaysTold {
-  readonly #told = new Map<string, Set<Way>>()
+  readonly #told = new Map<string, { way: Way; step: string; at: number }[]>()
+  readonly #now: () => number
 
-  /** Whether the agent of a turn was told so already, which this only looks at. */
+  constructor(now: () => number = Date.now) {
+    this.#now = now
+  }
+
+  /** Whether the agent of a turn was told this way already, of whatever step. */
   has(turnId: string, way: Way): boolean {
-    return this.#told.get(turnId)?.has(way) === true
+    return this.#told.get(turnId)?.some((one) => one.way === way) === true
   }
 
   /** The run of the agent of a turn ended, and maybe not the turn. */
@@ -59,12 +77,14 @@ export class WaysTold {
     this.#told.delete(turnId)
   }
 
-  /** Whether the agent of a turn was not told so yet. It is from now on. */
-  isNew(turnId: string, way: Way | null): boolean {
+  /** Whether the agent of a turn is told so for a step, as it was not yet. It is from now on. */
+  isNew(turnId: string, way: Way | null, step: string): boolean {
     if (!way) return false
-    const told = this.#told.get(turnId) ?? new Set()
-    if (told.has(way)) return false
-    this.#told.set(turnId, told.add(way))
+    const at = this.#now()
+    const told = this.#told.get(turnId) ?? []
+    if (told.some((one) => one.way === way && one.step === step)) return false
+    if (told.filter((one) => Math.abs(at - one.at) < COUNTS_MS).length >= MOST_TOLD) return false
+    this.#told.set(turnId, [...told, { way, step, at }].slice(-MOST_KEPT))
     // Only the latest turns are remembered.
     for (const old of this.#told.keys()) {
       if (this.#told.size <= 200) break

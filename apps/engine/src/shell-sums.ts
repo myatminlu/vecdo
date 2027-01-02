@@ -141,6 +141,34 @@ export function printsNumber(calls: readonly Call[]): boolean {
   }
   return false
 }
+/** Programs that only print the numbers of other programs, one or more, and what they have to be asked for that. */
+const PRINTS_ONE: ReadonlyMap<string, readonly (readonly string[])[]> = new Map([
+  ['pidof', [[]]],
+  [
+    'docker',
+    [
+      ['inspect', '--format', '{{.State.Pid}}'],
+      ['inspect', '-f', '{{.State.Pid}}'],
+      ['inspect', '--format={{.State.Pid}}'],
+    ],
+  ],
+])
+/** Whether what a command prints are numbers and nothing else, or nothing at all: also several, of several programs. */
+export function printsNumbers(calls: readonly Call[]): boolean {
+  if (printsNumber(calls)) return true
+  const [only, ...more] = calls
+  const [first = '', ...args] = only && more.length === 0 && !only.piped ? ownWords(only) : []
+  const name = programOf(first)
+  // With -l and -a it also prints how they are called.
+  if (name === 'pgrep')
+    return !args.some((arg) => arg.startsWith('-') && ['-', 'a', 'l', 'd'].some((each) => arg.slice(1).includes(each)))
+  return (
+    PRINTS_ONE.get(name)?.some(
+      (words) =>
+        words.every((word, n) => args[n] === word) && !args.slice(words.length).some((arg) => arg.startsWith('-')),
+    ) === true
+  )
+}
 /** How many lines head and tail give. */
 const isLines = (args: readonly string[]) => /^(?:-n ?)?-?\d*$/.test(args.join(' '))
 

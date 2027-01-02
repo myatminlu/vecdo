@@ -105,7 +105,8 @@ Five answers come out of it, and each changes what is right:
 | Command | Asked | What goes, and the way back | Before it, or instead |
 |---|---|---|---|
 | `git reflog expire --expire=now --all`, `git reflog delete HEAD@{1}`, `git gc --prune=now` | **every time** | The reflog and the unreachable commits: what every "back" in these tables rests on, for every task at once. Nothing brings it back. | Never part of a task. |
-| `git update-ref -d refs/heads/old`, `git filter-branch --all`, `git filter-repo --path src` | **every time** | Branches and history, changed directly, without the checks of the commands above. | A secret that was committed is the user's decision, and the secret has to be changed anyway. |
+| `git update-ref -d refs/heads/old` | **kept first** | The name, like `git branch -D old`, without the checks of that command. Kept first for a branch and for a name that somebody gave a commit, like `refs/tmp/x`, but the main branch, a release branch, a tag and what git or Vecdo keep below `refs/` are asked. | `git branch -d old`. |
+| `git filter-branch --all`, `git filter-repo --path src` | **every time** | Branches and history, changed directly, without the checks of the commands above. | A secret that was committed is the user's decision, and the secret has to be changed anyway. |
 
 ### The main branch, the user's checkout and pull requests
 

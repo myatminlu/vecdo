@@ -1,16 +1,17 @@
 import { homedir } from 'node:os'
 import { isAbsolute, resolve } from 'node:path'
-import { type Decision, type Family, leftNow, PERMISSION, type Turn } from '@vecdo/protocol'
+import { type Account, type Decision, type Family, leftNow, PERMISSION, type Turn } from '@vecdo/protocol'
 import type { AgentAdapter } from './adapter.ts'
 import { isRefusedByBot } from './aside.ts'
 import type { Checker } from './checker.ts'
+import { DELETES_IN_CODE } from './full-permission-lines.ts'
 import { FOUND } from './line-asks.ts'
 import { isDoubt, isOnServer, needOf, plainerWords, type Where, whyTheirs } from './line-fates.ts'
 import { LineJudge, type LineToJudge, type LineVerdict } from './line-judge.ts'
 import { statOf } from './line-names.ts'
 import { LineReader, type ReadsWith } from './line-reader.ts'
 import { OwnThere } from './own-there.ts'
-import type { Concern } from './policy.ts'
+import { type Concern, MAY_BE_UNTOLD } from './policy.ts'
 import { BY_AI, FOUND_NOTHING, inQuotes } from './reader-says.ts'
 import type { Dialect } from './shell.ts'
 import type { Store } from './store.ts'
@@ -23,10 +24,12 @@ import { botRules, brokenLogin, closedFor } from './vecdo-bot-rules.ts'
 // nobody any more, what its agent hears instead of a question, and what the user reads who decides it all the same.
 //
 // It is read with the login with which the agent works in that moment, so what a task runs goes to nobody who does not
-// have it already. Never with an API key, because nobody said that this may cost money, never with a login that the user
-// paused, and for a task of Vecdo Bot never below what they keep of it for themselves. A CLI whose models nobody has
-// measured at this has no readers (`AgentAdapter.readers`), and there all is asked as the policy says, but what needs no
-// model: a line that word by word only looks, and what its own turn made on another computer.
+// have it already. Where that one may not read, like an API key, because nobody said that this may cost money, or one that
+// has nothing left, another login of the same company reads that the user ticked for Vecdo Bot: the independent check
+// reads such lines with exactly these (`botWorker`). Never a login that the user paused, and of these, as for a task of
+// Vecdo Bot, never below what they keep of it for themselves. A CLI whose models nobody has measured at this has no
+// readers (`AgentAdapter.readers`), and there all is asked as the policy says, but what needs no model: a line that word
+// by word only looks, and what its own turn made on another computer.
 //
 // The words of a reader come from what an agent wrote. So they are shown to whoever decides, as what an AI says, and
 // nothing runs because of them: who checks whether the user asked for a line hears them as that, and may only find in them
@@ -85,7 +88,12 @@ export interface LineToLookAt {
   full: boolean
   /** The user did not ask for it in their own words either, so what the policy finds itself is asked or left out now. */
   late?: true
+  /** It is of a run that only reports: all that stands in the list of the readers counts, wherever it is done. */
+  reports?: true
 }
+
+/** Where a line of a run that only reports runs, for who judges it: as if nothing held it, and with nothing let go. */
+const NOTHING_GOES: Where = { held: false, computer: true, asks: { push: true, publish: true, branch: true } }
 
 type By = ReadsWith & { turn: string }
 
@@ -196,12 +204,14 @@ export class LinesRead {
     const { askBefore } = this.#store.getSettings()
     const temporary = temporaryOf(folders)
     const hides = (text: string) => this.#store.hides(chatId, text)
-    const where: Where = {
-      held: given.held,
-      computer: computer === true && !full,
-      // With full permission a task pushes its own branch, whatever they want to be asked about first.
-      asks: { ...askBefore, branch: askBefore.branch && !full },
-    }
+    const where: Where = given.reports
+      ? NOTHING_GOES
+      : {
+          held: given.held,
+          computer: computer === true && !full,
+          // With full permission a task pushes its own branch, whatever they want to be asked about first.
+          asks: { ...askBefore, branch: askBefore.branch && !full },
+        }
     const verdict = await this.#judge.judge({
       ...{ line, open, turn: turn.id, chat: chatId, system: SYSTEMS[process.platform] ?? process.platform },
       place: {
@@ -304,19 +314,36 @@ export class LinesRead {
     return this.#store.listDecisions({ status: 'answered', chatId }).some((one) => isNoOfBot(one) && isSo(one))
   }
 
-  /** Who may read for this agent now. `nobody`: its CLI has some, but not now. `null`: it has none. */
+  /**
+   * Who may read for this agent now: the login with which it works, else one of the same company that the user ticked for
+   * Vecdo Bot, the one with the most left. `nobody`: there are some, but not now. `null`: there is none.
+   */
   #readersOf({ id: turn, chatId }: Turn, accountId: string): LineToJudge<By>['readers'] {
-    const account = this.#store.listAccounts().find(({ id }) => id === accountId)
-    const models = account?.kind === 'login' ? (this.#adapters[account.family].readers?.(account) ?? null) : null
-    if (!account || !models) return null
+    const accounts = this.#store.listAccounts()
+    const own = accounts.find(({ id }) => id === accountId)
+    if (!own) return null
     const now = this.#now()
-    if (brokenLogin(account, now) !== null) return 'nobody'
-    const rules = this.#store.ledByBot(chatId) ? botRules(this.#store, now) : null
-    const isOpen = (model: string) =>
-      rules ? closedFor(account, model, rules, now) === null : leftNow(account, model, now).left !== 0
-    if (!models.every(isOpen)) return 'nobody'
-    const by = (model: string): By => ({ account: account.id, model, turn })
-    return { by: [by(models[0]), by(models[1])], language: languageOf(this.#style()) }
+    const rules = botRules(this.#store, now)
+    const modelsOf = (account: Account) =>
+      account.kind === 'login' ? (this.#adapters[account.family].readers?.(account) ?? null) : null
+    const isLed = this.#store.ledByBot(chatId)
+    const isOpen = (account: Account, model: string) =>
+      isLed || account !== own
+        ? closedFor(account, model, rules, now) === null
+        : brokenLogin(account, now) === null && leftNow(account, model, now).left !== 0
+    const leftOf = (account: Account, models: readonly string[]) =>
+      Math.min(...models.map((model) => leftNow(account, model, now).left ?? 0))
+    const ticked = accounts
+      .filter((one) => one !== own && one.family === own.family && rules.logins.includes(one.id))
+      .map((account) => ({ account, models: modelsOf(account) }))
+      .toSorted((a, b) => leftOf(b.account, b.models ?? []) - leftOf(a.account, a.models ?? []))
+    const all = [{ account: own, models: modelsOf(own) }, ...ticked]
+    for (const { account, models } of all) {
+      if (!models?.every((model) => isOpen(account, model))) continue
+      const by = (model: string): By => ({ account: account.id, model, turn })
+      return { by: [by(models[0]), by(models[1])], language: languageOf(this.#style()) }
+    }
+    return all.some(({ models }) => models !== null) ? 'nobody' : null
   }
 }
 
@@ -350,7 +377,12 @@ const LASTS: ReadonlySet<Concern['category']> = new Set(['deploy', 'publish', 'p
 const asLongAs = (rule: string, same: string): string =>
   `${rule}, while what it runs stays the same (${same.slice(0, 24)})`
 
-const TITLES: ReadonlySet<string> = new Set(Object.values(FOUND).map(({ title }) => title))
+/** Of a question that was asked only its title is kept, so a no to one of these counts for all that is called so. */
+const TITLES: ReadonlySet<string> = new Set([
+  ...Object.values(FOUND).map(({ title }) => title),
+  ...MAY_BE_UNTOLD,
+  DELETES_IN_CODE,
+])
 /**
  * Whether a question was about something that readers can let go or name, or that a turn may take away itself: also what
  * is left to ask once they have read a script for another computer, that something changes there.

@@ -212,10 +212,14 @@ test('one message lets the step go on that it names in its task, and its "all st
   const heard = checks().at(-1)?.text ?? ''
   expect(heard).toContain(`[to Vecdo Bot] ${some}, and ${live}.`)
   expect(heard).toMatch(/This task is led by the owner, begun [\d-]{10} [\d:]{5}, with Saya \(Claude\)/)
-  // Later those words are over for it: who reads the next ones hears only what stands in these.
+  // Later those words are over for it: they stand only with what was said before, which asks for nothing.
   plan.checks = [says('no', 'They only asked how far it is.')]
   expect(await write(world, 'How far are you?', resume(null))).toContain('They only asked how far it is.')
-  expect(checks().at(-1)?.text).not.toContain(some)
+  const [before = '', asks = ''] = (checks().at(-1)?.text ?? '').split('# OWNER: what they wrote')
+  expect(before).toMatch(/# BEFORE: .* It asks for nothing/)
+  expect(before).toContain(`[the owner] ${some}`)
+  expect(asks).toContain('How far are you?')
+  expect(asks).not.toContain(some)
   expect(await now()).toEqual(['paused', 'running'])
 })
 

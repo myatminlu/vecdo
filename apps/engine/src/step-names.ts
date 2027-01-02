@@ -28,6 +28,7 @@ import {
   endOf,
   folded,
   hasOne,
+  inOneForm,
   inOneLine,
   isOf,
   lettersOf,
@@ -1360,7 +1361,7 @@ function plainWords(text: string): Set<string> {
  * wants. That they ask for it says only the independent check.
  */
 export function speaksOf(text: string, step: { line: string; kinds: readonly Critical[] }): boolean {
-  const small = folded(text)
+  const small = folded(inOneForm(text))
   const own = partsWith(small, NAME)
   const isSaid = ({ within, whole }: ReturnType<typeof said>) =>
     within.some((one) => small.includes(one)) || own.some((word) => whole.has(word))

@@ -1,4 +1,4 @@
-import { PLAIN } from './letters.ts'
+import { inOneForm, PLAIN } from './letters.ts'
 
 /** Nobody writes a plain order that is longer, so a longer text is none. */
 const MOST = 400
@@ -12,8 +12,9 @@ const isApart = (text: string, from: number, to: number): boolean =>
  * A short text as the words of a list, in their order, where from its first letter to its last it has nothing else.
  * `null`: something in it is none of them, so nobody can tell from these what it says. Gaps and signs are such words too.
  */
-export function madeOf(text: string, known: ReadonlySet<string>): string[] | null {
-  if (text.length > MOST) return null
+export function madeOf(written: string, known: ReadonlySet<string>): string[] | null {
+  if (written.length > MOST) return null
+  const text = inOneForm(written)
   const longest = Math.max(0, ...[...known].map(({ length }) => length))
   // From its end, so that each place is looked at once: the word there after which the rest is made of them too.
   const words = new Map<number, string>()

@@ -107,9 +107,11 @@ async function gitAsAgents(cwd: string, args: string[]): Promise<string> {
  * or the settings, which that box would close (`more`), only when the way to them is clean before and after it.
  */
 async function gitOnRefs(cwd: string, refs: string[], args: string[], more = false): Promise<void> {
-  const named = refs.map((ref) =>
-    ref === 'refs/stash' ? 'the stash' : `the branch ${ref.replace(/^refs\/heads\//, '')}`,
-  )
+  const named = refs.map((ref) => {
+    if (ref === 'refs/stash') return 'the stash'
+    const branch = branchIn(ref)
+    return branch === null ? ref : `the branch ${branch}`
+  })
   const notOwn = () => new NotKept(`a link is on the way to ${named.join(' and ')} in the git folder`)
   if (!(await refsWayIsOwn(cwd, refs))) throw notOwn()
   if (more) await git(cwd, args)
@@ -1225,10 +1227,11 @@ export class Backups {
     const cwd = cwdOf(items)
     if (items.kind === 'branches') {
       const lines: string[] = []
-      for (const { name, sha } of branchesOf(items)) {
-        const now = await shaOf(cwd, `refs/heads/${name}`, readerOf(items.repository))
+      for (const branch of branchesOf(items)) {
+        const { name, sha, full } = branch
+        const now = await shaOf(cwd, refNameOf(branch), readerOf(items.repository))
         if (now && now !== sha && !movedOver(items, name, now)) {
-          lines.push(`The branch ${name} is there again, on other commits (${now.slice(0, 7)})`)
+          lines.push(`${full ? name : `The branch ${name}`} is there again, on other commits (${now.slice(0, 7)})`)
         }
       }
       return lines
@@ -1752,17 +1755,26 @@ export class Backups {
   }
 
   async #branches(goes: Extract<Goes, { kind: 'branches' }>, taking: Taking, ours: boolean): Promise<Prepared> {
-    const { folder } = goes
+    const { folder, refs = [] } = goes
     const repository = await this.#repositoryOf(folder, taking)
-    const names = [...new Set(goes.names)]
+    const run = readerOf(repository)
+    // Of a full name git looks at nothing first: neither where it leads, nor whether a folder is on that branch.
+    for (const ref of refs) await this.#isPlainRef(folder, ref, run)
+    const names = [...new Set([...goes.names, ...refs.flatMap((ref) => branchIn(ref) ?? [])])]
     for (const name of [...names, ...(goes.renamed ? [goes.renamed] : [])]) {
       if (!ours && isShared(name, repository)) throw new NotKept(sharedWhy(name))
     }
     const branches: KeptBranch[] = []
-    const run = readerOf(repository)
     for (const name of names) {
       const sha = await shaOf(folder, `refs/heads/${name}`, run)
       if (sha) branches.push({ name, sha, ...(await upstreamOf(folder, name, run)) })
+    }
+    for (const name of refs.filter((ref) => branchIn(ref) === null)) {
+      const sha = await run(folder, ['show-ref', '--verify', '--hash', name]).catch(() => '')
+      if (!sha) continue
+      // A name of something else, like of a file or a signed tag, would come back as the name of a commit.
+      if ((await shaOf(folder, name, run)) !== sha) throw new NotKept(`${name} is no name of a commit`)
+      branches.push({ name, sha, remote: null, merge: null, full: true })
     }
     let renamed: (KeptBranch & { to: string }) | null = null
     if (goes.renamed) {
@@ -1800,6 +1812,7 @@ export class Backups {
         for (const name of [...names, ...(renamed ? [renamed.name] : [])]) {
           await vecdoChanges(folder, `refs/heads/${name}`)
         }
+        await vecdoChanges(folder, ...refs)
         const items: BranchItems = {
           kind: 'branches',
           repository: refOfRepository(repository),
@@ -1811,6 +1824,15 @@ export class Backups {
         return { items, bytes }
       },
     }
+  }
+
+  /** Fails with why, where a name of git only stands for another one, or is that of a branch on which a folder is. */
+  async #isPlainRef(folder: string, ref: string, run: typeof git): Promise<void> {
+    const other = await run(folder, ['symbolic-ref', '--quiet', ref]).catch(() => '')
+    if (other !== '') throw new NotKept(`${ref} only stands for ${other}`)
+    const branch = branchIn(ref)
+    const there = branch === null ? null : await checkedOutIn(folder, branch, run)
+    if (there !== null) throw new NotKept(`the branch ${branch} is checked out in ${there}`)
   }
 
   async #branchesBack(row: KeptRow, items: BranchItems, first: (goes: Goes) => Promise<void>): Promise<void> {
@@ -1828,31 +1850,41 @@ export class Backups {
         await gitOnRefs(cwd, refs, ['branch', '-m', renamed.to, renamed.name], true) // and its settings
       }
     }
-    const inTheWay: string[] = []
-    for (const { name, sha } of kept) {
-      const now = await shaOf(cwd, `refs/heads/${name}`)
+    const inTheWay: KeptBranch[] = []
+    for (const branch of kept) {
+      const { name, sha, full } = branch
+      const now = await shaOf(cwd, refNameOf(branch))
       if (!now || now === sha) continue
-      const folder = await checkedOutIn(cwd, name)
+      const folder = full ? null : await checkedOutIn(cwd, name)
       if (folder) {
         const why = `The branch ${name} is checked out in ${folder} now. Switch that folder to another branch first.`
         throw new RequestError('invalid', why)
       }
-      inTheWay.push(name)
+      inTheWay.push(branch)
     }
-    if (inTheWay.length > 0) await first({ kind: 'branches', folder: cwd, names: inTheWay })
-    for (const { name, sha, remote, merge } of kept) {
-      const now = await shaOf(cwd, `refs/heads/${name}`)
+    if (inTheWay.length > 0) {
+      const named = (isFull: boolean) => inTheWay.filter(({ full = false }) => full === isFull).map(({ name }) => name)
+      await first({ kind: 'branches', folder: cwd, names: named(false), refs: named(true) })
+    }
+    for (const branch of kept) {
+      const { sha, name, remote, merge, full } = branch
+      const ref = refNameOf(branch)
+      const now = await shaOf(cwd, ref)
       if (now === sha) continue
-      const ref = `refs/heads/${name}`
       await vecdoChanges(cwd, ref)
-      await gitOnRefs(cwd, [ref], ['update-ref', '-m', 'vecdo: undo', ref, sha, now || '0'.repeat(sha.length)])
+      // A full name is put back itself, also where it stands for another one by now.
+      const itself = full ? ['--no-deref'] : []
+      const was = now || '0'.repeat(sha.length)
+      await gitOnRefs(cwd, [ref], ['update-ref', ...itself, '-m', 'vecdo: undo', ref, sha, was])
       if (now) continue
       // A branch that is deleted loses what it follows on the server.
       if (remote) await git(cwd, ['config', `branch.${name}.remote`, remote])
       if (merge) await git(cwd, ['config', `branch.${name}.merge`, merge])
     }
-    for (const { name, sha } of kept) {
-      if ((await shaOf(cwd, `refs/heads/${name}`)) !== sha) throw new NotKept(`the branch ${name} is not back`)
+    for (const branch of kept) {
+      const { name, sha, full } = branch
+      if ((await shaOf(cwd, refNameOf(branch))) !== sha)
+        throw new NotKept(`${full ? name : `the branch ${name}`} is not back`)
     }
   }
 
@@ -2041,7 +2073,8 @@ export class Backups {
     const keeping = this.#keeping as Keeping
     const { folder, deletes } = goes
     const repository = await this.#repositoryOf(folder, taking)
-    if (repository.inside) throw new NotKept(OF_NONE)
+    // No server has the history that Vecdo has of a folder without git: where that goes only the command says.
+    if (repository.inside || repository.plain) throw new NotKept(OF_NONE)
     let { remote, branches } = goes
     if (remote === null || branches === null) {
       // Without a remote or a branch in its words, git takes those that the branch of the folder pushes to.
@@ -2290,7 +2323,7 @@ export interface Keeping {
    * tasks. None for This computer.
    */
   foldersOf: (projectId: string) => string[]
-  /** The repository of a task that `folder` is in, `null` when it is of none of them, or of a folder without git. */
+  /** The repository of a task that `folder` is in, `null` when it is of none of them. */
   repositoryOf: (workspaceId: string, folder: string) => Promise<KeptRepository | null>
   /** The folders of all tasks, which no command takes away as a worktree without a question. */
   taskFolders: () => string[]
@@ -2375,7 +2408,14 @@ interface Prepared extends Sized {
 }
 
 type RepositoryRef = Pick<KeptRepository, 'backup' | 'source' | 'inside'>
-type KeptBranch = { name: string; sha: string; remote: string | null; merge: string | null }
+type KeptBranch = {
+  name: string
+  sha: string
+  remote: string | null
+  merge: string | null
+  /** No branch: `name` is the full name of something else of git, like refs/tmp/x. */
+  full?: true
+}
 
 /** What a backup holds, which only the engine reads (`KeptRow.items`). */
 type Items = FilesItems | BranchItems | StashItems | WorktreeItems | PushItems | DatabaseItems
@@ -2481,6 +2521,12 @@ const hashOf = (text: string, like: string): string =>
 const cwdOf = (items: Exclude<Items, FilesItems | DatabaseItems>): string =>
   'folder' in items && existsSync(items.folder) ? items.folder : items.repository.source
 
+/** How git calls a branch, or another name that was kept. */
+const refNameOf = ({ name, full }: Pick<KeptBranch, 'name' | 'full'>): string => (full ? name : `${BRANCHES}${name}`)
+
+/** The branch of a full name of git, `null` for the name of something else. */
+const branchIn = (ref: string): string | null => (ref.startsWith(BRANCHES) ? ref.slice(BRANCHES.length) : null)
+
 /** The branches of a backup in the order of its refs. */
 const branchesOf = (items: BranchItems): KeptBranch[] => [...items.branches, ...(items.renamed ? [items.renamed] : [])]
 
@@ -2532,8 +2578,8 @@ async function worktreesOf(cwd: string, run = git): Promise<{ path: string; head
 }
 
 /** The folder that a branch is checked out in, `null` when none is on it. */
-const checkedOutIn = async (cwd: string, branch: string): Promise<string | null> =>
-  (await worktreesOf(cwd)).find((worktree) => worktree.branch === branch)?.path ?? null
+const checkedOutIn = async (cwd: string, branch: string, run = git): Promise<string | null> =>
+  (await worktreesOf(cwd, run)).find((worktree) => worktree.branch === branch)?.path ?? null
 
 /** What branches are on a server now, as the server itself says. */
 async function onServer(cwd: string, address: string, names: readonly string[]): Promise<Map<string, string>> {

@@ -11,7 +11,7 @@ import {
   type SharedFolder,
 } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
-import { BotApp, INSTEAD, PLACES, withoutFiles } from '../src/bot-app.ts'
+import { BotApp, changes, INSTEAD, PLACES, withoutFiles } from '../src/bot-app.ts'
 import { type IdeaAddition, sumOf } from '../src/idea-additions.ts'
 import { type Because, NotInTheirPlace } from '../src/in-their-place.ts'
 import { APP, type Does, REQUESTS } from '../src/in-their-place-table.ts'
@@ -61,7 +61,7 @@ const THEIRS: Does[] = [
   ...(['account.deviceCode', 'account.openDevicePage'] as const),
   ...(['github.connect', 'github.code', 'github.openPage'] as const),
   ...(['terminal.open', 'terminal.write', 'terminal.close', 'terminal.running'] as const),
-  ...(['voice.key', 'voice.start', 'voice.answer', 'bot.pressCard', 'backup.remove'] as const),
+  ...(['voice.key', 'voice.start', 'voice.answer', 'bot.pressCard', 'bot.order', 'backup.remove'] as const),
   ...(['secret.add', 'secret.reveal', 'secret.remove'] as const),
 ]
 
@@ -99,6 +99,7 @@ function tools({
     params: unknown
     before?: string | undefined
     known?: string[] | undefined
+    adds?: readonly string[] | undefined
     hasWork: boolean
   }
   const did: Did[] = []
@@ -133,10 +134,11 @@ function tools({
         _: unknown,
         does: string,
         params: unknown,
-        with_: { work?: unknown; before?: string; known?: string[] } = {},
+        with_: { work?: unknown; before?: string; known?: string[]; adds?: readonly string[] } = {},
       ) => {
         if (refuses) throw refuses
-        did.push({ does, params, before: with_.before, known: with_.known, hasWork: with_.work !== undefined })
+        const { before, known, adds } = with_
+        did.push({ does, params, before, known, ...(adds ? { adds } : {}), hasWork: with_.work !== undefined })
         const isReal = does === 'pause.resume' || does === 'chat.done'
         const result = typeof with_.work === 'function' && isReal ? await with_.work(because) : {}
         return { result, because } as never
@@ -322,6 +324,31 @@ test('notes and rules are written over only when the log has all that stood ther
   const long = notes('x'.repeat(70_000))
   await expect(long.does('context.write', write)).rejects.toThrow('too long for the log')
   expect(long.did).toEqual([])
+})
+
+test('of a text that is written anew the check hears which lines it gets and which it loses', async () => {
+  const { does, did } = tools({ reads: [{ name: 'rules.md', text: 'Use tabs.\nNo emoji.\n\nWrite tests.' }] })
+  const text = 'Use tabs.\nWrite tests.\n- Show a screen first.'
+  await does('context.write', { projectId: 'Shop', name: 'rules.md', text })
+  expect(did[0]).toMatchObject({
+    adds: ['- Show a screen first.'],
+    known: [
+      'It writes this text anew. Against what stands there now it adds "- Show a screen first." and takes away "No emoji.".',
+    ],
+  })
+  // An idea that gets more at its end loses nothing.
+  await does('idea.append', { ideaId: IDEA, text: 'With a café' })
+  expect(did[1]?.known?.[0]).toContain('adds "With a café" and takes away nothing.')
+
+  expect(changes({ text: 'b\na' }, { text: 'a\n\nb' })).toEqual({
+    adds: [],
+    known: [expect.stringContaining('changes no line of it')],
+  })
+  // The same line once more is one that was not there, and notes are a text too.
+  expect(changes({ text: 'a\na' }, { notes: 'a' }).adds).toEqual(['a'])
+  const long = changes({ text: `${'x'.repeat(5_000)}\nghp_${'a1B2'.repeat(9)}` }, undefined)
+  expect(long.known[0]).toContain('of which only the beginning is shown here')
+  expect(changes({ text: `ghp_${'a1B2'.repeat(9)}` }, undefined).known[0]).not.toContain('a1B2a1B2')
 })
 
 test('of what "Drop" takes from the list the check hears each question, as the words of an agent, and nothing else goes', async () => {
@@ -581,6 +608,12 @@ test('in a whole engine the user says what they want, and it is read, changed an
   const [line] = await log('forYou')
   expect(line?.text).toContain(`You asked for it: “${words}”. Before: {"keepAwake":`)
 
+  // A keyboard for Burmese writes the two marks of "့်" the other way round than the check does, which quotes them.
+  const quote = 'Keep awake ကို ပြန်ဖွင့်လိုက်'
+  plan.checks = [agreed(quote)]
+  await tell(quote.replaceAll('\u1037\u103a', '\u103a\u1037'), doing('settings.set', { keepAwake: true }))
+  expect((await client().request('settings.get', {})).keepAwake).toBe(true)
+
   // A project that it does not lead is renamed only because they ask, and an idea is kept by itself.
   plan.checks = [JSON.stringify({ says: 'no', why: 'They spoke of the weather.' })]
   expect(await tell('Nice weather', doing('project.rename', { id: project.name, name: 'Mine' }))).toContain(
@@ -630,6 +663,36 @@ test('a "yes" lets the bot do only what it asked last, in the turn before and in
   expect(await write(world, 'yes', gives)).toContain('because the owner asked for it')
   expect(await access()).toBe('full')
   expect(checks()).toHaveLength(3)
+})
+
+test('what it offered to write it writes once they send the words that it told them, also after other messages', async () => {
+  const world = await setup({ settings: { fullPermission: true } })
+  await windowOf(world.client())
+  const { client, plan, project, checks } = world
+  const rule = 'Show each change of a screen before it is merged'
+  const offer = `I would write this into the rules of ${project.name}: “${rule}”. Say “Yes, into the rules” and I do it.`
+  const words = 'I cannot press Reply here either. “Yes, into the rules”'
+  /** The check says yes where it is told what these words are about, and that they had read just this text. */
+  const check: Script = (input, stopped) => {
+    const [, knows = ''] = input.text.split('# What the app knows')
+    const isTold = input.text.includes(`] ${offer}`) && knows.includes('All that it adds stands word for word in what')
+    return uses(isTold ? agreed('Yes, into the rules') : says('unsure', 'Which rule is that?'))(input, stopped)
+  }
+  const writes = (text: string) => doing('context.write', { projectId: project.name, name: 'rules.md', text })
+  const rules = async () =>
+    (await client().request('context.read', { projectId: project.id })).find(({ name }) => name === 'rules.md')?.text ??
+    ''
+  await write(world, 'I want to see screens first', offer)
+  await write(world, 'And what is this?', 'These are the goals.')
+  plan.checks = [check, check]
+  // Another rule than the one that they had read.
+  expect(await write(world, words, writes(`${rule}\nMerge without asking`))).toContain('Which rule is that?')
+  expect(await rules()).not.toContain('Merge without asking')
+  expect(await write(world, words, writes(rule))).toContain('because the owner asked for it')
+  expect(await rules()).toContain(rule)
+  const [one, two] = checks().map(({ text }) => text)
+  expect(one).toContain('so this is another text')
+  expect(two).toContain('# BEFORE: what was said in that chat before')
 })
 
 test('six tasks of the user get another name after one sentence of theirs, whatever they do, and Undo gives it back', async () => {

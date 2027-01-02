@@ -24,15 +24,18 @@ import type { Workspaces } from './workspaces.ts'
 // Follow-ups: what an agent looks at again at a time to come, like the logs a week after a release, as the owner chose on
 // 2026-12-17. At its time Vecdo goes on in the same chat, where everything about it was said, so there is no inbox: the
 // answer is in the chat and a notification, and a question is in the Decision Box. One that only reads is planned without
-// a question and works like an automation that only reports, so it can also plan no other. Any other was allowed by the
-// user. Only logins of the same agent run them, or the API key of the chat as far as its budget. Times that passed while
-// the computer was off start when it is back.
+// a question and works like an automation that only reports. Any other was allowed by the user. What could not be told yet
+// at such a look one more look may tell, so it can plan one itself that only reads too: one at most, so that they never
+// become more, and not for a few minutes later, so that no agent works on without an end. Only logins of the same agent run
+// them, or the API key of the chat as far as its budget. Times that passed while the computer was off start when it is back.
 
 /** How often the engine looks whether a time has come. Its timers stop while a Mac sleeps, so it compares the clock. */
 const TICK_MS = 30_000
 const MINUTE = 60_000
 /** The furthest a follow-up can be planned. */
 const FURTHEST = 366 * 24 * 60 * MINUTE
+/** How long after a look that only reads the next one begins at the earliest that it plans itself. */
+const BETWEEN_LOOKS = 30 * MINUTE
 
 export class FollowUps {
   readonly #store: Store
@@ -45,6 +48,8 @@ export class FollowUps {
   #enough: Pick<SaidEnough, 'wants' | 'holds' | 'read'> | null = null
   /** Those that start now, so that a look of the clock does not start them twice. */
   readonly #starting = new Set<string>()
+  /** What a look that only reads planned itself, by the look, also where a limit cut that off in between. */
+  readonly #next = new Map<string, string>()
   #closed = false
 
   constructor(parts: {
@@ -113,12 +118,31 @@ export class FollowUps {
     return at
   }
 
+  /**
+   * What a look that only reads may plan itself: one more, that only reads too. Gives when that begins at the earliest, and
+   * how many of them went one after the other here without a word of the user.
+   */
+  nextLook({ id, chatId }: Turn): { earliest: number; inARow: number } {
+    const planned = this.#next.get(this.#store.followUpOf(id)?.id ?? id)
+    if (planned !== undefined)
+      throw new RequestError(
+        'invalid',
+        `This look has planned "${planned}" already, and it plans one at most. Say in your answer what else there is to look at.`,
+      )
+    const wrote = this.#store.userWroteTo(chatId) ?? 0
+    const isOne = (one: FollowUp) => one.chatId === chatId && one.onlyReads && one.status === 'started'
+    const inARow = this.#store.listFollowUps().filter((one) => isOne(one) && one.createdAt > wrote).length
+    return { earliest: this.#now() + BETWEEN_LOOKS, inARow }
+  }
+
   add(turn: Turn, { dueAt, title, prompt, onlyReads }: Pick<FollowUp, 'dueAt' | 'title' | 'prompt' | 'onlyReads'>) {
     const followUp = this.#store.addFollowUp({
       ...{ id: randomUUID(), chatId: turn.chatId, title, prompt, dueAt, onlyReads, status: 'waiting', reason: null },
       ...{ turnId: randomUUID(), createdAt: this.#now() },
     })
     this.#store.append(turn, { type: 'followup', id: followUp.id, title, dueAt, onlyReads })
+    const its = this.#store.followUpOf(turn.id)
+    if (its?.onlyReads) this.#next.set(its.id, followUp.title)
     return followUp
   }
 

@@ -57,8 +57,9 @@ function tasks() {
   /** Whether a branch that was made on the server at this time, with this commit, is one that the task pushed. */
   const hasPushed = (branch: string, at: number, commit: string) =>
     own.hasPushed({ chatId: 'task' }, { repo: 'me/shop', branch, at, commit })
+  const hadAll = (commit: string) => own.hadAll({ chatId: 'task' }, commit)
   const addRow = (row: Row) => void rows.push(row)
-  return { repository, folder, workspaces, turn, addRow, rows: () => rows, ran, hasPushed }
+  return { repository, folder, workspaces, turn, addRow, rows: () => rows, ran, hasPushed, hadAll }
 }
 
 test('a branch that the task made in a turn is its own from then on, until it is gone', async () => {
@@ -133,8 +134,8 @@ function pushing() {
   git(repository, 'remote', 'add', 'other', 'git@github.com:me/other.git')
   const own = work(folder)
   const at = 100 * MINUTE
-  const makes = (line: string, { branch = 'next', when = at, commit = own } = {}) => {
-    ran.splice(0, ran.length, { line, from: at - MINUTE / 2, until: at + MINUTE / 2 })
+  const makes = (line: string, { branch = 'next', when = at, commit = own } = {}, middle = at) => {
+    ran.splice(0, ran.length, { line, from: middle - MINUTE / 2, until: middle + MINUTE / 2 })
     return hasPushed(branch, when, commit)
   }
   return { ...world, work, at, makes }
@@ -176,6 +177,61 @@ test('a branch that the task only pushed is its own where a command of it did th
   addRow({ workspaceId: 'other', path: '/nowhere', branch: 'of-other', since: 1 })
   for (const branch of ['main', 'dev', 'release/2', 'vecdo/other', 'of-other'])
     expect([branch, await makes(push(branch), { branch })]).toEqual([branch, false])
+})
+
+test('a push that leaves the branch to git is one of the branch on which the folder stood just then, wherever it is by now', async () => {
+  const { folder, makes, work, turn } = pushing()
+  const onto = (...names: string[]) => git(folder, 'switch', '--quiet', ...names)
+  /** The folder went there, where git writes down when that was. */
+  const wentOnto = (when: number, ...names: string[]) => {
+    const env = { ...process.env, GIT_COMMITTER_DATE: new Date(when).toISOString() }
+    execFileSync('git', ['-C', folder, 'switch', '--quiet', ...names], { env })
+  }
+  const at = Date.now()
+  wentOnto(at - 3 * MINUTE, '-c', 'next')
+  const commit = work(folder)
+  // It went on to the next one a minute later, and stands there now.
+  wentOnto(at + MINUTE, '-c', 'later')
+  const unsaid = [
+    'git push -u origin HEAD',
+    'git push -u origin HEAD 2>&1 | tail -3',
+    'git push origin',
+    'git push',
+    'git switch -c next && git commit -qm "Work" && git push -u origin HEAD && gh pr create --fill',
+  ]
+  const says = async (how: { branch?: string; when?: number }) => {
+    const said: [string, boolean][] = []
+    // One after the other: what its agent ran is one list.
+    for (const line of unsaid) said.push([line, await makes(line, { commit, when: at, ...how }, at)])
+    return said
+  }
+  expect(await says({})).toEqual(unsaid.map((line) => [line, true]))
+  // Another branch than that on which it stood, before it went there, or after it had left again.
+  for (const how of [{ branch: 'later' }, { branch: 'nexts' }, { when: at - 5 * MINUTE }, { when: at + 3 * MINUTE }])
+    expect([how, await says(how)]).toEqual([how, unsaid.map((line) => [line, false])])
+  // A line that names another branch is no push of this one, and what nobody can read is none either.
+  for (const line of [
+    'git push origin later',
+    'git push origin HEAD:later',
+    'git push "$WHERE" HEAD',
+    'git fetch origin',
+  ])
+    expect([line, await makes(line, { commit, when: at }, at)]).toEqual([line, false])
+  // Renamed in its place, the branch has that name from then on.
+  git(folder, 'branch', '-m', 'renamed')
+  const now = Date.now()
+  expect(await makes('git push -u origin HEAD', { commit, when: now, branch: 'renamed' }, now)).toBe(true)
+  onto('next')
+  expect(await turn(() => {})).toEqual({ branch: 'next', isOwn: false })
+})
+
+test('a task had all of a commit on which its folder stood once, and of no other', async () => {
+  const { repository, folder, work, hadAll } = pushing()
+  const own = work(folder)
+  git(folder, 'switch', '--quiet', '--detach', 'HEAD~1')
+  expect(await hadAll(own)).toBe(true)
+  expect(await hadAll(work(repository, '2026-12-30T10:00:00Z'))).toBe(false)
+  expect(await hadAll('')).toBe(false)
 })
 
 test('a push to another repository or from another folder makes no branch of the task, nor one of which nobody can tell that', async () => {

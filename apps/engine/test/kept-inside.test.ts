@@ -103,6 +103,39 @@ notOnWindowsYet(
   },
 )
 
+notOnWindowsYet(
+  'so is a branch that a task made in the copy of the folder itself, and what it stashed there',
+  async () => {
+    const { say, backups, undo, path } = await setup()
+    const was = git(path, 'rev-parse', '--abbrev-ref', 'HEAD')
+    git(path, 'switch', '--quiet', '-c', 'for-the-server')
+    const tip = commitIn(path, 'for-the-server')
+    git(path, 'switch', '--quiet', was)
+
+    expect(await say(`do git branch -D for-the-server`)).toMatchObject({ text: 'ran', asked: [] })
+    expect(git(path, 'branch', '--list', 'for-the-server')).toBe('')
+    const [branch] = await backups()
+    expect(branch).toMatchObject({ kind: 'branches', what: 'Branch for-the-server', status: 'kept' })
+
+    writeFileSync(join(path, 'for-the-server.txt'), 'not yet\n')
+    git(path, 'stash', 'push', '--quiet', '-u', '-m', 'later')
+    expect(await say(`do git stash drop`)).toMatchObject({ text: 'ran', asked: [] })
+    const [stash] = await backups()
+    expect(stash).toMatchObject({ kind: 'stash', status: 'kept' })
+
+    // What the folder was before each task is the history that Vecdo has of it, and no branch of a task.
+    const said = await say(`do git branch -D vecdo/folder`, PERMISSION.no)
+    expect(said.asked).toHaveLength(1)
+    expect(said.asked[0]?.backup).toMatchObject({ kept: false, text: expect.stringMatching(/others work on too/) })
+    expect(said.text).toContain('refused')
+
+    await undo(branch?.id)
+    expect(git(path, 'rev-parse', 'for-the-server')).toBe(tip)
+    await undo(stash?.id)
+    expect(git(path, 'stash', 'list')).toContain('later')
+  },
+)
+
 notOnWindowsYet('what cannot be kept there is asked as before, with why', async () => {
   const { say, backups, path, api } = await setup()
   const never = async (command: string, words: RegExp) => {

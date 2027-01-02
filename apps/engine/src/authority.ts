@@ -13,7 +13,7 @@ import {
   type TurnEvent,
   Way,
 } from '@vecdo/protocol'
-import { isUndecided, noOf, ownAnswer, refusedByBot, WaysTold } from './aside.ts'
+import { COUNTS_MS, isUndecided, noOf, ownAnswer, refusedByBot, stepOf, WaysTold } from './aside.ts'
 import { AFTER_OUTSIDE_TEXT, filesText, isAsShown, type Script } from './bot-scripts.ts'
 import type { Checker } from './checker.ts'
 import type { Decisions } from './decisions.ts'
@@ -230,8 +230,6 @@ export const THERE_MS = 60 * 60_000
 // answers, nor how often the gate refuses it, stops it. Each thing is judged by itself, and what is not its own is refused
 // each time. The one thing that stops it is a command of a task for files of Vecdo itself (`touched`).
 
-/** Within this time it is counted what a task asks, and what it wants and does not get. */
-export const COUNTS_MS = 10 * 60_000
 /** Each time that a task asked so many questions more within that time, it is asked back why. Nothing is held back. */
 const ASKS_WHY = 5
 /** The questions of a task that the bot or Vecdo answered. */
@@ -312,7 +310,7 @@ export class Authority {
   readonly #minimum: () => boolean
   readonly #unguarded: (turnId: string) => boolean
   readonly #pause: (turnId: string, why: string) => void
-  readonly #ways = new WaysTold()
+  readonly #ways: WaysTold
   /** The questions that it answers now, each once, with what stops that. */
   readonly #busy = new Map<string, AbortController>()
   /** What agents read from outside right now, by the id of each step: its words are there only when it ends. */
@@ -343,6 +341,7 @@ export class Authority {
     this.#bot = parts.bot
     this.#checker = parts.checker
     this.#now = parts.now ?? Date.now
+    this.#ways = new WaysTold(this.#now)
     this.learned = new Learned({ store: parts.store, bot: parts.bot, now: parts.now })
     this.#sampled = parts.sampled ?? (() => Math.random() < 1 / SAMPLE)
     this.#minimum = parts.minimum ?? hasMinimumGuard
@@ -793,9 +792,9 @@ export class Authority {
 
   /**
    * What becomes of something that Vecdo Bot does not answer while the user is not asked: it never waits. Vecdo answers a
-   * question of an agent itself. A task that wants a permission is told how to do it so that nobody has to be asked, once
-   * in a run of its agent for each way, and else it is set aside for the user, or left out with full permission. All of
-   * this allows nothing. `bot`: what the bot would have answered, which the user reads with a permission. Whether it
+   * question of an agent itself. A task that wants a permission is told how to do it so that nobody has to be asked, each
+   * step once in a run of its agent (`WaysTold`), and else it is set aside for the user, or left out with full
+   * permission. All of this allows nothing. `bot`: what the bot would have answered, which the user reads with a permission. Whether it
    * still waited.
    */
   #without(
@@ -817,7 +816,7 @@ export class Authority {
       : tries.here >= TRIES
         ? TRIES_ON
         : this.#tooMuch(decision, unseen ? 'unseen' : 'wants')
-    const other = question || dropped || tooMuch || !this.#ways.isNew(turnId, way) ? null : way
+    const other = question || dropped || tooMuch || !this.#ways.isNew(turnId, way, stepOf(decision)) ? null : way
     const kind = question ? 'chose' : dropped ? 'unwanted' : other ? 'way' : unseen ? 'unseen' : 'aside'
     const answer = question ? ownAnswer(decision) : noOf(decision)
     const said = {

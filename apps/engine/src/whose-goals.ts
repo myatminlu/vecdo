@@ -1,4 +1,5 @@
 import { isTheirPhone } from './devices.ts'
+import { same } from './letters.ts'
 import type { KnownGoal, KnownStep, Store } from './store.ts'
 import type { Mark } from './todo-marks.ts'
 import type { WrittenGoal } from './vecdo-bot-board.ts'
@@ -63,8 +64,6 @@ export interface WithPhones extends Rewritten {
   steps: readonly (Written & { phones: string[] })[]
 }
 
-/** The same text whatever its spaces and capitals are. */
-export const same = (text: string): string => text.replace(/\s+/g, ' ').trim().toLowerCase()
 /** As much of a title as is kept of it. */
 export const keptOf = (title: string): string => title.slice(0, 800)
 

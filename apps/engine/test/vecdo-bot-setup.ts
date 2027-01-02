@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import type { EngineClient } from '@vecdo/client'
 import {
   type AgentEvent,
+  type AttachmentUpload,
   type BotAside,
   type BotSettings,
   type ChatEvent,
@@ -322,6 +323,7 @@ export async function setup({
     ...echo,
     ...cli,
     keyPattern: /^sk-test-/,
+    showsPictures: true,
     readers: () => (plan.readers ? ['sonnet', 'opus'] : null),
     async check(account) {
       const used = plan.used.get(account.label) === undefined ? 20 : plan.used.get(account.label)
@@ -670,7 +672,7 @@ export const rests = ({ chat }: Pick<World, 'chat'>, is = () => {}) =>
 /** The user writes it in their app, which signs it, and the bot does this. What it said there, see `takesIn`. */
 export async function write(
   world: World,
-  said: string | { text: string; replyTo: ReplyTo },
+  said: string | { text: string; replyTo?: ReplyTo; attachments?: AttachmentUpload[] },
   ...does: (string | Script)[]
 ): Promise<string> {
   const { client, chat, idOf } = world

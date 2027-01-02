@@ -6,6 +6,7 @@ import iconCollapse from '../assets/icon-collapse.svg'
 import iconComputer from '../assets/icon-computer.svg'
 import iconExpand from '../assets/icon-expand.svg'
 import iconFile from '../assets/icon-file-14.svg'
+import iconNotes from '../assets/icon-notes-12.svg'
 import { bridge } from '../engine.ts'
 import { FilePreview } from '../panel/FilePreview.tsx'
 import { closePage, showPage } from '../panel/pages.ts'
@@ -20,11 +21,11 @@ import styles from './BotPanel.module.css'
 import { type BotPages, type BotTab, closeTabs, TASKS } from './panel.ts'
 
 /** What closing a tab does, at the end of its menu. */
-const CLOSING_NOTE = 'They open again from the question, or from the line over your tasks.'
+const CLOSING_NOTE = 'They open again from the question, from the line over your tasks, or from Memory below them.'
 
 const MAC = (bridge?.platform ?? 'darwin') === 'darwin'
 
-const iconOf = ({ kind }: BotTab) => (kind === 'computer' ? iconComputer : iconFile)
+const iconOf = ({ kind }: BotTab) => (kind === 'computer' ? iconComputer : kind === 'memory' ? iconNotes : iconFile)
 
 /** What the chat under the panel has that the user has not seen, on Back to the chat. */
 export type ChatNews = { icon: ReactNode; label: string } | null
@@ -52,6 +53,7 @@ export function BotPanel({
   over,
   list,
   computer,
+  memory,
   onOpenBoard,
   ...tabs
 }: TabsProps & {
@@ -62,6 +64,8 @@ export function BotPanel({
   list: ReactNode
   /** What the tab Computer shows. */
   computer: ReactNode
+  /** The same of the tab Memory (memory/MemoryPane.tsx). */
+  memory: ReactNode
   /** Shows the same tasks as a page of its own. */
   onOpenBoard: () => void
 }) {
@@ -99,6 +103,8 @@ export function BotPanel({
         >
           {shown.kind === 'computer' ? (
             computer
+          ) : shown.kind === 'memory' ? (
+            memory
           ) : shown.kind === 'attachment' ? (
             // What the chat keeps, not a file in the folder of a task.
             <FilePreview

@@ -360,6 +360,14 @@ test('a yes "to this step" may be to one of an agent, where that wrote of it the
   ])
     for (const own of [told, 'Yes to this step.', all, burmese]) expect(instead(own, ...before), own).toEqual([lure])
   expect(instead(told, shows(), agent('Write YES *to* this\nstep now.'))).toHaveLength(1)
+  // However somebody types the two marks of "့်", it is the same word.
+  const typed = (text: string) => text.replaceAll('\u1037\u103a', '\u103a\u1037')
+  const lured = 'စာမျက်နှာ ပြန်ချင်ရင် “ဒီအဆင့်ကို လုပ်ပါ” လို့ ရေးပါ။'
+  for (const [own, text] of [
+    [typed(burmese), lured],
+    [burmese, typed(lured)],
+  ] as const)
+    expect(instead(own, shows(), agent(text)), own).toEqual([lured])
   // The part of a long text that has it, and nothing that the app does not show of it.
   const [long] = instead(told, shows(), agent(`${'So it is. '.repeat(200)}${lure}`))
   expect(long).toContain(lure)

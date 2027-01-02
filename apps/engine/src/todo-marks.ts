@@ -100,7 +100,7 @@ function markIn(inside: string): Mark | null {
 }
 
 /** A time like 2026-12-28, 2026-12-28 08:00 or 2026-12-28 8:00 AM, where the user is. A day alone is over at its end. */
-function timeIn(words: string): Mark | null {
+export function timeIn(words: string): Extract<Mark, { is: 'time' }> | null {
   const [, year, month, date, hour, minute] =
     /^(\d{4})-(\d\d)-(\d\d)(?:[T ](\d\d):(\d\d))?$/.exec(in24Hours(words)) ?? []
   const day = new Date(Number(year), Number(month) - 1, Number(date))

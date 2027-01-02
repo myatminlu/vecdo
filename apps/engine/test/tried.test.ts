@@ -1,3 +1,4 @@
+import { mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
@@ -6,6 +7,7 @@ import { claudeJobs, claudeResults, ShellFolder } from '../src/adapters/claude.t
 import { codexResult } from '../src/adapters/codex.ts'
 import { doesAllOf, endsAsOne, stepsOf } from '../src/steps.ts'
 import { MOST_TOLD, skipsTrial, Tried } from '../src/tried.ts'
+import { temporaryFolder } from './helpers.ts'
 
 // What the engine knows of a command in the guard before somebody is asked to let it run outside of it, as the owner
 // asked on 2026-12-26: only from what it let run itself and what the CLI gave back for that, never from an agent.
@@ -139,6 +141,23 @@ test('the shell of Claude keeps a cd, so where its next commands run is not know
   const windows = new ShellFolder(SHOP)
   windows.of('Set-Location packages; make', 'powershell')
   expect(windows.of('make', 'powershell')).toBeNull()
+  // As the CLI says it itself it is known for each command, whatever those before it did.
+  const [shop, other] = [temporaryFolder(), temporaryFolder()]
+  const inside = join(shop, 'packages')
+  mkdirSync(inside)
+  const told = new ShellFolder(shop)
+  const runs = (line: string, tool: string, folder?: unknown) => {
+    told.says(tool, folder)
+    return told.of(line, 'sh', tool)
+  }
+  expect(runs('cd packages', 'one', shop)).toBeUndefined()
+  expect(runs('make', 'two', inside)).toBe(inside)
+  expect(runs('make', 'three', other)).toBe(other)
+  expect(runs('make', 'four', shop)).toBeUndefined()
+  // It counts for the command of which it was said, once, and nothing else is taken for a folder.
+  for (const no of [undefined, null, 7, '', 'packages', join(shop, 'gone')]) expect(runs('make', 'five', no)).toBeNull()
+  expect(told.of('make', 'sh', 'two')).toBeNull()
+  expect(told.of('make', 'sh')).toBeNull()
   // Its tool for a worktree takes the shell along.
   const moved = new ShellFolder(SHOP)
   moved.read(JSON.stringify({ type: 'user', message: { content: 'Say "name":"EnterWorktree"' } }))

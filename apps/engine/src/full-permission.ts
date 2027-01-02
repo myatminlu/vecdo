@@ -346,6 +346,8 @@ const ofRepository =
   (kind: Critical, why?: string): Judge =>
   ({ way }) =>
     critical(kind, why, way)
+/** A name that somebody gave a commit is kept like a branch, where the command says itself which one goes. */
+const ofHistory: Judge = (concern, held) => (concern.goes ? KEPT : ofRepository('unkept')(concern, held))
 const COMMANDS: Record<string, Judge> = {
   // What who reads all that a line runs finds in it (line-asks.ts). What stands below counts before it.
   ...Object.fromEntries(Object.values(FOUND).map(({ title, kind }) => [title, writtenOut(kind)])),
@@ -395,7 +397,7 @@ const COMMANDS: Record<string, Judge> = {
   'Delete stashed changes?': keptFirst,
   'Push and overwrite what is on the server?': forcedPush,
   'Delete or overwrite branches on the server?': cannotKeep,
-  'Rewrite the git history?': ofRepository('unkept'),
+  'Rewrite the git history?': ofHistory,
   'Delete the git history that is needed to undo?': ofRepository('unkept'),
   'Change or delete the git history of the project?': cannotKeep,
   'Change your own checkout of the project?': theirs('main', 'It changes your own checkout, where you may be working.'),

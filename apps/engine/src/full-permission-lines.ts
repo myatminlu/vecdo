@@ -1,4 +1,5 @@
 import type { DecisionCategory } from '@vecdo/protocol'
+import { onEmulator, staysOnPhone } from './on-emulator.ts'
 import { onlyEdits, textsOfPython } from './only-edits.ts'
 import {
   type Concern,
@@ -11,6 +12,7 @@ import {
   SHARED,
   TOO_LONG,
   takingDatabases,
+  UNREADABLE,
 } from './policy.ts'
 import {
   ASSIGNMENT,
@@ -95,10 +97,13 @@ export function moreIn(line: string, where: Where, dialect: Dialect = 'sh'): Con
 
 class TooMuch extends Error {}
 
+/** What stays the user's also in a project with Full access, in whatever way a line comes to it. */
+const ALWAYS_THEIRS = split('data history secret spend')
+
 class Reader {
   readonly found: Concern[] = []
   readonly #where: Where
-  readonly #ends = performance.now() + BUDGET_MS
+  readonly #ends: number
   /** What the line itself calls by another name, like m after alias m='gh pr merge'. */
   readonly #aliases = new Map<string, string>()
   /** The line itself, in which what a command only names may stand, like the text of a variable. */
@@ -106,9 +111,10 @@ class Reader {
   /** The commands beside the one that it reads, in the same line or in the text that a shell gets there. */
   #beside: { calls: readonly Call[]; dialect: Dialect } = { calls: [], dialect: 'sh' }
 
-  constructor(where: Where, whole: string) {
+  constructor(where: Where, whole: string, ends = performance.now() + BUDGET_MS) {
     this.#where = where
     this.#whole = whole
+    this.#ends = ends
   }
 
   /** Where nothing holds the line either, what starts later does no more than what it runs now. */
@@ -149,6 +155,38 @@ class Reader {
     this.#words([path, ...args], depth, call)
   }
 
+  /**
+   * What a shell gets to run may stand in the line as well: in a heredoc, in what echo prints into it, or in a script that
+   * the line itself writes. policy.ts has judged that text by its rules. What only this module knows, and what stays the
+   * user's everywhere, is looked for there too.
+   */
+  #gets(program: string, args: readonly string[], call: Call, depth: number): void {
+    const runs = SHELLS.has(program) ? shellRuns(args) : { file: program }
+    if (this.#beside.dialect !== 'sh' || runs === 'nothing' || (typeof runs === 'object' && 'line' in runs)) return
+    const lastOf = (path: string) => path.split('/').at(-1)
+    const file = typeof runs === 'object' ? lastOf(runs.file) : null
+    const { producer } = call
+    const prints = producer !== undefined && ['echo', 'printf'].includes(producer.words[0] ?? '')
+    const texts =
+      file === null
+        ? [call.stdin, ...(prints ? producer.words.slice(1) : [])]
+        : this.#beside.calls.flatMap(({ outputs = [], stdin }) =>
+            outputs.some((one) => lastOf(one) === file) ? [stdin] : [],
+          )
+    for (const text of texts) {
+      if (text.trim() === '') continue
+      const inner = new Reader(this.#where, text, this.#ends)
+      try {
+        inner.line(text, 'sh', depth + 1)
+      } catch (error) {
+        // One that it cannot take apart, policy.ts could not either, and says so.
+        if (error instanceof TooMuch) throw error
+      }
+      // What nobody can read first there, policy.ts has found as well.
+      for (const one of inner.found) if (ALWAYS_THEIRS.has(one.category) && one.title !== UNREADABLE) this.#add(one)
+    }
+  }
+
   /** A command that something else runs: policy.ts did not see it, so it reads it too. */
   #judge(line: string, depth: number): void {
     if (depth >= DEEP) return
@@ -157,6 +195,14 @@ class Reader {
     for (const concern of judged) if (!concern.told && !concern.unread) this.#add(concern)
     this.starts(starts)
     this.line(line, 'sh', depth + 1)
+  }
+
+  /** A line that runs on an emulator: the files and databases that it changes are those of that virtual phone. */
+  #onPhone(line: string, depth: number): void {
+    const inner = new Reader(this.#where, line, this.#ends)
+    inner.#judge(line, depth)
+    const isOnlyThere = staysOnPhone(line)
+    for (const one of inner.found) if (one.category !== 'data' || !isOnlyThere) this.#add(one)
   }
 
   #add(concern: Concern): void {
@@ -174,6 +220,7 @@ class Reader {
     const [path = '', ...args] = words
     const program = programOf(path).toLowerCase()
     if (args.length === 1 && /^(--help|--version|-V|help|version)$/.test(args[0] ?? '')) return
+    if (call !== null && (SHELLS.has(program) || path.includes('/'))) this.#gets(program, args, call, depth)
 
     const code = codeIn(program, args, call)
     if (code !== null) {
@@ -216,6 +263,12 @@ class Reader {
       return
     }
 
+    const onPhone = this.#beside.dialect === 'sh' ? onEmulator(words, this.#beside.calls) : null
+    if (onPhone !== null) {
+      this.#onPhone(onPhone, depth)
+      return
+    }
+
     // The words of these are texts too, like -w 'mail %{http_code}' of curl.
     if (READS_TEXT.has(program) || KNOWN.has(program) || WEB.has(program) || isService(program)) return
     const said = firstOf(args, saysItself) ?? (FOR_PRODUCTION.test(args.join(' ')) ? 'deploy' : null)
@@ -223,7 +276,7 @@ class Reader {
       this.#say(said, words)
       return
     }
-    // A program that Vecdo does not know may run what it is given, like gtimeout 60 git push or concurrently "git push".
+    // A program that Vecdo does not know may run what it is given, like setsid-wrapper git push or concurrently "git push".
     const isLoop = LOOPS.test(program)
     for (const [n, word] of args.entries()) {
       const name = programOf(word).toLowerCase()
@@ -287,7 +340,8 @@ class Reader {
       for (const line of commandsInCode(code, /^py/.test(program))) this.#judge(line, depth)
     if (DESTROYS_DATA.test(code) && REACHES_DATA.test(code) && !HERE_IN_CODE.test(code)) this.#say('unkept', words)
     if (!this.#where.held && DELETES.test(code))
-      this.#add({ category: 'data', title: DELETES_IN_CODE, rule: shown(words) })
+      // That stands in the line, as far as it can be told at all, for who reads that.
+      this.#add({ category: 'data', title: DELETES_IN_CODE, rule: shown(words), untold: true })
   }
 }
 
@@ -405,7 +459,7 @@ function runsWhatComes(other: Call, written: Written, depth = 0): boolean {
   const inside = own === 'cmd' ? cmdLine(args) : line
   const goesOn = (each: Call) => runsWhatComes(each, { call, code, dialect: own }, depth + 1)
   if (inside !== null && callsOf({ text: inside, dialect: own }).some(goesOn)) return true
-  // After words of a program that Vecdo does not know, like gtimeout 9 bash go.sh. One of Windows takes all behind it.
+  // After words of a program that Vecdo does not know, like setsid-wrapper bash go.sh. One of Windows takes all behind it.
   const first = args.findIndex((arg) => SHELLS_OF_WINDOWS.test(programOf(arg).toLowerCase()))
   const isAfter = (arg: string, n: number) =>
     (SHELLS.has(programOf(arg)) || n === first) && runsWhatComes({ ...other, words: args.slice(n) }, written, depth + 1)
@@ -459,6 +513,8 @@ export function commandsInCode(given: string, isPython: boolean, depth = 0): str
       return isLater ? [...inside, text] : inside
     }
     if (first !== text) return [...inside, text]
+    // One that is a word of English as well counts only where a program stands, first of what starts it.
+    if (ALSO_WORDS.has(first) && !/[([{=`]\s*$/.test(code.slice(0, texts[n]?.from))) return inside
     // Like git, push, origin and main of ['git', 'push', 'origin', 'main'].
     const words = [text]
     for (let next = n + 1; next < texts.length && words.length < 20; next++) {
@@ -469,6 +525,7 @@ export function commandsInCode(given: string, isPython: boolean, depth = 0): str
     return [shown(words)]
   })
 }
+const ALSO_WORDS = split('pass')
 /** What stands in quotes there, and in %x(…) of Ruby and qx(…) of Perl. */
 const textsInCode = (code: string) =>
   [...code.matchAll(/('''|"""|["'`])((?:\\.|(?!\1)[^\\])*)\1|(?:%x|\bqx)\s*[({[|]([^)}\]|]*)/gs)].map((match) => ({
@@ -866,6 +923,12 @@ const signsIn = (words: readonly string[]): boolean =>
     /^(?:login|logout|signup|refresh|switch|setup-git)$/.test(words[1] ?? ''))
 
 // ---- Tools that publish, merge, show passwords or reach people ----
+
+/** Words of the tools of clouds that take something away there, and how such a word may begin. */
+const TAKES_IN_CLOUD = split('rm rb delete destroy purge terminate')
+const BEGINS_TAKING = ['delete-', 'terminate-', 'purge-', 'batch-delete-']
+const takesInCloud = (word = ''): boolean =>
+  TAKES_IN_CLOUD.has(word) || BEGINS_TAKING.some((begin) => word.startsWith(begin))
 
 type Judge = (words: string[], args: readonly string[]) => MoreKind | null
 const has = (args: readonly string[], pattern: RegExp) => args.some((arg) => pattern.test(arg))
@@ -1277,7 +1340,8 @@ const PUBLISHES: ReadonlyMap<string, Judge> = byName<Judge>({
           ? 'signIn'
           : null
     if (first === 'config' && second === 'config-helper') return 'secret'
-    if (first !== 'secrets') return null
+    if (first !== 'secrets')
+      return [second, ...rest.slice(0, 3)].some((word) => TAKES_IN_CLOUD.has(word ?? '')) ? 'unkept' : null
     if (rest.includes('access')) return 'secret'
     return has(rest, /^(?:add|disable|enable|destroy)$/) ? 'deploy' : null
   },
@@ -1288,17 +1352,21 @@ const PUBLISHES: ReadonlyMap<string, Judge> = byName<Judge>({
             words.join(' '),
           )
         ? 'secret'
-        : words.some((word) => /^(?:config-zip|config-local-git|start|swap|sync)$/.test(word))
-          ? 'deploy'
-          : null,
-  aws: (words) =>
+        : words.slice(1, 5).some(takesInCloud)
+          ? 'unkept'
+          : words.some((word) => /^(?:config-zip|config-local-git|start|swap|sync)$/.test(word))
+            ? 'deploy'
+            : null,
+  aws: (words, args) =>
     /^(?:sso login|sso logout|login|logout|codeartifact login)\b/.test(words.join(' '))
       ? 'signIn'
       : /^(?:configure (?:export-credentials|get)|sso get-role-credentials|sts (?:get-session-token|assume-role\S*)|eks get-token)\b/.test(
             words.join(' '),
           )
         ? 'secret'
-        : null,
+        : takesInCloud(words[1]) || (words[0] === 's3' && words[1] === 'sync' && args.includes('--delete'))
+          ? 'unkept'
+          : null,
   kubectl: (words, args) => {
     const [first = '', second = ''] = words
     if (

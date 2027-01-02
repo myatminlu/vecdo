@@ -120,10 +120,10 @@ test('what they pick or write in a card of the Decider lets exactly that go on, 
   // It is asked in words of the Decider, with the number there alone, and they write it themselves.
   const second = await asks([], [leaves('PR #12 ကို main ထဲ ထည့်ဖို့', { point: null })])
   expect(second.items).toMatchObject([{ what: 'PR #12 ကို main ထဲ ထည့်ဖို့', point: null }])
-  plan.checks = [agreed('အခု ထည့်လိုက်')]
-  await writeIn(world, own.id, sends(second, 'အခု ထည့်လိုက်'), [`run ${whole('squash')}`])
+  plan.checks = [agreed('ထည့်မယ်')]
+  await writeIn(world, own.id, sends(second, 'ထည့်မယ်'), [`run ${whole('squash')}`])
   expect(await byWords()).toEqual([whole(), whole('squash')])
-  expect(heard()).toContain('[to this, which an agent wrote: “PR #12 ကို main ထဲ ထည့်ဖို့”] အခု ထည့်လိုက်')
+  expect(heard()).toContain('[to this, which an agent wrote: “PR #12 ကို main ထဲ ထည့်ဖို့”] ထည့်မယ်')
 
   // One of two points, whose answer says the number itself.
   const third = await asks(
@@ -155,7 +155,7 @@ test('one answer for two pull requests, the second once the deploy is fine, lets
   expect(checks()).toHaveLength(before + 2)
   // For the second the check hears that the first is no reason against it, and what their condition is about.
   expect(heard()).toContain('like the second of two pull requests that they name, is still to be done')
-  expect(heard()).toMatch(/^> The checks and deploys of main at its newest commit, \w+, .* passed: Deploy\. /m)
+  expect(heard()).toMatch(/^> The checks and deploys of main at its newest commit, \w+, .* passed: “Deploy”\. /m)
 })
 
 test('what was pushed after they answered in a card they have not seen, and the check hears what it is', async () => {

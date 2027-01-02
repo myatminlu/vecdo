@@ -90,6 +90,7 @@ const TOOL_TIMEOUT_SECONDS = 24 * 60 * 60
 
 export class CodexAdapter implements AgentAdapter {
   readonly reaches = 'chatgpt.com'
+  readonly showsPictures = true
   /** The browser comes back to a port that is always the same, 1455: a second `codex login` would end the first. */
   readonly signsInOneAtATime = true
   readonly #options: Options
