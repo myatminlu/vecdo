@@ -202,16 +202,17 @@ export class BotApp {
 
   async look(
     turn: Turn,
-    { request, params, fields, find }: { request: string; params: unknown; fields: string[]; find: string },
+    asked: { request: string; params: unknown; fields: string[]; find: string; from?: number },
     task: (which: string) => Task,
   ): Promise<string> {
+    const { request, params, fields, find, from = 0 } = asked
     const method = this.#named(request)
     if (!(method in methods)) throw new BotRefused(`"${method}" reads nothing. Use do_in_vecdo.`)
     const given = this.#given(method as Method, params, task)
     this.#noSecretFile(method as Method, given)
     const read = await this.#refusing(() => this.#place.look(turn, method as Method, given as never))
     const shown = only(this.#readable(method as Method, given, read), fields, find)
-    const lines = (Array.isArray(shown) ? shown : [shown]).map((one) => safeJson(one, cut))
+    const lines = (Array.isArray(shown) ? shown : [shown]).map((one) => safeJson(one, (whole) => cut(whole, from)))
     if (lines.length === 0) return 'There is nothing.'
     return untrusted(withinLetters(lines, READ_LETTERS, 'Use find, fields or narrower params.'))
   }
@@ -751,13 +752,25 @@ function only(read: unknown, fields: string[], find: string): unknown {
   return picked(Object.fromEntries(parts))
 }
 
-/** Long texts in what was read keep only their beginning, so that one of them does not take the place of all else. */
-function cut(value: unknown): unknown {
-  if (typeof value === 'string')
-    return value.length > TEXT_LETTERS ? `${value.slice(0, TEXT_LETTERS)}… (${value.length} letters in all)` : value
-  if (Array.isArray(value)) return value.map(cut)
+/**
+ * Of long texts in what was read only a part, so that one of them does not take the place of all else: the first one, or
+ * that which begins at `from`, with how the bot reads on.
+ */
+function cut(value: unknown, from = 0): unknown {
+  if (typeof value === 'string') return readFrom(value, from)
+  if (Array.isArray(value)) return value.map((each) => cut(each, from))
   if (value === null || typeof value !== 'object') return value
-  return Object.fromEntries(Object.entries(value).map(([key, each]) => [key, isBase64(key, each) ? '…' : cut(each)]))
+  return Object.fromEntries(
+    Object.entries(value).map(([key, each]) => [key, isBase64(key, each) ? '…' : cut(each, from)]),
+  )
+}
+
+function readFrom(text: string, from: number): string {
+  if (text.length <= TEXT_LETTERS) return text
+  if (from >= text.length) return `(${text.length} letters in all, which end before that)`
+  const to = from + TEXT_LETTERS
+  const more = to < text.length ? `… (${text.length} letters in all: read on with from ${to})` : ''
+  return `${from > 0 ? '…' : ''}${text.slice(from, to)}${more}`
 }
 
 /** A file inside an answer, in which nobody would see a password. */

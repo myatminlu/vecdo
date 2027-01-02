@@ -27,6 +27,7 @@ import {
 } from '@vecdo/protocol'
 import { droppedLast, leftToThem } from './asks.ts'
 import { placeWords } from './bot-pull-line.ts'
+import type { ProjectRules } from './instructions.ts'
 import { asksThen } from './let-do.ts'
 import { ENDED_BY_OWNER, GOES_ON_ITSELF, isOpen, managesOf, RESTS_FOR_OWNER, STOPPED_BY } from './managing.ts'
 import { withoutSecrets } from './masking.ts'
@@ -49,6 +50,8 @@ export const BOT_LIMITS = {
   news: 2_000,
   questions: 6_000,
   untrusted: 2_500,
+  /** The rules of single projects, all together (`fitRules`). Those for every project stand there however long they are. */
+  rules: 16_000,
 }
 /** The longest command that the bot is shown, in letters and in tokens. It allows none that it did not read to its end. */
 const COMMAND = { letters: 8_000, tokens: 4_000 }
@@ -92,6 +95,24 @@ export function fitting(lines: string[], tokens: number): { lines: string[]; lef
     kept.push(line)
   }
   return { lines: kept, left: lines.length - kept.length }
+}
+
+/**
+ * The rules of single projects that the bot reads in every turn, and those for which there is no room beside them. Each is
+ * whole or named, and never cut, because half a rule may say the opposite. As many as fit, so the longest are left out.
+ */
+export function fitRules(
+  all: readonly ProjectRules[],
+  tokens = BOT_LIMITS.rules,
+): { projects: ProjectRules[]; unread: ProjectRules[] } {
+  const byLength = all.map((one) => ({ one, takes: tokensOf(one.text) })).toSorted((a, b) => a.takes - b.takes)
+  const fits = new Set<ProjectRules>()
+  let room = tokens
+  for (const { one, takes } of byLength) {
+    room -= takes
+    if (room >= 0) fits.add(one)
+  }
+  return { projects: all.filter((one) => fits.has(one)), unread: all.filter((one) => !fits.has(one)) }
 }
 
 /** The beginning of a text that fits into a number of tokens, and whether it was cut. */

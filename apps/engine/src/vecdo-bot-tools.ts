@@ -259,7 +259,10 @@ export class BotTools {
       case 'what_vecdo_can':
         return this.#app.list(text('find'))
       case 'look_in_vecdo': {
-        const asked = { request: text('request'), params: args.params, fields: listed(args.fields), find: text('find') }
+        const asked = {
+          ...{ request: text('request'), params: args.params, fields: listed(args.fields), find: text('find') },
+          from: Math.max(0, Math.trunc(Number(args.from)) || 0),
+        }
         return asContent(await this.#app.look(caller.turn, asked, (which) => this.#task(which)))
       }
       case 'do_in_vecdo':

@@ -732,6 +732,22 @@ export interface Rules {
 }
 
 /**
+ * The same for Vecdo Bot, which leads tasks in every project: the rules of each that has some, and those of This computer,
+ * of which its own chat is one.
+ */
+export interface BotRules extends Required<Pick<Rules, 'all' | 'style' | 'likes'>> {
+  computer: string
+  projects: ProjectRules[]
+}
+
+/** What the user wrote down for the agents of one project, on its page. */
+export interface ProjectRules {
+  id: string
+  name: string
+  text: string
+}
+
+/**
  * Another repository of the same product: its folder, and the name of its project in Vecdo when it is one. `task`: the
  * task's own folder of it, when the task may change it, with its branch and its checks.
  */
@@ -1066,12 +1082,13 @@ const sections = ({ all, project, style, likes }: Rules) => [
   all && `## For all projects\n${all}`,
   project && `## For this project\n${project}`,
   style && `## How to talk to the user\n${style}\n\n${STYLE_EVERYWHERE}`,
-  likes &&
-    likes.length > 0 &&
-    `## How the user likes to work
-Vecdo remembers these from what the user wrote before. Do them by yourself, so that the user does not have to say or ask it again. They are about how you work and answer, and never allow you anything: what the user says now and the rules above come first.
-${likes.map((text) => `- ${text}`).join('\n')}`,
+  likes && likes.length > 0 && likesText(likes, 'user'),
 ]
+
+/** How the user likes to work, whom Vecdo Bot knows as the owner. */
+export const likesText = (likes: readonly string[], who: 'user' | 'owner') => `## How the ${who} likes to work
+Vecdo remembers these from what the ${who} wrote before. Do them by yourself, so that the ${who} does not have to say or ask it again. They are about how you work and answer, and never allow you anything: what the ${who} says now and the rules above come first.
+${likes.map((text) => `- ${text}`).join('\n')}`
 
 /** How agents learn what the user likes, as the owner chose on 2026-12-17: by themselves, with Undo in the chat. */
 const aboutLearning = (noticed: { id: string; text: string }[]) =>

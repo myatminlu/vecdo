@@ -63,7 +63,7 @@ import type { Computer } from './computer.ts'
 import { ENDED_THERE, STOPPED_THERE } from './enough-words.ts'
 import type { GitHub } from './github.ts'
 import { cameWords } from './goal-stands.ts'
-import { ownerRepliedTo } from './instructions.ts'
+import { type BotRules, ownerRepliedTo } from './instructions.ts'
 import { type LeftSteps, stepsForBot } from './left-steps.ts'
 import type { LetDo } from './let-do.ts'
 import { isUnderWay, type Main, type Member, mainOf, managesOf, membersOf, notWoken } from './managing.ts'
@@ -84,6 +84,7 @@ import {
   commandText,
   cutTo,
   dayStart,
+  fitRules,
   fitting,
   hasOpenSteps,
   isOpenStep,
@@ -216,7 +217,7 @@ export class VecdoBot implements BotWakes {
   readonly #runner: Runner
   readonly #pauses: Pauses
   readonly #skills: Pick<Skills, 'list'>
-  readonly #rules: () => { all: string; style: string; likes: string[] }
+  readonly #rules: () => BotRules
   readonly #pulls: BotPulls
   readonly #looked: (now: number) => Promise<void>
   readonly #stateOf: (chat: Chat) => TaskState | undefined
@@ -278,7 +279,8 @@ export class VecdoBot implements BotWakes {
     skills: Pick<Skills, 'list'>
     /** The folder of all notes of Vecdo. */
     notes: string
-    rules: () => { all: string; style: string; likes: string[] }
+    /** What the user wrote down for agents, as it is now. */
+    rules: () => BotRules
     pulls: BotPulls
     /** What the engine does with what GitHub said, after each look, like settling what a task asked (settled-asks.ts). */
     looked?: ((now: number) => Promise<void>) | undefined
@@ -1144,7 +1146,11 @@ export class VecdoBot implements BotWakes {
   instructions(): string {
     const unasked = this.#store.handedEverything(this.#now()) !== null && this.isAwake() && !this.#store.held()
     const cards = Boolean(this.#cards?.tool)
-    return botInstructions({ ...this.#rules(), answers: this.#gate?.isAnswering() ?? false, unasked, cards })
+    const rules = this.#rules()
+    return botInstructions({
+      ...{ ...rules, ...fitRules(rules.projects) },
+      ...{ answers: this.#gate?.isAnswering() ?? false, unasked, cards },
+    })
   }
 
   isAnswering(chatId: string): boolean {
