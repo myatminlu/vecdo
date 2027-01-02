@@ -35,6 +35,7 @@ import { allows, isUndecided, noOf, ownAnswer, recommendedIn, refusedByBot } fro
 import { type Authority, type Judged, type Part, SITE_ACTS } from './authority.ts'
 import type { Backups, Taking } from './backups.ts'
 import { type Look, scriptOf, theirsNow } from './bot-scripts.ts'
+import type { Place } from './command-places.ts'
 import { copiesInWords, copiesOf, sameCopies } from './copies.ts'
 import { keyOfDatabase, type Reached, type Taken } from './databases-taken.ts'
 import type { Decider } from './decider.ts'
@@ -735,6 +736,9 @@ export class Decisions {
    * without a question, and one that changes code pushes its own branch and keeps its pull request without one.
    * `guarded`: the turn runs in the data guard, as its agent was started: one that began with Full access has none until
    * its answer ends, also where its project is in the guard again by now. `isThere`: whether the run that asks still is.
+   * `turnOf`: the place of a command that uses much of the computer, which waits for its turn once nothing else is in its
+   * way, and never while somebody is asked. What somebody allowed then runs at once: it may be another thing after a
+   * while.
    *
    * With full permission nothing here waits for the user (full-permission.ts): what Vecdo can keep first is kept and
    * goes on, what only the user decides is left out, and the rest runs.
@@ -749,6 +753,7 @@ export class Decisions {
     shell: Dialect = 'sh',
     guarded = false,
     isThere = this.whileThere(turn),
+    turnOf?: Place,
   ): Promise<Permission> {
     // Where nobody says it, it is judged as in the folder of the task.
     const folder = said ?? undefined
@@ -776,7 +781,13 @@ export class Decisions {
       ...{ dialect: dialectOf(command, shell), isGiven: scripts?.isGiven },
     }
     let line = this.#judge(turn, command, concerns, judging)
-    const again = () => this.permit(turn, command, workspace, said, about, run, shell, guarded, isThere)
+    const again = () => this.permit(turn, command, workspace, said, about, run, shell, guarded, isThere, turnOf)
+    /** Whether it had to wait for its turn for a while, in which what was found of it may have become otherwise. */
+    const hasWaited = async () => {
+      const waited = (await turnOf?.comes()) === true
+      if (!isThere()) throw new TurnEnded()
+      return waited
+    }
     const isOpen = line.open.length > 0
     /**
      * What becomes of a line that is another one by now. What the policy asks about is asked as it is then. Where it finds
@@ -831,6 +842,9 @@ export class Decisions {
     if (run === 'report' && worst) {
       return { allowed: false, message: onlyReports(worst.title.replace(/\?$/, '').toLowerCase()) }
     }
+    // Nothing else is in its way, so it waits for its turn here, and is judged anew after that. What two models read
+    // `letRun` looks at once more, whether it still is what they read.
+    if (open.length === 0 && (await hasWaited()) && (read === null || this.#setAs(turn) !== set)) return again()
     const [first, ...rest] = open
     if (!first) return letRun(false)
     // A refusal holds up the whole line, also the harmless parts that the agent still needs.
@@ -858,6 +872,7 @@ export class Decisions {
     // database that is asked about, but with full permission, where all that can be kept goes on so.
     const goesOn = fate ? fate.does === 'kept' : ofGit && !this.#store.getSettings().askBefore.backedUp
     if (backups && goes && goesOn && PASSES_HERE) {
+      if (await hasWaited()) return again()
       const made = await this.#keepFirst(turn, backups, goes, taking, isThere)
       if ('backup' in made) return letRun(false, goes, made.backup)
       // Nothing of it is there, so nothing goes. Without full permission it is asked as before.
@@ -1029,6 +1044,7 @@ export class Decisions {
     try {
       // What is told in place of a question nobody would hear any more, and the next run would not be told it (`runEnded`).
       if (!isThere()) throw new TurnEnded()
+      turnOf?.goes()
       const permission = await this.#ask(turn, { ...decision, backup }, rules, {
         ...{ afterRefusal: others, parts, folder: at, id, theirs, dropped, scripts: finds.length > 0 ? null : scripts },
         ...{ stays: stays !== null || (finds.length > 0 && read?.once), ...(ran?.isUnseen ? { cut: true } : {}) },
@@ -1041,8 +1057,7 @@ export class Decisions {
         return permission
       }
       // They allowed the scripts of which they read there, and not what became of these while the question waited.
-      if (scripts?.haveChanged())
-        return this.permit(turn, command, workspace, said, about, run, shell, guarded, isThere)
+      if (scripts?.haveChanged()) return again()
       if (proven) this.#kept(turn, proven, true)
       else if (backups && goes && backup?.kept) {
         const made = await backups.keep(goes, taking)
@@ -1064,8 +1079,7 @@ export class Decisions {
       // The turn ended while the question waited: what was kept for a command that never runs goes again.
       const proven = await this.#provenOf(id)
       if (proven) await backups?.drop(proven.id).catch(() => {})
-      if (error instanceof JudgedAgain)
-        return this.permit(turn, command, workspace, said, about, run, shell, guarded, isThere)
+      if (error instanceof JudgedAgain) return again()
       throw error
     } finally {
       this.#taken.delete(id)

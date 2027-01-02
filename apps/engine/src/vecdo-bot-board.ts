@@ -709,19 +709,18 @@ const CALLED =
   'People also call one of these accounts a login. You say account yourself. The login of a product that a task works on is none of these, nor is their account on GitHub or in another service.'
 
 /**
- * How many of the agents that have a place work and how many only wait, in words for the bot: nobody reads there that all of
- * them work.
+ * How many of the agents that have a place work and how many wait, in words for the bot: nobody reads there that all of them
+ * work. Who only waits has none (bot-places.ts), but while its tests or its build run.
  */
 export function placesSaid(used: number, waits: number): string {
   const works = used - waits
-  const wait =
-    waits === 1 ? '1 only waits, like for a command of its own' : `${waits} only wait, like for a command of their own`
+  const wait = waits === 1 ? '1 waits, like for tests of its own' : `${waits} wait, like for tests of their own`
   return `${works} ${works === 1 ? 'works' : 'work'} now and ${wait}`
 }
 
 /**
- * The brakes and the logins in words, for the bot. `waits`: how many of the agents that have a place only wait, so that it
- * never tells the owner that all of them work.
+ * The brakes and the logins in words, for the bot. `waits`: how many of the agents that have a place wait, so that it never
+ * tells the owner that all of them work.
  */
 export function authorityText(
   { brakes, logins, keys = [] }: BotBoard,
@@ -737,7 +736,7 @@ export function authorityText(
   return [
     agents.of === null
       ? `- ${waits === 0 ? `Agents that work now: ${agents.used}` : `Agents: ${placesSaid(agents.used, waits)}`}. No number holds you: start as many tasks as the work has parts, and Vecdo starts their agents one after the other, as fast as this computer has room for them.`
-      : `- Agents at once: ${agents.used} of ${agents.of}${waits === 0 ? '' : ` have a place: ${placesSaid(agents.used, waits)}`}${agents.used >= agents.of ? '. Full: new_task is refused until one ends' : ''}.`,
+      : `- Agents at once: ${agents.used} of ${agents.of}${waits === 0 ? '' : ` have a place: ${placesSaid(agents.used, waits)}`}${agents.used >= agents.of ? '. Full: new_task is refused until one ends or only waits' : ''}.`,
     `- Tasks started today: ${tasks.used}${tasks.of === null ? '' : ` of ${tasks.of}`}.`,
     `- Wake-ups today: ${wakes.used}.`,
     `- Accounts for your tasks: ${open.map(named).join(', ') || 'none now'}.`,

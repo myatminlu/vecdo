@@ -257,10 +257,10 @@ export function headWords(bot: VecdoBot, accounts: readonly Account[]): string {
 type AgentsUsed = VecdoBot['board']['brakes']['agents']
 
 /**
- * The agents that have a place, by how the task of each stands, as its mark says it everywhere. One that only waits, like
- * for a command in the background, keeps its place too, and was told as one that works, as the owner saw on 2027-01-01:
- * "15 / 8 agents" beside "Working 7". Those that are just about to begin have no chat yet. `null`: an older engine does not
- * say which they are.
+ * The agents that have a place, by how the task of each stands, as its mark says it everywhere. Before, one that only waits
+ * was told as one that works, as the owner saw on 2027-01-01: "15 / 8 agents" beside "Working 7". It has no place any more,
+ * but while its tests or its build run. Those that are just about to begin have no chat yet. `null`: an older engine does
+ * not say which they are.
  */
 export function agentsAt({ used, chatIds }: AgentsUsed, chats: readonly Chat[]): MarkCount[] | null {
   if (!chatIds) return null
@@ -293,9 +293,9 @@ export function agentsWords(counts: readonly MarkCount[] | null, { used }: Pick<
 /** Why no more agents begin, or that nothing holds them, for the pointer that rests on how many they are. */
 export function agentsHint(counts: readonly MarkCount[] | null, agents: AgentsUsed): string {
   const { used, of } = agents
-  const now = `Now ${agentsWords(counts, agents)}. One that only waits, like for a command in the background, keeps its place.`
+  const now = `Now ${agentsWords(counts, agents)}. One that only waits, like for you, does not count, unless its tests or its build run.`
   if (of === null) return `${now} Nothing limits how many they are.`
-  return used >= of ? `${now} You allow ${of} at once, so nothing new begins before one ends.` : now
+  return used >= of ? `${now} You allow ${of} at once, so nothing new begins before one ends or only waits.` : now
 }
 
 /** The banner over its chat while it is stopped: who stopped it and when, and what follows from it. */

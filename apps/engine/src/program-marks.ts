@@ -108,8 +108,8 @@ export interface MarkEyes {
   /** Asked only while one runs, because the question starts the service of the simulators otherwise. */
   simulators(): Promise<MarkedSimulator[] | null>
   shutDown(simulator: string): Promise<void>
-  /** Asks a program to end. Nothing is ever ended by force. */
-  signal(id: number, signal: 'SIGTERM'): void
+  /** Asks a program to end. Only what the user ends by hand is ever forced (`SIGKILL`). */
+  signal(id: number, signal: 'SIGTERM' | 'SIGKILL'): void
 }
 
 /** The id of a simulator, and nothing else that `simctl` understands, like "all". */

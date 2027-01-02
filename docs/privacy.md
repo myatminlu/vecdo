@@ -127,7 +127,7 @@ Nearly all of it is in the folder `vecdo` in your home folder, `~/vecdo` on a Ma
 
 In your own project, Vecdo makes branches for its tasks and entries for their worktrees in its git, and a line in `.git/info/exclude`. The copies before each message go through its git too, so files of a task that were never committed can stay in your `.git` until your own git cleans up there. Deleting the task does not take them away there. The sign-ins of Claude, ChatGPT and Google are kept by their own programs, not by Vecdo.
 
-On a Mac and on Linux, Vecdo also looks at the programs of your account that run, to find what a task [left running](../README.md#what-tasks-leave-running). It looks for its own marks in the variables that each was started with, and a password can be beside them there. It keeps nothing but these marks, writes nothing of it down and sends nothing.
+On a Mac and on Linux, Vecdo also looks at the programs of your account that run, to find what a task [left running](../README.md#what-tasks-leave-running). It looks for its own marks in the variables that each was started with, and a password can be beside them there. It keeps nothing but these marks, writes nothing of it down and sends nothing. How busy the computer was in the last ten minutes, which the tab **Computer** shows as charts, are numbers without names: Vecdo has them in the memory alone, and they are gone when its engine ends.
 
 **Save diagnostics** in Settings › General makes a file for somebody who helps you. Vecdo sends it nowhere. It has parts of the newest task and its log unless you leave the task out, and Vecdo hides the secrets that it finds. Look through it before you send it.
 

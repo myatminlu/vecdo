@@ -28,14 +28,14 @@
 }
 
 /*
- * The tasks have their place beside the chat while there is room for both, as wide as `listWidth` says. Once something is
- * opened beside them, both are tabs and as wide as the panel of a task, which it glides to. What is in it has its last width
- * at once, so that it does not wrap anew on the way.
+ * The tasks have their place beside the chat while there is room for both, as wide as `listWidth` says, or as the user made
+ * them by dragging their edge. The computer beside them is as wide, and a page as wide as the panel of a task, which it
+ * glides to. What is in it has its last width at once, so that it does not wrap anew on the way.
  */
 .side {
   flex: none;
   display: flex;
-  width: var(--list-width);
+  width: var(--panel-width);
   min-height: 0;
   overflow: hidden;
   transition: width var(--motion) var(--ease-out);
@@ -44,13 +44,8 @@
 .inside {
   flex: none;
   display: flex;
-  width: var(--list-width);
-  min-height: 0;
-}
-
-.side[data-tabs],
-.side[data-tabs] .inside {
   width: var(--panel-width);
+  min-height: 0;
 }
 
 /* While its edge is dragged it follows the pointer at once. */
@@ -75,7 +70,7 @@
  * and with tabs over all of it.
  */
 .over {
-  --list-width: min(380px, 100%);
+  --panel-width: min(380px, 100%);
   composes: side;
   position: absolute;
   z-index: 5;

@@ -29,10 +29,11 @@ import { bridge } from '../engine.ts'
 import { usageAge, usageLeft } from '../new-conversation/plan.ts'
 import { PanelEdge } from '../panel/PanelEdge.tsx'
 import { attachmentTab, closePage, NO_PAGES, openPage, showPage } from '../panel/pages.ts'
-import { keepPanelWidth, keptPanelWidth, panelMost, panelWidth } from '../panel/tools.ts'
+import { keepPanelWidth, keptPanelWidth, LIST_WIDTH_KEY, panelMost, panelWidth } from '../panel/tools.ts'
 import { useWindowWidth } from '../panel/width.ts'
 import { isInFront } from '../parts/pane.ts'
 import { accountColour, Button } from '../parts/parts.tsx'
+import { type StopsLeft, stopsLeft } from '../parts/StopLeft.tsx'
 import { useSteady } from '../parts/steady.ts'
 import { tasksOf } from '../shell/plan.ts'
 import { shortcutOf, taskKeyOf } from '../shell/shortcuts.ts'
@@ -202,11 +203,16 @@ export function BotPage(props: PageProps) {
   }, [chatId, roomFrom])
   // The tabs are as wide as the panel of a task, and the user drags the same edge.
   const [chosenWidth, setChosenWidth] = useState(keptPanelWidth)
+  // The computer was too wide so, as the owner said on 2027-01-02. It is as wide as the tasks, whose edge the user drags too,
+  // also without tabs, and what they choose for these two is kept apart.
+  const isPage = pages.list.some(({ name, kind }) => name === pages.shown && kind !== 'computer')
+  const [listChosen, setListChosen] = useState(() => keptPanelWidth(LIST_WIDTH_KEY))
   const [resizing, setResizing] = useState(false)
-  const width = panelWidth(chosenWidth, true, wide, useWindowWidth())
+  const width = panelWidth(isPage ? chosenWidth : (listChosen ?? listWidth(wide)), true, wide, useWindowWidth())
   const chooseWidth = (chosen: number | null) => {
-    setChosenWidth(chosen)
-    keepPanelWidth(chosen)
+    if (isPage) setChosenWidth(chosen)
+    else setListChosen(chosen)
+    keepPanelWidth(chosen, isPage ? undefined : LIST_WIDTH_KEY)
   }
   const tabs = pages.list.length > 0
   const open = (tab: BotTab) => {
@@ -227,8 +233,11 @@ export function BotPage(props: PageProps) {
   const under = useContext(Under)
   const seesTasks = chatId !== null && board && !tabShown && !under
   const seesOwn = useSideView().open.includes('bot') && seesTasks
-  const computerNow = useComputer(state.client, 'computer.now', seesTasks && onPages !== undefined)
-  const computerLook = useComputer(state.client, 'computer.look', board && tabShown?.kind === 'computer' && !under)
+  const seesComputer = board && tabShown?.kind === 'computer' && !under
+  // In its tab too, because a look at all programs comes too seldom for the charts while the computer is busy.
+  const computerNow = useComputer(state.client, 'computer.now', onPages !== undefined && (seesTasks || seesComputer))
+  const computerLook = useComputer(state.client, 'computer.look', seesComputer)
+  const stopLeft: StopsLeft = useSteady((ids, data) => stopsLeft(client)(ids, data))
   /** The tabs lie over the chat: over the whole window, or in a narrow one, where nothing of it is left to see. */
   const covered = board && tabs && (whole || !room)
   /** Puts away what stands beside the chat, or over it in a narrow window. The message box has the keys then. */
@@ -321,7 +330,7 @@ export function BotPage(props: PageProps) {
         ref={page}
         className={styles.page}
         data-covered={covered || undefined}
-        style={{ '--panel-width': `${width}px`, '--list-width': `${listWidth(wide)}px` } as CSSProperties}
+        style={{ '--panel-width': `${width}px` } as CSSProperties}
       >
         <div ref={view} className={styles.view} aria-hidden={covered || undefined}>
           <BotChat
@@ -338,7 +347,7 @@ export function BotPage(props: PageProps) {
             onPreview={(shown, projectId, from) => open(tabOfPage(shown, projectId, from))}
           />
         </div>
-        {board && tabs && room && !whole && (
+        {board && room && !(tabs && whole) && (
           <PanelEdge
             row={page}
             width={width}
@@ -398,7 +407,15 @@ export function BotPage(props: PageProps) {
                     />
                   </>
                 }
-                computer={<ComputerView now={computerNow.look} seen={computerLook} onOpenTask={onOpenTask} />}
+                computer={
+                  <ComputerView
+                    now={computerNow.look}
+                    seen={computerLook}
+                    ends={settings?.leftRunning?.ends}
+                    onOpenTask={onOpenTask}
+                    onStop={stopLeft}
+                  />
+                }
                 memory={
                   <MemoryPane
                     client={client}

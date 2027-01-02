@@ -90,6 +90,7 @@ import { PixelV, StillV } from '../parts/PixelV.tsx'
 import { AccountTile, Button, Icon } from '../parts/parts.tsx'
 import { usePicture } from '../parts/picture.ts'
 import { QuoteLine } from '../parts/QuoteLine.tsx'
+import type { StopsLeft } from '../parts/StopLeft.tsx'
 import { TaskMark } from '../parts/TaskMark.tsx'
 import type { AnswerLead } from '../parts/TaskNames.tsx'
 import { type MarkTone, markOf as markOfTask, NAME_OF_MARK, standsWords, toneOfMark } from '../parts/task-marks.ts'
@@ -124,6 +125,7 @@ import type { FamilyLine } from './family.ts'
 import { useFileViewer } from './file-preview.ts'
 import { WentOnLine } from './GoesOn.tsx'
 import { type HoldsAsks, LeftCard, type SignsIn } from './LeftCard.tsx'
+import { LeftLine } from './LeftLine.tsx'
 import type { SendsAnswers } from './left.ts'
 import { type Kept, keptOf, useKept } from './left-answers.ts'
 import { Linked, Markdown, WebLink } from './Markdown.tsx'
@@ -257,6 +259,7 @@ export const Conversation = memo(function Conversation({
   onQuote,
   onPassed,
   onYes,
+  onStopLeft,
   onUndoEnough = null,
   markDone = null,
   docs = null,
@@ -354,6 +357,8 @@ export const Conversation = memo(function Conversation({
   onPassed?: ((passed: PassedOn) => void) | undefined
   /** Sends the yes of the user to what Vecdo shows as left out. Without it, like in an archived task, none. */
   onYes?: SendsYes | undefined
+  /** Ends what the task had left running, like a server. */
+  onStopLeft?: StopsLeft | undefined
   /** Takes back that the user ended the work here, or lets it rest. `null` while that does not hold. */
   onUndoEnough?: (() => Promise<void>) | null
   /** The button that marks the task as done, for the card that says what is left. `null` where that means nothing. */
@@ -1038,6 +1043,8 @@ export const Conversation = memo(function Conversation({
                 )
               }
               if (note.kind === 'notice') return <Note key={block.key}>{note.text}</Note>
+              if (note.kind === 'leftRunning')
+                return <LeftLine key={block.key} note={note} onYes={onYes} onStop={onStopLeft} />
               if (note.kind === 'docker')
                 return (
                   <DockerLine

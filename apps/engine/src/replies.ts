@@ -105,7 +105,7 @@ export function quoteFor(store: Store, chatId: string, { seq, chatId: from = cha
   if (!message) throw gone
   const { text: whole, ...rest } = message
   const part = words !== undefined && isPartOf(words, whole)
-  const isOfSteps = found.event.type === 'notice'
+  const isOfSteps = found.event.type === 'notice' && Boolean(found.event.steps?.length)
   // A yes to one step never becomes one to all of them.
   if (isOfSteps && words !== undefined && !part) throw gone
   // Neither a value that one of the two chats keeps as a secret, nor what clearly looks like one.
@@ -158,8 +158,10 @@ function messageAt(
   if (event.type === 'message.added' && event.letDo) return null
   if (event.type === 'message.added')
     return { seq, at, who: writerOf(event), text: writtenWords(event.text, event.chips) }
-  // What was left out, with the steps that a yes gets done: the answer of the user may be to exactly this.
-  if (event.type === 'notice' && event.steps?.length) return { seq, at, who: 'vecdo', text: event.text }
+  // What was left out, with the steps that a yes gets done, or what became of something that the task had left running,
+  // which the user may want to have again: their answer may be to exactly this.
+  if (event.type === 'notice' && (event.steps?.length || event.programs?.length))
+    return { seq, at, who: 'vecdo', text: event.text }
   if (event.type !== 'text.delta' && !ENDS.has(event.type)) return null
   const said = saidIn(store.eventsOf(turnId))
   const answer = event.type === 'text.delta' ? said.findLast((one) => one.seq <= seq) : said.at(-1)

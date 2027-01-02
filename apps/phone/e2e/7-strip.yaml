@@ -79,7 +79,11 @@ name: The strip over the bar leads to the bot from every page, and back to the s
 - waitForAnimationToEnd:
     timeout: 8000
 - takeScreenshot: 7-told
-# It is the same out of the chat, and back leads through each page once more.
+# It is the same out of the chat, and back leads through each page once more. But first the task has to be ready: then the
+# chat grows and moves, and on its page "Stop" goes, so that what stood beside it comes under the finger.
+- extendedWaitUntil:
+    visible: .*Prepare version 2.4. is ready.*
+    timeout: 60000
 - tapOn:
     id: task-version
 - extendedWaitUntil:

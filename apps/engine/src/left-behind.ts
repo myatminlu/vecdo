@@ -1,11 +1,20 @@
 import { tmpdir } from 'node:os'
 import { setTimeout as sleep } from 'node:timers/promises'
-import type { Chat, ChatEvent, LeftProgram, TaskState, Workspace } from '@vecdo/protocol'
+import {
+  type Chat,
+  type ChatEvent,
+  isSameLeft,
+  type LeftProgram,
+  leftWords,
+  RequestError,
+  SAME_START_MS,
+  type TaskState,
+  type Workspace,
+} from '@vecdo/protocol'
 import { closesInTime } from './closing.ts'
-import { SAME_MS } from './computer.ts'
 import type { ComputerEyes } from './computer-look.ts'
-import { BUSY, type EndTimes, type Found, GAP_MS, type Left, LeftPrograms } from './left-programs.ts'
-import { inWords, type Named, type Stays } from './left-rules.ts'
+import { BUSY, type Ends, type EndTimes, type Found, GAP_MS, type Left, LeftPrograms } from './left-programs.ts'
+import type { Named, Stays } from './left-rules.ts'
 import { isInside, realPath } from './platform.ts'
 import { type MarkEyes, type Marks, marksOf } from './program-marks.ts'
 import type { Store } from './store.ts'
@@ -25,6 +34,8 @@ import type { Store } from './store.ts'
 // - It is only asked to end, never forced, is known by its number and the moment it began right before that, and the chat
 //   and the log say what it was. Its agent hears of it with the next message, and starts it again when it is needed. A
 //   container is only stopped, never removed.
+// - What the user stops by hand (`stop`) ends whoever uses it, and is forced where nothing can be lost by that, but only
+//   what has the same proof.
 //
 // It looks a moment after the engine started, which finds what one before it left, and after each turn that ended, and
 // again and again only while something is left. Many servers end each connection at once, so between two looks it also
@@ -67,6 +78,8 @@ const isOver = ({ stays, clock: { failed, told } }: Pick<Judged, 'stays' | 'cloc
   failed || FOR_GOOD.includes(stays) || (told && SAID.includes(stays ?? ''))
 /** What somebody has before them, or has a part in. */
 const IN_HAND = ['terminal', 'window', 'guest']
+/** What the user may end by hand (`Left.byHand`): a task surely started all of it, and nobody else has a part in it. */
+const BY_HAND: readonly (Stays | null)[] = [null, 'job', 'data', 'socket']
 /** How long the end of the engine waits for a look that is in the middle of something. */
 const LOOK_ENDS_MS = 5_000
 /** How long a task whose folders go waits for what works in them, whatever does not answer. */
@@ -133,6 +146,7 @@ type Kept = Pick<
   | 'getBot'
   | 'getChat'
   | 'getProject'
+  | 'getSettings'
   | 'ledByBot'
   | 'listChats'
   | 'listProjects'
@@ -152,6 +166,9 @@ const span = (ms: number) => {
 const sentence = (words: string) => `${words.charAt(0).toUpperCase()}${words.slice(1)}.`
 const isUnread = ({ readSeq = 0, lastSeq }: Chat) => readSeq < lastSeq
 const isBusy = ({ cores }: Left) => (cores ?? 0) >= BUSY
+/** What a client names something by, as long as it runs. */
+const idOf = ({ key, startedAt }: Left) => `${key} ${startedAt}`
+const isIt = (id: string, left: Left) => isSameLeft(id, idOf(left))
 /** Somebody needs it, or is to find it there, whatever the tasks do. */
 const isHeld = ({ left, isUsed, clock, stays }: Needed) => isUsed || clock.named || isBusy(left) || stays === 'kept'
 
@@ -188,9 +205,9 @@ function usedByNobodyElse(given: readonly Judged[]): Judged[] {
   return all
 }
 
-/** What a part of the computer says is left, like its programs. `null`: nobody can tell. */
+/** What a part of the computer says is left, like its programs. `null`: nobody can tell. `isOfClock`: see `LeftPrograms`. */
 export interface LeftSource {
-  look(): Promise<Found | null>
+  look(isOfClock?: boolean): Promise<Found | null>
 }
 
 /** What is left at one moment, of all parts. */
@@ -199,6 +216,8 @@ interface Look extends Found {
   servers: ReadonlySet<string> | null
   /** Every part could be looked at. */
   all: boolean
+  /** So what is not in it does not run any more. */
+  isWhole: boolean
 }
 const NOBODY: ReadonlySet<string> = new Set()
 
@@ -276,8 +295,19 @@ export class LeftBehind {
     return !task || this.#store.getProject(task.projectId).computer ? {} : this.#marks.of(chatId)
   }
 
+  /** When the engine starts, and when the user changed a setting. */
   begin(): void {
     this.#plan(this.#times.firstMs)
+  }
+
+  /** Whether anything ends by itself. */
+  get #isOn(): boolean {
+    return this.#store.getSettings().leftRunning?.ends !== false
+  }
+
+  /** The same while it looks and ends something, which takes a while: the user may want none of it meanwhile. */
+  get #mayEnd(): boolean {
+    return !this.#closed && this.#isOn
   }
 
   /**
@@ -285,7 +315,7 @@ export class LeftBehind {
    * nobody uses ends with the engine, whatever the clock says. Else the next engine finds it.
    */
   async close(forGood = false): Promise<void> {
-    if (forGood) await this.#quits()
+    if (forGood && this.#isOn) await this.#quits()
     this.#closed = true
     if (this.#timer) clearTimeout(this.#timer)
     await closesInTime(this.#looking ?? Promise.resolve(), LOOK_ENDS_MS)
@@ -360,10 +390,14 @@ export class LeftBehind {
 
   async #lookOnce(): Promise<void> {
     this.#lookAt = Number.POSITIVE_INFINITY
+    if (!this.#isOn) {
+      this.#watches = false
+      return
+    }
     this.#beginsAnew()
-    const found = await this.#found()
+    const found = await this.#found(this.#more, true)
     const isShort = found.left.length > 0 && (await this.#computer?.memory().catch(() => null))?.short === true
-    if (this.#closed) return
+    if (!this.#mayEnd) return
     const judged = this.#judge(found, isShort)
     // What could not be looked at is not forgotten, but of what ended nothing is kept.
     if (found.all)
@@ -372,8 +406,8 @@ export class LeftBehind {
     // Once more, because the first look is old by now, like when somebody connected meanwhile. What only this one finds has
     // a clock that begins now.
     const again = async () => {
-      const now = await this.#found()
-      return this.#closed ? [] : this.#going(this.#judge(now, isShort))
+      const now = await this.#found(this.#more, true)
+      return this.#mayEnd ? this.#going(this.#judge(now, isShort)) : []
     }
     if (this.#going(judged).length > 0) await this.#end(again)
     const open = judged.filter((one) => !isOver(one))
@@ -387,17 +421,75 @@ export class LeftBehind {
     this.#plan(isSoon ? firstMs : Math.max(firstMs, Math.min(everyMs, ...due)))
   }
 
-  async #found(more: readonly LeftSource[] = this.#more): Promise<Look> {
+  async #found(more: readonly LeftSource[] = this.#more, isOfClock = false): Promise<Look> {
+    const seen = await this.#seen(more, isOfClock)
+    return { ...seen, servers: seen.left.length > 0 ? ((await this.#programs?.servers()) ?? null) : NOBODY }
+  }
+
+  async #seen(more: readonly LeftSource[] = this.#more, isOfClock = false): Promise<Omit<Look, 'servers'>> {
     const found: (Found | null)[] = []
     // One after the other, and one that fails, like a Docker that does not answer, holds up no other.
     for (const source of this.#programs ? [this.#programs, ...more] : [])
-      found.push(await source.look().catch(() => null))
+      found.push(await source.look(isOfClock).catch(() => null))
     const seen = found.filter((one) => one !== null)
-    const left = seen.flatMap((one) => one.left)
-    return {
-      ...{ left, apps: new Set(seen.flatMap(({ apps }) => [...apps])), all: seen.length === found.length },
-      servers: left.length > 0 ? ((await this.#programs?.servers()) ?? null) : NOBODY,
+    const apps = new Set(seen.flatMap((one) => [...one.apps]))
+    const all = seen.length === found.length
+    return { left: seen.flatMap((one) => one.left), apps, all, isWhole: all && !seen.some(({ isPart }) => isPart) }
+  }
+
+  /** What the user can stop by hand, by the task that started it, for the tab Computer. */
+  async list(): Promise<Map<string, LeftProgram[]>> {
+    const { left } = await this.#seen()
+    const mine = left.filter(({ byHand }) => BY_HAND.includes(byHand))
+    const byTask = Map.groupBy(mine, ({ chatId }) => this.#taskOf(chatId)?.id ?? '')
+    return new Map([...byTask].map(([task, all]) => [task, all.flatMap((one) => toldOf(one, false))]))
+  }
+
+  /**
+   * The user ends these now, whatever the clock says and whoever uses them, and the chat of each says so. Nothing ends of
+   * which Vecdo cannot tell that a task started all of it. `data`: also what may lose its data. `byBot`: Vecdo Bot does it
+   * for them, because they wrote so.
+   */
+  async stop(ids: readonly string[], { data = false, byBot = false } = {}): Promise<LeftProgram[]> {
+    // Only these are judged: a database waits for none but those of them that may ask it, and no other clock changes.
+    const itsIn = (found: Look): Judged[] =>
+      this.#judge({ ...found, left: found.left.filter((one) => ids.some((id) => isIt(id, one))) }, false)
+    const found = await this.#found()
+    const its = itsIn(found)
+    const wordsOf = (all: readonly Judged[]) => leftWords(all.flatMap(({ left }) => left.named))
+    // What the system does not say may still run, and nobody is told that it does not.
+    const isSeen = found.isWhole || ids.every((id) => its.some(({ left }) => isIt(id, left)))
+    if (!isSeen || its.some(({ left }) => left.byHand === 'unknown'))
+      throw new RequestError(
+        'busy',
+        'Vecdo cannot see now what of this still runs, so it stopped nothing. Try again in a moment.',
+      )
+    if (its.length === 0) throw new RequestError('not_found', 'It does not run any more.')
+    const others = its.filter(({ left }) => !BY_HAND.includes(left.byHand))
+    if (others.length > 0)
+      throw new RequestError('invalid', `Somebody else has a part in ${wordsOf(others)}, so Vecdo does not stop it.`)
+    const loses = its.filter(({ left }) => left.byHand === 'data')
+    if (loses.length > 0 && !data)
+      throw new RequestError('invalid', `The data of ${wordsOf(loses)} may be gone once it stops.`)
+    const look = async () => itsIn(await this.#found())
+    const said = await this.#stopAll(its, look, async (one) => {
+      // Somebody may have a part in it since the first look.
+      if (!BY_HAND.includes(one.left.byHand) || (one.left.byHand === 'data' && !data)) return null
+      return this.#stop(one, { why: null, may: () => !this.#closed, soon: true, byHand: true })
+    })
+    const is = new Map([...said].map(([{ left }, ended]) => [left.key, ended]))
+    // What the system does not know any more has ended too, like together with another one.
+    const then = its.every(({ left }) => is.get(left.key)) ? null : await this.#seen()
+    for (const { left } of its)
+      if (then?.isWhole && !then.left.some((one) => isIt(idOf(left), one))) is.set(left.key, true)
+    for (const all of Map.groupBy(its, ({ left }) => left.chatId).values()) {
+      const gone = all.filter(({ left }) => is.get(left.key) === true)
+      const there = all.filter(({ left }) => is.get(left.key) === false)
+      const who = byBot ? 'Vecdo Bot' : 'You'
+      const words = gone.length > 0 ? `${who} stopped ${wordsOf(gone)}${byBot ? ', as you wrote' : ''}.` : ''
+      this.#tellOf(all[0]?.chat ?? null, words, gone, there, true)
     }
+    return its.flatMap(({ left }) => toldOf(left, is.get(left.key) === true))
   }
 
   /**
@@ -508,7 +600,7 @@ export class LeftBehind {
 
   #clockOf({ key, startedAt, ports }: Left, now: number): Clock {
     const known = this.#clocks.get(key)
-    if (known && Math.abs(known.startedAt - startedAt) <= SAME_MS) return Object.assign(known, { ports })
+    if (known && Math.abs(known.startedAt - startedAt) <= SAME_START_MS) return Object.assign(known, { ports })
     const is = { rested: false, unread: false, busySince: null, told: false, failed: false, named: false }
     const clock: Clock = { startedAt, ports, since: now, ...is }
     this.#clocks.set(key, clock)
@@ -611,63 +703,68 @@ export class LeftBehind {
 
   /** Stops what `look` gives, and says in the chat of each and in the log what it was. `why`: somebody waits for it. */
   async #end(look: () => Promise<Judged[]>, why?: string): Promise<void> {
-    const ended = await this.#stopAll(look, () => !this.#closed, why)
+    const ended = await this.#stopAll(await look(), look, (one) => {
+      const may = () => this.#mayEnd && this.#rests(one.of)
+      return this.#stop(one, { why: why ?? one.why, may, soon: why !== undefined })
+    })
     for (const all of Map.groupBy(ended.keys(), ({ left }) => left.chatId).values()) {
-      for (const one of all) if (ended.get(one) === false) one.clock.failed = true
       const [first] = all as [Judged, ...Judged[]]
-      const of = (is: boolean) => all.filter((one) => ended.get(one) === is).flatMap(({ left }) => left.named)
-      const [gone, there] = [of(true), of(false)]
-      if (gone.length + there.length === 0) continue
-      const again = ' Write here when you need it again, and its agent starts it.'
-      const text = [
-        gone.length > 0
-          ? `Vecdo stopped what this task had left running, ${why ?? first.why}: ${inWords(gone)}.${first.task.archivedAt === null ? again : ''}`
-          : '',
-        there.length > 0 ? `What this task had left running did not end: ${inWords(there)}.` : '',
+      const [gone, there] = [true, false].map((is) => all.filter((one) => ended.get(one) === is)) as [
+        Judged[],
+        Judged[],
       ]
-      this.#tell(first.chat, text.filter(Boolean).join(' '), [...toldOf(gone, true), ...toldOf(there, false)])
+      const named = leftWords(gone.flatMap(({ left }) => left.named))
+      const said = gone.length > 0 ? `Vecdo stopped ${named}, ${why ?? first.why}.` : ''
+      this.#tellOf(first.chat, said, gone, there)
     }
   }
 
+  /** Says in a chat what ended, and what did not and is left alone from then on. */
+  #tellOf(chat: Chat | null, said: string, gone: readonly Judged[], there: readonly Judged[], byUser = false): void {
+    for (const { clock } of there) clock.failed = true
+    if (gone.length + there.length === 0) return
+    const still = there.length > 0 ? `This did not end: ${leftWords(there.flatMap(({ left }) => left.named))}.` : ''
+    this.#tell(chat, [said, still].filter(Boolean).join(' '), [
+      ...gone.flatMap(({ left }) => toldOf(left, true, byUser)),
+      ...there.flatMap(({ left }) => toldOf(left, false)),
+    ])
+  }
+
   /**
-   * Ends what `look` gives, and a database only once nothing else that may ask it is there any more, by a look of its own:
-   * somebody may have come back while the others still ended. `may`: asked right before each. `why`: somebody waits for it,
-   * for this reason. Whether each ended.
+   * Ends these with `stop`, and a database only once nothing else that may ask it is there any more, by a look of its own:
+   * somebody may have come back while the others still ended. Whether each ended.
    */
   async #stopAll(
+    going: readonly Judged[],
     look: () => Promise<Judged[]>,
-    may: () => boolean,
-    why?: string,
+    stop: (one: Judged) => Promise<boolean | null>,
   ): Promise<Map<Judged, boolean | null>> {
     const ended = new Map<Judged, boolean | null>()
-    const stop = (these: readonly Judged[]) =>
-      Promise.all(
-        these.map(async (one) => {
-          const mayNow = () => may() && this.#rests(one.of)
-          ended.set(one, await this.#stop(one, why ?? one.why, mayNow, why !== undefined))
-        }),
-      )
-    const going = await look()
+    const all = (these: readonly Judged[]) => Promise.all(these.map(async (one) => ended.set(one, await stop(one))))
     const others = going.filter(({ left }) => !left.isBase)
-    await stop(others)
+    await all(others)
     if (others.length === going.length) return ended
     const then = others.length > 0 ? await look() : going
-    await stop(then.filter(({ left, askedBy }) => left.isBase && askedBy.every((other) => other.isBase)))
+    await all(then.filter(({ left, askedBy }) => left.isBase && askedBy.every((other) => other.isBase)))
     return ended
   }
 
   /**
-   * Ends one of them, with what the log says of it. `null`: nothing was done, also where it ends already. Where that fails
-   * in the middle, nobody knows that it ended, and none of the others is held up.
+   * Ends one of them, with what the log says of it (`why`), and no word there where the user does it. `null`: nothing was
+   * done, also where it ends already. Where that fails in the middle, nobody knows that it ended, and none of the others
+   * is held up.
    */
-  async #stop(one: Judged, why: string, may: () => boolean, soon: boolean): Promise<boolean | null> {
+  async #stop(
+    one: Judged,
+    { why, may, ...how }: Ends & { why: string | null; may: () => boolean },
+  ): Promise<boolean | null> {
     const { key, named, end } = one.left
     if (this.#ending.has(key)) return null
     this.#ending.add(key)
     try {
-      return await end(() => may() && this.#note(one, why), soon)
+      return await end(() => may() && (why === null || this.#note(one, why)), how)
     } catch (error) {
-      console.error(`What was to end is not known: ${inWords(named)}`, error)
+      console.error(`What was to end is not known: ${leftWords(named)}`, error)
       return false
     } finally {
       this.#ending.delete(key)
@@ -686,7 +783,7 @@ export class LeftBehind {
    */
   #note({ left, chat }: Judged, why: string): boolean {
     if (!chat) return true
-    const title = `Stop ${inWords(left.named)}?`
+    const title = `Stop ${leftWords(left.named)}?`
     if (!chat.lastTurn) return false
     this.#store.pass(chat.lastTurn, { category: 'tool', title, detail: sentence(why), by: 'left' }, null)
     return true
@@ -711,8 +808,7 @@ export class LeftBehind {
     if (why === null || clock.told) return
     clock.told = true
     if (this.#hasTold(one)) return
-    const text = `Still running from this task: ${inWords(left.named)}, ${why} Write here when its agent should stop it.`
-    this.#tell(chat, text, toldOf(left.named, false))
+    this.#tell(chat, `Still running from this task: ${leftWords(left.named)}, ${why}`, toldOf(left, false))
   }
 
   /** Whether its chat says already that it still runs, like from the engine before this one. */
@@ -723,7 +819,7 @@ export class LeftBehind {
       .flatMap(({ id }) => this.#store.eventsOf(id))
       .some(({ event, at }) => {
         const there = event.type === 'notice' ? (event.programs ?? []).filter(({ ended }) => !ended) : []
-        return at >= startedAt && there.length > 0 && inWords(there) === inWords(named)
+        return at >= startedAt && there.length > 0 && leftWords(there) === leftWords(named)
       })
   }
 
@@ -752,7 +848,7 @@ export class LeftBehind {
 
   async #endIn(task: Workspace, may: () => boolean): Promise<void> {
     // One that is archived has no folders any more, and mostly nothing of a task is left, which the marks alone say.
-    if (task.archivedAt !== null) return
+    if (!this.#isOn || task.archivedAt !== null) return
     const chats = new Set(this.#store.listChats(task.id).map(({ id }) => id))
     if (!(await this.#programs?.isOf(chats))) return
     const folders = foldersOf(task)
@@ -766,7 +862,10 @@ export class LeftBehind {
     // Only two looks say whether something is at work.
     await this.#wait(GAP_MS)
     const look = async () => this.#freeIn(this.#judge(await this.#found(more), false, task.id), isIn)
-    await this.#stopAll(look, may, 'because the folders of the task go')
+    await this.#stopAll(await look(), look, (one) => {
+      const mayNow = () => may() && this.#isOn && this.#rests(one.of)
+      return this.#stop(one, { why: 'because the folders of the task go', may: mayNow, soon: true })
+    })
   }
 
   /** What works in the folders of a task that go, and that nobody needs. An emulator needs no folder, so it stays. */
@@ -790,7 +889,12 @@ export class LeftBehind {
   }
 }
 
-const toldOf = (all: readonly Named[], ended: boolean): LeftProgram[] => all.map((one) => ({ ...one, ended }))
+/** What a chat and the tab Computer are told of something: all that belongs together has the same id. */
+function toldOf(left: Left, ended: boolean, byUser = false): LeftProgram[] {
+  const loses = !ended && left.byHand === 'data' ? { loses: true } : {}
+  const more = { ended, id: idOf(left), ...loses, ...(byUser ? { byUser } : {}) }
+  return left.named.map((one: Named) => ({ ...one, ...more }))
+}
 
 /** The folders of a task, also by their names without the links in their paths, which the system says. */
 const foldersOf = ({ path, repositories }: Pick<Workspace, 'path' | 'repositories'>): string[] =>

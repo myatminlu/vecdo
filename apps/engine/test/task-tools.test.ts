@@ -1003,11 +1003,13 @@ test.skipIf(process.platform === 'win32' && !windowsHelper())(
     const lock = join(git('rev-parse', '--absolute-git-dir'), 'index.lock')
     writeFileSync(join(here.workspace.path, '.gitattributes'), 'slow.txt filter=slow\n')
     writeFileSync(join(here.workspace.path, 'slow.txt'), 'slow\n')
-    // git holds the lock of the index while the filter of the file runs.
-    const command = `git -c filter.slow.clean='sleep 60; cat' add slow.txt`
+    // git holds the lock of the index while the filter of the file runs, which says that its program has begun: see
+    // `slowAdd` in windows-stop.test.ts.
+    const command = `git -c filter.slow.clean='sleep 60 & echo yes > started; wait; cat' add slow.txt`
+    const isHeld = () => existsSync(lock) && existsSync(join(here.workspace.path, 'started'))
     const turn = await here.start(tool('run_outside_guard', { command, why: 'It takes long' }))
     // Windows starts PowerShell and git slowly at times on the runners of GitHub.
-    await vi.waitFor(() => expect(existsSync(lock)).toBe(true), { timeout: 60_000, interval: 50 })
+    await vi.waitFor(() => expect(isHeld()).toBe(true), { timeout: 60_000, interval: 50 })
     await client.request('turn.stop', { id: turn.id })
     await vi.waitFor(() => expect(existsSync(lock)).toBe(false), { timeout: 20_000, interval: 100 })
     // The add was stopped, not finished: a git whose filter is ended goes on without it, adds the file and takes its

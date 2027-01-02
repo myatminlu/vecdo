@@ -523,7 +523,9 @@ test('the agents that have a place are told by what each does, so that one that 
   const places = holder.querySelector('[title^="Now 7 work and 8 only wait."]')
   expect(places?.textContent).toBe('78limit 8')
   expect(marks(places)).toEqual(['Working: 7', 'Watching: 8'])
-  expect(places?.getAttribute('title')).toContain('You allow 8 at once, so nothing new begins before one ends.')
+  expect(places?.getAttribute('title')).toContain(
+    'You allow 8 at once, so nothing new begins before one ends or only waits.',
+  )
   // Nothing there says 15, which looked like as many agents that work.
   expect(holder.textContent).not.toContain('15')
   // An older engine does not say which they are.

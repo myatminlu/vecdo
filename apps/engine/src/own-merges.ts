@@ -28,6 +28,7 @@ import {
 } from './instructions.ts'
 import { DIGITS, isOf } from './letters.ts'
 import {
+  type Asleep,
   type Found,
   type Green,
   MergeCard,
@@ -368,6 +369,7 @@ export class OwnMerges {
   readonly #checker: Pick<Checker, 'check'>
   readonly #order: Pick<StandingOrder, 'forTask' | 'mainNow' | 'factsOf'> | null
   readonly #whyNot: (turn: Turn) => string | null
+  readonly #asleep: Asleep
   readonly #note: (text: string, chatId: string) => void
   readonly #pollMs: number
   readonly #waitMs: number
@@ -402,6 +404,7 @@ export class OwnMerges {
     order?: Pick<StandingOrder, 'forTask' | 'mainNow' | 'factsOf'> | undefined
     /** Why nothing is done for the user in a turn now, like after a trip wire of Vecdo Bot, else `null`. */
     whyNot: (turn: Turn) => string | null
+    asleep?: Asleep | undefined
     /** Writes what was merged into the log of Vecdo Bot, where the user sees all that was done for them. */
     note: (text: string, chatId: string) => void
     /** Shorter in tests. */
@@ -416,6 +419,7 @@ export class OwnMerges {
     this.#checker = parts.checker
     this.#order = parts.order ?? null
     this.#whyNot = parts.whyNot
+    this.#asleep = parts.asleep ?? ((_, wait) => wait())
     this.#note = parts.note
     this.#pollMs = parts.pollMs ?? POLL_MS
     this.#waitMs = parts.waitMs ?? WAIT_MS
@@ -439,7 +443,8 @@ export class OwnMerges {
     this.#asking.add(own)
     try {
       for (let other = this.#running.get(workspaceId); other; other = this.#running.get(workspaceId)) {
-        const answer = await other.done.catch(() => null)
+        const { done } = other
+        const answer = await this.#asleep(turn, () => done.catch(() => null))
         // The same asked twice at once has one answer.
         if (answer && other.line === line && !signal.aborted) return answer
       }
@@ -796,14 +801,16 @@ export class OwnMerges {
     // Whenever something took a while, all is looked at again. What the independent check agreed to counts as long as
     // the user has written nothing since, in either of the chats that it reads.
     // Whether nothing goes live was asked before all of this, and somebody may have put the repository on a host since.
+    const afterTheLast = () => this.#asleep(turn, () => this.#afterTheLast(found, { card, signal, live }))
     let isFresh = false
     let saw: string | null = null
     for (let agreedTo = -1; ; ) {
-      const last = live.holds ? await this.#afterTheLast(found, { card, signal, live }) : null
+      const last = live.holds ? await afterTheLast() : null
       if (last) return last
       // The check has to know what is broken there now.
       if (live.broken !== saw) agreedTo = -1
-      const green = await this.#untilGreen(turn, found, { needed: rules.needed, card, signal })
+      const { needed } = rules
+      const green = await this.#asleep(turn, () => this.#untilGreen(turn, found, { needed, card, signal }))
       if ('why' in green) return green
       if (agreedTo !== this.#lastHeard(turn)) {
         card.step({ kind: 'merge', state: 'running', text: 'an independent check looks at it' })
@@ -825,7 +832,7 @@ export class OwnMerges {
         live.says = rules.live
         isFresh = true
       } else if (rules.live !== null && !live.holds) {
-        const last = await this.#afterTheLast(found, { card, signal, live })
+        const last = await afterTheLast()
         if (last) return last
         isFresh = false
       } else return this.#over(turn, signal, found) ?? (rules.live === null || this.#orderFor(turn) ? null : NO_ORDER)

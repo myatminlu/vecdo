@@ -252,13 +252,18 @@ function listJobs() {
   say({ type: 'system', subtype: 'background_tasks_changed', tasks, session_id: session })
 }
 
-/** Runs a command in the background, which ends after `ms`, or when `endJob` says so. */
-function startJob(description, ms) {
+/**
+ * Runs a command in the background, which ends after `ms`, or when `endJob` says so. `step`: the use of a tool that began
+ * it, which the real one names here and nowhere else before the result of that step (2.1.358).
+ */
+function startJob(description, ms, step) {
   const task_id = `b${jobs.size + 1}`
   const task = { task_id, task_type: 'local_bash', description, start_time: Date.now() }
   jobs.set(task_id, { task, timer: ms === undefined ? undefined : setTimeout(() => endJob(task_id), ms) })
   listJobs()
-  say({ type: 'system', subtype: 'task_started', ...task, is_backgrounded: true })
+  const begun = { ...task, ...(step ? { tool_use_id: step } : {}), is_backgrounded: true }
+  say({ type: 'system', subtype: 'task_started', ...begun })
+  return task_id
 }
 
 /** The CLI says at once that one has ended, and tells the agent at its next request, or wakes it with another round. */
@@ -721,6 +726,38 @@ for await (const line of createInterface({ input: process.stdin })) {
     text('it runs in the background')
     end('ok')
     sayState('idle')
+  } else if (request.startsWith('behind ')) {
+    // "behind <file> <command>": runs a command in the background, for which it asks like "run", and which goes on like
+    // "job" until the file is there.
+    const [, file, ...words] = request.split(' ')
+    const command = words.join(' ')
+    const input = { command, run_in_background: true }
+    const id = `behind-${asked.size}`
+    sayState('running')
+    say({
+      type: 'assistant',
+      parent_tool_use_id: null,
+      message: { content: [{ type: 'tool_use', id, name: 'Bash', input }] },
+    })
+    askUs('Bash', input, id).then(() => {
+      const job = startJob(command, undefined, id)
+      const look = setInterval(() => {
+        if (!existsSync(file)) return
+        clearInterval(look)
+        endJob(job)
+      }, 20)
+      const content = `Command running in background with ID: ${job}. Output is being written to: /tmp/${job}.output`
+      say({
+        type: 'user',
+        parent_tool_use_id: null,
+        message: { content: [{ type: 'tool_result', tool_use_id: id, content }] },
+        tool_use_result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: job },
+      })
+      askModel()
+      text('it runs in the background')
+      end('ok')
+      sayState('idle')
+    })
   } else if (request.startsWith('leaves ')) {
     // "leaves <json>": like "job", with the commands `jobs`, which `end` "before" its last request to the model, "during"
     // its answer or right "after" it. `says`: its answer, which goes on `until` a "message" of the user came. `runs`: the

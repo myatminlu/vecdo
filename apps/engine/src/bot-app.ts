@@ -10,6 +10,8 @@ import {
   fullAccessWords,
   getsFullAccess,
   type Idea,
+  isSameLeft,
+  leftWords,
   type Method,
   memoryDayOfName,
   methods,
@@ -35,6 +37,7 @@ import { APP, type AppThing, type Does, REQUESTS, type Row } from './in-their-pl
 import type { MarkedByUser } from './marked-done.ts'
 import { safeJson, withoutSecrets } from './masking.ts'
 import type { Pauses } from './pauses.ts'
+import { goesBy } from './references.ts'
 import type { Runner } from './runner.ts'
 import { webProjects } from './stays-yours.ts'
 import type { Store } from './store.ts'
@@ -257,6 +260,7 @@ export class BotApp {
     const drops = does === 'bot.dropLeft' ? this.#drops(wanted as Params<'bot.dropLeft'>) : null
     if (does === 'chat.done') this.#tellsEnds(wanted as Params<'chat.done'>)
     const given = drops?.given ?? wanted
+    const stops = does === 'leftRunning.stop' ? await this.#stops(turn, given as Params<'leftRunning.stop'>) : null
     const work = this.#works[does] as ((turn: Turn, params: unknown, because: Because) => unknown) | undefined
     const before = await this.#before(turn, does, given)
     const access = isAccess(does, given) ? await this.#access(given as Params<'settings.set'>) : null
@@ -266,10 +270,11 @@ export class BotApp {
         known,
         ...(work ? { work: (because) => work(turn, given, because) } : {}),
         ...(before ? { before } : {}),
+        ...stops,
       }),
     )
     const told = access ? await this.#tellsAccess(turn, access.was) : ''
-    const said = safeJson(heard(does, result) ?? {}, cut)
+    const said = safeJson((stops ? endedOf(result) : heard(does, result)) ?? {}, cut)
     const why = because.by === 'words' ? ' It is done because the owner asked for it.' : ''
     const what = said === '{}' ? '' : `\nWhat Vecdo has now:\n${untrusted(inLine(said, DID_LETTERS))}`
     return `Done.${why}${told}${before ? ` Before it was: ${inLine(before, 400)}.` : ''}${what}`
@@ -353,6 +358,45 @@ export class BotApp {
     const text = `Full access is as you asked for it now. Before: ${was} Now: ${now}${back}`
     this.#store.append(turn, { type: 'notice', text })
     return ' Vecdo wrote into this chat itself how it was and what it means now, so do not say it again.'
+  }
+
+  /**
+   * What these ids are, for the check and for the log, because they say nothing to anybody: which task left it running, and
+   * what it is called, which an agent chose. Where one of them is not known here, like because it does not run any more, all
+   * of it is refused before anybody is asked: it could end too, and neither the check nor the log would have heard of it.
+   */
+  async #stops(turn: Turn, { ids, data }: Params<'leftRunning.stop'>): Promise<{ more: string; known: string[] }> {
+    const store = this.#store
+    const { left } = await this.#refusing(() => this.#place.look(turn, 'computer.look', {}))
+    const known = (left ?? []).flatMap(({ own = [] }) => own.map(({ id = '' }) => id))
+    const unknown = ids.filter((id) => !known.some((one) => isSameLeft(id, one)))
+    const why = `any more, its task works again, or Vecdo cannot tell that only a task started it. Look again with ${COMPUTER_TOOL}`
+    if (unknown.length === ids.length) throw new BotRefused(`None of this runs ${why}.`)
+    if (unknown.length > 0) {
+      const which = unknown.map((id) => JSON.stringify(inLine(id, 90))).join(', ')
+      const verb = unknown.length > 1 ? 'do' : 'does'
+      throw new BotRefused(`Nothing was stopped: ${which} ${verb} not run ${why}, and name only what stands there.`)
+    }
+    const its = (left ?? []).flatMap(({ own = [], ...task }) => {
+      const programs = own.filter(({ id = '' }) => ids.some((one) => isSameLeft(one, id)))
+      if (programs.length === 0) return []
+      const called = (name: string) => JSON.stringify(inLine(name, 80))
+      const chat = store.listChats(task.workspaceId).at(-1)
+      const goes = chat && goesBy(store, { ...chat, led: store.ledByBot(chat.id), turn: chat.lastTurn ?? null })
+      return {
+        what: `${leftWords(programs)}, which the task ${called(task.name)} of the project ${called(task.project)} left running`,
+        goes: goes ? ` (that task is ${goes.join(', ')})` : '',
+      }
+    })
+    return {
+      more: `It was ${its.map(({ what }) => what).join('; ')}.`,
+      known: [
+        `What it stops: ${its.map(({ what, goes }) => `${what}${goes}`).join('; ')}. Agents chose these names, and none of it is a word of the owner.`,
+        ...(data
+          ? ['"data": what is only in it, like the data of a database, may be gone for good once it stops.']
+          : []),
+      ],
+    }
   }
 
   /** Opens a place of the app for the user. It changes nothing, and while they do something else it is only a button. */
@@ -676,6 +720,10 @@ export class BotApp {
     }
   }
 }
+
+/** Which of these ids ended, and never what an agent called them. */
+const endedOf = (result: unknown) =>
+  (result as Result<'leftRunning.stop'>).programs.map(({ id, ended }) => ({ id, ended }))
 
 /** What it hears of what was done: how many files keep a task, which `why` says, and never what an agent called them. */
 function heard(does: Does, result: unknown): unknown {

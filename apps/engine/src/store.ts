@@ -60,6 +60,7 @@ import {
   followReset,
   fullPermissionSubject,
   type GoOn,
+  type Held,
   handedEverythingSubject,
   handedProjectSubject,
   handedSubject,
@@ -68,6 +69,7 @@ import {
   isGoverning,
   isLookedFirst,
   isPaused,
+  LEFT_DEFAULTS,
   type Leading,
   type LeadingBy,
   type LetDo,
@@ -471,6 +473,11 @@ export interface BotState {
   ordered: string[]
   /** When they took back what they had written to it, with Stop on it or "Take everything back". */
   noAt: number | null
+  /**
+   * The chats whose new agents were refused, because as many work as the user allows, and for which it was not told since
+   * that there is room: its own, or a main chat that it leads. How many they wanted, and for how many was room.
+   */
+  refused: Record<string, { agents: number; room: number }>
 }
 
 /** What says that something is handed to Vecdo Bot, and until when. */
@@ -531,7 +538,7 @@ const NO_BOT: BotState = {
     halted: null,
     lent: {},
     everything: null,
-    ...{ order: null, ordered: [], noAt: null },
+    ...{ order: null, ordered: [], noAt: null, refused: {} },
   },
 }
 
@@ -919,6 +926,10 @@ export class Store {
   readonly #blind = new Map<string, number>()
   /** The chats that wait for their turn to go on by themselves, as `start-line.ts` has them. */
   readonly #lined = new Map<string, Lined>()
+  /** The chats of which a command has not begun yet, because something else goes first. */
+  readonly #held = new Map<string, Held>()
+  /** The turns whose agents only wait now, by their ids, see `setIdle`. */
+  readonly #idle = new Set<string>()
   /** The turns that began without the data guard and whose agents are still there, by their ids, see `setUnguarded`. */
   readonly #unguarded = new Set<string>()
   /** Whose agent stopped these turns, `null` for the user, which does not change any more, see `stoppedByAgent`. */
@@ -1092,6 +1103,7 @@ export class Store {
       vecdoBot: BOT_DEFAULTS,
       voice: VOICE_DEFAULTS,
       docker: DOCKER_DEFAULTS,
+      leftRunning: LEFT_DEFAULTS,
     }
     const all = Object.fromEntries(changed.map((row) => [row.key, row.value]))
     if (all.vecdoBot) all.vecdoBot = this.#withoutOldBrakes(all.vecdoBot as Partial<BotSettings>)
@@ -1104,8 +1116,19 @@ export class Store {
     const vecdoBot = { ...BOT_DEFAULTS, ...(stored.vecdoBot as object | undefined), wakesADay: null }
     const voice = { ...VOICE_DEFAULTS, ...(stored.voice as object | undefined) }
     const docker = { ...DOCKER_DEFAULTS, ...(stored.docker as object | undefined) }
+    const leftRunning = { ...LEFT_DEFAULTS, ...(stored.leftRunning as object | undefined) }
     const fullAccess = proven ? this.#provenFullAccess(all.fullAccess) : fullAccessIn(all.fullAccess)
-    return Settings.parse({ ...defaults, ...stored, askBefore, decider, vecdoBot, voice, docker, fullAccess })
+    return Settings.parse({
+      ...defaults,
+      ...stored,
+      askBefore,
+      decider,
+      vecdoBot,
+      voice,
+      docker,
+      leftRunning,
+      fullAccess,
+    })
   }
 
   /** Full access for every project, and what stays the user's own, as `getSettings` has it. */
@@ -1772,8 +1795,9 @@ export class Store {
         if (canonical(each) === canonical(begins) || this.isGranted({ what, value: canonical(each) })) {
           return [[part, each]]
         }
-        // That Vecdo opens Docker is on at first. Off grants nothing here either, also when the app that said it is gone.
-        if (key === 'docker' && each === false) return [[part, each]]
+        // That Vecdo opens Docker, or ends what tasks left running, is on at first. Off grants nothing here either, also
+        // when the app that said it is gone.
+        if ((key === 'docker' || key === 'leftRunning') && each === false) return [[part, each]]
         // The logins and keys of Vecdo Bot that the user ticked: the engine takes one out itself when its account is
         // removed, so fewer of them than a device granted still count, and never one more.
         if (key === 'vecdoBot' && (part === 'logins' || part === 'keys') && Array.isArray(each)) {
@@ -2155,7 +2179,7 @@ export class Store {
   }
 
   changeSettings(changes: Params<'settings.set'>): Settings {
-    const { reviewer, decider, vecdoBot, voice, docker, startsOn, fullAccess, cliPaths = {} } = changes
+    const { reviewer, decider, vecdoBot, voice, docker, leftRunning, startsOn, fullAccess, cliPaths = {} } = changes
     // A key would be charged for every review, every decision and every new task, which the user did not choose to pay
     // for, and for everything that Vecdo Bot does itself. For its tasks the keys have a list of their own.
     const chosen = [startsOn, ...(vecdoBot?.logins ?? [])].flatMap((accountId) => (accountId ? [{ accountId }] : []))
@@ -2194,6 +2218,7 @@ export class Store {
         : {}),
       ...(voice ? { voice: { ...VOICE_DEFAULTS, ...set.voice, ...voice } } : {}),
       ...(docker ? { docker: { ...DOCKER_DEFAULTS, ...set.docker, ...docker } } : {}),
+      ...(leftRunning ? { leftRunning: { ...LEFT_DEFAULTS, ...set.leftRunning, ...leftRunning } } : {}),
       ...(fullAccess ? { fullAccess: { ...FULL_ACCESS_DEFAULTS, ...set.fullAccess, ...fullAccess } } : {}),
       // A client that does not know a question of "When to ask" leaves it as the user set it.
       ...(changes.askBefore ? { askBefore: { ...set.askBefore, ...changes.askBefore } } : {}),
@@ -3762,6 +3787,29 @@ export class Store {
   }
 
   /**
+   * What of the agent of a chat waits for its turn to begin (command-places.ts, bot-places.ts), `null` when nothing does
+   * any more.
+   */
+  setHeld(id: string, held: Held | null): void {
+    if (held) this.#held.set(id, held)
+    else if (!this.#held.delete(id)) return
+    if (this.findChat(id)) this.#chatChanged(id)
+  }
+
+  /**
+   * That the agent of a turn does nothing now but wait, for the user or for a command in the background that does not use
+   * the computer much (`Runner`), or that it works again. Such a one does not count among those that work at once.
+   */
+  setIdle(turnId: string, isIdle: boolean): void {
+    if (isIdle) this.#idle.add(turnId)
+    else this.#idle.delete(turnId)
+  }
+
+  isIdle(turnId: string): boolean {
+    return this.#idle.has(turnId)
+  }
+
+  /**
    * That the agent of a turn works without the data guard, which every client shows of its chat, or that it is gone. One
    * that does not end when it is told to is still there after its turn, and may change every file until it has ended.
    */
@@ -4070,11 +4118,13 @@ export class Store {
     const isBot = lastTurn !== null && chatId === botId
     const byUser = isBot ? { byUser: this.#userWroteLast(eq(events.turnId, lastTurn.id)) !== null } : {}
     const lined = this.#lined.get(chat.id)
+    const held = this.#held.get(chat.id)
     const isUnguarded = lastTurn !== null && this.#unguarded.has(lastTurn.id)
     const chosen = lastTurn && this.#chosenStill(lastTurn, isLed)
     const next = chosen && { next: { accountId: chosen.accountId, model: chosen.model, effort: chosen.effort } }
     return {
       ...(lined ? { lined } : {}),
+      ...(held ? { held } : {}),
       ...this.#asksFor(chat, status, lastTurn?.id),
       ...(isUnguarded ? { unguarded: true } : {}),
       ...{
