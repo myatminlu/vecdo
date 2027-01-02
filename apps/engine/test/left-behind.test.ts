@@ -2501,6 +2501,61 @@ test('once the user wants none of it, nobody looks any more at what was left bef
   expect([...computer.done, ...task.told()]).toEqual([])
 })
 
+test('once the user wants none of it, what was just about to end goes on', async () => {
+  // Two looks with who serves there, and then the one for the signal: at each of them.
+  for (const at of [1, 2, 3, 4, 5]) {
+    const { store, computer, task, make, pass, log } = left()
+    make()
+    task.ends()
+    await pass(30 * MINUTE)
+    const { marks } = computer
+    let asked = 0
+    computer.marks = () => {
+      if (++asked === at) store.changeSettings({ leftRunning: { ends: false } })
+      return marks()
+    }
+    await pass(3 * MINUTE)
+    expect(asked).toBeGreaterThanOrEqual(at)
+    expect([...computer.done, ...task.told(), ...log()]).toEqual([])
+    vi.useRealTimers()
+  }
+})
+
+test('nor is anybody told any more of what stays, when they turn it off while Vecdo looks', async () => {
+  const { store, computer, task, make, pass } = left(setup(), { cores: 1 })
+  make()
+  task.ends()
+  await pass(30 * MINUTE)
+  const { marks } = computer
+  computer.marks = () => {
+    store.changeSettings({ leftRunning: { ends: false } })
+    return marks()
+  }
+  await pass(3 * MINUTE)
+  expect(task.told()).toEqual([])
+})
+
+test.each<[string, (made: ReturnType<typeof left>, behind: LeftBehind) => Promise<unknown>]>([
+  ['by the clock', ({ pass }) => pass(33 * MINUTE)],
+  ['before the folders of its task go', (made, behind) => goes(made, behind, made.task)],
+  ['when Vecdo ends for good', (made, behind) => Promise.all([behind.close(true), made.pass(20_000)])],
+])('a database that waits for its server %s goes on once the user wants none of it', async (_, ends) => {
+  const made = left()
+  const { store, computer, task, server, make, pass, log } = made
+  const database = task.leaves(POSTGRES, { listens: [5433] })
+  const behind = make()
+  task.ends()
+  await pass(2 * MINUTE)
+  // The order for the server is on its way by then.
+  computer.beforeSignal = () => void store.changeSettings({ leftRunning: { ends: false } })
+  await ends(made, behind)
+  expect(computer.done).toEqual([`SIGTERM ${server}`])
+  expect(computer.all.has(database)).toBe(true)
+  // What had ended already is told and stands in the log, and nothing of the other one.
+  expect([...task.told(), ...log().map(({ title }) => title)].join(' ')).not.toContain('postgres')
+  expect(log()).toHaveLength(1)
+})
+
 test('a chat of This computer leaves no marks, because what runs there is for the user', () => {
   const made = setup()
   const here = made.make()

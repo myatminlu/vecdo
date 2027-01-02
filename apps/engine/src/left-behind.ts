@@ -305,6 +305,11 @@ export class LeftBehind {
     return this.#store.getSettings().leftRunning?.ends !== false
   }
 
+  /** The same while it looks and ends something, which takes a while: the user may want none of it meanwhile. */
+  get #mayEnd(): boolean {
+    return !this.#closed && this.#isOn
+  }
+
   /**
    * Before the database closes, and once the agents have ended. `forGood`: nobody looks any more after that, so what
    * nobody uses ends with the engine, whatever the clock says. Else the next engine finds it.
@@ -392,7 +397,7 @@ export class LeftBehind {
     this.#beginsAnew()
     const found = await this.#found(this.#more, true)
     const isShort = found.left.length > 0 && (await this.#computer?.memory().catch(() => null))?.short === true
-    if (this.#closed) return
+    if (!this.#mayEnd) return
     const judged = this.#judge(found, isShort)
     // What could not be looked at is not forgotten, but of what ended nothing is kept.
     if (found.all)
@@ -402,7 +407,7 @@ export class LeftBehind {
     // a clock that begins now.
     const again = async () => {
       const now = await this.#found(this.#more, true)
-      return this.#closed ? [] : this.#going(this.#judge(now, isShort))
+      return this.#mayEnd ? this.#going(this.#judge(now, isShort)) : []
     }
     if (this.#going(judged).length > 0) await this.#end(again)
     const open = judged.filter((one) => !isOver(one))
@@ -699,7 +704,7 @@ export class LeftBehind {
   /** Stops what `look` gives, and says in the chat of each and in the log what it was. `why`: somebody waits for it. */
   async #end(look: () => Promise<Judged[]>, why?: string): Promise<void> {
     const ended = await this.#stopAll(await look(), look, (one) => {
-      const may = () => !this.#closed && this.#rests(one.of)
+      const may = () => this.#mayEnd && this.#rests(one.of)
       return this.#stop(one, { why: why ?? one.why, may, soon: why !== undefined })
     })
     for (const all of Map.groupBy(ended.keys(), ({ left }) => left.chatId).values()) {
@@ -858,7 +863,7 @@ export class LeftBehind {
     await this.#wait(GAP_MS)
     const look = async () => this.#freeIn(this.#judge(await this.#found(more), false, task.id), isIn)
     await this.#stopAll(await look(), look, (one) => {
-      const mayNow = () => may() && this.#rests(one.of)
+      const mayNow = () => may() && this.#isOn && this.#rests(one.of)
       return this.#stop(one, { why: 'because the folders of the task go', may: mayNow, soon: true })
     })
   }
