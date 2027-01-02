@@ -46,7 +46,7 @@ test('once a day in the morning the user is told what happened, never twice, and
   time.ahead += 12 * HOUR + MINUTE
   await vi.waitFor(() => expect(summedOf(chat.events)).toHaveLength(1), PATIENTLY)
   expect(summedOf(chat.events)[0]).toMatch(
-    /^What happened in the last 21 h while you were not asked, from .+ 12:\d\d to .+ 09:\d\d: 1 failed, 1 task finished\. “Broke \*\*it\*\*”: Failed\.$/,
+    /^What happened in the last 21 h while you were not asked, from \w+ \d+, 12:\d\d\sPM to \w+ \d+, 9:\d\d\sAM: 1 failed, 1 task finished\. “Broke \*\*it\*\*”: Failed\.$/,
   )
   // What an app shows as a notification has no word of a task.
   const { told } = await get()
@@ -274,7 +274,7 @@ test('what they never put away stays in the chat when they hand everything over 
   await handEverything(true)
   await vi.waitFor(() => expect(summedOf(chat.events)).toHaveLength(1), PATIENTLY)
   expect(summedOf(chat.events)[0]).toMatch(
-    /^What happened in 3 h while you were not asked, from .+ 12:\d\d to .+ 15:\d\d: 1 failed, nothing ran for 3 h, 1 task finished, 1 task still works\. “Broke”: Failed\.$/,
+    /^What happened in 3 h while you were not asked, from \w+ \d+, 12:\d\d\sPM to \w+ \d+, 3:\d\d\sPM: 1 failed, nothing ran for 3 h, 1 task finished, 1 task still works\. “Broke”: Failed\.$/,
   )
   // They are here, so nothing calls them. The new card counts anew, and does not forget what is still wrong.
   expect((await get()).told).toBeNull()
