@@ -276,10 +276,17 @@ test('what the line, its variables or the settings may turn elsewhere nobody can
   ])
   expect(pushIn(`cd app && git switch dev && git push ${SHOP} ci/runners`)?.writes).toEqual([{ name: 'ci/runners' }])
   // What else is in the line may bring another repository into the folder, or only talk to GitHub.
-  for (const beside of ['gh pr create --title "x" --body "y"', 'gh pr checks 3 --watch', 'gh run list'])
+  for (const beside of [
+    ...['gh pr create --title "x" --body "y"', 'gh pr checks 3 --watch', 'gh run list'],
+    ...['gh -R me/other pr create', 'gh --repo=me/other run list'],
+  ])
     for (const line of [`git push ${SHOP} work && ${beside}`, `${beside}; git push ${SHOP} work`])
       expect(pushIn(line, clone), line).toMatchObject({ to: [SHOP], writes: [{ name: 'work' }] })
-  for (const beside of ['gh repo clone me/other app', 'gh pr checkout 3', 'gh -R me/other pr create', 'cp -R ../x/. .'])
+  for (const beside of [
+    ...['gh repo clone me/other app', 'gh pr checkout 3', 'gh -R me/other pr checkout 3', 'cp -R ../x/. .'],
+    // The value may bring a command of its own.
+    'gh -R $REPO pr create',
+  ])
     expect(pushIn(`${beside} && git push ${SHOP} work`, clone), beside).toMatchObject({ to: null, writes: null })
   // ssh with a key of the user leads nowhere else.
   expect(pushIn(`cd app && GIT_SSH_COMMAND="ssh -i ~/.ssh/id_work" git push ${SHOP} work`)?.to).toEqual([SHOP])

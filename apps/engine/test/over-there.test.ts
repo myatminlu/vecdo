@@ -883,7 +883,7 @@ test('a script that goes there from a file counts by its text, like one in the l
   for (const line of [
     ...["ssh shop-1 'bash -s' < look.sh", 'ssh shop-1 < look.sh', 'cat look.sh | ssh shop-1 bash -s -- a'],
     ...["ssh shop-1 'python3 -I - a' < look.py", "ssh shop-1 'docker exec -i db psql -U shop -At' < look.sql"],
-    `for n in 1 2 3; do date; ssh -o BatchMode=yes shop-1 'bash -s' < ${folder}/look.sh; sleep 5; done`,
+    `for n in 1 2 3; do date; ssh -o BatchMode=yes shop-1 'bash -s' < ${folder.replaceAll('\\', '/')}/look.sh; sleep 5; done`,
     // Written by the line itself, where nothing of that name is there yet.
     `${HEREDOC('cat > new.sh', 'docker ps')}\nssh shop-1 'bash -s' < new.sh 2>&1 | tail -5`,
     `${HEREDOC('mkdir -p look; cat > look/new.sql', 'select 1;')}\nssh shop-1 psql shop < look/new.sql; date`,
