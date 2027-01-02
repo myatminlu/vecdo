@@ -1,7 +1,7 @@
 import { BLANKS, DIGITS, DOTTED, endOf, hasOne, isOf, lettersOf, NAME, partsWith, setOf, wordsIn } from './letters.ts'
 import { around, callsOf, elementsIn, functionsIn } from './line-runs.ts'
 import type { Part } from './parts.ts'
-import { AS_TEXT, type Call, ownWords } from './shell.ts'
+import { AS_TEXT, type Call, ownWords, SPLITS } from './shell.ts'
 import { numberedIn, takesOut } from './shell-values.ts'
 import { assignmentOf, cutBy, namedByOptions, PASSED, variableAt } from './shell-words.ts'
 
@@ -285,6 +285,12 @@ export class SaidIn {
     )
     if (![...moves].every((use) => this.#isSaid(use, 0))) return null
     return [...this.#uses].flatMap(([word, uses]) => (uses.some((use) => moves.has(use)) ? [word] : []))
+  }
+
+  /** Whether a word that has no value is none at all, as it stands outside quotes, like $X of cd $X, which goes home then. */
+  mayBeNone(word: string): boolean {
+    const marks = this.#uses.get(word)?.map(({ call }) => call.marked?.get(word))
+    return marks?.every((its) => typeof its === 'string' && !its.includes(SPLITS)) !== true
   }
 
   /** Nobody can tell anything of it, like after `eval`. */

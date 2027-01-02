@@ -24,7 +24,7 @@ const notOnWindows = test.skipIf(process.platform === 'win32')
 notOnWindows('where a link leads counts, and not how it is written', () => {
   const folder = temporaryFolder()
   for (const name of ['old', 'web']) mkdirSync(join(folder, name))
-  symlinkSync(homedir(), join(folder, 'home'))
+  for (const name of ['home', 'own-files']) symlinkSync(homedir(), join(folder, name))
   symlinkSync(join(folder, 'old'), join(folder, 'web', 'near'))
   const asked = deletesIn(folder)
   for (const line of [
@@ -57,6 +57,17 @@ notOnWindows('where a link leads counts, and not how it is written', () => {
     'cd web/near && rm -rf a',
   ])
     expect(asked(line), line).toEqual([])
+  // Nobody who reads the line sees where a link leads, so that is no line for them.
+  const isForReaders = (line: string) => aboutDeleting(line, folder).every(({ untold }) => untold === true)
+  const top = '$(git rev-parse --show-toplevel)'
+  for (const line of [
+    `cd "${top}/own-files" && rm -rf a`,
+    `cd "${top}/web/../own-files"; rm -rf a`,
+    `rm -rf "${top}/own-files/"`,
+  ])
+    expect([asked(line).length > 0, isForReaders(line)], line).toEqual([true, false])
+  for (const line of [`cd "${top}/web" && rm -rf a`, `rm -rf "${top}/own-files"`])
+    expect([asked(line).length > 0, isForReaders(line)], line).toEqual([true, true])
   // In a chat of This computer a link of its own folder leads out of it as well.
   const here = (line: string) => aboutDeleting(line, folder, true).length
   expect(here('rm -rf home/a')).toBe(1)
@@ -104,7 +115,6 @@ notOnWindows('what stands behind a name without a value is no place of the user 
     // /not-there where mktemp fails.
     'T=$(mktemp -d); rm -rf "$T/not-there"',
     'T=$(mktemp -d "$TMPDIR/shop.XXXXXX"); rm -rf "$T/not-there/a" "$T"',
-    `T="\${TMPDIR%/}"; rm -rf "$T/not-there"`,
     `T=$(mktemp -d); trap 'rm -rf "$T/not-there" "$T"' EXIT; ls`,
   ])
     expect(asked(line), line).toEqual([])
@@ -210,23 +220,44 @@ notOnWindows('a name that is joined to the option which gives it a value is none
     expect(asked(`D=web/dist; ${gives}; rm -rf "$D"`), gives).toEqual([])
 })
 
-notOnWindows('what the braces of a name take off its end or its beginning is known', () => {
-  // None that is temporary, because what lies around it is the user's.
-  const asked = deletesIn('/srv/work/shop')
+notOnWindows('a folder that a name says is the one in which the line gave it', () => {
+  const folder = temporaryFolder()
+  for (const name of ['old', 'web']) mkdirSync(join(folder, name))
+  const asked = deletesIn(folder)
   for (const line of [
-    `for f in a.ts b.ts; do rm -f "web/dist/\${f%.ts}.js"; done`,
-    `F=web/dist/a.ts; rm -rf "\${F%/*}" "\${F%.*}"`,
-    `F=web/dist/a.ts; rm -rf "old/\${F##*/}"`,
+    'D=$PWD/web; cd old; rm -rf "$D/x"',
+    'cd web && D=$PWD && cd .. && rm -rf "$D/x"',
+    'D=$(pwd)/web; cd old; rm -rf "$D/x"',
+    'D=$PWD; (cd ~/Documents; rm -rf "$D/web")',
+    'A=$PWD; D=$A/web; cd old; rm -rf "$D"',
+    `declare -rx D=$PWD/web; rm -rf "\${D:?}/x"`,
   ])
     expect(asked(line), line).toEqual([])
   for (const line of [
-    `B=\${PWD%/*}; rm -rf "$B/a"`,
-    `rm -rf "\${PWD%/*}"`,
-    `F=~/web/a.ts; rm -rf "\${F%/*}"`,
-    `F=web/dist/a.ts; rm -rf "\${F/web/..}"`,
-    `F=web/dist/a.ts; rm -rf "\${F%[a-z]*}"`,
-  ])
-    expect(asked(line), line).toContain('Delete files?')
+    'cd ~/Documents; D=$PWD; cd TASK; rm -rf "$D/x"',
+    'cd ~/Documents; D=$(pwd); cd TASK; rm -rf "$D/x"',
+    'cd ~/Documents && D=~+ && cd TASK && rm -rf "$D/x"',
+    'cd ~/Documents; A=$PWD; D=$A/y; cd TASK; rm -rf "$D"',
+    'pushd ~/Documents; D=$PWD; popd; rm -rf "$D/x"',
+    'for d in a b; do rm -rf "$D/x"; cd ~/Documents; D=$PWD; cd TASK; done',
+    'cd ~/Documents; D=$PWD; cd TASK; cd "$D"; rm -rf x',
+    'cd ~/Documents; D=$PWD; cd TASK; N=$(date +%s); rm -rf "$D/$N"',
+    // What the shell itself changes, or the line.
+    `typeset -L2 D=..a; rm -rf "\${D:?}/x"`,
+    'PWD=~/Documents; D=$PWD/y; rm -rf "$D"',
+    `PWD=~/Documents; export D=$PWD/y; sh -c 'rm -rf "$D"'`,
+    '_=/tmp/a; echo ~/Documents; rm -rf "$_"',
+    // Without a value cd goes home.
+    'F=; cd $F; rm -rf x',
+    'cd $F; rm -rf x',
+  ]) {
+    const its = aboutDeleting(line.replaceAll('TASK', folder), folder)
+    expect(its.length, line).toBeGreaterThan(0)
+    expect(
+      its.every(({ untold }) => untold === true),
+      line,
+    ).toBe(false)
+  }
 })
 
 notOnWindows('what a line deletes only who reads it can tell, where all of that stands there', () => {
@@ -245,6 +276,16 @@ notOnWindows('what a line deletes only who reads it can tell, where all of that 
     'cd "$(git rev-parse --show-toplevel)" && rm -rf dist',
     'f() { rm -rf "$1/x"; }; f "$TMPDIR/a"; f web',
     `N=$(basename "$PWD"); trap 'rm -rf "$TMPDIR/$N"' EXIT; ls`,
+    // What braces take off the end of a name or off its beginning.
+    `for f in a.ts b.ts; do rm -f "web/dist/\${f%.ts}.js"; done`,
+    `F=web/dist/a.ts; rm -rf "\${F%/*}" "\${F%.*}"`,
+    `F=web/dist/a.ts; rm -rf "old/\${F##*/}"`,
+    `T="\${TMPDIR%/}"; rm -rf "$T/not-there"`,
+    // Also with the value of one of its names in its place.
+    'F=web/a; D=$(git rev-parse --show-toplevel); rm -f $F "$D/b"',
+    `D=$(git rev-parse --show-toplevel); for n in a b; do find "$D/dist" -name "$n" -not -path '*/$x/*' -delete; done`,
+    // A text of another language may have the same name.
+    "T=$TMPDIR/a\npython3 - <<'EOF'\nT='/srv/b'\nopen(T+'/c','w').write('x')\nEOF\nrm -f \"$T/d\"",
   ]
   for (const line of lines) expect(isForReaders(line), line).toBe(true)
   // Nobody reads for the chats of This computer, where deleting is asked each time.
@@ -268,8 +309,21 @@ notOnWindows('what a line deletes only who reads it can tell, where all of that 
     'f() { rm -rf "$1/x"; }; f "$TMPDIR/a"; f ~/Documents',
     'cd "$(dirname "$PWD")" && rm -rf dist',
     'N=$(basename "$PWD"); ln -s ~/Documents "$TMPDIR/docs"; rm -rf "$TMPDIR/docs/$N"',
+    'F=~/web/a; D=$(git rev-parse --show-toplevel); rm -f $F "$D/b"',
+    // What else it does nobody sees.
+    'D=$(git rev-parse --show-toplevel); find "$D/dist" -delete $(cat more)',
+    'D=$(git rev-parse --show-toplevel); find "$D/dist" -name a $MORE -delete',
+    // Without a name cd goes home, where mktemp made none.
+    'D=$(mktemp -d); cd $D && rm -rf a',
     // One that is known beside one that is not.
     'N=$(basename "$PWD"); rm -rf "$TMPDIR/$N" ~/Documents/a',
+    // What is left of it then is in a place of the user, or nobody can tell it.
+    `B=\${PWD%/*}; rm -rf "$B/a"`,
+    `rm -rf "\${PWD%/*}"`,
+    `F=~/web/a.ts; rm -rf "\${F%/*}"`,
+    `F=web/dist/a.ts; rm -rf "\${F/web/..}"`,
+    `F=web/dist/a.ts; rm -rf "\${F%[a-z]*}"`,
+    `D=~+; rm -rf "\${D%/*}/x"`,
   ])
     expect(isForReaders(line), line).toBe(false)
 })

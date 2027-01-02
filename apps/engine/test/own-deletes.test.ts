@@ -13,25 +13,19 @@ import { temporaryFolder } from './helpers.ts'
 // On each computer, as where a guard gives an agent one: in sh of Windows it is this one.
 process.env.TMPDIR ??= process.platform === 'win32' ? '/tmp' : tmpdir()
 
+const aboutDeleting = (line: string, folder: string) =>
+  concernsOf(line, folder, folder, 0, 'full').filter(({ title }) => /^(Delete|Empty)/.test(title))
+
 /** What is asked about deleting, with Full access. */
-function deletesIn(folder: string) {
-  return (line: string) =>
-    concernsOf(line, folder, folder, 0, 'full')
-      .map(({ title }) => title)
-      .filter((title) => /^(Delete|Empty)/.test(title))
-}
+const deletesIn = (folder: string) => (line: string) => aboutDeleting(line, folder).map(({ title }) => title)
 
 test('with Full access a task deletes in its own folders and the temporary ones without a question', () => {
   const folder = temporaryFolder()
   for (const name of ['apps', 'old', '.data']) mkdirSync(join(folder, name))
   const script = (name: string, text: string) => writeFileSync(join(folder, '.data', name), text)
   script('env.sh', 'export MODE=test\n')
-  script('a.sh', 'cd "$(dirname "$0")/.."\nexport OUT=$PWD/.data/out\nrm -rf "$OUT" old\n')
-  script(
-    'b.sh',
-    'ROOT="$(cd "$(dirname "$0")/.." && pwd)"\ncd "$ROOT" || exit 1\nold=apps/a.ts\nrm -f $old "$ROOT/b"\n',
-  )
-  script('c.sh', `. ./.data/env.sh\nd=${folder}/.data/shots\nls "$d"\nrm -rf $d/open\n`)
+  script('a.sh', `. ./.data/env.sh\nd=${folder}/.data/shots\nls "$d"\nrm -rf $d/open\n`)
+  script('b.sh', 'rm -rf "$(dirname "$0")/out"\n')
   const asked = deletesIn(folder)
   for (const line of [
     'rm -rf old',
@@ -44,20 +38,36 @@ test('with Full access a task deletes in its own folders and the temporary ones 
     'cd $TMPDIR/p3 && rm -rf prof && pwd',
     'cd "$TMPDIR/server/files" && find . -mindepth 1 -delete && ls',
     'D=/tmp/shop-1/review; cd $D && rm -f out.txt && ls',
-    'D=$(mktemp -d); cd "$D" && rm -rf a; ls',
+    'D=/tmp/shop-1; cd "$D/review" && rm -f out.txt && ls',
     'rm -f /tmp/a.$$ /tmp/b.$$',
     // A function of the line that goes nowhere.
     's() { ls "$@"; }; cd /tmp/a; rm -rf b; s c',
     'run() { ls; }; (cd old && rm -rf a && ls)',
-    // A text of another language has other variables.
-    "T=/tmp/a\npython3 - <<'EOF'\nT='/srv/b'\nopen(T+'/c','w').write('x')\nEOF\nrm -f \"$T/d\"",
-    // A script that says from where it is where it works.
+    // A script, also one that says from where it is where it works.
     'sh .data/a.sh',
     './.data/a.sh',
     'bash .data/b.sh',
-    'sh .data/c.sh',
   ])
     expect(asked(line), line).toEqual([])
+})
+
+test('where the line stands before it deletes is for who reads it, where only running it says that', () => {
+  const folder = temporaryFolder()
+  for (const name of ['apps', 'old', '.data']) mkdirSync(join(folder, name))
+  const script = (name: string, text: string) => writeFileSync(join(folder, '.data', name), text)
+  script('a.sh', 'cd "$(dirname "$0")/.."\nexport OUT=$PWD/.data/out\nrm -rf "$OUT" old\n')
+  script(
+    'b.sh',
+    'ROOT="$(cd "$(dirname "$0")/.." && pwd)"\ncd "$ROOT" || exit 1\nold=apps/a.ts\nrm -f $old "$ROOT/b"\n',
+  )
+  for (const line of ['D=$(mktemp -d); cd "$D" && rm -rf a; ls', 'sh .data/a.sh', './.data/a.sh', 'bash .data/b.sh']) {
+    const its = aboutDeleting(line, folder)
+    expect(its.length, line).toBeGreaterThan(0)
+    expect(
+      its.every(({ untold }) => untold === true),
+      line,
+    ).toBe(true)
+  }
 })
 
 test('the notes of a task are its own, and those of another one are not', () => {
@@ -77,6 +87,9 @@ test('what may be another place than the line seems to say is asked as before', 
   mkdirSync(join(folder, '.data'))
   writeFileSync(join(folder, '.data', 'up.sh'), 'cd "$(dirname "$0")/../../../../../../../.."\nrm -rf Users\n')
   writeFileSync(join(folder, '.data', 'moves.sh'), 'cd ~/Documents\ncd "$(dirname "$0")"\nrm -rf old\n')
+  writeFileSync(join(folder, '.data', 'names.sh'), `sh -c 'rm -rf "$(dirname "$0")/x"' ~/Documents/y\n`)
+  writeFileSync(join(folder, '.data', 'goes.sh'), 'D=$(cd ~/Documents && pwd)\nrm -rf "$D/x"\n')
+  writeFileSync(join(folder, '.data', 'sets.sh'), 'D=~/Documents\n')
   const asked = deletesIn(folder)
   const code = "<<'EOF'"
   for (const line of [
@@ -116,6 +129,13 @@ test('what may be another place than the line seems to say is asked as before', 
     'rm -rf "$(dirname "$0")/../../x"',
     'sh .data/up.sh',
     'sh .data/moves.sh',
+    // A text that another shell runs has a $0 of its own.
+    'sh .data/names.sh',
+    'sh .data/goes.sh',
+    // One that a file gives, which the line takes in, and one that is no variable.
+    'D=/tmp/a; . ./.data/sets.sh; cd "$D"; rm -rf b',
+    `cd ~/Documents; cd '$TMPDIR'; rm -rf b`,
+    `cd ~/Documents; D=/tmp/a; cd '$D'; rm -rf b`,
   ])
     expect(asked(line), line).toContain('Delete files?')
 })

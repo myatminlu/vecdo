@@ -214,6 +214,8 @@ notOnWindowsYet('whose branches these are only who reads the line can tell, wher
     'S=$(git rev-parse --short HEAD); git -C ~/"$S" branch -D other',
     // Where mktemp fails, git works in the folder of the task.
     'D=$(mktemp -d); cd "$D"; git init -q; git update-ref refs/heads/other HEAD',
+    'cd "$(mktemp -d)" && git init -q && git update-ref refs/heads/other HEAD',
+    'D=$(mktemp -d); E=$D; git -C "$E" init -q; git -C "$E" branch -D other',
     // What gives a temporary folder the branches of the project.
     'git worktree add -q "$TMPDIR/new" other; git -C "$TMPDIR/new" branch -D try',
     `git -C ${project} worktree add "$TMPDIR/new"; cd "$TMPDIR/new" && git stash clear`,
