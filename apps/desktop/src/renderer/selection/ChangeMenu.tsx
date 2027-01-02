@@ -128,8 +128,9 @@ function accountSections({ workers, accounts, models, onChange }: Of): MenuSecti
   const row = (account: Account): MenuRow => {
     const { ready, without } = withAccount(workers, account, models)
     const there = modelsOfAccount(account, models)
-    const { text: left, low } = leftLabel(account, model)
-    const at = account.kind === 'login' ? resetOf(account, model) : null
+    const { text, low, old } = leftLabel(account, model)
+    const left = old?.left ?? text
+    const at = account.kind === 'login' ? (old?.age ?? resetOf(account, model)) : null
     const resets = at === '—' ? null : at
     const all = without.length === 0
     return {
@@ -137,7 +138,7 @@ function accountSections({ workers, accounts, models, onChange }: Of): MenuSecti
       lead: <AccountTile account={account} />,
       name: account.label,
       detail: resets ? `${left} · ${resets}` : left,
-      ...(resets ? { title: `${left} is left until it resets ${resets}` } : {}),
+      ...(resets && !old ? { title: `${left} is left until it resets ${resets}` } : {}),
       ...(account.kind === 'key'
         ? {
             note:

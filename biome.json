@@ -6,6 +6,16 @@
   "javascript": { "formatter": { "quoteStyle": "single", "semicolons": "asNeeded" } },
   "overrides": [
     {
+      "includes": ["apps/phone/**"],
+      "linter": {
+        "rules": {
+          "correctness": {
+            "noReactNativeRawText": { "level": "error", "options": { "skip": ["Say", "Title"] } }
+          }
+        }
+      }
+    },
+    {
       "includes": ["apps/engine/test/probes/**"],
       "linter": {
         "rules": {

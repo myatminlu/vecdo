@@ -496,13 +496,16 @@ test('N1: data of a database on this computer is told, with how the project make
 
 test('S9: all of a folder that holds secrets, and more tokens of CLIs, are asked; searches of agents there are refused', () => {
   const home = homeWith(
-    ...['.aws/cli/cache/abc.json', '.fly/config.yml', '.config/stripe/config.toml'],
+    ...['.aws/cli/cache/abc.json', '.aws/login/cache/abc.json', '.fly/config.yml', '.config/stripe/config.toml'],
+    'Library/Application Support/Firefox/Profiles/a.default/logins-backup.json',
     'Library/Application Support/com.vercel.cli/auth.json',
     '.config/github-copilot/apps.json',
     'Library/Application Support/Google/Chrome/Default/Login Data For Account',
   )
   for (const command of [
     'cat ~/.aws/cli/cache/abc.json',
+    'cat ~/.aws/login/cache/abc.json',
+    'cat ~/Library/Application\\ Support/Firefox/Profiles/a.default/logins-backup.json',
     'cat ~/.fly/config.yml',
     'cat ~/.config/stripe/config.toml',
     'cat ~/Library/Application\\ Support/com.vercel.cli/auth.json',

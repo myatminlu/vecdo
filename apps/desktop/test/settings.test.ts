@@ -7,6 +7,8 @@ import {
   type McpServer,
   type Settings,
   type Skill,
+  WITHOUT_METRICS,
+  WITHOUT_TELEMETRY,
 } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import {
@@ -38,6 +40,7 @@ import {
   splitCommand,
   startsHere,
   statusOf,
+  telemetryRow,
   toolName,
   toolsNote,
   withoutDefault,
@@ -175,6 +178,40 @@ test('"Model for new tasks" shows what is chosen, or that the CLI chooses', () =
   expect(effortLabel(chosen, 'claude')).toBe('High')
   expect(effortLabel(chosen, 'codex')).toBe('Model default')
   expect(withoutDefault(chosen, 'claude')).toEqual({ codex: { model: 'gpt', effort: null } })
+})
+
+test('the switch for the telemetry of Claude Code says what goes with it, and never that what is off already is sent', () => {
+  // An older engine turns nothing off, so there is no switch that would do nothing.
+  expect(telemetryRow(settings(), null)).toBeNull()
+
+  const on = settings({ claudeTelemetry: true })
+  const off = settings({ claudeTelemetry: false })
+  const plain = telemetryRow(on, null)
+  expect(plain).toMatchObject({ on: true, fixed: false })
+  expect(plain?.detail).toMatch(/^Claude Code sends them to Anthropic by itself\. Off, it also loses older models/)
+  // It does not read as if nothing went to Anthropic any more, and says from when a change counts.
+  expect(plain?.detail).toContain('Your messages and the code that it reads go to Anthropic either way.')
+  expect(plain?.detail).toContain('from its next turn')
+  const without = telemetryRow(off, null)
+  expect(without).toMatchObject({ on: false, fixed: false })
+  expect(without?.detail).toMatch(/^Claude Code sends none of them to Anthropic\. Off, it also loses older models/)
+  expect(without?.detail).toContain('Your messages and the code that it reads go to Anthropic either way.')
+
+  const started = (metrics: string | null, errors: string | null) => ({ telemetryOff: { metrics, errors } })
+  const both = started('DO_NOT_TRACK', 'DISABLE_ERROR_REPORTING')
+  for (const set of [on, off]) expect(telemetryRow(set, both)).toMatchObject({ on: false, fixed: true })
+  expect(telemetryRow(on, both)?.detail).toContain('Vecdo was started with DO_NOT_TRACK and DISABLE_ERROR_REPORTING')
+  // One of them alone: the switch still turns off the other.
+  const some = telemetryRow(on, started('DISABLE_TELEMETRY', null))
+  expect(some).toMatchObject({ on: true, fixed: false })
+  expect(some?.detail).toMatch(/^Now only error reports, because Vecdo was started with DISABLE_TELEMETRY\. So it /)
+  // What goes with the metrics is gone already, so it does not say that the switch takes it.
+  expect(some?.detail).toContain(WITHOUT_METRICS)
+  const metrics = telemetryRow(on, started(null, 'DISABLE_ERROR_REPORTING'))
+  expect(metrics?.detail).toMatch(/^Now only usage metrics, /)
+  expect(metrics?.detail).toContain(WITHOUT_TELEMETRY)
+  // Off, nothing is sent, so it does not say that a part of it still is.
+  expect(telemetryRow(off, started('DISABLE_TELEMETRY', null))?.detail).toBe(without?.detail)
 })
 
 test('"Who reviews" shows the agent that did the work, or an account and its model; only logins can review', () => {

@@ -165,6 +165,8 @@ export const GOVERNING = [
   'reviewer',
   'cliPaths',
   'cliAutoUpdate',
+  // What Claude Code tells its maker of how the user works.
+  'claudeTelemetry',
   'askBefore',
   'answerAfter',
   'startsOn',

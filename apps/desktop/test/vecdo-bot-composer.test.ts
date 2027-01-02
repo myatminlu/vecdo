@@ -571,14 +571,15 @@ test('once its chat has messages its character sits on the box, and hides from w
     })
   await read(600)
   expect(hides()).toBe(false)
-  await read(580)
-  expect(hides()).toBe(true)
-  // The box grows with the message: the end of the chat stays over it, but not while the user reads higher up.
+  // The box grows with the message: the end of the chat stays over it, but not once the user went up, however little.
   sizes.get(scroller)?.()
   expect(scroller.scrollTop).toBe(900)
-  await read(200)
-  sizes.get(scroller)?.()
-  expect(scroller.scrollTop).toBe(200)
+  for (const top of [580, 200]) {
+    await read(top)
+    expect(hides()).toBe(true)
+    sizes.get(scroller)?.()
+    expect(scroller.scrollTop).toBe(top)
+  }
   // It comes out again once the end shows, also when nobody scrolled there: a shorter message leaves the chat more room.
   await read(580)
   expect(hides()).toBe(true)

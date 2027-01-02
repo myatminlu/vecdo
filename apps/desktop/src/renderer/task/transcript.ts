@@ -1017,6 +1017,12 @@ export const knownOf = ({ before, events }: Pick<Read, 'before' | 'events'>): Ch
 export const blocksAfter = (blocks: Block[], start: number): Block[] =>
   start === 0 ? blocks : blocks.filter((block) => seqOf(block) > start)
 
+/** How many blocks of a chat came after this one. None where it is not there any more, like after Undo. */
+export function countSince(blocks: readonly Pick<Block, 'key'>[], since: string | undefined): number {
+  const at = blocks.findLastIndex(({ key }) => key === since)
+  return at < 0 ? 0 : blocks.length - 1 - at
+}
+
 /** The cards that each card took on, by its id, as they were drawn last. */
 const carried = new Map<string, Carried[]>()
 
