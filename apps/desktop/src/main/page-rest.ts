@@ -56,21 +56,25 @@ export function mayWrite({ key, meta, control, alt }: PressedKey): boolean {
 
 /**
  * Tells of each event of a page, also in a frame of it, whether somebody has drawn or moved something there by now: with
- * the mouse held down, or with a finger, which Chromium gives to the page unless it scrolls with it.
+ * the mouse held down, or with a finger, which Chromium gives to the page unless it scrolls with it. What these events
+ * have is not what the types of Electron say: those of the mouse come without `modifiers`, and one that moves with no
+ * button down says `none` (Electron 45, looked at in scripts/browser-test.mjs).
  */
 export function drawing(): (input: InputEvent) => boolean {
   let held: { x: number; y: number } | null = null
   let finger: 'rests' | 'moves' | 'scrolls' = 'rests'
   return (input) => {
+    const { x, y, button } = input as Omit<MouseInputEvent, 'button'> & { button?: string }
     switch (input.type) {
       case 'mouseDown':
-        held = input as MouseInputEvent
+        held = button === 'left' ? { x, y } : null
         return false
-      case 'mouseMove': {
-        const { x, y, modifiers = [] } = input as MouseInputEvent
-        if (!modifiers.includes('leftbuttondown')) held = null
+      case 'mouseMove':
+        if (button === 'none') held = null
         return held !== null && Math.hypot(x - held.x, y - held.y) > DREW_PX
-      }
+      case 'mouseUp':
+        held = null
+        return false
       case 'touchStart':
         finger = 'rests'
         return false
@@ -85,6 +89,18 @@ export function drawing(): (input: InputEvent) => boolean {
       default:
         return false
     }
+  }
+}
+
+/**
+ * Whether nothing of Vecdo hears what a press in a page chooses: the page still loads, or the press may be in a frame of
+ * it, which may close itself then, like one in which a file is picked. Nor is known what Electron does not say.
+ */
+export function isUnheard(contents: WebContents): boolean {
+  try {
+    return contents.isLoading() || contents.mainFrame.frames.length > 0
+  } catch {
+    return true
   }
 }
 

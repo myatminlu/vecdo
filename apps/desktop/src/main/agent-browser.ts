@@ -108,23 +108,41 @@ const CHANGED =
 const takenBy = (other: string) =>
   `Nothing was clicked: "${other}" would get the click there, and not this element. Click that one, or close what is in the way first.`
 const AGAIN =
-  'Nobody had used this page for a long time, so it loaded again since you used it last: what was open in it, or changed by a script, is not any more, and its elements have other names.'
+  'Nothing was done in the page now. Nobody had used it for a long time, so it loaded again since you used it last: what was open in it, or changed by a script, is not any more, and its elements have other names.'
 const CLOSED = 'The user closed the browser of this task. Open the page again with browser_open when you need it.'
 
 /** What may press something in the page, and so open another one. */
 const PRESSES: ReadonlySet<BrowserCommand['action']> = new Set(['click', 'type', 'press', 'run'])
+/** What needs no page that is there: what the engine asks first, an address to open, and what the console said. */
+const WITHOUT_PAGE: ReadonlySet<BrowserCommand['action']> = new Set(['where', 'open', 'logs'])
+/** How long a command waits for a page that rested, which is less than the engine gives the shortest of them. */
+const BACK_MS = 8_000
 
 /**
- * Does what an agent asked in the page of `tab`, and answers with the page after it. With the first answer that the agent
- * reads of a page that rested since (page-rest.ts) it hears that this one loaded again, also when the user woke it.
+ * Brings back a page that rested since its agent used it last (page-rest.ts), and says so in the place of an answer, once
+ * it is there. Nothing else is done in it by that command: whether the agent may do it the engine judged by the page that
+ * was there before, and this one may have come back as another one, like the sign-in of its site elsewhere. `null` when it
+ * did not rest.
  */
+async function backAgain(browsers: Browsers, tab: string): Promise<string | null> {
+  browsers.wake(tab)
+  const contents = browsers.existing(tab)
+  if (!contents || !browsers.cameBack(tab)) return null
+  const until = Date.now() + BACK_MS
+  while (browsers.cameBack(tab) === 'loads' && Date.now() < until) await wait(50)
+  await loaded(contents, Math.max(until - Date.now(), 0))
+  if (browsers.existing(tab) !== contents) return CLOSED
+  if (browsers.cameBack(tab) === 'loads') return `${AGAIN} It still loads. Try it again in a moment.`
+  browsers.heard(tab)
+  return `${AGAIN} ${browsers.problem(tab) ?? 'Look at it with browser_look first.'}`
+}
+
+/** Does what an agent asked in the page of `tab`, and answers with the page after it. */
 export async function runForAgent(browsers: Browsers, tab: string, command: BrowserCommand): Promise<BrowserReply> {
+  const again = WITHOUT_PAGE.has(command.action) ? null : await backAgain(browsers, tab)
+  if (again !== null) return failure(again)
   const work = () => does(browsers, tab, command)
-  const reply = await (PRESSES.has(command.action) ? browsers.pressedByAgent(tab, work) : work())
-  const isForEngine = reply.ok && (command.action === 'where' || command.action === 'about')
-  if (isForEngine || !browsers.cameBack(tab)) return reply
-  if (!reply.ok) return failure(`${AGAIN}\n\n${reply.error}`)
-  return { ...reply, text: [AGAIN, reply.text].filter(Boolean).join('\n\n') }
+  return PRESSES.has(command.action) ? browsers.pressedByAgent(tab, work) : work()
 }
 
 async function does(browsers: Browsers, tab: string, command: BrowserCommand): Promise<BrowserReply> {
@@ -154,13 +172,6 @@ async function does(browsers: Browsers, tab: string, command: BrowserCommand): P
   const contents = browsers.existing(tab)
   if (!contents || contents.getURL() === '' || contents.getURL() === 'about:blank') {
     return failure('No page is open in the browser of this task. Open one with browser_open.')
-  }
-  // What the console said the app keeps itself. For all else a page that rests loads again first.
-  if (command.action !== 'logs' && browsers.wake(tab)) {
-    await wait(150)
-    await loaded(contents)
-    const problem = browsers.problem(tab)
-    if (problem) return failure(problem)
   }
   await browsers.drive(tab)
   switch (command.action) {

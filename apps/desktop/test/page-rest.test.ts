@@ -27,8 +27,10 @@ const fake = await vi.hoisted(async () => {
     loses: unknown = false
     /** What it says of the field into which an agent wants to type. */
     field: unknown = { ready: true }
-    /** What it says of an element that an agent names. */
-    point: unknown = ''
+    /** Where the address leads now, when that is another one, why it does not load any more, and whether that takes long. */
+    leadsTo: string | null = null
+    fails: number | null = null
+    isSlow = false
     frames: { osProcessId: number; frameTreeNodeId: number }[] = []
     /** The frame that opened it, while that is there and the two can talk to each other. */
     opener: { frameTreeNodeId: number } | null = null
@@ -76,7 +78,6 @@ const fake = await vi.hoisted(async () => {
       if (code.includes('hasBeenActive')) return typeof this.says === 'function' ? this.says() : this.says
       if (code.includes('initEvent')) return typeof this.loses === 'function' ? this.loses() : this.loses
       if (code.includes('not a field to type into')) return this.field
-      if (code.includes('const about = (element)')) return this.point
       return ''
     }
     async executeJavaScript(code: string) {
@@ -99,7 +100,9 @@ const fake = await vi.hoisted(async () => {
       this.arrives(url)
     }
     reload() {
-      this.arrives(this.url)
+      if (this.isSlow) return
+      if (this.fails === null) this.arrives(this.leadsTo ?? this.url)
+      else this.emit('did-fail-load', {}, this.fails, '', this.url, true)
     }
   }
   class View {
@@ -267,54 +270,110 @@ test('Back, Forward and Reload of the page that rests go where they lead, and so
   expect(page.loads.slice(3)).toEqual(['http://localhost:3000/cart'])
 })
 
-test('its agent finds the page loaded again, and hears that what was open in it is gone', async () => {
-  const page = open('shop')
-  await pass(5 * HOUR)
-  const look = runForAgent(browsers, 'shop', { action: 'look' })
-  await pass(MINUTE)
-  expect(await look).toMatchObject({ ok: true, url: SHOP, text: expect.stringContaining('so it loaded again') })
-  expect(page.loads).toHaveLength(2)
-  // Only once: the next answer is about the page alone.
-  const next = runForAgent(browsers, 'shop', { action: 'look' })
-  await pass(MINUTE)
-  expect(await next).toMatchObject({ ok: true, text: '' })
-})
-
-test.each<[string, BrowserCommand, string]>([
-  ['a script gives its result', { action: 'run', script: 'its own' }, 'null'],
-  ['a click finds its element no more', { action: 'click', ref: 'e1' }, 'There is no such element'],
-  ['what the engine asks before a click finds it no more', { action: 'about', ref: 'e1' }, 'There is no such element'],
-])('its agent hears it also when %s', async (_what, command, answer) => {
-  const page = open('shop')
-  page.point = { missing: true }
-  await pass(5 * HOUR)
+/** What an agent gets for a command, once it has been answered. */
+async function answer(command: BrowserCommand, within = MINUTE) {
   const reply = runForAgent(browsers, 'shop', command)
-  await pass(MINUTE)
-  const said = await reply
-  expect(said.ok ? said.text : said.error).toMatch(new RegExp(`so it loaded again.*\n\n${answer}`))
+  await pass(within)
+  return reply
+}
+const LOOK: BrowserCommand = { action: 'look' }
+const CAME_BACK = {
+  ok: false,
+  error: expect.stringMatching(/^Nothing was done .* so it loaded again .* browser_look first\.$/),
+}
+
+test.each<BrowserCommand>([
+  LOOK,
+  { action: 'screenshot' },
+  { action: 'click', ref: 'e1' },
+  { action: 'about', ref: 'e1' },
+  { action: 'type', ref: 'e1', text: 'Blue', submit: true },
+  { action: 'press', key: 'Enter' },
+  { action: 'run', script: 'its own' },
+  { action: 'history', to: 'reload' },
+  { action: 'wait', text: null, seconds: 0 },
+])(
+  'the first command of its agent, like $action, only brings a page back that rested, and says so',
+  async (command) => {
+    const page = open('shop')
+    await pass(5 * HOUR)
+    const { length } = page.scripts
+    expect(await answer(command)).toEqual(CAME_BACK)
+    expect(page.loads).toEqual([SHOP, SHOP])
+    // Nothing of the agent ran in it: only what watches what is typed, and what scrolls it back.
+    expect(page.scripts.slice(length).every((code) => /vecdo\.escape|\[left, top\]/.test(code))).toBe(true)
+    // The next one is done, and hears nothing more of it.
+    expect(await answer(LOOK)).toMatchObject({ ok: true, text: '' })
+  },
+)
+
+test('a page that comes back as another one, like a sign-in elsewhere, gets nothing that was meant for the one before', async () => {
+  const page = open('shop')
+  await pass(5 * HOUR)
+  page.leadsTo = 'https://login.example.com/authorize'
+  // The engine judges a command by this address, so it has to be the one on which the command works.
+  expect(await answer({ action: 'where' })).toMatchObject({ url: SHOP })
+  expect(await answer({ action: 'run', script: 'its own' })).toEqual(CAME_BACK)
+  expect(page.scripts).not.toContain('its own')
+  expect(await answer({ action: 'where' })).toMatchObject({ url: 'https://login.example.com/authorize' })
 })
 
-test('its agent hears it with what it reads itself, also when the user looked at the page first', async () => {
+test('a page that is slow to come back gets nothing either, and its agent hears that in good time', async () => {
   const page = open('shop')
-  page.point = { about: '{}' }
+  await pass(5 * HOUR)
+  page.isSlow = true
+  for (const seconds of [10, 10]) {
+    const said = await answer({ action: 'run', script: 'its own' }, seconds * 1_000 - 1)
+    expect(said).toMatchObject({ ok: false, error: expect.stringContaining('It still loads') })
+  }
+  expect(page.scripts).not.toContain('its own')
+  page.isSlow = false
+  page.arrives(SHOP)
+  expect(await answer({ action: 'run', script: 'its own' })).toEqual(CAME_BACK)
+  expect(page.scripts).not.toContain('its own')
+  expect(await answer({ action: 'run', script: 'its own' })).toMatchObject({ ok: true })
+  expect(page.scripts).toContain('its own')
+})
+
+test('its agent hears it also when the user looked at the page first, and not once they went to another address', async () => {
+  const page = open('shop')
   await pass(5 * HOUR)
   browsers.place('shop', PANEL)
   browsers.place(null, null)
-  // These two only the engine reads.
-  expect(await runForAgent(browsers, 'shop', { action: 'where' })).toMatchObject({ text: '' })
-  const about = runForAgent(browsers, 'shop', { action: 'about', ref: 'e1' })
-  await pass(MINUTE)
-  expect(await about).toMatchObject({ ok: true, text: '{}' })
-  const logs = runForAgent(browsers, 'shop', { action: 'logs' })
-  await pass(MINUTE)
-  expect(await logs).toMatchObject({ ok: true, text: expect.stringContaining('so it loaded again') })
-  // Where the user went to another address meanwhile, nothing of it is left to tell.
+  expect(page.loads).toHaveLength(2)
+  expect(await answer(LOOK)).toEqual(CAME_BACK)
+  expect(page.loads).toHaveLength(2)
   await pass(5 * HOUR)
   browsers.place('shop', PANEL)
   browsers.go('shop', 'http://localhost:3000/cart')
-  const look = runForAgent(browsers, 'shop', { action: 'look' })
+  expect(await answer(LOOK)).toMatchObject({ ok: true, url: 'http://localhost:3000/cart' })
+})
+
+test('a page that cannot come back says why', async () => {
+  const page = open('shop')
+  await pass(5 * HOUR)
+  page.fails = -102
+  const said = await answer(LOOK)
+  expect(said).toMatchObject({ ok: false, error: expect.stringContaining('Nothing answers at localhost:3000.') })
+  // Stopped by the user while it loads, it is as one that stopped by itself.
+  page.fails = null
+  page.arrives(SHOP)
+  await pass(5 * HOUR)
+  page.isSlow = true
+  browsers.place('shop', PANEL)
+  page.emit('did-stop-loading')
+  expect(browsers.problem('shop')).toContain('The page stopped')
+})
+
+test('a page that was closed while its agent waits for it is not there any more', async () => {
+  const page = open('shop')
+  await pass(5 * HOUR)
+  page.isSlow = true
+  const look = runForAgent(browsers, 'shop', LOOK)
+  await pass(1_000)
+  browsers.close('shop')
   await pass(MINUTE)
-  expect(await look).toMatchObject({ ok: true, url: 'http://localhost:3000/cart', text: '' })
+  expect(await look).toMatchObject({ ok: false, error: expect.stringContaining('The user closed the browser') })
 })
 
 test('to ask where the page is, or what its console said, loads nothing', async () => {
@@ -344,6 +403,10 @@ const key = (press: Record<string, unknown>) => [
   { preventDefault() {} },
   { type: 'keyDown', code: '', meta: false, control: false, shift: false, alt: false, ...press },
 ]
+/** What the mouse does, each at a place from the left, as Electron tells it: without `modifiers`. */
+const mouse = (page: Page, ...does: [type: string, x: number, button?: string][]) => {
+  for (const [type, x, button = 'left'] of does) page.emit('input-event', {}, { type, x, y: 10, button, clickCount: 1 })
+}
 /** A finger comes down in the page, and then this. */
 const touches = (page: Page, ...then: string[]) => {
   for (const type of ['touchStart', ...then]) page.emit('input-event', {}, { type })
@@ -356,13 +419,7 @@ const STAYS: [string, (page: Page) => void][] = [
   ['it plays something', (page) => Object.assign(page, { audible: true })],
   ['its DevTools are open', (page) => Object.assign(page, { tools: true })],
   ['the user wrote in it', (page) => page.emit('before-input-event', ...key({ key: 'a' }))],
-  [
-    'the user drew in it',
-    (page) => {
-      page.emit('input-event', {}, { type: 'mouseDown', x: 10, y: 10, modifiers: ['leftbuttondown'] })
-      page.emit('input-event', {}, { type: 'mouseMove', x: 30, y: 10, modifiers: ['leftbuttondown'] })
-    },
-  ],
+  ['the user drew in it', (page) => mouse(page, ['mouseDown', 10], ['mouseMove', 30], ['mouseUp', 30])],
   [
     'the user scrolled in it with a finger, and then drew with one',
     (page) => {
@@ -384,7 +441,7 @@ const STAYS: [string, (page: Page) => void][] = [
     'somebody pressed something in it before it had loaded, which nobody heard',
     (page) => {
       page.loading = true
-      page.emit('input-event', {}, { type: 'mouseDown', x: 10, y: 10, modifiers: ['leftbuttondown'] })
+      mouse(page, ['mouseDown', 10])
       page.loading = false
     },
   ],
@@ -412,6 +469,33 @@ const STAYS: [string, (page: Page) => void][] = [
     (page) => {
       page.says = { pressed: true, holds: false, x: 0, y: 0 }
       page.frames = [{ osProcessId: 7, frameTreeNodeId: 700 }]
+    },
+  ],
+  [
+    'somebody picked something in a frame of it that has closed since',
+    (page) => {
+      page.frames = [{ osProcessId: 7, frameTreeNodeId: 700 }]
+      mouse(page, ['mouseDown', 10])
+      page.frames = []
+    },
+  ],
+  [
+    'a key chose in a frame of it that has closed since',
+    (page) => {
+      page.frames = [{ osProcessId: 7, frameTreeNodeId: 700 }]
+      page.emit('before-input-event', ...key({ key: 'ArrowDown' }))
+      page.frames = []
+    },
+  ],
+  [
+    'Electron did not say whether it has frames when it was pressed',
+    (page) => {
+      const { isLoading } = page
+      page.isLoading = () => {
+        throw new Error('Render frame was disposed before WebFrameMain could be accessed')
+      }
+      mouse(page, ['mouseDown', 10])
+      page.isLoading = isLoading
     },
   ],
   ['pages of its site work together', (page) => (page.workers = [{ url: 'http://localhost:3000/worker.js' }])],
@@ -461,9 +545,13 @@ test('a click, and a finger or keys with which somebody reads, do not hold a pag
   touches(page, 'touchMove', 'touchScrollStarted', 'touchMove', 'touchMove', 'touchEnd')
   touches(page, 'touchMove', 'touchCancel')
   touches(page, 'touchEnd', 'gestureTap')
-  page.emit('input-event', {}, { type: 'mouseDown', x: 10, y: 10, modifiers: ['leftbuttondown'] })
-  page.emit('input-event', {}, { type: 'mouseMove', x: 13, y: 12, modifiers: ['leftbuttondown'] })
-  page.emit('input-event', {}, { type: 'mouseMove', x: 300, y: 300 })
+  mouse(page, ['mouseDown', 10], ['mouseMove', 14], ['mouseUp', 14], ['mouseMove', 300, 'none'])
+  // One of which nobody heard that the button came up, like after something was dragged out of the page.
+  mouse(page, ['mouseDown', 10], ['mouseMove', 14, 'none'], ['mouseMove', 300, 'none'])
+  mouse(page, ['mouseDown', 10, 'right'], ['mouseMove', 300, 'right'], ['mouseUp', 300, 'right'])
+  // And one that says nothing of a button.
+  mouse(page, ['mouseDown', 10], ['mouseUp', 10])
+  page.emit('input-event', {}, { type: 'mouseMove', x: 300, y: 10 })
   for (const pressed of ['ArrowDown', 'PageDown', ' ', 'Enter', 'Tab']) {
     page.emit('before-input-event', ...key({ key: pressed }))
   }

@@ -100,7 +100,16 @@ function script(does: () => void) {
   run(filledScript(true))
 }
 const FORM = `<input id="it"><input id="tick" type="checkbox"><textarea id="note">Hello</textarea>
-<select id="list"><option>a</option><option>b</option></select>`
+<select id="list"><option>a</option><option>b</option></select>
+<select id="many" multiple><option selected>a</option><option>b</option></select>
+<div id="editor" contenteditable="true">Hello</div><div id="shown" contenteditable="false"></div><div id="part"></div>`
+/** The form, with a field in a part that the page keeps apart. */
+function form(): HTMLInputElement {
+  const name = shown(FORM) as HTMLInputElement
+  field('part').attachShadow({ mode: 'open' }).innerHTML = '<input>'
+  return name
+}
+const inPart = () => field('part').shadowRoot?.querySelector('input') as HTMLInputElement
 const field = <T extends HTMLElement>(id: string) => document.getElementById(id) as T
 
 test.each([
@@ -109,6 +118,12 @@ test.each([
   ['ticked a box', () => (field<HTMLInputElement>('tick').checked = true)],
   ['chose in a list', () => (field<HTMLSelectElement>('list').value = 'b')],
   [
+    'chose one more in a list',
+    () => ((field<HTMLSelectElement>('many').options[1] as HTMLOptionElement).selected = true),
+  ],
+  ['wrote in an editor', () => (field('editor').textContent = 'Hello, Aye')],
+  ['wrote in a part that the page keeps apart', () => (inPart().value = 'Aye')],
+  [
     'opened something and wrote there',
     () => {
       document.body.insertAdjacentHTML('beforeend', '<dialog open><input id="name"></dialog>')
@@ -116,18 +131,38 @@ test.each([
     },
   ],
 ])('a page holds something because a script of an agent %s, and told nobody', (_what, does) => {
-  shown(FORM)
+  form()
   script(does)
   expect(holds()).toBe(true)
 })
 
+test('a page may hold something while a script of an agent runs, after one that never ended, and with a frame', () => {
+  form()
+  run(filledScript(false))
+  expect(holds()).toBe(true)
+  run(filledScript(true))
+  expect(holds()).toBe(false)
+  // The first one never ends, and the next one finds the field as that left it.
+  run(filledScript(false))
+  field<HTMLInputElement>('it').value = 'Aye'
+  script(() => {})
+  expect(holds()).toBe(true)
+  Reflect.deleteProperty(globalThis, Symbol.for('vecdo.typed'))
+  run(typedWatchScript())
+  shown('<iframe></iframe>', 'iframe')
+  script(() => {})
+  expect(holds()).toBe(true)
+})
+
 test('a script that only reads, or opens something, leaves nothing in a page, nor does what the page fills in itself', () => {
-  const name = shown(FORM) as HTMLInputElement
+  const name = form()
   script(() => name.value)
   script(() => {
     const more =
       '<input value="Aye"><input type="checkbox" checked><input type="radio"><select><option>a</option></select>'
-    document.body.insertAdjacentHTML('beforeend', `<dialog open>${more}</dialog>`)
+    const editor = '<div contenteditable="true"></div>'
+    document.body.insertAdjacentHTML('beforeend', `<dialog open>${more}${editor}</dialog>`)
+    field('shown').textContent = 'Saved'
   })
   // Between two scripts, like an app that has loaded the name of its user.
   name.value = 'Aye'

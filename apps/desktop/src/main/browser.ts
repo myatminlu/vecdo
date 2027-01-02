@@ -36,6 +36,7 @@ import {
 import {
   couldRest,
   drawing,
+  isUnheard,
   mayWrite,
   othersNeed,
   REST_LOOK_MS,
@@ -65,6 +66,8 @@ const DEVTOOLS_MS = 3_000
  * acts in it first: a menu over the page, or a panel that comes back at once, does not resize it.
  */
 const HIDDEN_SETTLE_MS = 1_500
+/** What is said of a page whose program is not there any more. */
+const STOPPED = 'The page stopped. Reload it to start it again.'
 
 /**
  * The DevTools protocol of a page, attached once: agents act in the page through it, and Vecdo gives a hidden page its
@@ -250,6 +253,8 @@ export class Browsers {
   readonly #settleMs: number
   /** The pages whose program Vecdo ended, or ends now, until somebody uses them again. */
   readonly #resting = new Map<string, Rest>()
+  /** The pages that load again after they rested, until they are there, or something said why not. */
+  readonly #returning = new Set<string>()
   /** The pages that loaded again after they rested, until their agents hear it. */
   readonly #cameBack = new Set<string>()
   /** When somebody used each page last: looked at it, opened an address in it, or its agent did something in it. */
@@ -340,28 +345,37 @@ export class Browsers {
     this.#loads(tab, () => void webContents.loadURL(url).catch(() => {}))
   }
 
-  /** Somebody uses a page. One that rests loads again, where it was scrolled to: `true` says so, so that an agent waits. */
-  wake(tab: string): boolean {
+  /** Somebody uses a page. One that rests loads again, where it was scrolled to. */
+  wake(tab: string): void {
     const rest = this.#resting.get(tab)
     const contents = this.existing(tab)
-    if (!rest || !contents) {
-      if (contents) this.#usedAt.set(tab, this.#now())
-      return false
+    if (!contents) return
+    if (!rest) {
+      this.#usedAt.set(tab, this.#now())
+      return
     }
     this.#loads(tab, () => {
       contents.once('did-finish-load', () => {
         if (contents.getURL() !== rest.url) return
         void contents.executeJavaScriptInIsolatedWorld(AGENT_WORLD, [{ code: scrollBackScript(rest) }]).catch(() => {})
       })
+      this.#returning.add(tab)
       contents.reload()
     })
     this.#cameBack.add(tab)
-    return true
   }
 
-  /** Whether a page rested and loaded again since its agent used it last. It is said once, for the agent. */
-  cameBack(tab: string): boolean {
-    return this.#cameBack.delete(tab)
+  /**
+   * Whether a page rested and loads again since its agent used it last, which the agent has not heard yet (`heard`), and
+   * whether it is there by now. It may come back as another one, like the sign-in of its site.
+   */
+  cameBack(tab: string): 'loads' | 'there' | null {
+    if (!this.#cameBack.has(tab)) return null
+    return this.#resting.has(tab) || this.#returning.has(tab) ? 'loads' : 'there'
+  }
+
+  heard(tab: string): void {
+    this.#cameBack.delete(tab)
   }
 
   /** An agent types, chooses or presses a key in a page, which holds that like what the user writes there. */
@@ -381,6 +395,7 @@ export class Browsers {
     const rest = this.#resting.get(tab)
     const now = () => {
       this.#resting.delete(tab)
+      this.#returning.delete(tab)
       load()
     }
     if (rest && !rest.ended) rest.next = now
@@ -733,7 +748,7 @@ export class Browsers {
     this.#logs.delete(tab)
     for (const pages of [this.#driven, this.#emulated, this.#unsure, this.#blankFirst, this.#covered]) pages.delete(tab)
     for (const pages of [this.#resting, this.#usedAt, this.#holding, this.#sent, this.#coming]) pages.delete(tab)
-    this.#cameBack.delete(tab)
+    for (const pages of [this.#returning, this.#cameBack]) pages.delete(tab)
     this.#fitting.delete(tab)
     clearTimeout(this.#settling.get(tab))
     this.#settling.delete(tab)
@@ -802,11 +817,16 @@ export class Browsers {
       this.#problems.delete(tab)
       tell()
     })
+    contents.on('did-stop-loading', () => {
+      // Stopped before it was there again, like by the user: then there is no page, as after one that stopped by itself.
+      if (this.#returning.delete(tab) && contents.isCrashed()) this.#problems.set(tab, STOPPED)
+    })
     for (const name of ['did-stop-loading', 'did-navigate', 'did-navigate-in-page', 'page-title-updated'] as const) {
       contents.on(name as 'did-stop-loading', tell)
     }
     /** Another page stands there now: what was written in the one before is gone with it. */
     const came = () => {
+      this.#returning.delete(tab)
       this.#holding.delete(tab)
       if ((this.#coming.get(tab) ?? 'GET') === 'GET') this.#sent.delete(tab)
       else this.#sent.add(tab)
@@ -848,7 +868,7 @@ export class Browsers {
         rest.next?.()
         return
       }
-      this.#problems.set(tab, 'The page stopped. Reload it to start it again.')
+      this.#problems.set(tab, STOPPED)
       tell()
     })
     // The keys of Vecdo, like ⌘K, belong to the window also while the page has the keys. Plain Esc stays with fields,
@@ -859,12 +879,11 @@ export class Browsers {
       const watches = [{ code: escapeWatchScript() }, { code: typedWatchScript() }]
       void contents.executeJavaScriptInIsolatedWorld(AGENT_WORLD, watches).catch(() => {})
     })
-    // What the user draws counts as written too, and so does each press while the page loads, because nothing hears yet
-    // what it chose there.
+    // What somebody draws counts as written too, and so does each press of which nothing hears what it chose.
     const draws = drawing()
     contents.on('input-event', (_event, input) => {
       const isPress = input.type === 'mouseDown' || input.type === 'gestureTap'
-      if (draws(input) || (isPress && contents.isLoading())) this.#holding.add(tab)
+      if (draws(input) || (isPress && isUnheard(contents))) this.#holding.add(tab)
     })
     contents.on('before-input-event', (event, input) => {
       const press = {
@@ -872,7 +891,7 @@ export class Browsers {
         ...{ shift: input.shift, alt: input.alt },
       }
       if (input.type !== 'keyDown') return
-      if ((mayWrite(press) || contents.isLoading()) && !isAppKey(press, mac)) this.#holding.add(tab)
+      if (!isAppKey(press, mac) && (mayWrite(press) || isUnheard(contents))) this.#holding.add(tab)
       // A key of the app that is held acts once, like ⇧⌘B, which would open and close the panel while it repeats.
       if (input.isAutoRepeat && isAppKey(press, mac)) return event.preventDefault()
       const action = pageKey(press, mac)

@@ -465,7 +465,7 @@ export function typedWatchScript(): string {
   return `(() => {
   const sym = Symbol.for('vecdo.typed')
   if (globalThis[sym]) return
-  const typed = (globalThis[sym] = { any: false })
+  const typed = (globalThis[sym] = { any: false, said: null })
   const note = () => void (typed.any = true)
   const chooses = (e) => void (e.composedPath().some((one) => one.matches?.(${JSON.stringify(CHOICES)})) && note())
   const hear = (names, heard) => names.forEach((name) => window.addEventListener(name, heard, { capture: true, passive: true }))
@@ -474,21 +474,39 @@ export function typedWatchScript(): string {
 })()`
 }
 
+/** What somebody writes or chooses in, also in a part that the page keeps apart. */
+const FIELDS = 'input, select, textarea, [contenteditable]:not([contenteditable="false"])'
+
 /**
- * Whether a script of an agent filled in a field, which it may do without any event. Run before that script, it keeps
- * what each field says, and `after` it, in the same page, it counts one that says something else as typed. None of that
- * leaves the page.
+ * Whether a script of an agent filled in a field, which it may do without any event that is heard here. Run before that
+ * script, it keeps what each field says, and `after` it, in the same page, it counts one that says something else as
+ * typed. None of that leaves the page. What a script does in a frame nobody sees, nor what one does that never ends: then
+ * something may have been typed.
  */
 export function filledScript(after: boolean): string {
   return `((after) => {
   const typed = globalThis[Symbol.for('vecdo.typed')]
   if (!typed) return
-  const isTicked = (field) => field.type === 'checkbox' || field.type === 'radio'
-  const says = (field) => (isTicked(field) ? field.checked : field.value)
-  // One that came with the script says itself what was in it at first, but a list.
-  const first = (field) => (isTicked(field) ? field.defaultChecked : (field.defaultValue ?? field.value))
-  const fields = [...document.querySelectorAll('input, select, textarea')]
   const { said } = typed
+  if (window.length > 0 || (!after && said)) typed.any = true
+  const fields = []
+  const walk = (root) => {
+    for (const one of root.querySelectorAll('*')) {
+      if (one.matches(${JSON.stringify(FIELDS)})) fields.push(one)
+      if (one.shadowRoot) walk(one.shadowRoot)
+    }
+  }
+  walk(document)
+  const isTicked = (field) => field.type === 'checkbox' || field.type === 'radio'
+  const says = (field) => {
+    if (isTicked(field)) return field.checked
+    return field.options ? [...field.options].map((option) => option.selected).join() : (field.value ?? field.innerHTML)
+  }
+  // One that came with the script says itself what was in it at first, but a list.
+  const first = (field) => {
+    if (isTicked(field)) return field.defaultChecked
+    return field.options ? says(field) : (field.defaultValue ?? '')
+  }
   if (after && said) typed.any ||= fields.some((field) => says(field) !== (said.get(field) ?? first(field)))
   typed.said = after ? null : new Map(fields.map((field) => [field, says(field)]))
 })(${after})`
@@ -497,15 +515,18 @@ export function filledScript(after: boolean): string {
 /**
  * What a page says before it rests (page-rest.ts): whether anybody pressed something in it, which Chromium knows also of
  * its frames, whether something was typed or chosen in it, and where it is scrolled to. Where nobody watched what was
- * typed, something may have been.
+ * typed, or a script of an agent still runs, something may have been.
  */
 export function restScript(): string {
-  return `(() => ({
-  pressed: navigator.userActivation.hasBeenActive,
-  holds: globalThis[Symbol.for('vecdo.typed')]?.any ?? true,
-  x: window.scrollX,
-  y: window.scrollY,
-}))()`
+  return `(() => {
+  const typed = globalThis[Symbol.for('vecdo.typed')]
+  return {
+    pressed: navigator.userActivation.hasBeenActive,
+    holds: !typed || typed.any || typed.said !== null,
+    x: window.scrollX,
+    y: window.scrollY,
+  }
+})()`
 }
 
 /**

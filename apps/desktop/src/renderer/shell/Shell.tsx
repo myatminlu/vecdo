@@ -85,6 +85,7 @@ import { after, type Dropped, droppedOf, NEW_IDEA, savedIdea, textOfDropped } fr
 import { NewConversation } from '../new-conversation/NewConversation.tsx'
 import { modelName, type Place, placeParams } from '../new-conversation/plan.ts'
 import { useNotifications } from '../notify/useNotifications.ts'
+import { atWork } from '../panel/at-work.ts'
 import { changePages, NO_PAGES, showPage, type TaskPages } from '../panel/pages.ts'
 import { isOfShell } from '../panel/terminal-keys.ts'
 import {
@@ -380,15 +381,11 @@ export function Shell({
   /** The task on the screen, whose browser the user may see in its panel. */
   const shownTask = route.kind === 'task' ? route.workspaceId : null
 
-  // The page of a task whose agent works, or waits for an answer, stays as it is, however long that takes. Others rest
-  // when nobody uses them for long (main/page-rest.ts).
-  const atWork = data.chats
-    .filter(({ status }) => status === 'running' || status === 'waiting')
-    .map(({ workspaceId }) => workspaceId)
-    .join(' ')
+  // The app hears whose pages of the browser stay as they are (panel/at-work.ts).
+  const working = atWork(data.chats, data.followUps).join(' ')
   useEffect(() => {
-    if (data.loaded) bridge?.browser.atWork(atWork === '' ? [] : atWork.split(' '))
-  }, [data.loaded, atWork])
+    if (data.loaded) bridge?.browser.atWork(working === '' ? [] : working.split(' '))
+  }, [data.loaded, working])
 
   // The page of the browser of a task ends when the task is gone or archived, and so does its dot.
   const browsing = data.workspaces

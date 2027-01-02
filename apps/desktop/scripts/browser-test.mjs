@@ -107,6 +107,11 @@ const ASKS = `<!doctype html><title>Asks</title>
 <button style="position: absolute; left: 10px; top: 10px; width: 100px; height: 30px"
 onclick="open(location.origin.replace('127.0.0.1', 'localhost') + '/green', 'login', 'width=480,height=600')">Sign in</button>`
 
+/** A page that has something picked in a frame, which is gone right after that. */
+const PICKS = `<!doctype html><title>Picks</title><style>body { margin: 0 }</style>
+<iframe style="width: 200px; height: 60px; border: 0" srcdoc="<button onclick='parent.picked()'>Pick a file</button>"></iframe>
+<script>window.picked = () => { document.querySelector('iframe').remove(); window.file = 'a.txt' }</script>`
+
 /** What a browser says of itself, in a page, in a frame of another site and in the workers. */
 const NAMES = `<!doctype html><title>Names</title><script>
 window.names = Promise.all([
@@ -127,6 +132,8 @@ const WORKER =
 
 /** The names of the browser in what it asked of the server. */
 const asked = new Set()
+/** How often the page was asked for that leads to another site from the second time on, like once a session is over. */
+let led = 0
 const server = createServer((request, response) => {
   asked.add(request.headers['user-agent'])
   response.setHeader('content-type', request.url === '/worker.js' ? 'text/javascript' : 'text/html')
@@ -134,6 +141,14 @@ const server = createServer((request, response) => {
   if (request.url === '/site') return response.end(SITE)
   if (request.url === '/sign-in') return response.end(SIGN_IN)
   if (request.url === '/asks') return response.end(ASKS)
+  if (request.url === '/picks') return response.end(PICKS)
+  if (request.url === '/form')
+    return response.end('<!doctype html><title>Form</title><form method="post" action="/sent"></form>')
+  if (request.url === '/sent') return response.end(`<!doctype html><title>${request.method}</title>`)
+  if (request.url === '/leads' && led++ > 0) {
+    response.writeHead(302, { location: `http://localhost:${server.address().port}/green` })
+    return response.end()
+  }
   if (request.url === '/frame') return response.end(SITE.slice(0, SITE.indexOf('<a ')))
   if (request.url === '/names') return response.end(NAMES)
   if (request.url === '/name') return response.end("<script>parent.postMessage(navigator.userAgent, '*')</script>")
@@ -587,8 +602,6 @@ async function frames(base) {
 
 /** Pages that nobody uses rest: their programs end, and they come back as they were. In the app this takes 4 hours. */
 async function rests(window, base) {
-  const { Browsers } = await import('../src/main/browser.ts')
-  const { runForAgent } = await import('../src/main/agent-browser.ts')
   const REST = 2_500
   const heard = []
   const browsers = new Browsers(listening(window, heard), { restMs: REST, restLookMs: 250 })
@@ -597,6 +610,25 @@ async function rests(window, base) {
   const program = (tab) => browsers.existing(tab).getOSProcessId()
   const PANEL = { x: 10, y: 10, width: 500, height: 400 }
 
+  // What the user does, as the DevTools protocol and Electron do it for them here, because the page is hidden.
+  const tell = (tab, method, params) => browsers.existing(tab).debugger.sendCommand(method, params)
+  const mouse = async (tab, ...does) => {
+    for (const [type, x, y, button = 'left'] of does)
+      await tell(tab, 'Input.dispatchMouseEvent', {
+        ...{ type, x, y, button, clickCount: type === 'mouseMoved' ? 0 : 1 },
+        buttons: button === 'none' || type === 'mouseReleased' ? 0 : 1,
+      })
+  }
+  const press = (tab, x, y) => mouse(tab, ['mousePressed', x, y], ['mouseReleased', x, y])
+  const finger = async (tab, y) => {
+    const touch = (type, ...touchPoints) => tell(tab, 'Input.dispatchTouchEvent', { type, touchPoints })
+    await touch('touchStart', { x: 50, y })
+    for (const step of [1, 2, 3, 4, 5]) await touch('touchMove', { x: 50 + step * 4, y: y - step * 15 })
+    await touch('touchEnd')
+  }
+  const key = (tab, keyCode) => {
+    for (const type of ['keyDown', 'keyUp']) browsers.existing(tab).sendInputEvent({ type, keyCode })
+  }
   /** What an agent does in an order of its own: the element by its name, and what it writes there, or a click on it. */
   const order = async (tab, ...does) => {
     const { text } = await agent(tab, { action: 'open', url: `${base}/order` })
@@ -610,75 +642,163 @@ async function rests(window, base) {
       if (!done.ok) check(`an agent does "${name}" in an order`, false, done.error)
     }
   }
-  await order('chose', ['Size', 'M'])
-  await order('step', ['Name', 'Aye'], ['Next'])
-  await order('picked', ['Red'])
-  await order('noted', ['Note', 'Ring twice'])
-  await order('pressed', ['b'])
-  await order('filled')
-  await agent('filled', { action: 'run', script: "document.querySelector('input').value = 'Aye'" })
-  await order('opened', ['Menu'])
-  await agent('opened', { action: 'run', script: "document.querySelector('input').value" })
-  // The user signs with a finger, as on a Windows with a touch screen, and scrolls another page with one.
-  const finger = async (tab, y) => {
-    const touch = (type, ...at) =>
-      browsers.existing(tab).debugger.sendCommand('Input.dispatchTouchEvent', { type, touchPoints: at })
-    await touch('touchStart', { x: 50, y })
-    for (const step of [1, 2, 3, 4, 5]) await touch('touchMove', { x: 50 + step * 4, y: y - step * 15 })
-    await touch('touchEnd')
-  }
-  await order('signed')
-  await finger('signed', 390)
-  await agent('scrolled', { action: 'open', url: `${base}/long` })
-  await wait(300)
-  await finger('scrolled', 500)
-  await order('went', ['Name', 'Aye'], ['Long'])
+  const script = (tab, code) => agent(tab, { action: 'run', script: code })
 
-  // The user presses it, as above.
+  /** What holds a page: what is done in it, and what stands there then. */
+  const STAYS = [
+    ['an agent chose in a list', () => order('a', ['Size', 'M']), 'size.value', 'M'],
+    ['an agent wrote in a step that is gone', () => order('b', ['Name', 'Aye'], ['Next']), 'document.forms.length', 0],
+    ['a part of its own list was chosen', () => order('c', ['Red']), 'window.colour', 'Red'],
+    ['its own editor took what an agent wrote', () => order('d', ['Note', 'Ring']), 'window.noted', 'Ring'],
+    ['a key of an agent did something', () => order('e', ['b']), 'window.keys', 'b'],
+    [
+      'a script of an agent filled in a field',
+      async () => {
+        await order('f')
+        await script('f', "document.querySelector('input').value = 'Aye'")
+      },
+      "document.querySelector('input').value",
+      'Aye',
+    ],
+    [
+      'the mouse drew',
+      async () => {
+        await order('g')
+        await mouse('g', ['mousePressed', 50, 390], ['mouseMoved', 70, 360], ['mouseReleased', 90, 340])
+      },
+      'window.drawn > 0',
+      true,
+    ],
+    [
+      'a finger drew',
+      async () => {
+        await order('h')
+        await finger('h', 390)
+      },
+      'window.drawn > 0',
+      true,
+    ],
+    [
+      'the user pressed a letter, without a field',
+      async () => {
+        await order('i')
+        key('i', 'a')
+        await wait(100)
+      },
+      'window.keys',
+      'a',
+    ],
+    [
+      'something was picked in a frame that has closed since',
+      async () => {
+        await agent('j', { action: 'open', url: `${base}/picks` })
+        // A frame may be there later than its page.
+        await until(async () => {
+          await press('j', 40, 20)
+          return inPage('j', "window.file === 'a.txt'")
+        })
+      },
+      'window.file',
+      'a.txt',
+    ],
+    [
+      'there is the answer to what was sent',
+      async () => {
+        await agent('k', { action: 'open', url: `${base}/form` })
+        await script('k', 'document.forms[0].submit()')
+        await waitForTitle(browsers, 'k', 'POST')
+      },
+      'document.title',
+      'POST',
+    ],
+    [
+      // On a site of its own, because such a worker holds all pages of its site.
+      'pages of its site share a worker',
+      () => agent('l', { action: 'open', url: `${base.replace('127.0.0.1', 'localhost')}/names` }),
+      'document.title',
+      'Names',
+    ],
+    [
+      'it says that something would be lost',
+      () => agent('m', { action: 'open', url: `${base}/long/unsaved` }),
+      'document.title',
+      'Long',
+    ],
+  ]
+  // And what holds none.
+  const RESTS = [
+    ['only a menu was opened', () => order('opened', ['Menu'])],
+    [
+      'a script only read',
+      async () => {
+        await order('scripted')
+        await script('scripted', "document.querySelector('input').value")
+      },
+    ],
+    [
+      'the mouse only clicked and moved on',
+      async () => {
+        await order('clicked')
+        await press('clicked', 50, 390)
+        await mouse('clicked', ['mouseMoved', 200, 340, 'none'])
+      },
+    ],
+    [
+      'a finger only scrolled',
+      async () => {
+        await agent('scrolled', { action: 'open', url: `${base}/long` })
+        await wait(300)
+        await finger('scrolled', 500)
+      },
+    ],
+    [
+      'the user only pressed a key to read on',
+      async () => {
+        await agent('paged', { action: 'open', url: `${base}/long` })
+        key('paged', 'PageDown')
+      },
+    ],
+    ['something was written in the page before it', () => order('went', ['Name', 'Aye'], ['Long'])],
+  ]
+  const held = STAYS.map((_, n) => String.fromCharCode('a'.charCodeAt(0) + n))
+  const free = ['opened', 'scripted', 'clicked', 'scrolled', 'paged', 'went']
+  // While their agents work none of them rests, so that a busy computer has time for all of this.
+  browsers.atWork([...held, ...free, 'asks', 'leads', 'read', 'agent'])
+  for (const [, does] of [...STAYS, ...RESTS]) await does()
+
   await agent('asks', { action: 'open', url: `${base}/asks` })
-  for (const type of ['mousePressed', 'mouseReleased'])
-    await browsers
-      .existing('asks')
-      .debugger.sendCommand('Input.dispatchMouseEvent', { type, x: 30, y: 25, button: 'left', clickCount: 1 })
+  await press('asks', 30, 25)
   await until(() => heard.length > 0)
   const signIn = heard[0]?.[2]
-
+  await agent('leads', { action: 'open', url: `${base}/leads` })
   browsers.go('read', `${base}/red`)
   await waitForTitle(browsers, 'read', 'Red')
   browsers.go('read', `${base}/long`)
-  await until(async () => (await inPage('read', 'scrollTo(0, 3000); scrollY')) === 3000)
-  browsers.go('unsaved', `${base}/long/unsaved`)
+  await until(async () => (await inPage('read', 'scrollTo(0, 3000); scrollY').catch(() => 0)) === 3000)
   await agent('agent', { action: 'open', url: `${base}/long` })
-  await agent('typed', { action: 'open', url: `${base}/long` })
-  const field = (await agent('typed', { action: 'look' })).text.match(/\[?(e\d+)\]?[^\n]*/)?.[1]
-  const typed = await agent('typed', { action: 'type', ref: field, text: 'Not sent yet', submit: false })
-  check('an agent writes in a page', typed.ok && (await inPage('typed', 'field.value')) === 'Not sent yet', typed.error)
   browsers.place(null, null)
+  await wait(REST)
+  check(
+    'none rests while its agent works',
+    [...held, ...free, 'read', 'agent'].every((tab) => program(tab) > 0),
+  )
+  browsers.atWork([])
 
   const isOver = await until(() => program('read') === 0 && program('agent') === 0)
   check('a page that nobody uses gives its program back', isOver, `${program('read')} and ${program('agent')}`)
-  // The last one in which something was done was looked at after these.
-  await wait(REST)
+  // Each was looked at once more by now.
+  await wait(1_000)
   const state = browsers.state('read')
   check(
     'and keeps its tab, its address and its history, without a word of a problem',
     state.title === 'Long' && state.url === `${base}/long` && state.canGoBack && state.problem === null,
     JSON.stringify(state),
   )
-  check('one in which something is written stays', (await inPage('typed', 'field.value')) === 'Not sent yet')
-  check('and one that says that something would be lost', program('unsaved') > 0)
-  for (const [what, tab, script, kept] of [
-    ['one in which an agent chose in a list', 'chose', 'size.value', 'M'],
-    ['one whose step in which an agent wrote is done and gone', 'step', 'String(document.forms.length)', '0'],
-    ['one in which a part of its own list was chosen', 'picked', 'window.colour', 'Red'],
-    ['one whose own editor took what an agent wrote', 'noted', 'window.noted', 'Ring twice'],
-    ['one that took a key of an agent', 'pressed', 'window.keys', 'b'],
-    ['one that a script of an agent filled in', 'filled', "document.querySelector('input').value", 'Aye'],
-    ['one in which a finger drew', 'signed', 'String(window.drawn > 1)', 'true'],
-  ]) {
-    const stands = program(tab) > 0 ? await inPage(tab, script) : 'its program has ended'
-    check(`${what} stays`, stands === kept, stands)
+  for (const [n, [what, , code, kept]] of STAYS.entries()) {
+    const stands = program(held[n]) > 0 ? await inPage(held[n], code) : 'its program has ended'
+    check(`it stays when ${what}`, stands === kept, String(stands))
   }
+  for (const [n, [what]] of RESTS.entries()) check(`it rests when ${what}`, program(free[n]) === 0)
   check(
     'one whose window for a sign-in with another site is still open stays, and so does that',
     program('asks') > 0 && program(signIn) > 0 && program(signIn) !== program('asks'),
@@ -686,33 +806,33 @@ async function rests(window, base) {
   )
   browsers.close(signIn)
   check('until that is closed', await until(() => program('asks') === 0))
-  check('one in which only a menu was opened rests', program('opened') === 0)
-  check('and one that a finger only scrolled', program('scrolled') === 0)
-  const went = browsers.state('went')
-  check(
-    'and so does one that came after the one in which something was written',
-    program('went') === 0 && went.url === `${base}/long`,
-    went.url,
-  )
+  check('a page that leads elsewhere by now rests like any', program('leads') === 0)
+  browsers.atWork(['read', 'agent', 'leads'])
 
   browsers.place('read', PANEL)
   await until(() => program('read') > 0 && !browsers.state('read').loading)
-  const now = () => inPage('read', '[scrollY, sessionStorage.visits, innerWidth].join()')
+  const now = () => inPage('read', '[scrollY, sessionStorage.visits, innerWidth].join()').catch(() => '')
   const isBack = await until(async () => (await now()) === '3000,2,500')
   check('it comes back in the panel, where it was scrolled to, with what it kept', isBack, await now())
   browsers.act('read', 'back')
   check('and goes back to the page before it', await waitForTitle(browsers, 'read', 'Red'))
   browsers.place(null, null)
 
-  const shown = await agent('agent', { action: 'screenshot' })
-  check('its agent hears that it loaded again', shown.ok && /so it loaded again/.test(shown.text), shown.error)
+  const first = await agent('agent', { action: 'screenshot' })
+  check('its agent hears that it loaded again', !first.ok && /so it loaded again/.test(first.error), first.error)
   const own = await inPage('agent', "innerWidth + 'x' + innerHeight")
   check('and has it at the size of a laptop', own === '1280x800', own)
-  const again = await agent('agent', { action: 'look' })
-  check('once', again.ok && !/so it loaded again/.test(again.text), again.error)
-  const gone = await agent('opened', { action: 'click', ref: 'e1' })
-  const isTold = !gone.ok && /so it loaded again.*\n\nThere is no such element/.test(gone.error)
-  check('also when what it wants to press is not there any more', isTold, gone.error)
+  const next = await agent('agent', { action: 'screenshot' })
+  check('once, and then gets what it wants', next.ok && next.picture !== null, next.error)
+
+  // The engine let the script go for the site that was there before.
+  const acted = await script('leads', 'window.acted = true')
+  const [where, there] = [browsers.state('leads').url, await inPage('leads', 'String(window.acted)')]
+  check(
+    'a page that comes back on another site gets nothing that was meant for the one before',
+    !acted.ok && where.startsWith('http://localhost:') && there === 'undefined',
+    `${where} ${there}`,
+  )
   browsers.closeAll()
 }
 
