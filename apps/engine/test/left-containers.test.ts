@@ -349,14 +349,18 @@ test('a server and its database in a network of their own end together, the data
 })
 
 test('a database goes on for a server of its project, in a container of its own or in none', async () => {
-  const { computer, containers, database, task, its, make, pass } = setup()
+  const made = setup()
+  const { computer, containers, database, task, its, make, pass } = made
   task.begin()
   await containers.start(database(), its)
   const web = containers.make('shop-web', { project: its.projectId, image: 'shop-web', ports: [8080] })
   await containers.start(web, its)
-  const server = task.leaves('/opt/homebrew/bin/node', { listens: [5173] })
+  // Of another task, which has nothing to do with this one.
+  const other = made.add('The page')
+  other.begin()
+  const server = other.leaves('/opt/homebrew/bin/node', { listens: [5173] })
   make()
-  task.ends()
+  for (const one of [task, other]) one.ends()
   // Its page is open, and the pool of the server has let its connections to the database go.
   const chrome = computer.start('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')
   computer.use(server, chrome)
@@ -372,6 +376,23 @@ test('a database goes on for a server of its project, in a container of its own 
   containers.used.clear()
   await pass(36 * MINUTE)
   expect(containers.done.slice(1)).toEqual(['POST shop-web stop?t=60', 'POST shop-db stop?t=-1'])
+})
+
+test('a container behind a page that somebody has open is used with it', async () => {
+  const { computer, containers, task, its, make, pass } = setup()
+  task.begin()
+  const api = containers.make('shop-api', { project: its.projectId, image: 'shop-api', ports: [8080] })
+  await containers.start(api, its)
+  const server = task.leaves('/opt/homebrew/bin/node', { listens: [5173] })
+  const chrome = computer.start('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')
+  computer.use(server, chrome)
+  make()
+  task.ends()
+  await pass(5 * HOUR)
+  expect(containers.done).toEqual([])
+  computer.ends(chrome)
+  await pass(36 * MINUTE)
+  expect(containers.done).toEqual(['POST shop-api stop?t=60'])
 })
 
 test.each([

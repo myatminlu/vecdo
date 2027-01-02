@@ -36,7 +36,11 @@ export const ENGINE = 100
 export class PretendComputer implements MarkEyes {
   readonly all = new Map<number, One>()
   uses: Use[] = []
+  /** Who is connected by a socket in a folder. */
+  byFile: Use[] = []
   readonly abroad = new Set<number>()
+  /** What is connected to something itself, besides those of `uses`. */
+  readonly clients = new Set<number>()
   readonly windows = new Set<number>()
   /** What is also asked by a socket in a folder. */
   readonly sockets = new Set<number>()
@@ -67,7 +71,7 @@ export class PretendComputer implements MarkEyes {
     const id = more.id ?? this.#next++
     this.all.set(id, {
       ...{ id, parent: 1, file, own: true, started: Date.now(), ended: 0, memory: 0, folder: null },
-      ...{ mark: null, shows: true, keep: false, terminal: false, bySystem: false, simulator: false },
+      ...{ mark: null, shows: true, keep: false, terminal: false, bySystem: false, simulator: null },
       ...{ listens: [], cores: 0, deaf: [], over: false, lingers: false },
       ...more,
     })
@@ -78,7 +82,9 @@ export class PretendComputer implements MarkEyes {
     const one = this.all.get(id)
     if (one?.lingers) Object.assign(one, { over: true, mark: null, shows: false, listens: [], cores: 0, folder: null })
     else this.all.delete(id)
-    this.uses = this.uses.filter(({ to, by }) => to !== id && by !== id)
+    const goesOn = ({ to, by }: Use) => to !== id && by !== id
+    this.uses = this.uses.filter(goesOn)
+    this.byFile = this.byFile.filter(goesOn)
     for (const each of this.all.values()) if (each.parent === id) each.parent = 1
   }
 
@@ -87,10 +93,13 @@ export class PretendComputer implements MarkEyes {
     this.uses.push({ to, by })
   }
 
-  /** A simulator of Apple begins, with the program of the system that leads to all that runs in it. */
-  boots(id: string, mark: string | null, keep = false): number {
+  /**
+   * A simulator of Apple begins, with the program of the system that leads to all that runs in it. `says`: which one that
+   * program is of.
+   */
+  boots(id: string, mark: string | null, { keep = false, says = true } = {}): number {
     this.booted.push({ id, name: 'iPhone 18', mark, keep })
-    return this.start('/Library/Developer/launchd_sim', { simulator: true, shows: false })
+    return this.start('/Library/Developer/launchd_sim', { simulator: says ? id : '', shows: false })
   }
 
   #marks(): Map<number, Marked> {
@@ -106,7 +115,8 @@ export class PretendComputer implements MarkEyes {
 
   #around = () => ({
     listens: new Map([...this.all.values()].filter(({ listens }) => listens.length > 0).map((o) => [o.id, o.listens])),
-    ...{ uses: this.uses, abroad: this.abroad, windows: this.windows, sockets: this.sockets },
+    ...{ uses: [...this.uses, ...this.byFile], abroad: this.abroad, windows: this.windows, sockets: this.sockets },
+    clients: new Set([...this.clients, ...this.abroad, ...this.uses.map(({ by }) => by)]),
   })
 
   #programs = (): Programs => ({
@@ -137,7 +147,7 @@ export class PretendComputer implements MarkEyes {
     this.booted = this.booted.filter(({ id }) => id !== simulator)
   }
 
-  signal = (id: number, signal: 'SIGTERM' | 'SIGKILL'): void => {
+  signal = (id: number, signal: 'SIGTERM'): void => {
     const before = this.beforeSignal
     this.beforeSignal = null
     before?.()
@@ -179,9 +189,9 @@ export function setup({ more = [] as LeftSource[] } = {}) {
   }
   const { id: accountId } = store.addAccount({ id: randomUUID(), family: 'claude', label: 'S', home: '/h' } as never)
   const shop = project('shop')
-  const task = (name = 'The API', { projectId = shop, leadChatId = null as string | null } = {}) => {
+  const task = (name = 'The API', { projectId = shop, leadChatId = null as string | null, folder = '/work' } = {}) => {
     const id = randomUUID()
-    const path = join('/work', id)
+    const path = join(folder, id)
     store.addWorkspace({ id, projectId, name, branch: `vecdo/${id}`, path, base: null, copy: false, leadChatId })
     const chatId = store.createChat({ id: randomUUID(), workspaceId: id, title: name }).id
     const { [TASK_MARK]: mark = null } = marks.of(chatId)

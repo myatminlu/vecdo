@@ -239,6 +239,7 @@ export class LeftContainers {
       ...{ chatId: this.#chatOf(runs.get(first.id)?.task ?? '') ?? '', named: all.map(namedOf), folder: null },
       ...{ ports, words: [], stays: against.find(([is]) => is)?.[1] ?? null },
       ...{ isBase: all.some((one) => one.isBase), asks: all.some((one) => !one.isBase && one.ports.length > 0) },
+      mayWork: false,
       ...{ shared: all.some(({ image }) => isTunnel(image.replace(/^.*\/|[:@].*$/g, ''))), ofProject: true },
       cores: busy.reduce<number>((sum, one) => sum + (one ?? 0), 0),
       ...{ ids: new Set<number>(), users: new Set(isUsed ? [0] : []) },

@@ -7,6 +7,7 @@ import {
   leftSince,
   mayNeedData,
   namedIn,
+  reaches,
   type Stays,
   type Tree,
   treesOf,
@@ -155,7 +156,10 @@ test('only what servers of databases are called says that one has data, never wh
     if (more.listens === undefined) it.sockets.add(id)
     return { why: why(), isOfProject: isOfProject(only(), it.seen().around) }
   }
-  for (const name of ['postgres', 'mysqld', 'mariadbd', 'mongod', 'redis-server', 'clickhouse-server', 'minio'])
+  const servers = ['postgres', 'mysqld', 'mariadbd', 'mongod', 'redis-server', 'clickhouse-server', 'minio']
+  for (const name of [...servers, 'arangod', 'rethinkdb', 'keydb-server', 'dragonfly', 'qdrant', 'weaviate'])
+    expect(of(`/opt/homebrew/bin/${name}`, { listens: [61_234] })).toEqual({ why: null, isOfProject: true })
+  for (const name of ['meilisearch', 'typesense-server'])
     expect(of(`/opt/homebrew/bin/${name}`, { listens: [61_234] })).toEqual({ why: null, isOfProject: true })
   // At work, like a copy of a whole database, also when they have a socket of their own.
   for (const name of ['mysqldump', 'mysqld_safe', 'mongodump', 'mongosh', 'pg_dump', 'redis-cli', 'beam.smp'])
@@ -294,6 +298,29 @@ test('who is connected from outside, and who may reach it from another computer'
   const browser = computer()
   browser.it.abroad.add(browser.leaves('/work/shop/chrome-headless-shell'))
   expect(isShared(browser.only(), browser.it.seen().around)).toBe(false)
+})
+
+test('what is connected to something itself may be at work while it waits for an answer', () => {
+  const { it, leaves, only } = computer()
+  const shell = leaves('/bin/sh')
+  const script = leaves('/opt/homebrew/bin/node', { parent: shell })
+  const may = () => reaches(only(), it.seen())
+  expect(may()).toBe(false)
+  // To a database elsewhere, or a page of this computer.
+  it.clients.add(script)
+  expect(may()).toBe(true)
+  it.clients.clear()
+  // By a socket, only to what is known as a database: a helper that tells of changed files has everybody connected.
+  const watchman = it.start('/opt/homebrew/bin/watchman')
+  it.byFile.push({ to: watchman, by: script })
+  expect(may()).toBe(false)
+  it.byFile.push({ to: it.start('/opt/pg/bin/postgres'), by: script })
+  expect(may()).toBe(true)
+  // Who is connected to it says nothing of that.
+  const other = computer()
+  const server = other.leaves('/opt/homebrew/bin/node', { listens: [5173] })
+  other.it.use(server, other.it.start('/usr/bin/curl'))
+  expect(reaches(other.only(), other.it.seen())).toBe(false)
 })
 
 test('adb, which holds every emulator, uses one only while somebody uses adb', () => {
