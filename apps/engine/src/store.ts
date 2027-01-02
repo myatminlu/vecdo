@@ -1311,11 +1311,12 @@ export class Store {
         .run()
   }
 
-  /** What became of them, the newest first: of all notes or of one, and since a time. */
-  noteChanges({ note, since }: { note?: string; since?: number }): NoteChangeRow[] {
+  /** What became of them, the newest first: of all notes or of one, since a time, and only what the user did or the bot. */
+  noteChanges({ note, since, by }: { note?: string; since?: number; by?: 'user' | 'bot' }): NoteChangeRow[] {
     const some = and(
       note === undefined ? undefined : eq(botNoteChanges.note, note),
       since === undefined ? undefined : gte(botNoteChanges.at, since),
+      by && (by === 'user' ? isNull(botNoteChanges.turnId) : isNotNull(botNoteChanges.turnId)),
     )
     return this.#db.select().from(botNoteChanges).where(some).orderBy(desc(botNoteChanges.at), desc(sql`rowid`)).all()
   }

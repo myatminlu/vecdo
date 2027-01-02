@@ -270,7 +270,7 @@ function pageEnd(text: string, from: number): number {
 /** From here on an entry is the old one in other words, by the pairs of letters that both have. */
 const REWORDED = 0.5
 /** More pairs of entries than this are not compared. */
-const MOST_COMPARED = 20_000
+const MOST_COMPARED = 5_000
 
 function pairsIn(text: string): Map<string, number> {
   const letters = [...plain(text)]
@@ -760,9 +760,7 @@ export class BotNotes {
    * read it before they did, or know it from elsewhere.
    */
   #notAgain({ askedAt }: OfTurn, note: Note, changes: readonly NoteChange[], now: string): void {
-    const rows = this.#history
-      .noteChanges({ note: note.name, since: this.#now() - KEPT_MS })
-      .filter(({ turnId }) => turnId === null)
+    const rows = this.#history.noteChanges({ note: note.name, since: this.#now() - KEPT_MS, by: 'user' })
     if (rows.length === 0) return
     const fresh = [...changes, { under: '', was: null, now }]
     for (const { under, was, now: text } of fresh) {
@@ -876,17 +874,21 @@ export class BotNotes {
   /** What it took out itself in the last 30 days and does not stand there again, as `find` shows it. */
   #gone(name: string, has: (text: string) => boolean): { where: string; entry: string }[] {
     const rows = this.#history
-      .noteChanges({ since: this.#now() - KEPT_MS, ...(name ? { note: name } : {}) })
-      .filter(({ turnId, was }) => turnId !== null && was !== null)
+      .noteChanges({ since: this.#now() - KEPT_MS, by: 'bot', ...(name ? { note: name } : {}) })
+      .filter(({ was }) => was !== null)
       .slice(0, GONE)
-    return rows.flatMap(({ note: of, at, under, was, now }) => {
-      const note = noteOf(of)
-      const stands = new Set(entriesOf(this.#textOf(note)).map(({ text }) => sameAs(text)))
-      const what = now === null ? 'went from' : 'was changed in'
+    const standIn = new Map(
+      [...new Set(rows.map(({ note }) => note))].map((one) => [
+        one,
+        new Set(entriesOf(this.#textOf(noteOf(one))).map(({ text }) => sameAs(text))),
+      ]),
+    )
+    return rows.flatMap(({ note, at, under, was, now }) => {
+      const what = `${now === null ? 'went from' : 'was changed in'} your ${noteOf(note).what}`
       return foundIn(was ?? '', under, has)
-        .filter(({ entry }) => !stands.has(sameAs(entry)))
+        .filter(({ entry }) => !standIn.get(note)?.has(sameAs(entry)))
         .map((one) => ({
-          where: `Gone: this ${what} your ${note.what} on ${clock(at)}${one.under && `, under "${inLine(one.under, 80)}"`}`,
+          where: `Gone: this ${what} on ${clock(at)}${one.under && `, under "${inLine(one.under, 80)}"`}`,
           entry: one.entry,
         }))
     })

@@ -1,11 +1,9 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "65886a2b-077f-4914-a50b-8c9325d4ec68",
+  "id": "0fa79615-8cd2-4382-9a0a-73484e6ce7a7",
   "prevIds": [
-    "4d481f9b-a1f8-40cd-8b0c-2f8ac4eb5866",
-    "936fef4a-b084-49ee-82e3-c42237fe1b2f",
-    "a22df5de-ccfb-44fb-816e-c6076e044db4"
+    "4e1aad63-057b-4124-913e-ca85d7a5c684"
   ],
   "ddl": [
     {
@@ -4630,6 +4628,10 @@
       "columns": [
         {
           "value": "chat_id",
+          "isExpression": false
+        },
+        {
+          "value": "created_at",
           "isExpression": false
         }
       ],

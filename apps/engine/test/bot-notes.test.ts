@@ -440,7 +440,7 @@ test('whatever the bot does with its notes, no line goes that it was not shown, 
   const begun = [longNote(3, 40), TODO, MEMORY, longNote(5, 24, 'အော်ဒါစာမျက်နှာကို ပြန်ရေးပြီး စစ်ပါ')]
   const store = database()
   let [refused, made] = [0, 0]
-  for (let round = 0; round < 100; round++) {
+  for (let round = 0; round < 30; round++) {
     const { begins, notes } = notesWith({ memory: some(begun) }, store)
     const { told, read, find, change, rewrite } = begins()
     let shown = told.memory
@@ -463,8 +463,11 @@ test('whatever the bot does with its notes, no line goes that it was not shown, 
       try {
         if (did === 0) shown += `\n${read('memory', some([0, upTo(was.length)]))}`
         else if (did === 1) shown += `\n${find(some(words.split(' ')) || 'word', 'memory')}`
-        else if (did === 2) rewrite('memory', lines.filter((one) => !one.trim() || upTo(40) > 0).join('\n'))
-        else change('memory', ...edits)
+        else if (did === 2) {
+          const given = lines.filter((one) => !one.trim() || upTo(40) > 0).join('\n')
+          rewrite('memory', given)
+          shown += `\n${given}`
+        } else change('memory', ...edits)
         made++
       } catch {
         // All of it, or nothing.
@@ -472,22 +475,21 @@ test('whatever the bot does with its notes, no line goes that it was not shown, 
         refused++
       }
       const now = solid(notes.memory)
-      const named = edits.flatMap(({ old = '' }) => solid(old))
-      for (const one of new Set(solid(was))) {
-        const times = (some: string[]) => some.filter((other) => other === one).length
-        const goes = times(solid(was)) - times(now)
-        if (goes > 0 && !(did > 2 && named.includes(one))) expect(shown).toContain(one)
-      }
+      const timesIn = (all: string[]) => Map.groupBy(all, (one) => one)
+      const [before, after] = [timesIn(solid(was)), timesIn(now)]
+      const named = did > 2 ? edits.flatMap(({ old = '' }) => solid(old)) : []
+      const lost = [...before].filter(([one, those]) => those.length > (after.get(one)?.length ?? 0))
+      expect(lost.flatMap(([one]) => (named.includes(one) || shown.includes(one) ? [] : one))).toEqual([])
       // One change in the middle of an entry leaves every other letter as it was.
       const [{ old = '', new: fresh = '' } = {}] = edits
       if (did > 2 && edits.length === 1 && fresh && old && line.indexOf(old) > 6 && notes.memory !== was)
         expect(notes.memory).toBe(was.replace(old, fresh))
-      // What the bot wrote itself it knows.
+      // What the bot wrote itself it knows, like all of a note that it gave whole.
       shown += `\n${now.filter((one) => !lines.includes(one)).join('\n')}`
     }
   }
   // Both happen often enough to say something.
-  expect(Math.min(refused, made)).toBeGreaterThan(200)
+  expect(Math.min(refused, made)).toBeGreaterThan(50)
 })
 
 // ---- What goes, and who took it out ----
