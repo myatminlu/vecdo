@@ -14,7 +14,7 @@ import { useRowMenu } from '../parts/useRowMenu.tsx'
 import { Viewer } from '../parts/Viewer.tsx'
 import { kindOfFile } from '../parts/viewer.ts'
 import { isAway, isHidden } from '../shell/hiding.ts'
-import type { Task } from '../shell/plan.ts'
+import { byLatest, type Task } from '../shell/plan.ts'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import { ChipWords, usePicture } from '../task/ChipWords.tsx'
 import { IdeaBox } from './IdeaBox.tsx'
@@ -143,7 +143,7 @@ export function IdeasPage({
   const chats = tasks
     .filter(({ workspace }) => workspace.archivedAt === null)
     // Those that the user hid are last: they are no less a place for an idea, and only not in the way.
-    .toSorted((a, b) => Number(isAway(a)) - Number(isAway(b)) || b.chat.updatedAt - a.chat.updatedAt)
+    .toSorted((a, b) => Number(isAway(a)) - Number(isAway(b)) || byLatest(a, b))
   return (
     <section
       className={dropping ? styles.pageDropping : styles.page}

@@ -5,7 +5,7 @@ import { TaskMark } from '../parts/TaskMark.tsx'
 import { markOf, standsWords } from '../parts/task-marks.ts'
 import { hiddenWords } from '../shell/hiding.ts'
 import { isUnreadChat } from '../shell/plan.ts'
-import { type BoardCard, cardWords, sinceWords } from './plan.ts'
+import { type BoardCard, cardWords, timeWords } from './plan.ts'
 import styles from './SideRow.module.css'
 import { Asks, CardButtons, Pulls } from './TaskCard.tsx'
 import type { CardFacts } from './useCards.tsx'
@@ -69,7 +69,7 @@ export function SideRow({
         type="button"
         data-card
         className={styles.open}
-        title={[chat.title, tells, `${project} · ${sinceWords(at)}`].filter(Boolean).join('\n')}
+        title={[chat.title, tells, `${project} · ${timeWords(card)}`].filter(Boolean).join('\n')}
         aria-label={cardWords(card, { project, led, unread })}
         onClick={onOpen}
         onContextMenu={(event) => {

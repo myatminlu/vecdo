@@ -331,12 +331,12 @@ A merged pull request says that its work is in the main branch, not that anybody
 
 | Column | What stands there |
 |---|---|
-| **Needs you** | What asks you: first where an agent waits, then what only you can do, then questions, then what goes on by itself with what its agent recommends when you do not answer, the next one first. Under them, and not in its number, what is set aside for you while its task goes on, and what a problem stopped. |
+| **Needs you** | What asks you: first where an agent waits, then what only you can do and questions, then what goes on by itself with what its agent recommends when you do not answer. Under them, and not in its number, what is set aside for you while its task goes on, and what a problem stopped. |
 | **Working** | What an agent works on, what Vecdo Bot looks at before you are asked, and what goes on soon. The mark at its name moves as long as an agent works in one of them. |
-| **Watching** | What goes on by itself, by what it waits for. First the pull requests whose checks passed and that nobody merged yet, at the end what is paused, was stopped or did not begin. |
+| **Watching** | What goes on by itself, by what it waits for, like a pull request whose checks passed and that nobody merged yet, and what is paused, was stopped or did not begin. |
 | **Done** | What has nothing open, by what became of its pull request. |
 
-What waits for the same stands in one frame, which says it once. A press on a card opens the chat of its task, where you answer; a step that was set aside opens the list where you let it go or drop it. You can look at several projects at once, and at several goals of Vecdo Bot. That leaves other tasks out, but never what needs you: it is one line at the end of **Needs you**. What nothing happened in for more than a week is folded at the end of its column, once there are more than three, and never what still goes on.
+What waits for the same stands in one frame, which says it once. The newest is first, in a frame and from frame to frame, by the time that stands on the cards: when something last happened in that task. The sidebar says the same time. A press on a card opens the chat of its task, where you answer; a step that was set aside opens the list where you let it go or drop it. You can look at several projects at once, and at several goals of Vecdo Bot. That leaves other tasks out, but never what needs you: it is one line at the end of **Needs you**. What nothing happened in for more than a week is folded at the end of its column, once there are more than three, and never what still goes on.
 
 The name of a column folds it, and the arrow keys go from card to card. In a narrow window one other column stands beside **Needs you**. Cards are not dragged: where one stands is what Vecdo found out, and no place on the Board allows anything.
 

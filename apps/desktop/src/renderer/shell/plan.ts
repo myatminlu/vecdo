@@ -1,8 +1,10 @@
 import {
   type Account,
   ago,
+  atTime,
   type Chat,
   type GithubRepo,
+  latestOf,
   type Project,
   type Stood,
   searchWords,
@@ -346,7 +348,7 @@ export function sidebarProjects(
       project,
       tasks: own
         .filter((task) => !isMember(task) && (!isOnlyInBox(task) || byLead.has(task.workspace.id)))
-        .toSorted((a, b) => b.chat.updatedAt - a.chat.updatedAt),
+        .toSorted(byLatest),
       members: new Map([...byLead].filter(([lead]) => own.some(({ workspace }) => workspace.id === lead))),
       count: own.length,
       unread: own.filter(({ chat }) => isUnreadChat(chat, chat.id === seeingChatId)).length,
@@ -379,6 +381,15 @@ function groupOf({ chat }: Task): MarkIs {
   return is === 'looks' ? 'works' : is
 }
 
+/**
+ * The order of tasks in every list: where something happened last is first, by the time that stands on them. Those of the
+ * same moment, like when one pull request brought several in, stay in the order in which they were made.
+ */
+export const byLatest = (a: Task, b: Task): number => latestOf(b.chat) - latestOf(a.chat)
+
+/** What the time of a task in a list is, for the pointer that rests on it, like "Last activity on Dec 28 at 9:12 am". */
+export const latestWords = (at: number, now = Date.now()): string => `Last activity ${atTime(at, now)}`
+
 /** The order of the tasks under a heading. Your own order is for projects: tasks go by when they did something. */
 function taskOrder(view: Pick<SidebarView, 'sort' | 'reversed'>): (a: Task, b: Task) => number {
   const by =
@@ -386,7 +397,7 @@ function taskOrder(view: Pick<SidebarView, 'sort' | 'reversed'>): (a: Task, b: T
       ? (a: Task, b: Task) => a.chat.title.localeCompare(b.chat.title)
       : view.sort === 'created'
         ? (a: Task, b: Task) => b.workspace.createdAt - a.workspace.createdAt
-        : (a: Task, b: Task) => b.chat.updatedAt - a.chat.updatedAt
+        : byLatest
   return view.reversed && view.sort !== 'manual' ? (a, b) => by(b, a) : by
 }
 
@@ -403,7 +414,7 @@ export function taskGroups(tasks: Task[], view: SidebarView, now = Date.now()): 
       return own.length > 0 ? [{ key: mark, name: NAME_OF_MARK[mark], tasks: own.toSorted(order) }] : []
     })
   if (view.group === 'date') {
-    const at = (task: Task) => (view.sort === 'created' ? task.workspace.createdAt : task.chat.updatedAt)
+    const at = (task: Task) => (view.sort === 'created' ? task.workspace.createdAt : latestOf(task.chat))
     const oldestFirst = view.reversed && (view.sort === 'recent' || view.sort === 'created')
     const days: TaskGroup[] = []
     for (const task of shown.toSorted((a, b) => (oldestFirst ? at(a) - at(b) : at(b) - at(a)))) {

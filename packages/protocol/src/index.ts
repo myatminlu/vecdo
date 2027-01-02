@@ -4082,7 +4082,7 @@ export const Chat = z.object({
    * engines do not say it.
    */
   unguarded: z.literal(true).optional(),
-  /** When a turn last started or ended, or a decision was asked or answered. For "2m ago" in a list. */
+  /** When a turn last started or ended, or a decision was asked or answered. What a list shows is more: `latestOf`. */
   updatedAt: z.int(),
   /**
    * With what it goes on instead of what its last turn used, as the user chose while nothing worked there or while a step
@@ -4162,6 +4162,15 @@ export function stateOf({ status, lastTurn, waitingFor, rests, lined, updatedAt:
   if (status === 'interrupted') return is('problem', 'Cut off when Vecdo ended')
   return is(IS_OF[status], null, { detail: status === 'failed' ? (lastTurn?.failure?.message ?? null) : null })
 }
+
+/**
+ * When something last happened in the task of a chat: its agent began, asked, answered or ended, somebody answered it, or how
+ * it stands changed, like when its pull request went in. Every list that says how long ago that is, or has the newest first,
+ * goes by this, as the owner asked on 2027-01-02: the sidebar went by when a turn or a question began or ended, and the Board
+ * by since when a task stands so, and the same task had "20m" in one and "8m" in the other. What an agent writes and runs
+ * while it works is none of it, so nothing moves in a list for that.
+ */
+export const latestOf = (chat: Stood): number => Math.max(chat.updatedAt, chat.rests?.since ?? 0, stateOf(chat).at)
 
 /**
  * Whether the lists leave a task out, the same in every client: the user hid it. One that came to need them after that, or
