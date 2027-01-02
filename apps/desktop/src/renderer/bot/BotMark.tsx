@@ -1,19 +1,25 @@
 import styles from './BotMark.module.css'
+import { untilWord } from './plan.ts'
 
-/** A small Ember square: on a task that Vecdo Bot leads, and before what it says. */
-export function BotMark({ led = false }: { led?: boolean }) {
+/**
+ * A small Ember square: on a task or a whole project that Vecdo Bot leads, and before what it says. `until`: when it is
+ * the user's again by itself.
+ */
+export function BotMark({
+  led = false,
+  until = null,
+}: {
+  led?: boolean | 'project'
+  until?: number | null | undefined
+}) {
   return led ? (
-    <span className={styles.mark} role="img" aria-label="Led by Vecdo Bot" title="Vecdo Bot leads this task" />
+    <span
+      className={styles.mark}
+      role="img"
+      aria-label="Led by Vecdo Bot"
+      title={`Vecdo Bot leads this ${led === 'project' ? 'project' : 'task'}${until ? ` until ${untilWord(until)}` : ''}`}
+    />
   ) : (
     <span className={styles.mark} aria-hidden />
-  )
-}
-
-/** The same square as the icon of Vecdo Bot itself. */
-export function BotIcon() {
-  return (
-    <span className={styles.icon} aria-hidden>
-      <span className={styles.mark} />
-    </span>
   )
 }

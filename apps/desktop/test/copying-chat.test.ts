@@ -1064,7 +1064,7 @@ test('the card of what is left to the user copies its thing, why and options as 
   expect(copied?.html).toContain(
     '<ul><li>Merge now · Recommended · 80% sure<br>It goes into dev at once</li><li>Wait</li></ul>',
   )
-  for (const chrome of ['The Decider', 'Previous', 'Skip', 'Your answers go together', 'Send the answers', 'Change'])
+  for (const chrome of ['The Decider', 'Previous', 'Skip', 'Not sent yet', 'Send the answers', 'Change'])
     expect(copied?.plain).not.toContain(chrome)
   // Letters inside an option are copied as they are, like in any line; a drag over options gives them as points.
   const now = find(chat, 'Merge now', find(chat, 'Why it is yours').node)

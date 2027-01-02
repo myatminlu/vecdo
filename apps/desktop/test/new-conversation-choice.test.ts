@@ -10,6 +10,7 @@ import { NO_PAGES } from '../src/renderer/panel/pages.ts'
 import { PANEL_START } from '../src/renderer/panel/tools.ts'
 import type { Task } from '../src/renderer/shell/plan.ts'
 import type { EngineData, EngineState } from '../src/renderer/state/engine-state.ts'
+import { NOT_READ } from '../src/renderer/state/feed.ts'
 
 let NewConversation: typeof import('../src/renderer/new-conversation/NewConversation.tsx').NewConversation
 let TaskView: typeof import('../src/renderer/task/TaskView.tsx').TaskView
@@ -110,9 +111,13 @@ function renderNewConversation(accounts: Account[]) {
       devices: [],
       confirmations: [],
       fromTerminal: [],
+      byBot: [],
+      setAside: [],
       pause: { all: null, pausing: [], kept: 0 },
       backups: [],
+      localChanges: {},
       bot: null,
+      cards: null,
     },
   }
   const holder = document.createElement('div')
@@ -181,8 +186,9 @@ test('disappeared model on signed-in account never silently substitutes another 
   )
 })
 
-test('zero selectable accounts shows Open Accounts button', () => {
-  const codex = account(crypto.randomUUID(), 'Codex Work', 'codex', [gpt], false)
+// Without an account at all the box connects one itself, see connect-account.test.ts.
+test('an account that is signed in but has no model shows Open Accounts', () => {
+  const codex = account(crypto.randomUUID(), 'Codex Work', 'codex', [], true)
   const { holder } = renderNewConversation([codex])
   expect(holder.textContent).toContain('Open Accounts')
 })
@@ -292,9 +298,11 @@ test('steering a running turn falls back from an unavailable saved pick while fi
     ...{ loaded: true, settings, accounts: [claude, signedOutCodex], allAccounts: [claude, signedOutCodex] },
     ...{ projects: [project], workspaces: [runningTask.workspace], chats: [runningTask.chat], waiting: [], skills: [] },
     ...{ servers: [], deciderRuns: [], automations: [], followUps: [], ideas: [], preferences: [], backups: [] },
-    ...{ devices: [], confirmations: [], fromTerminal: [] },
+    ...{ devices: [], confirmations: [], fromTerminal: [], byBot: [], setAside: [] },
     pause: { all: null, pausing: [], kept: 0 },
+    localChanges: {},
     bot: null,
+    cards: null,
   }
   const unavailablePick = { accountId: signedOutCodex.id, model: 'gpt', effort: null }
   expect(taskChoice(runningTask, data, unavailablePick)).toEqual({
@@ -308,25 +316,30 @@ test('steering a running turn falls back from an unavailable saved pick while fi
   savePick(`chat:${chatId}`, unavailablePick)
   saveDraft(`chat:${chatId}`, 'Keep going with tests')
   const { state: baseState, requests } = fakeState()
-  const emptyEvents: never[] = []
   const emptyTabs = new Set<string>()
   const taskState = {
     ...baseState,
     client: {
       ...baseState.client,
+      write(params: Record<string, unknown>) {
+        return this.request('turn.start', params)
+      },
       request: (method: string, params: unknown) => {
         requests.push({ method, params })
         if (method === 'skill.list') return Promise.resolve([])
         if (method === 'workspace.listFiles') return Promise.resolve({ files: [] })
         if (method === 'workspace.changes') return Promise.resolve({ files: [], from: null, to: null })
         if (method === 'workspace.behind') return Promise.resolve(null)
+        if (method === 'decision.list') return Promise.resolve([])
         return Promise.resolve({})
       },
     },
+    onDecision: () => () => {},
     browsed: { subscribe: () => () => {}, tabs: () => emptyTabs },
     subscribeEvents: () => () => {},
-    events: () => emptyEvents,
-    eventsProblem: () => null,
+    read: () => NOT_READ,
+    earlier: async () => {},
+    cut: () => {},
   } as unknown as EngineState
 
   const holder = document.createElement('div')

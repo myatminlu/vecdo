@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import {
@@ -12,9 +12,11 @@ import {
   formatDailyLog,
   formatMemory,
   isMemoryDay,
+  type LearnedFact,
   MEMORY_BYTES,
   MEMORY_TITLE,
   type MemoryDay,
+  type MergeMemoryResult,
   memoryDayOfName,
   mergeMemory,
   type Params,
@@ -22,15 +24,37 @@ import {
   parseMemory,
   RequestError,
   type Turn,
+  type TurnEvent,
+  takeFactsOf,
   utf8Bytes,
+  type Workspace,
 } from '@vecdo/protocol'
+import { docsTold } from './docs-offer.ts'
 import { gitEnv, gitProgram, unguardedGit } from './guard.ts'
-import { computerPlace, instructions, type Notes, type Rules } from './instructions.ts'
+import { inPieces, OnceAtATime } from './in-pieces.ts'
+import { type BotRules, computerPlace, instructions, type Notes, type Rules } from './instructions.ts'
 import { withoutSecrets } from './masking.ts'
+import { notCommitted } from './not-committed.ts'
 import { isOwnFolder, makeOwnFolder, readOwn, writeOwn } from './own-files.ts'
 import { linkFolder, linkTargetOf, samePath } from './platform.ts'
 import { execFile } from './processes.ts'
-import { addedIn, brief, conversation, decisionLog, progress, taskList, wokeIn } from './reports.ts'
+import {
+  addedIn,
+  begunIn,
+  DETAILED_TURNS,
+  type DoneTurn,
+  decisionLog,
+  LISTED_TASKS,
+  type ListedTask,
+  NOTED,
+  type Now,
+  writesBrief,
+  writesConversation,
+  writesDecisions,
+  writesProgress,
+  writesTasks,
+} from './reports.ts'
+import { staysTold } from './stays-yours.ts'
 import type { Store } from './store.ts'
 import { toldAccess } from './vecdo-bot-rules.ts'
 
@@ -61,6 +85,8 @@ const AUTOMATION_NOTES = 'notes.md'
 const DECIDED = 'decided.md'
 /** Asking git about every turn would take too long in a task that goes on for weeks. */
 const TURNS_WITH_COMMITS = 30
+/** Between how many commits the engine keeps what git said, see `#commits`. */
+const MOST_COMMITS_KEPT = 5_000
 
 /** What the user can look at. `conversation.md` is only for agents, the user has the chat itself. */
 const FILES = {
@@ -78,6 +104,10 @@ export class Context {
   readonly #root: string
   /** Vecdo's data, which the agents of This computer leave alone. */
   readonly #dataDir: string
+  /** The notes of a task or a project that are being written, by its id. */
+  readonly #writes = new OnceAtATime()
+  /** The commits between two others, which never change: without it, each start and end of a turn asks git 30 times. */
+  readonly #commits = new Map<string, string[]>()
 
   constructor(store: Store, root: string, dataDir = dirname(root)) {
     this.#store = store
@@ -120,7 +150,8 @@ export class Context {
    * Brings the notes of a task up to date. Agents may only change those in `writable`. `more`: the checks of the other
    * repositories that the task may change, by repository. `linked`: what `link` gave, when it has run already. `skills`:
    * the names of the skills of Vecdo that its agent has now, as Vecdo wrote them (`Skills.own`). `chatId`: the chat whose
-   * agent it is for, which is told how it runs: in a guard also with Full access where Vecdo Bot leads the task.
+   * agent it is for, which is told how it runs: in a guard also with Full access where Vecdo Bot leads the task, and
+   * whether nothing waits for a permission. `readOnly`: it only reads and reports.
    */
   async prepare(
     workspaceId: string,
@@ -129,6 +160,7 @@ export class Context {
     linked: Notes | null = null,
     skills: ReadonlySet<string> = new Set(),
     chatId: string | null = null,
+    readOnly = false,
   ): Promise<{ instructions: string; notes: Notes; writable: string[] }> {
     const { workspace, project, folders } = this.#find(workspaceId)
     await this.refresh(workspaceId)
@@ -150,9 +182,12 @@ export class Context {
     // The branch that the Changes compare the task with, which its agent compares with too.
     const main = folder || computer ? null : await mainOf(workspace.path).catch(() => null)
     const rules = this.#rules(project)
-    const { access, led } = toldAccess(this.#store, project.id, chatId)
+    const { access, led, unasked, free } = toldAccess(this.#store, project.id, chatId, readOnly)
+    const theirs = chatId === null || readOnly ? null : staysTold(this.#store, chatId)
+    const place = [folder, repositories, access, computer, main] as const
+    const docs = docsTold(this.#store, chatId, readOnly)
     return {
-      instructions: instructions(notes, rules, checks, folder, repositories, access, computer, main, skills, led),
+      instructions: instructions(notes, rules, checks, ...place, skills, led, unasked, free, theirs, docs),
       notes,
       writable: [folders.task, ...(kept ? [kept] : [])],
     }
@@ -200,38 +235,65 @@ export class Context {
     return this.#store.listTurns(workspaceId).map((turn) => this.#store.quoted(turn.chatId, turn))
   }
 
-  /** What the user decided in the tasks of a project, the same. */
-  #decisions(projectId: string): ReturnType<Store['listProjectDecisions']> {
-    return this.#store.listProjectDecisions(projectId).map((decision) => this.#store.quoted(decision.chatId, decision))
+  /** What the user was asked in the tasks of a project, or in one of them, and answered: the same. */
+  #decisions(projectId: string, workspaceId?: string): ReturnType<Store['listAnswers']> {
+    return this.#store
+      .listAnswers(projectId, workspaceId)
+      .map((decision) => this.#store.quoted(decision.chatId, decision))
   }
 
-  /** Writes the notes that are made from the work log. */
+  /**
+   * Writes the notes that are made from the work log, those of the project and of the task. In pieces, because it comes
+   * at each start and end of a turn: nobody who writes or answers in another chat waits for it.
+   */
   async refresh(workspaceId: string): Promise<void> {
+    await this.#refreshProject(this.#store.getWorkspace(workspaceId).projectId)
+    await this.#writes.do(workspaceId, () => this.#refreshTask(workspaceId))
+  }
+
+  async #refreshTask(workspaceId: string): Promise<void> {
     const { workspace, project, folders } = this.#find(workspaceId)
     this.#own(folders.task)
-    this.#refreshProject(project)
     const turns = this.#turns(workspaceId)
-    const decisions = this.#decisions(project.id).filter((d) => d.workspaceId === workspaceId)
-    const reading = turns.map(async (turn, n) => {
+    // Of a long task only the last turns are read in full, and of the others what the notes have of them.
+    const noted = this.#store.readKinds(workspaceId, NOTED)
+    const inFull = new Map<string, TurnEvent[]>()
+    const eventsOf = ({ turn }: Pick<DoneTurn, 'turn'>) => {
+      const events = inFull.get(turn.id) ?? this.#store.quoted(turn.chatId, this.#store.readTurn(turn.id))
+      inFull.set(turn.id, events)
+      return events
+    }
+    const reading = turns.map(async (turn, n): Promise<DoneTurn> => {
       const { family } = this.#store.getAccount(turn.accountId)
-      const next = turns.slice(n + 1).find(({ head }) => head)?.head ?? 'HEAD'
+      const next = turns.slice(n + 1).find(({ head }) => head)?.head ?? null
       const recent = n >= turns.length - TURNS_WITH_COMMITS
-      const commits = recent && turn.head !== next ? await commitsBetween(workspace.path, turn.head, next) : []
       return {
         turn,
         who: `${family} ${turn.model}`,
-        events: this.#store.quoted(turn.chatId, this.#store.readTurn(turn.id)),
-        commits,
+        events: this.#store.quoted(turn.chatId, noted.get(turn.id) ?? []),
+        commits: recent && turn.head !== next ? await this.#commitsBetween(workspace.path, turn.head, next) : [],
       }
     })
     const done = await Promise.all(reading)
     const added = new Map(done.map(({ turn, events }) => [turn.id, addedIn(events)]))
-    const woken = new Set(done.filter(({ events }) => wokeIn(events)).map(({ turn }) => turn.id))
-    replace(join(folders.task, 'brief.md'), brief(turns, decisions, added, woken), this.#root)
-    replace(join(folders.task, 'conversation.md'), conversation(done), this.#root)
-    const changedIn = async (path: string) =>
-      (await git(path, 'status', '--porcelain').catch(() => '')).split('\n').filter(Boolean).slice(0, 50)
-    const now = { branch: workspace.branch, changed: await changedIn(workspace.path) }
+    const byVecdo = new Set(done.filter(({ events }) => begunIn(events)).map(({ turn }) => turn.id))
+    const quotes = new Map(
+      done.flatMap(({ turn, events: [started] }) =>
+        started?.type === 'turn.started' && started.quote ? [[turn.id, started.quote] as const] : [],
+      ),
+    )
+    const write = async (name: string, note: Generator<void, string>) =>
+      replace(join(folders.task, name), await inPieces(note), this.#root)
+    const decisions = this.#decisions(project.id, workspaceId)
+    await write('brief.md', writesBrief(turns, decisions, added, byVecdo, quotes))
+    await write('conversation.md', writesConversation(done, eventsOf))
+    // One file is one line, whatever its name is.
+    const named = (name: string) => (/\p{Cc}/u.test(name) ? JSON.stringify(name) : name)
+    const changedIn = async (folder: string) =>
+      (await notCommitted(folder).catch(() => []))
+        .slice(0, 50)
+        .map(({ state, path, from }) => `${state} ${from ? `${named(from)} -> ` : ''}${named(path)}`)
+    const now: Now = { branch: workspace.branch, changed: await changedIn(workspace.path) }
     const there = workspace.repositories.filter(({ path }) => existsSync(path))
     const others = await Promise.all(
       there.map(async ({ repository, path, branch }) => ({
@@ -239,19 +301,59 @@ export class Context {
         changed: await changedIn(path),
       })),
     )
-    replace(join(folders.task, 'progress.md'), progress(done, now, others), this.#root)
+    const detailed = done.map((one, n) => (n < done.length - DETAILED_TURNS ? one : { ...one, events: eventsOf(one) }))
+    await write('progress.md', writesProgress(detailed, now, others))
   }
 
-  #refreshProject(project: Project): void {
-    const folder = this.#folderOf(project)
-    this.#own(folder)
-    const decisions = this.#decisions(project.id)
-    replace(join(folder, 'decisions.md'), decisionLog(decisions), this.#root)
-    const workspaces = this.#store.listWorkspaces(project.id)
-    const tasks = workspaces.map((workspace) => ({ workspace, turns: this.#turns(workspace.id) }))
-    replace(join(folder, 'tasks.md'), taskList(tasks), this.#root)
-    if (!read(join(folder, 'memory.md'), this.#root))
-      replace(join(folder, 'memory.md'), `${MEMORY_TITLE}\n\n## Pinned\n\n## Key Facts\n`, this.#root)
+  /** The commits from one to another, or to where the task is now. Of two that are known it is asked once. */
+  async #commitsBetween(cwd: string, from: Turn['head'], to: string | null): Promise<string[]> {
+    if (!from) return []
+    const key = `${from}..${to}`
+    const known = to && this.#commits.get(key)
+    if (known) return known
+    const log = await git(
+      cwd,
+      'log',
+      '--reverse',
+      '--max-count=50',
+      '--format=%h %s',
+      `${from}..${to ?? 'HEAD'}`,
+    ).catch(() => null)
+    const commits = log?.split('\n').filter(Boolean) ?? []
+    if (to && log !== null) {
+      if (this.#commits.size >= MOST_COMMITS_KEPT) this.#commits.clear()
+      this.#commits.set(key, commits)
+    }
+    return commits
+  }
+
+  /** The notes of a project, once for all of its tasks that start or end a turn at the same moment. */
+  #refreshProject(projectId: string): Promise<void> {
+    return this.#writes.do(projectId, async () => {
+      const project = this.#store.getProject(projectId)
+      const folder = this.#folderOf(project)
+      this.#own(folder)
+      const decisions = await inPieces(writesDecisions(this.#decisions(projectId)))
+      replace(join(folder, 'decisions.md'), decisions, this.#root)
+      replace(join(folder, 'tasks.md'), await inPieces(this.#writesTasks(projectId)), this.#root)
+      if (!read(join(folder, 'memory.md'), this.#root))
+        replace(join(folder, 'memory.md'), `${MEMORY_TITLE}\n\n## Pinned\n\n## Key Facts\n`, this.#root)
+    })
+  }
+
+  *#writesTasks(projectId: string): Generator<void, string> {
+    const soon = this.#store.linedTasks()
+    const tasks: ListedTask[] = []
+    for (const workspace of this.#store.listWorkspaces(projectId).toReversed()) {
+      if (tasks.length === LISTED_TASKS) break
+      const ends = this.#store.endsOfTurns(workspace.id)
+      if (ends) {
+        const [first, last] = ends.map((turn) => this.#store.quoted(turn.chatId, turn)) as typeof ends
+        tasks.unshift({ workspace, first, last, soon: soon.has(workspace.id) })
+      }
+      yield
+    }
+    return yield* writesTasks(tasks)
   }
 
   #memoryFolder(project: Project): string {
@@ -305,6 +407,66 @@ export class Context {
   }
 
   /**
+   * What the notes have of a task goes along when it goes to another project (`Workspaces.move`): its own folder with its
+   * plan, the pages that its chats showed and what it learned, which the project that it leaves needs no more. A page
+   * whose name another task uses there is kept for its chats alone, so that no page of anyone is written over.
+   */
+  moveTask(from: Workspace, to: Workspace): void {
+    const [left, here] = [from, to].map(({ projectId }) => this.#store.getProject(projectId)) as [Project, Project]
+    const [old, now] = [this.#taskFolder(left, from), this.#taskFolder(here, to)]
+    this.#own(dirname(now))
+    if (isOwnFolder(old, this.#root) && !lstatSync(now, { throwIfNoEntry: false })) renameSync(old, now)
+    const chats = new Set(this.#store.listChats(to.id).map(({ id }) => id))
+    this.#movePages(left, here, chats)
+    this.#moveFacts(left, here, basename(from.path), basename(to.path))
+  }
+
+  /** The pages that these chats showed, from one project to another. */
+  #movePages(left: Project, here: Project, chats: ReadonlySet<string>): void {
+    const [old, now] = [this.#artifacts(left.id), this.#artifacts(here.id)]
+    for (const [source, own] of [
+      [old, null] as const,
+      ...[...chats].map((chatId) => [this.#pagesOf(old, chatId), chatId] as const),
+    ]) {
+      const index = this.#index(source)
+      const going = Object.entries(index).filter(([, { chatId }]) => chats.has(chatId))
+      for (const [name, entry] of going) {
+        if (!ArtifactName.safeParse(name).success) continue
+        const file = join(source, `${name}.${ARTIFACT_FILES[entry.kind]}`)
+        if (!isFile(file)) continue
+        const taken = this.#index(now)[name]
+        const target = taken && !chats.has(taken.chatId) ? this.#pagesOf(now, own ?? entry.chatId) : now
+        this.#keepPage(target, name, entry, read(file, this.#root))
+        rmSync(file, { force: true })
+        delete index[name]
+      }
+      if (going.length > 0) writeOwn(join(source, INDEX), JSON.stringify(index, null, 2), { root: this.#root })
+    }
+  }
+
+  /** What a task learned, from the memory of one project to that of another. */
+  #moveFacts(left: Project, here: Project, task: string, name: string): void {
+    const facts = new Map<string, LearnedFact & { day: string }>()
+    const take = (file: string) => {
+      const taken = takeFactsOf(read(file, this.#root), task)
+      if (taken.facts.length === 0) return
+      for (const fact of taken.facts)
+        facts.set(fact.text, { ...fact, pinned: fact.pinned || !!facts.get(fact.text)?.pinned })
+      replace(file, taken.text, this.#root)
+    }
+    for (const { day } of this.#listDailySummaries(left)) take(join(this.#memoryFolder(left), `${day}.md`))
+    take(join(this.#folderOf(left), 'memory.md'))
+    for (const day of new Set([...facts.values()].map((fact) => fact.day))) {
+      this.#remember(
+        here,
+        [...facts.values()].filter((fact) => fact.day === day),
+        name,
+        day,
+      )
+    }
+  }
+
+  /**
    * Moves what an agent has learned into the 3-layer project memory (`memory/YYYY-MM-DD.md` + compact `memory.md`).
    * Agents do not write there themselves, because several work at the same time.
    */
@@ -322,14 +484,22 @@ export class Context {
       rmSync(file, { force: true })
       return { facts: [], isFull: false, hadInput: false }
     }
+    const day = new Date().toISOString().slice(0, 10)
+    const merged = this.#remember(project, extracted, basename(workspace.path), day)
+
+    rmSync(file, { force: true })
+    return { facts: merged.facts, isFull: merged.isFull, hadInput: true }
+  }
+
+  /** Puts facts into the memory of a project, each once: in the log of the day, and in the short one while it has room. */
+  #remember(project: Project, learned: LearnedFact[], workspace: string, day: string): MergeMemoryResult {
     const memoryFile = join(this.#folderOf(project), 'memory.md')
     const memory = read(memoryFile, this.#root)
-    const day = new Date().toISOString().slice(0, 10)
     const dailySummaries = this.#listDailySummaries(project)
     const merged = mergeMemory({
       raw: memory,
-      learned: extracted,
-      workspace: basename(workspace.path),
+      learned,
+      workspace,
       day,
       dailySummaries,
     })
@@ -351,9 +521,7 @@ export class Context {
       const finalText = utf8Bytes(exactText) <= MEMORY_BYTES ? exactText : merged.memoryText
       replace(memoryFile, finalText, this.#root)
     }
-
-    rmSync(file, { force: true })
-    return { facts: merged.facts, isFull: merged.isFull, hadInput: true }
+    return merged
   }
 
   async read({ projectId, workspaceId }: Params<'context.read'>): Promise<ContextFile[]> {
@@ -363,7 +531,7 @@ export class Context {
     }
     if (!projectId) return filesIn(this.#root, FILES.all, this.#root)
     const project = this.#store.getProject(projectId)
-    this.#refreshProject(project)
+    await this.#refreshProject(projectId)
     return filesIn(this.#folderOf(project), FILES.project, this.#root)
   }
 
@@ -402,10 +570,13 @@ export class Context {
   #find(workspaceId: string) {
     const workspace = this.#store.getWorkspace(workspaceId)
     const project = this.#store.getProject(workspace.projectId)
-    const folder = this.#folderOf(project)
-    // With the id, because the name is free again after a task was removed.
-    const task = join(folder, 'tasks', `${basename(workspace.path)}-${workspace.id.slice(0, 8)}`)
-    return { workspace, project, folders: { project: folder, task } }
+    const folders = { project: this.#folderOf(project), task: this.#taskFolder(project, workspace) }
+    return { workspace, project, folders }
+  }
+
+  /** The notes of a task. With its id, because the name is free again after a task was removed. */
+  #taskFolder(project: Project, { id, path }: Workspace): string {
+    return join(this.#folderOf(project), 'tasks', `${basename(path)}-${id.slice(0, 8)}`)
   }
 
   /**
@@ -418,19 +589,34 @@ export class Context {
     page: { name: string; kind: ArtifactKind; text: string; title: string; chatId: string },
   ): string {
     const folder = this.#artifacts(projectId)
+    const { name, kind, title, chatId } = page
+    // The chat has it for the whole project now, not only for itself.
+    const own = this.#pagesOf(folder, chatId)
+    if (isOwnFolder(own, this.#root))
+      for (const extension of Object.values(ARTIFACT_FILES)) rmSync(join(own, `${name}.${extension}`), { force: true })
+    return this.#keepPage(folder, name, { title, kind, chatId, at: Date.now() }, page.text)
+  }
+
+  #keepPage(folder: string, name: string, entry: Omit<ArtifactEntry, 'name'>, text: string): string {
     this.#own(folder)
-    const file = join(folder, `${page.name}.${ARTIFACT_FILES[page.kind]}`)
+    const file = join(folder, `${name}.${ARTIFACT_FILES[entry.kind]}`)
     // One name is one artifact, also when it is shown as the other kind now.
-    for (const other of Object.values(ARTIFACT_FILES)) rmSync(join(folder, `${page.name}.${other}`), { force: true })
-    writeOwn(file, page.text, { root: this.#root })
+    for (const other of Object.values(ARTIFACT_FILES)) rmSync(join(folder, `${name}.${other}`), { force: true })
+    writeOwn(file, text, { root: this.#root })
     const index = this.#index(folder)
-    index[page.name] = { title: page.title, kind: page.kind, chatId: page.chatId, at: Date.now() }
+    index[name] = entry
     writeOwn(join(folder, INDEX), JSON.stringify(index, null, 2), { root: this.#root })
     return file
   }
 
-  readArtifact(projectId: string, name: string): { kind: ArtifactKind; text: string } {
-    const file = this.artifactFile(projectId, name)
+  /** The pages of a chat that came from another project, whose names other tasks use here (`moveTask`). */
+  #pagesOf(artifacts: string, chatId: string): string {
+    return join(artifacts, 'moved', chatId)
+  }
+
+  /** `chatId`: the chat that shows it, or whose agent reads it. */
+  readArtifact(projectId: string, name: string, chatId?: string): { kind: ArtifactKind; text: string } {
+    const file = this.artifactFile(projectId, name, chatId)
     return { kind: file.endsWith('.md') ? 'markdown' : 'html', text: read(file, this.#root) }
   }
 
@@ -438,13 +624,16 @@ export class Context {
    * The whole path of the file of an artifact, which every agent can read. By its name and nothing else: the engine
    * reads it outside the data guard, where a path in the place of a name would lead to any file of the computer.
    */
-  artifactFile(projectId: string, name: string): string {
+  artifactFile(projectId: string, name: string, chatId?: string): string {
     if (!ArtifactName.safeParse(name).success) throw new RequestError('not_found', `There is no artifact ${name}`)
     const folder = this.#artifacts(projectId)
-    for (const extension of Object.values(ARTIFACT_FILES)) {
-      const file = join(folder, `${name}.${extension}`)
-      // Only a file itself: the engine reads it outside the data guard, where a link in its place could lead to any file.
-      if (isFile(file)) return file
+    const own = chatId && this.#store.findChat(chatId) ? this.#pagesOf(folder, chatId) : null
+    for (const place of own && isOwnFolder(own, this.#root) ? [own, folder] : [folder]) {
+      for (const extension of Object.values(ARTIFACT_FILES)) {
+        const file = join(place, `${name}.${extension}`)
+        // Only a file itself: the engine reads it outside the data guard, where a link in its place could lead to any file.
+        if (isFile(file)) return file
+      }
     }
     throw new RequestError('not_found', `There is no artifact ${name}`)
   }
@@ -478,7 +667,10 @@ export class Context {
 
   /** Removes the notes of a task that is deleted. Those of its project stay. */
   forgetTask(workspaceId: string): void {
-    rmSync(this.#find(workspaceId).folders.task, { recursive: true, force: true })
+    const { project, folders } = this.#find(workspaceId)
+    rmSync(folders.task, { recursive: true, force: true })
+    for (const { id } of this.#store.listChats(workspaceId))
+      rmSync(this.#pagesOf(this.#artifacts(project.id), id), { recursive: true, force: true })
   }
 
   /** How the user wants to be talked to, like "Always reply in Burmese", for the Decider too. */
@@ -486,10 +678,25 @@ export class Context {
     return read(join(this.#root, 'style.md'), this.#root).trim()
   }
 
-  /** What counts in every project, for Vecdo Bot: the rules of the user, how to talk to them and what they like. */
-  rulesForAll(): { all: string; style: string; likes: string[] } {
+  /**
+   * All that the user wrote down for agents, for Vecdo Bot, which writes to the tasks of every project and answers them:
+   * also the rules of each project, in full. From the disk each time, so that a change counts from its next turn.
+   */
+  rulesForBot(): BotRules {
     const { likes = [] } = this.#likes()
-    return { all: read(join(this.#root, 'rules.md'), this.#root).trim(), style: this.style(), likes }
+    const all = this.#store.listProjects().map((project) => ({ project, text: this.#rulesOf(project) }))
+    return {
+      ...{ all: this.#rulesOf(null), style: this.style(), likes },
+      computer: all.find(({ project }) => project.computer)?.text ?? '',
+      projects: all.flatMap(({ project: { id, name, computer }, text }) =>
+        text && !computer ? [{ id, name, text }] : [],
+      ),
+    }
+  }
+
+  /** What the user wrote down for the agents of a project, or for those of every one. */
+  #rulesOf(project: Project | null): string {
+    return read(join(project ? this.#folderOf(project) : this.#root, 'rules.md'), this.#root).trim()
   }
 
   /** How the user likes to work, and what was noticed once, when agents look for more. */
@@ -504,9 +711,9 @@ export class Context {
 
   #rules(project: Project): Rules {
     return {
-      all: read(join(this.#root, 'rules.md'), this.#root).trim(),
-      project: read(join(this.#folderOf(project), 'rules.md'), this.#root).trim(),
-      style: read(join(this.#root, 'style.md'), this.#root).trim(),
+      all: this.#rulesOf(null),
+      project: this.#rulesOf(project),
+      style: this.style(),
       ...this.#likes(),
     }
   }
@@ -552,12 +759,6 @@ async function exclude(workspace: string, paths: string[]): Promise<void> {
   if (missing.length === 0 || !makeOwnFolder(dirname(file), gitFolder)) return
   const newline = lines.at(-1) ? '\n' : ''
   writeOwn(file, `${said}${newline}${missing.join('\n')}\n`, { root: gitFolder, mode: 0o644 })
-}
-
-async function commitsBetween(cwd: string, from: Turn['head'], to: string): Promise<string[]> {
-  if (!from) return []
-  const log = await git(cwd, 'log', '--reverse', '--max-count=50', '--format=%h %s', `${from}..${to}`).catch(() => '')
-  return log.split('\n').filter(Boolean)
 }
 
 async function git(cwd: string, ...args: string[]): Promise<string> {

@@ -12,7 +12,7 @@
 import { lstatSync, readFileSync, realpathSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { gitEnv, gitProgram, unguardedGit } from './guard.ts'
-import { execFile, execFileSync } from './processes.ts'
+import { execFile } from './processes.ts'
 
 /** A folder of a task before a turn: its branch, the refs there and the entries of the stash. */
 export interface GitAtStart {
@@ -81,18 +81,21 @@ const refsOf = (text: string) =>
 const COMMON = ['rev-parse', '--path-format=absolute', '--git-common-dir']
 const WORKTREES = ['worktree', 'list', '--porcelain']
 
-/** Before a turn, at once, so that the agent has not started yet. `null` for a folder that git cannot read. */
-export function gitAtStart(folder: string, own: string[]): GitAtStart | null {
-  const run = (args: string[]) =>
-    execFileSync(gitProgram(), [...unguardedGit(folder), ...args], {
-      encoding: 'utf8',
-      env: gitEnv(),
-      stdio: ['ignore', 'pipe', 'ignore'],
-    })
+/**
+ * Before the agent of a turn starts, which waits for it, while the engine goes on with everything else. `null` for a
+ * folder that git cannot read.
+ */
+export async function gitAtStart(folder: string, own: string[]): Promise<GitAtStart | null> {
+  // What Vecdo itself changes from here on, also while git reads, is no work of the turn (`vecdoChanges`).
+  const at = Date.now()
   try {
-    const common = realOrSelf(run(COMMON).trim())
-    const checkedOut = checkedOutOf(run(WORKTREES), folder)
-    return { folder, common, at: Date.now(), checkedOut, own, refs: refsOf(run(REFS)), stash: stashOf(run(STASH)) }
+    // Four that begin in the same moment, by the settings that git has then.
+    const start = unguardedGit(folder)
+    const said = await Promise.all([COMMON, WORKTREES, REFS, STASH].map((args) => git(folder, args, [], start)))
+    if (said.some(({ ok }) => !ok)) return null
+    const [common = '', worktrees = '', refs = '', stash = ''] = said.map(({ out }) => out)
+    const checkedOut = checkedOutOf(worktrees, folder)
+    return { folder, common: realOrSelf(common.trim()), at, checkedOut, own, refs: refsOf(refs), stash: stashOf(stash) }
   } catch {
     return null
   }
@@ -156,10 +159,15 @@ async function gitNow(folder: string): Promise<{ refs: Map<string, Ref>; stash: 
   }
 }
 
-/** Git of the engine in `folder`, in the box of `onlyThere` when it gives one. */
-function git(folder: string, args: string[], box: string[] = []): Promise<{ ok: boolean; out: string }> {
+/** Git of the engine in `folder`, in the box of `onlyThere` when it gives one. `start`: `unguardedGit` of this moment. */
+function git(
+  folder: string,
+  args: string[],
+  box: string[] = [],
+  start = unguardedGit(folder),
+): Promise<{ ok: boolean; out: string }> {
   return new Promise((resolve) => {
-    const command = [...unguardedGit(folder), ...args]
+    const command = [...start, ...args]
     const options = { encoding: 'utf8' as const, env: gitEnv(), maxBuffer: 64 * 1024 * 1024 }
     const done = (error: Error | null, stdout: string) => resolve({ ok: !error, out: String(stdout ?? '') })
     if (box.length > 0) execFile(SANDBOX_EXEC, [...box, gitProgram(), ...command], options, done)

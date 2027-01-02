@@ -1,16 +1,21 @@
-import type { Attachment, SharedFolder, TextChip } from '@vecdo/protocol'
-import { type ReactNode, type RefObject, useEffect, useRef, useState } from 'react'
+import type { Attachment, Reference, SharedFolder, TextChip } from '@vecdo/protocol'
+import { type ReactNode, type RefObject, useRef, useState } from 'react'
+import { lastName } from '../../shared/paths.ts'
 import { startOf } from '../../shared/secrets.ts'
 import iconCopy from '../assets/icon-copy.svg'
 import iconFolderOpen from '../assets/icon-folder-open.svg'
 import iconHide from '../assets/icon-hide.svg'
 import iconShow from '../assets/icon-show.svg'
+import { folderSummary } from '../composer/attachments.ts'
 import chipStyles from '../composer/Chip.module.css'
 import { ChipPeek } from '../composer/ChipPeek.tsx'
 import {
   type Chip,
+  lookOf,
   pathOfSecret,
+  placeChip,
   plainOf,
+  REF_SAYS,
   SECRET_SAYS,
   SECRET_SAYS_SHORT,
   chipOf as wholeChip,
@@ -18,7 +23,7 @@ import {
 import { pictureName, shortName } from '../composer/editor.ts'
 import { bridge } from '../engine.ts'
 import { Menu } from '../parts/Menu.tsx'
-import { bytesOf, kindOfFile } from '../parts/viewer.ts'
+import { usePicture } from '../parts/picture.ts'
 import { Linked } from './Markdown.tsx'
 import { REVEAL_LABEL } from './places.tsx'
 import { type SecretActions, useSecret } from './Secret.tsx'
@@ -39,12 +44,13 @@ function chipOf(
     const path = pathOfSecret(text.slice(chip.at, chip.at + chip.length), chip.secret) ?? ''
     return { k: 'secret', chatId: secrets?.chatId ?? '', name: chip.secret, path }
   }
+  if (chip.ref) return { k: 'ref', ref: chip.ref, name: text.slice(chip.at + 1, chip.at + chip.length) }
   if (chip.attachment) {
     const file = attachments.find(({ id }) => id === chip.attachment)
     return file ? { k: 'file', id: file.id, name: file.name } : null
   }
   const folder = folders.find(({ path }) => path === chip.folder)
-  return folder ? { k: 'folder', path: folder.path } : null
+  return folder ? placeChip(folder) : null
 }
 
 /** The files and folders that the words name in their places, which the bubble does not show above them again. */
@@ -67,6 +73,7 @@ export function ChipWords({
   folders,
   read,
   onView,
+  onRef,
   secrets = null,
 }: {
   text: string
@@ -78,6 +85,8 @@ export function ChipWords({
   read?: ((id: string) => Promise<{ mediaType: string; data: string }>) | undefined
   /** Opens a file of the message in the viewer. */
   onView: (id: string) => void
+  /** Opens what was picked for Vecdo Bot, like a task. */
+  onRef?: ((ref: Reference) => void) | undefined
 }) {
   const [menu, setMenu] = useState<{ path: string; element: HTMLElement } | null>(null)
   const [secretMenu, setSecretMenu] = useState<{ name: string; element: HTMLElement } | null>(null)
@@ -98,6 +107,7 @@ export function ChipWords({
         onClick={(element) => {
           if (found.k === 'file') return onView(found.id)
           anchor.current = element
+          if (found.k === 'ref') return onRef?.(found.ref)
           if (found.k === 'secret') return setSecretMenu({ name: found.name, element })
           setMenu({ path: found.path, element })
         }}
@@ -210,6 +220,14 @@ function SecretMenu({
   )
 }
 
+const STYLES: Record<ReturnType<typeof lookOf>, string | undefined> = {
+  file: chipStyles.chipFile,
+  folder: chipStyles.chipFolder,
+  place: chipStyles.chipPlace,
+  secret: chipStyles.chipSecret,
+  ref: chipStyles.chipRef,
+}
+
 /** A chip in the words of a sent message: like one of the composer, without ✕. */
 function ChipOfWords({
   chip,
@@ -225,14 +243,15 @@ function ChipOfWords({
   onClick: (element: HTMLElement) => void
 }) {
   const picture = usePicture(file, read)
-  const name =
-    chip.k === 'file' || chip.k === 'secret' ? chip.name : (chip.path.split('/').filter(Boolean).at(-1) ?? chip.path)
+  const name = chip.k !== 'folder' ? chip.name : lastName(chip.path)
   const title =
     chip.k === 'file'
       ? chip.name
       : chip.k === 'secret'
         ? `${chip.name}\n${SECRET_SAYS}`
-        : `${chip.path}${detail ? `\n${detail.files} files · read where it is` : ''}`
+        : chip.k === 'ref'
+          ? `${chip.name}\n${REF_SAYS[chip.ref.kind]}`
+          : `${chip.path}${detail ? `\n${folderSummary(detail)} · read where it is` : ''}`
   // A copy takes the chip along for Vecdo's composers. One that is not whole, like a secret in a chat that does not know
   // its task, is copied as its words alone, so that it is never left out of what was selected.
   const copied = wholeChip(chip)
@@ -241,8 +260,9 @@ function ChipOfWords({
   return (
     // biome-ignore lint/a11y/useSemanticElements: a chip that sits in the words like one of them, which a button cannot
     <span
-      className={`${chipStyles.chip} ${chipStyles.onBubble} ${chip.k === 'file' ? chipStyles.chipFile : chip.k === 'secret' ? chipStyles.chipSecret : chipStyles.chipFolder} ${picture ? chipStyles.pictured : ''}`}
+      className={`${chipStyles.chip} ${chipStyles.onBubble} ${STYLES[lookOf(chip)]} ${picture ? chipStyles.pictured : ''}`}
       {...copied}
+      data-ref={chip.k === 'ref' ? chip.ref.kind : undefined}
       role="button"
       tabIndex={0}
       title={picture ? undefined : title}
@@ -262,31 +282,4 @@ function ChipOfWords({
       <span className={chipStyles.chipName}>{picture ? pictureName(name) : shortName(name)}</span>
     </span>
   )
-}
-
-/** A short address of the picture of a file, while it is shown; `null` for other files. */
-export function usePicture(
-  file: Attachment | null,
-  read?: ((id: string) => Promise<{ mediaType: string; data: string }>) | undefined,
-): string | null {
-  const [url, setUrl] = useState<string | null>(null)
-  const isPicture = file !== null && kindOfFile(file.mediaType, file.name) === 'picture'
-  useEffect(() => {
-    if (!isPicture || !file || !read) return
-    let gone = false
-    let made: string | null = null
-    read(file.id).then(
-      ({ mediaType, data }) => {
-        if (gone) return
-        made = URL.createObjectURL(new Blob([bytesOf(data)], { type: mediaType }))
-        setUrl(made)
-      },
-      () => {}, // its icon then
-    )
-    return () => {
-      gone = true
-      if (made) URL.revokeObjectURL(made)
-    }
-  }, [file, isPicture, read])
-  return url
 }

@@ -12,9 +12,9 @@ const answered = (decisionId: string): TurnEvent => ({ type: 'decision.answered'
 const tool: TurnEvent = { type: 'tool.started', id: 't1', kind: 'command', title: 'cd apps/api && sed -i …' }
 const jobs: TurnEvent = { type: 'jobs', jobs: [{ id: 'j1', title: 'pnpm build', since: 0 }], waiting: true }
 
-const clockOf = (events: [number, TurnEvent][]) => {
+const clockOf = (events: [number, TurnEvent, string?][]) => {
   const clock = new WorkClock()
-  for (const [at, event] of events) clock.add({ at, event })
+  for (const [at, event, turnId = 't1'] of events) clock.add({ at, turnId, event })
   return clock.worked
 }
 
@@ -65,6 +65,53 @@ test('a turn that ends while it waits worked until the question', () => {
     [HOUR + MINUTE, answered('d1')],
   ])
   expect(stopped).toEqual({ ms: 3 * MINUTE, since: null })
+})
+
+test('the time that the checks wait for their turn is no work', () => {
+  const waits: TurnEvent = {
+    ...{ type: 'check.waiting', waitsFor: 'turn', running: 2 },
+    checks: [{ name: 'test', command: 'pnpm test' }],
+  }
+  const check: TurnEvent = { type: 'check.started', name: 'test', command: 'pnpm test' }
+  expect(
+    clockOf([
+      [0, started],
+      [3 * MINUTE, waits],
+    ]),
+  ).toEqual({ ms: 3 * MINUTE, since: null })
+  const checked: [number, TurnEvent][] = [
+    [0, started],
+    [3 * MINUTE, waits],
+    [5 * MINUTE, { ...waits, waitsFor: 'computer' }],
+    [9 * MINUTE, check],
+    [10 * MINUTE, check], // the next one, which waited for nothing
+  ]
+  expect(clockOf(checked)).toEqual({ ms: 3 * MINUTE, since: 9 * MINUTE })
+  const end: [number, TurnEvent] = [11 * MINUTE, { type: 'turn.finished' }]
+  expect(clockOf([...checked, end])).toEqual({ ms: 5 * MINUTE, since: null })
+  // The checks of a merge come after the turn, whose clock does not go on with them.
+  expect(clockOf([...checked, end, [12 * MINUTE, waits], [14 * MINUTE, check]])).toEqual({
+    ms: 5 * MINUTE,
+    since: null,
+  })
+  // Nor do they stop the clock of the next turn, which an automation started beside them.
+  const beside: [number, TurnEvent, string?][] = [
+    [0, started, 't2'],
+    [MINUTE, waits, 't1'],
+    [4 * MINUTE, check, 't1'],
+  ]
+  expect(clockOf(beside)).toEqual({ ms: 0, since: 0 })
+  // Stopped while they wait.
+  expect(
+    clockOf([
+      [0, started],
+      [3 * MINUTE, waits],
+      [HOUR, { type: 'turn.stopped', by: 'user' }],
+    ]),
+  ).toEqual({
+    ms: 3 * MINUTE,
+    since: null,
+  })
 })
 
 test('what the agent runs in the background and the turn waits for is work', () => {

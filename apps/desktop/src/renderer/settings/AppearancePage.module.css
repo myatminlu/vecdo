@@ -1,5 +1,9 @@
-/* Theme: three pictures of the window side by side, chosen with real radio buttons that cannot be seen. */
+/*
+ * Theme: three pictures of the window side by side, chosen with real radio buttons that cannot be seen. They are placed in
+ * here and not in the window, like those of Segmented (parts.module.css).
+ */
 .themes {
+  position: relative;
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 16px;

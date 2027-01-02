@@ -4,6 +4,8 @@ import type { KeyPress } from '../panel/tools.ts'
 
 export type Shortcut =
   | 'new'
+  /** The screen New conversation, from anywhere, also from a chat, where `new` opens a tab. */
+  | 'newScreen'
   | 'search'
   | 'settings'
   | 'decisions'
@@ -20,6 +22,13 @@ export type Shortcut =
   | 'shortcuts'
   /** The panel over the whole window, and back beside the chat. */
   | 'whole'
+  /** Files or pictures, and a folder, into the message, like + of the composer, which handles them. */
+  | 'files'
+  | 'folder'
+  /** Writes down what the user says, and finishes. */
+  | 'dictate'
+  /** Talks about the tasks, and ends that. */
+  | 'talk'
   | { tab: number }
 
 /** What a key press does, or `null`. By the place of a key too, for a keyboard that writes another script, like Burmese. */
@@ -32,6 +41,10 @@ export function shortcutOf(event: KeyPress, mac: boolean): Shortcut | null {
     if (event.code === 'BracketLeft' || event.key === '{') return 'previousTab'
     if (event.code === 'BracketRight' || event.key === '}') return 'nextTab'
     if (is('i')) return 'idea'
+    if (is('n')) return 'newScreen'
+    if (is('u')) return 'folder'
+    if (is('m')) return 'dictate'
+    if (is('l')) return 'talk'
     return null
   }
   if (is('n')) return 'new'
@@ -39,6 +52,7 @@ export function shortcutOf(event: KeyPress, mac: boolean): Shortcut | null {
   if (is('i')) return 'decisions'
   if (is('b')) return 'sidebar'
   if (is('l')) return 'focus'
+  if (is('u')) return 'files'
   if (event.code === 'Comma' || event.key === ',') return 'settings'
   if (event.code === 'Slash' || event.key === '/') return 'shortcuts'
   if (event.code === 'Period' || event.key === '.') return 'stop'
@@ -67,17 +81,27 @@ export function taskKeyOf(
 
 /** Every key of the app, for Settings, Keyboard shortcuts: `keys` as on a Mac, with ⌘ for Ctrl elsewhere. */
 export const SHORTCUTS: { name: string; keys: string }[] = [
-  { name: 'New conversation', keys: '⌘N' },
+  { name: 'New conversation in a tab, in the project of this chat', keys: '⌘N' },
+  { name: 'New conversation', keys: '⇧⌘N' },
   { name: 'Search tasks, projects and what was said', keys: '⌘K' },
   { name: 'Decision Box', keys: '⌘I' },
   { name: 'Keep an idea, with the words that are selected', keys: '⇧⌘I' },
+  { name: 'In the box of a new idea, add it to an older one', keys: '⌘F' },
   { name: 'Settings', keys: '⌘,' },
   { name: 'Show or hide the sidebar', keys: '⌘B' },
   { name: 'Open the first to the ninth tab', keys: '⌘1 – ⌘9' },
   { name: 'Previous and next tab', keys: '⇧⌘[ and ⇧⌘]' },
+  { name: 'Select one more task in a list', keys: '⌘Click or ⌘Return' },
+  { name: 'Select all tasks up to another one', keys: '⇧Click, or ⇧↑ and ⇧↓' },
+  { name: 'Select all tasks of the list', keys: '⌘A' },
+  { name: 'Select none', keys: 'Esc' },
   { name: 'Write a message', keys: '⌘L' },
   { name: 'Send it', keys: 'Return' },
   { name: 'A new line in it', keys: '⇧Return' },
+  { name: 'Add files or pictures to it', keys: '⌘U' },
+  { name: 'Add a folder to it', keys: '⇧⌘U' },
+  { name: 'Dictate, and finish', keys: '⇧⌘M' },
+  { name: 'Talk about your tasks, and end it', keys: '⇧⌘L' },
   { name: 'Stop the agent', keys: '⌘.' },
   { name: 'Go to the latest message', keys: '⌘↓' },
   { name: 'Changes', keys: '⇧⌘D' },

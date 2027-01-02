@@ -12,6 +12,12 @@
   filter: drop-shadow(0 16px 20px rgb(0 0 0 / calc(0.55 * var(--shadow))));
 }
 
+/* As wide as its longest name, in any size of the text. */
+.fits {
+  width: max-content;
+  max-width: min(360px, calc(100vw - 32px));
+}
+
 /* Search field */
 .search {
   flex: none;
@@ -94,12 +100,62 @@
   text-align: left;
 }
 
+/* A row that says more under its name, like where a repository is. */
+.tall {
+  height: auto;
+  min-height: 44px;
+  padding-block: 5px;
+}
+
+.lines {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.wholeName {
+  composes: uiMedium main from "../type.module.css";
+  overflow-wrap: anywhere;
+}
+
+.under {
+  composes: meta quiet from "../type.module.css";
+  overflow-wrap: anywhere;
+}
+
 .highlighted {
   background: var(--bg-control);
 }
 
+/* With a few words under its name, like "This task, until I take it back". */
+.noted {
+  height: auto;
+  min-height: 30px;
+  padding-block: 4px;
+}
+
+.words {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.rowNote {
+  composes: meta quiet from "../type.module.css";
+  overflow-wrap: anywhere;
+}
+
+/* Words under a name take the lines they need, and make no menu wider. */
+.fits .rowNote {
+  contain: inline-size;
+}
+
+/* Burmese letters reach above and below the line, which what is cut at its sides must not cut. */
 .name {
   composes: uiMedium main cut from "../type.module.css";
+  margin-block: -4px;
+  padding-block: 4px;
 }
 
 /* A row that opens a menu beside it, like "Filter by account": what is chosen there is cut when it is long, not its name. */
@@ -149,6 +205,8 @@
   composes: ui quiet from "../type.module.css";
   flex: 0 1 auto;
   min-width: 0;
+  margin-block: -4px;
+  padding-block: 4px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -158,4 +216,10 @@
   flex: none;
   width: 16px;
   height: 16px;
+}
+
+/* The words under a name need the room more than an empty place for a tick. */
+.noted .space,
+.noted .noCheck {
+  display: none;
 }

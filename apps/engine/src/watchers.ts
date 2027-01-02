@@ -4,8 +4,9 @@ import { promisify } from 'node:util'
 import type { CallToolResult } from '@modelcontextprotocol/server'
 import { type AutomationTrigger, type News, RequestError } from '@vecdo/protocol'
 import { cleanEnv } from './agent-process.ts'
-import { gitEnv, gitProgram, program, UNGUARDED_GIT } from './guard.ts'
-import type { McpServers } from './mcp-servers.ts'
+import { NO_GITHUB_CLI, NOT_SIGNED_IN } from './github.ts'
+import { gitEnv, gitProgram, program, unguardedGit } from './guard.ts'
+import { type McpServers, ToolFailed } from './mcp-servers.ts'
 import { execFile } from './processes.ts'
 import type { WatchState } from './schema.ts'
 
@@ -18,6 +19,8 @@ const exec = promisify(execFile)
 
 /** How often a watcher looks. */
 export const WATCH_MS = 15 * 60_000
+/** How many runs a watcher starts in a day at most (1B). What it finds after that waits for the next day. */
+export const RUNS_A_DAY = 10
 /** How many keys of what was seen are kept, the newest. */
 const SEEN = 500
 /** How many changed files one look gives at most. */
@@ -55,15 +58,20 @@ export function noted(
   return { news: waiting, state: { checkedAt: now, seen: keys, etags, waiting } }
 }
 
+/** What git says of a folder, nothing where it does not. */
+async function gitSays(path: string, ...args: string[]): Promise<string> {
+  try {
+    return (await exec(gitProgram(), [...unguardedGit(path), ...args], { env: gitEnv() })).stdout.trim()
+  } catch {
+    return ''
+  }
+}
+
 /** The repository of a folder on GitHub, like "octo/shop-web", from its remote origin. */
 export async function githubRepository(path: string): Promise<string> {
+  if (!existsSync(path)) throw new RequestError('invalid', `${path} is not there any more`)
   // As written in the settings of the repository, before an `insteadOf` of the user points it elsewhere.
-  const url = await exec(gitProgram(), [...UNGUARDED_GIT, '-C', path, 'config', '--get', 'remote.origin.url'], {
-    env: gitEnv(),
-  }).then(
-    ({ stdout }) => stdout.trim(),
-    () => '',
-  )
+  const url = await gitSays(path, 'config', '--get', 'remote.origin.url')
   const found = /github\.com[:/]([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(url)
   if (!found?.[1]) {
     throw new RequestError(
@@ -76,14 +84,7 @@ export async function githubRepository(path: string): Promise<string> {
 
 /** The main branch of a folder, as origin says it, else "main". */
 async function mainBranch(path: string): Promise<string> {
-  const head = await exec(
-    gitProgram(),
-    [...UNGUARDED_GIT, '-C', path, 'symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD'],
-    { env: gitEnv() },
-  ).then(
-    ({ stdout }) => stdout.trim(),
-    () => '',
-  )
+  const head = await gitSays(path, 'symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD')
   return head.startsWith('refs/remotes/origin/') ? head.slice('refs/remotes/origin/'.length) : 'main'
 }
 
@@ -93,7 +94,8 @@ type GithubTrigger = Extract<AutomationTrigger, { kind: 'github' }>
 export class GithubWatcher {
   readonly #command: string[]
 
-  constructor(command: string[] = [program('gh')]) {
+  /** `command`: the fake of a test. Else gh as it is at each look, since Vecdo may get it only later (own-gh.ts). */
+  constructor(command: string[] = []) {
     this.#command = command
   }
 
@@ -129,17 +131,11 @@ export class GithubWatcher {
     const output = await exec(cli, args, options).then(
       ({ stdout }) => stdout,
       (error: { code?: string; stdout?: string; stderr?: string }) => {
-        if (error.code === 'ENOENT') {
-          throw new RequestError(
-            'not_found',
-            'The GitHub CLI is not installed. Install it, like with "brew install gh".',
-          )
-        }
+        if (error.code === 'ENOENT') throw new RequestError('not_found', NO_GITHUB_CLI)
         if (/^HTTP\/[\d.]+ 304/.test(error.stdout ?? '')) return error.stdout ?? ''
         const said = (error.stderr ?? '').trim()
-        if (/auth login|not logged|authentication|HTTP 401/i.test(said)) {
-          throw new RequestError('unauthorized', 'Sign in to GitHub in the terminal with "gh auth login".')
-        }
+        if (/auth login|not logged|authentication|HTTP 401/i.test(said))
+          throw new RequestError('unauthorized', NOT_SIGNED_IN)
         throw new Error(`GitHub did not answer: ${said.split('\n')[0] || 'no reason'}`)
       },
     )
@@ -420,7 +416,11 @@ export class ServiceWatcher {
         `${preset.tool} of ${name} says that it may change something, so Vecdo does not call it`,
       )
     }
-    const result = await this.#servers.call(name, preset.tool, preset.args(trigger.where, now))
+    const result = await this.#servers.call(name, preset.tool, preset.args(trigger.where, now)).catch((error) => {
+      // That the user has to sign in again stops its automation, which any other error of the tool does not.
+      const { cause } = error instanceof ToolFailed ? error : {}
+      throw cause instanceof RequestError && cause.code === 'unauthorized' ? cause : error
+    })
     const found = preset.news(answerOf(result, name), now).filter(({ key }) => key)
     return noted(preset.baseline === false ? (state ?? EMPTY) : state, found, now, {})
   }

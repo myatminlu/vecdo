@@ -1,0 +1,28 @@
+/* The field for the key of Google AI Studio, in the type of code. */
+.key {
+  composes: code main from "../type.module.css";
+  width: 230px;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--line-card);
+  border-radius: 8px;
+  outline: none;
+  background: var(--bg-window);
+}
+
+.key:focus {
+  border-color: var(--line-focus);
+}
+
+.key::placeholder {
+  color: var(--text-quiet);
+}
+
+.refused {
+  color: var(--status-danger);
+}
+
+/* The end of the key, next to the name of its row. */
+.end {
+  composes: code quiet from "../type.module.css";
+}

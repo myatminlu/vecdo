@@ -7,6 +7,8 @@ export type UpdaterEvent = 'available' | 'none' | 'progress' | 'downloaded' | 'e
 export interface Updater {
   check(): void
   install(): void
+  /** Whether what it downloaded is not there any more, like when a virus scanner took it away. */
+  gone?(): boolean
   on(event: 'available' | 'none', listener: () => void): void
   on(event: 'progress', listener: (progress: DownloadProgress) => void): void
   on(event: 'downloaded', listener: (version: string) => void): void
@@ -27,6 +29,8 @@ export interface UpdateMachineDeps {
   onStatus: (next: Partial<UpdateStatus>) => void
   onStopAuto: () => void
   isRestarting?: () => boolean
+  /** What was downloaded could not be installed, and this version runs on. */
+  onNotInstalled?: () => void
   now?: () => number
 }
 
@@ -52,10 +56,12 @@ export function createUpdateMachine({
   onStatus,
   onStopAuto,
   isRestarting = () => false,
+  onNotInstalled = () => {},
   now = () => Date.now(),
 }: UpdateMachineDeps): { check: () => Promise<void> } {
   let stagedBackup: string | null = null
   let peeking = false
+  let brokeOff = 0
 
   const settle = (state: UpdateState) => onStatus({ state, checkedAt: now() })
 
@@ -69,25 +75,35 @@ export function createUpdateMachine({
   })
   updater.on('none', () => {
     stagedBackup = null
+    brokeOff = 0
     settle({ kind: 'idle' })
   })
   updater.on('downloaded', (version) => {
     stagedBackup = null
+    brokeOff = 0
     // Keep periodic checks active so newer releases published before restart can replace this staged build.
     settle({ kind: 'ready', version })
   })
   updater.on('error', (error) => {
+    const { kind } = getStatus()?.state ?? {}
     if (READ_ONLY.test(error.message)) {
       stagedBackup = null
       onStopAuto()
       onStatus({ state: { kind: 'elsewhere' } })
       return
     }
+    // The updater says so only here when it cannot start the installer.
+    if (isRestarting() && kind === 'ready') return onNotInstalled()
     if (stagedBackup !== null) {
       // On macOS, Squirrel.Mac preserves ShipItState.plist and g_update_available stays true across errors.
       const fallback = stagedBackup
       stagedBackup = null
       settle({ kind: 'ready', version: fallback })
+      return
+    }
+    if (kind === 'downloading') {
+      brokeOff += 1
+      settle({ kind: 'failed', message: messageOf(error), brokeOff })
       return
     }
     void fetchFeed(url, 'HEAD').then((response) =>

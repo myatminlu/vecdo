@@ -51,6 +51,18 @@ export function shownToolOf(panel: PanelState, hasTasks: boolean): Tool {
 }
 
 /**
+ * The tools that have a tab: Tasks only in a main chat. New tab has none beside a page of the chat that is shown, while it
+ * is there only because no tool is left: closing it closes the panel, which would take away the page that the user reads.
+ */
+export const toolTabsOf = (
+  panel: PanelState,
+  { pageShown, hasTasks }: { pageShown: boolean; hasTasks: boolean },
+): Tool[] => {
+  const standsForNone = pageShown && panel.tools.length === 1
+  return panel.tools.filter((tool) => (tool === 'tasks' ? hasTasks : tool !== 'new' || !standsForNone))
+}
+
+/**
  * The task whose browser the user sees in the panel now, `null` for none: the panel is open on Browser, and no page of
  * the chat is in its place. What an agent does in another browser, or in this one while it is hidden, leaves a dot.
  */
@@ -125,17 +137,19 @@ export function panelWidth(chosen: number | null, wide: boolean, room: number, w
 }
 
 const WIDTH_KEY = 'vecdo.panelWidth'
+/** Where that of the tasks and the computer beside the chat of Vecdo Bot is kept, which need less room than a page. */
+export const LIST_WIDTH_KEY = 'vecdo.listWidth'
 
 /** The width the user gave the panel on this computer, the same for every task. `null` while they have not. */
-export function keptPanelWidth(): number | null {
-  const kept = Number(localStorage.getItem(WIDTH_KEY))
+export function keptPanelWidth(key = WIDTH_KEY): number | null {
+  const kept = Number(localStorage.getItem(key))
   return Number.isFinite(kept) && kept >= PANEL_LEAST ? Math.round(kept) : null
 }
 
 /** Keeps the width the user gave the panel, or forgets it with `null`, which gives back the widths it has at first. */
-export function keepPanelWidth(width: number | null): void {
-  if (width === null) localStorage.removeItem(WIDTH_KEY)
-  else localStorage.setItem(WIDTH_KEY, String(Math.round(width)))
+export function keepPanelWidth(width: number | null, key = WIDTH_KEY): void {
+  if (width === null) localStorage.removeItem(key)
+  else localStorage.setItem(key, String(Math.round(width)))
 }
 
 /** The tools of New tab, each with its shortcut. */

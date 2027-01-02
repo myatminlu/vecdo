@@ -2,7 +2,7 @@
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeAll, expect, test, vi } from 'vitest'
-import { draftsOf } from '../src/renderer/composer/attachments.ts'
+import { draftOf } from '../src/renderer/composer/attachments.ts'
 import { CHIP_LOOK } from '../src/renderer/composer/Composer.tsx'
 import { CLIP_TYPE, clipOf } from '../src/renderer/composer/chips.ts'
 import { MessageEditor } from '../src/renderer/composer/MessageEditor.tsx'
@@ -58,18 +58,16 @@ test('looksLikeLog and pastedTextName distinguish logs from prose and avoid file
   expect(pastedTextName(prose, ['pasted-text.txt'])).toBe('pasted-text-2.txt')
 })
 
-test('pastedTextFile builds a UTF-8 text/plain File that draftsOf encodes cleanly', async () => {
+test('pastedTextFile builds a UTF-8 text/plain File that draftOf encodes cleanly', async () => {
   const content = 'မင်္ဂလာပါ\r\nLine 2\rLine 3'
   const file = pastedTextFile(content, [])
   expect(file.name).toBe('pasted-text.txt')
   expect(file.type).toBe('text/plain')
   expect(await file.text()).toBe('မင်္ဂလာပါ\nLine 2\nLine 3')
 
-  const { drafts, problem } = await draftsOf([file], [])
-  expect(problem).toBeNull()
-  expect(drafts).toHaveLength(1)
-  expect(drafts[0]).toMatchObject({ name: 'pasted-text.txt', mediaType: 'text/plain', preview: null })
-  const decoded = new TextDecoder().decode(Uint8Array.from(atob(drafts[0]?.data ?? ''), (c) => c.charCodeAt(0)))
+  const draft = await draftOf(file)
+  expect(draft).toMatchObject({ name: 'pasted-text.txt', mediaType: 'text/plain' })
+  const decoded = new TextDecoder().decode(Uint8Array.from(atob(draft.data), (c) => c.charCodeAt(0)))
   expect(decoded).toBe('မင်္ဂလာပါ\nLine 2\nLine 3')
 })
 

@@ -1,33 +1,17 @@
-import { ATTACHMENT_BYTES, type AttachmentUpload, MESSAGE_ATTACHMENT_BYTES, type SharedFolder } from '@vecdo/protocol'
+import type { AttachmentUpload, SharedFolder } from '@vecdo/protocol'
 
 // The files of a message before it is sent, with web APIs only, so that it works the same on a phone.
 
-/** A file in the composer: what is sent, and a picture of it when it is one. */
+/** A file in the composer, as it is sent. */
 export interface Draft extends AttachmentUpload {
   size: number
-  /** A data URL for the composer, for pictures. */
-  preview: string | null
 }
 
-const PICTURE = /^image\/(png|jpeg|gif|webp)$/
-
-/** The files that can be added, as drafts, and what is wrong with the others. */
-export async function draftsOf(files: File[], already: Draft[]): Promise<{ drafts: Draft[]; problem: string | null }> {
-  const drafts: Draft[] = []
-  let total = already.reduce((sum, { size }) => sum + size, 0)
-  for (const file of files) {
-    if (file.size > ATTACHMENT_BYTES) return { drafts, problem: `${file.name} is larger than 10 MB` }
-    if (total + file.size > MESSAGE_ATTACHMENT_BYTES)
-      return { drafts, problem: 'The files are larger than 25 MB together' }
-    total += file.size
-    const data = base64Of(new Uint8Array(await file.arrayBuffer()))
-    const mediaType = file.type || 'application/octet-stream'
-    drafts.push({
-      ...{ id: crypto.randomUUID(), name: file.name || 'pasted', mediaType, data, size: file.size },
-      preview: PICTURE.test(mediaType) ? `data:${mediaType};base64,${data}` : null,
-    })
-  }
-  return { drafts, problem: null }
+/** A file as a draft, with all of its bytes, so only one that fits into a message (`adding.ts`). */
+export async function draftOf(file: File): Promise<Draft> {
+  const data = base64Of(new Uint8Array(await file.arrayBuffer()))
+  const mediaType = file.type || 'application/octet-stream'
+  return { id: crypto.randomUUID(), name: file.name || 'pasted', mediaType, data, size: file.size }
 }
 
 /** The words of a message that only has files, because a message has to have words. */
@@ -47,20 +31,34 @@ export function base64Of(bytes: Uint8Array): string {
 }
 
 /** The size of a file for people. */
-export const sizeOf = (bytes: number) =>
-  bytes < 1024
-    ? `${bytes} B`
-    : bytes < 1024 * 1024
-      ? `${Math.round(bytes / 1024)} KB`
-      : `${(bytes / 1024 / 1024).toFixed(1)} MB`
+export function sizeOf(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 ** 2) return `${Math.round(bytes / 1024)} KB`
+  if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MB`
+  return `${(bytes / 1024 ** 3).toFixed(1)} GB`
+}
 
 /** The words of a message that only has folders, because a message has to have words. */
 export const FOLDERS_ONLY = 'Read the added folders.'
 
-/** How a folder says what is in it, like "14 files · 3.2 MB". */
-export function folderSummary({ files, bytes, more }: Pick<SharedFolder, 'files' | 'bytes' | 'more'>): string {
+/** How a folder says what is in it, like "14 files · 3.2 MB". Of a file that stays where it is, only its size. */
+export function folderSummary({
+  file,
+  files,
+  bytes,
+  more,
+}: Pick<SharedFolder, 'file' | 'files' | 'bytes' | 'more'>): string {
+  if (file) return sizeOf(bytes)
   const count = `${files}${more ? '+' : ''} ${files === 1 && !more ? 'file' : 'files'}`
-  const size =
-    bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`
-  return `${count} · ${size}`
+  return `${count} · ${sizeOf(Math.max(1024, bytes))}`
+}
+
+/**
+ * The line under the name on the card of a folder, or of a file that stayed where it is, from its `path` as the user
+ * reads it. A file says its size first and then the folder that it is in: its own name stands above already, and a long
+ * one would push the size out of sight.
+ */
+export function placeFacts(shared: SharedFolder, path: string): string {
+  if (!shared.file) return `${path} · ${folderSummary(shared)}`
+  return `${folderSummary(shared)} · ${path.slice(0, -shared.name.length - 1) || '/'}`
 }

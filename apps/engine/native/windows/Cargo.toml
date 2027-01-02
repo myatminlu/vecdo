@@ -17,6 +17,7 @@ windows-sys = { version = "0.101", features = [
   "Win32_Security_Credentials",
   "Win32_System_JobObjects",
   "Win32_System_Power",
+  "Win32_System_Registry",
   "Win32_System_Threading",
   "Win32_System_Console",
   "Win32_Storage_FileSystem",
@@ -32,6 +33,9 @@ windows-sys = { version = "0.101", features = [
 # .cargo/config.toml leaves MXC_TELEMETRY_COMPONENT_PATH empty, so nothing is sent to Microsoft.
 [target.'cfg(windows)'.dependencies]
 mxc-sdk = "=1.2.0"
+# The interfaces of the shell, for the Recycle Bin (trash.rs), in the versions that mxc-sdk brings already.
+windows = { version = "0.62.2", features = ["Win32_System_Com", "Win32_UI_Shell"] }
+windows-core = "0.62.2"
 
 [profile.release]
 opt-level = "s"

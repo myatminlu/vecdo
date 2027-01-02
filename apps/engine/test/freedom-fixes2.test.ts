@@ -217,6 +217,8 @@ test('git aliases: by what they stand for, from -c, git config in the line and t
       `git config alias.x '!${PUSHING}' && git x`,
       "git -c alias.p='push --force' p origin main",
       "git -c alias.q=p -c alias.p='push --force' q origin main",
+      "git config alias.p.command 'push --force' && git p origin main",
+      "git -c alias.p.command='push --force' p origin main",
     ],
     work,
     PUSH,
@@ -226,6 +228,12 @@ test('git aliases: by what they stand for, from -c, git config in the line and t
     `[alias]\n\tp = push --force\n\tco = checkout\n\tx = "!${PUSHING}"\n\tchain = p\n`,
   )
   asks(['git p origin main', 'git x', 'git chain origin main', 'git -C . p origin main'], work, PUSH)
+  // The other way to write one, which newer versions of git know.
+  appendFileSync(
+    join(work, '.git', 'config'),
+    `[alias "far"]\n\tcommand = push --force\n[alias "run"] command = "!${PUSHING}"\n`,
+  )
+  asks(['git far origin main', 'git run'], work, PUSH)
   // A checkout through an alias brings in a script like git checkout does.
   asks(['git co other && ./scripts/test.sh'], work, 'Run a script that Vecdo cannot read first?')
   // An alias whose value Vecdo cannot read.
@@ -366,6 +374,8 @@ test('S-10: a program or its command named by a variable counts by the value tha
   })
   asks(['X=push; git $X --force origin main', 'V=push && git "$V" --force origin main'], work, PUSH)
   asks(["sh -c 'X=push; git $X --force origin main'"], work, PUSH)
+  // What $(which git) prints is git, judged by its name.
+  asks(['"$(which git)" push --force origin main', '$(command -v git) push --force origin main'], work, PUSH)
   asksWithFullAccess(["X='rm -rf'; $X ~/Documents", 'sh scripts/clean.sh'], work, 'Delete files?')
   expect(titles('P=publish; npm $P', work)).toContain('Publish a package?')
   asks(
@@ -373,7 +383,6 @@ test('S-10: a program or its command named by a variable counts by the value tha
       'git "$(echo push)" --force origin main',
       'git $X --force origin main',
       '$X -rf ~/Documents',
-      '"$(which git)" push --force origin main',
       "sh -c 'git $X --force origin main'",
     ],
     work,

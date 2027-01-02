@@ -1,0 +1,5 @@
+# As long as somebody needs to see what just came, also on a busy phone. Before that no press on it counts
+# (`src/look/meant.ts`).
+appId: dev.vecdo.phone
+---
+- evalScript: ${ const until = Date.now() + 2000; while (Date.now() < until) {} }

@@ -17,14 +17,19 @@ import {
 import { homedir } from 'node:os'
 import { basename, dirname, join, relative } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { stripVTControlCharacters } from 'node:util'
 import {
   type Account,
   type AccountInfo,
+  AGENT_NAMES,
   type AgentEvent,
   type Effort,
   efforts,
   type Job,
+  type LimitsProblem,
   type LimitWindow,
+  RequestError,
+  type SignInState,
   type ToolKind,
 } from '@vecdo/protocol'
 import {
@@ -35,22 +40,35 @@ import {
   CONVERSATION_LOST,
   contextUpdated,
   type DirectServer,
-  guardFor,
+  inGuard,
+  type SaidLimit,
   type SkillSource,
   type TurnInput,
 } from '../adapter.ts'
-import { AgentProcess, cleanEnv, detectCli, findCli, runLogin } from '../agent-process.ts'
+import {
+  AgentProcess,
+  cleanEnv,
+  detectCli,
+  envOf,
+  findCli,
+  finishedLogin,
+  LoginCode,
+  noneWaits,
+  runLogin,
+  signInCode,
+} from '../agent-process.ts'
 import { PICTURES } from '../attachments.ts'
 import { type Guard, inTemporary } from '../guard.ts'
 import { HUB_NAME, toolTitle } from '../hub.ts'
 import { BACKGROUND } from '../instructions.ts'
-import { copyOwn, makeOwnFolder, removeTree } from '../own-files.ts'
-import { isInside, linkFolder, linkTargetOf, realPath, samePath } from '../platform.ts'
+import { copyOwn, makeOwnFolder, removeTree, writeOwn } from '../own-files.ts'
+import { isInside, linkFolder, linkTargetOf, realPath, samePath, systemProgram } from '../platform.ts'
 import type { Json } from '../rpc-process.ts'
 import { secretInToolInput } from '../secret-paths.ts'
-import { withoutWay } from '../shell.ts'
+import { type Dialect, withoutWay } from '../shell.ts'
 import type { SkillFolders } from '../skills.ts'
-import { kindOf } from './failures.ts'
+import { mayLeave } from '../steps.ts'
+import { kindOf, limitsProblemOf } from './failures.ts'
 import { onlyReads, readJson, serversOf } from './servers.ts'
 import { TextBlocks } from './text.ts'
 
@@ -85,9 +103,27 @@ interface Options {
    * /tmp/claude-<uid>, with those of the user's own sessions, which the guard keeps closed (#207b).
    */
   tmpDir: string
+  /** Opens the page of a sign-in that shows a code. The other page Claude Code opens itself. */
+  open?: (url: string) => Promise<void>
   /** The CLI to start. Found automatically when empty. */
   command?: string[]
+  /** How long a run waits for the CLI to go on by itself, other than `WAKE_MS`, for tests. */
+  wakeMs?: number
+  /** The longest command line it starts the CLI with, other than `LONGEST_COMMAND`, for tests. */
+  longestCommand?: number
+  /** How long a sign-in waits for the user, for tests: five minutes by default. */
+  loginTimeoutMs?: number
 }
+
+/**
+ * The longest command line with which a program starts on Windows is 32,767 characters, with the helper of the guard in
+ * front. What an agent is told is most of it already, and with the rules of the user it was longer: Claude Code did not
+ * start at all then ("spawn ENAMETOOLONG"), in any task. Other systems take a million.
+ */
+const LONGEST_COMMAND = ON_WINDOWS ? 30_000 : Number.POSITIVE_INFINITY
+/** How long a command line is at most, once Windows has its quotes and every quote in it has its own. */
+const commandLength = (command: string[]) =>
+  command.reduce((sum, part) => sum + part.length + (part.match(/["\\]/g)?.length ?? 0) + 3, 0)
 
 /** How long the temporary files of a task stay when no turn of it ran (`tidy`). */
 const TIDY_AFTER_MS = 7 * 24 * 60 * 60_000
@@ -97,6 +133,13 @@ const TIDY_LOOKS = 100_000
 const QUESTION_TOOL = 'AskUserQuestion'
 const STOP_GRACE_MS = 5_000
 const CHECK_TIMEOUT_MS = 20_000
+const SIGN_OUT_MS = 20_000
+/**
+ * How long a run waits after an answer for the CLI to begin another round, or to say that it is idle, when nothing runs in
+ * the background any more. It does one of them at once (within 20 ms, 2.1.353), so this is only for a CLI that does not:
+ * then the run ends with the answer that it has.
+ */
+const WAKE_MS = 30_000
 /** How long Claude may take to connect to the servers whose sign-in is asked about, and how often it is asked. */
 const SIGN_IN_CHECK_MS = 30_000
 const STATUS_EVERY_MS = 500
@@ -119,7 +162,10 @@ const RECONNECT_TRIES = 40
 /** How long a question of ours to a running Claude may wait for its answer. */
 const ASK_TIMEOUT_MS = 20_000
 const TOKEN_VARIABLE = 'VECDO_HUB_TOKEN'
-/** A tool of the hub can wait for the user. */
+/**
+ * A tool of the hub can wait for the user. Claude Code gives up a call that says nothing for five minutes, unless its
+ * server has a longer `timeout` (2.1.203 and later), and `MCP_TOOL_TIMEOUT` alone does not change that (2.1.357).
+ */
 const TOOL_TIMEOUT_MS = 24 * 60 * 60_000
 
 export class ClaudeAdapter implements AgentAdapter {
@@ -128,6 +174,12 @@ export class ClaudeAdapter implements AgentAdapter {
   readonly #options: Options
   /** The program the user has chosen, `null` to look for it. */
   #chosen: string | null = null
+  /** Whether it may send Anthropic its telemetry (`Settings.claudeTelemetry`). */
+  #telemetry = true
+  /** The sign-ins that run now, by account, for the user who goes on with a code. */
+  readonly #signingIn = new Map<string, LoginCode>()
+  /** The accounts whose user asked for a code and is not signed in yet: Try again asks for one at once. */
+  readonly #codeAsked = new Set<string>()
 
   constructor(options: Options) {
     this.#options = options
@@ -137,14 +189,33 @@ export class ClaudeAdapter implements AgentAdapter {
     return defaultLogins()
   }
 
+  /**
+   * The Sonnet and the Opus with which it was measured, also once the CLI has newer ones: on 519 lines each of them alone
+   * overlooked one or two that only the user decides, and both together none, while a Haiku overlooked three. No other
+   * version reads before somebody has measured it the same way.
+   */
+  readers({ info }: Account): readonly [string, string] | null {
+    // One with a larger window, like `opus[1m]`, may cost extra.
+    const models = (info?.models ?? []).filter(({ id }) => !id.includes('['))
+    const [first, second] = MEASURED.map((its) => models.find(({ name }) => name === its)?.id)
+    return first === undefined || second === undefined ? null : [first, second]
+  }
+
   run(input: TurnInput): AgentRun {
     let process: AgentProcess | undefined
+    /** What the agent is told, while its command line has no room for it. */
+    let told: string | null = null
     const inbox = new Inbox()
+    const { wakeMs = WAKE_MS, longestCommand = LONGEST_COMMAND } = this.#options
     const start = () => {
       const history = shareHistory(this.#options.historyDir, input)
       const sessionId = input.session?.id ?? randomUUID()
       const known = existsSync(join(history, `${sessionId}.jsonl`))
-      const command = [
+      // Only Claude Code wakes an agent when a command of its own ends in the background, so only it is told about it.
+      const words = input.onlyHub
+        ? ['--system-prompt', input.instructions]
+        : ['--append-system-prompt', input.readOnly ? input.instructions : `${input.instructions}\n\n${BACKGROUND}`]
+      const command = (instructions: string[]) => [
         ...this.#command(),
         '-p',
         ...[
@@ -158,7 +229,7 @@ export class ClaudeAdapter implements AgentAdapter {
         ...['--model', input.model],
         // Ultracode is a setting of the session in Claude Code, and its agents work at extra high.
         ...(input.effort ? ['--effort', input.effort === 'ultracode' ? 'xhigh' : input.effort] : []),
-        ...[known ? '--resume' : '--session-id', sessionId],
+        ...(input.once ? ['--no-session-persistence'] : [known ? '--resume' : '--session-id', sessionId]),
         // The guard protects the files, so everything is allowed. Only commands come to us first, even when the
         // project or the account allows them.
         ...['--permission-mode', 'bypassPermissions', '--permission-prompt-tool', 'stdio'],
@@ -177,10 +248,8 @@ export class ClaudeAdapter implements AgentAdapter {
         ],
         // A second net. The engine counts what all tasks spend and stops them earlier.
         ...(input.key ? ['--max-budget-usd', String(input.key.left)] : []),
-        // Only Claude Code wakes an agent when a command of its own ends in the background, so only it is told about it.
-        ...(input.onlyHub
-          ? onlyHub(input)
-          : ['--append-system-prompt', input.readOnly ? input.instructions : `${input.instructions}\n\n${BACKGROUND}`]),
+        ...(input.onlyHub ? NO_TOOLS : []),
+        ...instructions,
         // Every account has to behave the same, so its own settings, skills and servers are left out. The hub and the
         // skills of Vecdo take their place.
         ...['--setting-sources', input.onlyHub ? '' : 'project', '--strict-mcp-config'],
@@ -188,6 +257,16 @@ export class ClaudeAdapter implements AgentAdapter {
         ...(input.hub || input.direct.length > 0 ? ['--mcp-config', JSON.stringify(mcpConfig(input))] : []),
         ...(input.onlyHub ? [] : showSkills(this.#options.linkDir, input.skills)).flatMap((dir) => ['--add-dir', dir]),
       ]
+      let whole = command(words)
+      if (commandLength(whole) > longestCommand) {
+        // Where the links are, nothing in the guard writes.
+        const folder = this.#toldDir
+        mkdirSync(folder, { recursive: true, mode: 0o700 })
+        told ??= join(folder, `${randomUUID()}.md`)
+        const [flag, text = ''] = words
+        writeOwn(told, text)
+        whole = command([`${flag}-file`, told])
+      }
       // Its temporary files, in a folder of the task's own, never in /tmp/claude-<uid> of the user's sessions (`tmpDir`).
       const scratch = this.#scratch(input)
       const writable = [
@@ -201,8 +280,10 @@ export class ClaudeAdapter implements AgentAdapter {
       if (!input.account.home) writable.push(join(homedir(), '.claude.json*'))
       const hub = input.hub ? { [TOKEN_VARIABLE]: input.hub.token, MCP_TOOL_TIMEOUT: String(TOOL_TIMEOUT_MS) } : {}
       process = new AgentProcess(
-        guardFor(this.#options.guard, input)(
-          command,
+        inGuard(
+          this.#options.guard,
+          input,
+          whole,
           writable,
           claudeSettings(input.account),
           // Another account has its login in its own folder of Vecdo.
@@ -212,11 +293,24 @@ export class ClaudeAdapter implements AgentAdapter {
           cwd: input.cwd,
           // The agents that this one starts work with the model of the chat, unless it or their own file names another.
           // The built-in Explore keeps the model that Claude Code gives it, which this setting does not reach.
-          env: { ...env(input.account), CLAUDE_CODE_TMPDIR: scratch, CLAUDE_CODE_SUBAGENT_MODEL: input.model, ...hub },
+          env: {
+            ...this.#env(input.account),
+            ...envOf(input),
+            // Claude Code puts a cmd.exe around each command of PowerShell, which writes what it says into a file. In
+            // the guard that cmd.exe breaks off when it is done with a `>`, so every command came back as failed, with
+            // "Exit code 8", also those that worked (measured with 2.1.310 to 2.1.358 on 2026-12-26). This leaves it out.
+            ...(inWindowsGuard(input) ? { CLAUDE_CODE_DISABLE_WINDOWS_SHELL_LAUNCHER: '1' } : {}),
+            CLAUDE_CODE_TMPDIR: scratch,
+            CLAUDE_CODE_SUBAGENT_MODEL: input.model,
+            // It says when it is idle, so when nothing comes any more after an answer (`Background`).
+            CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1',
+            ...hub,
+          },
         },
       )
       // A conversation also counts what it has cost before, so the cost of this run starts from there.
-      if (input.key || known) process.send(COST_SO_FAR)
+      if (input.key) process.send(COST_SO_FAR)
+      else if (known) process.send(SESSION_COST)
       // With an id the CLI says what becomes of a message. So it shows early whether it does that, and the run waits while
       // the message is in its queue.
       const text = known ? input.text : input.withoutConversation + input.text
@@ -228,9 +322,10 @@ export class ClaudeAdapter implements AgentAdapter {
     return {
       events: (async function* () {
         try {
-          yield* follow(start, input, inbox)
+          yield* follow(start, input, inbox, wakeMs)
         } finally {
           inbox.closed = true
+          if (told) rmSync(told, { force: true })
         }
       })(),
       stop() {
@@ -239,13 +334,14 @@ export class ClaudeAdapter implements AgentAdapter {
         process?.send({ type: 'control_request', request_id: randomUUID(), request })
         setTimeout(() => process?.kill(), STOP_GRACE_MS).unref()
       },
-      say({ id, text }) {
+      gone: () => process?.hasEnded ?? true,
+      say({ id, text, attachments = [] }) {
         if (!process || inbox.closed) return false
         // Claude takes it in after the tool that runs now, or answers it in another round after this one. Its own id,
         // because a message that a run before did not take in is given again.
         const uuid = randomUUID()
         inbox.sent(uuid, id)
-        process.send(userMessage(uuid, text))
+        process.send(userMessage(uuid, withPictures(text, attachments)))
         return true
       },
       async reconnect(server) {
@@ -264,19 +360,27 @@ export class ClaudeAdapter implements AgentAdapter {
     }
   }
 
-  async check(account: Account, keyCommand: string | null): Promise<AccountInfo> {
+  async check(account: Account, keyCommand: string | null, { limits = true } = {}): Promise<AccountInfo> {
     const command = [
       ...this.#command(),
       '-p',
       ...['--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'],
       ...['--no-session-persistence', '--setting-sources', 'project', '--strict-mcp-config'],
       ...['--settings', JSON.stringify({ ...SAFE, ...CHECKING, ...keySetting(keyCommand) })],
+      // Only there the CLI says why it has no limits (`UsageRefusal`). It writes none of it into a file.
+      '--debug-to-stderr',
     ]
-    const process = new AgentProcess(command, { cwd: this.#checkFolder(), env: env(account) })
-    const timer = setTimeout(() => process.kill(), CHECK_TIMEOUT_MS)
+    const process = new AgentProcess(command, { cwd: this.#checkFolder(), env: this.#env(account) })
+    const refusal = new UsageRefusal()
+    process.hear((said, from) => from === 'stderr' && refusal.read(said))
+    let late = false
+    const timer = setTimeout(() => {
+      late = true
+      process.kill()
+    }, CHECK_TIMEOUT_MS)
     // biome-ignore lint/suspicious/noExplicitAny: the format belongs to the CLI and changes between versions
     const answers = new Map<string, any>()
-    const questions = ['initialize', 'get_usage', 'get_settings']
+    const questions = ['initialize', ...(limits ? ['get_usage'] : []), 'get_settings']
     for (const subtype of questions)
       process.send({ type: 'control_request', request_id: subtype, request: { subtype } })
     for await (const line of process.lines) {
@@ -287,12 +391,58 @@ export class ClaudeAdapter implements AgentAdapter {
       if (answers.size === questions.length) await process.finish(2_000)
     }
     clearTimeout(timer)
-    if (!answers.get('initialize')) throw new Error(process.stderr.trim() || 'Claude did not answer')
-    return claudeInfo(answers.get('initialize'), answers.get('get_usage'), answers.get('get_settings'))
+    if (!answers.get('initialize')) {
+      process.stderr = refusal.words
+      throw process.ended('Claude did not answer')
+    }
+    const info = claudeInfo(answers.get('initialize'), answers.get('get_usage'), answers.get('get_settings'))
+    if (!limits || !info.signedIn || info.limitsAt !== null) return info
+    return { ...info, limitsProblem: refusal.problem(late && !answers.has('get_usage')) }
   }
 
+  /**
+   * Claude Code opens the browser and waits on this computer for it to come back. Where it cannot, like when something
+   * closes localhost for it, the user goes on with a code of the other page that Claude Code names (`LoginCode`).
+   */
   async login(account: Account, signal?: AbortSignal): Promise<void> {
-    await runLogin([...this.#command(), 'auth', 'login'], env(account), signal)
+    const { open = async () => {}, loginTimeoutMs } = this.#options
+    const asked = this.#codeAsked.has(account.id)
+    const byCode = new LoginCode({ name: AGENT_NAMES.claude, pageIn: codePageIn, open, asked })
+    // Its own page did not work for this user: a browser that does nothing leaves them with the one that shows a code.
+    const own = this.#env(account, asked ? { BROWSER: systemProgram('true') } : {})
+    this.#signingIn.set(account.id, byCode)
+    try {
+      const end = await runLogin([...this.#command(), 'auth', 'login'], own, signal, loginTimeoutMs, byCode)
+      if (signal?.aborted) return
+      finishedLogin(AGENT_NAMES.claude, end, byCode.used)
+      this.#codeAsked.delete(account.id)
+    } finally {
+      // One that was stopped can end after the next one began.
+      if (this.#signingIn.get(account.id) === byCode) this.#signingIn.delete(account.id)
+    }
+  }
+
+  signInState(account: Account): SignInState | null {
+    return this.#signingIn.get(account.id)?.state ?? null
+  }
+
+  async signInByCode(account: Account): Promise<void> {
+    await this.#waiting(account).use()
+    this.#codeAsked.add(account.id)
+  }
+
+  async giveSignInCode(account: Account, pasted: string): Promise<void> {
+    await this.#waiting(account).give(wholeCode(pasted))
+  }
+
+  #waiting(account: Account): LoginCode {
+    const running = this.#signingIn.get(account.id)
+    if (!running) throw noneWaits(AGENT_NAMES.claude)
+    return running
+  }
+
+  async signOut(account: Account): Promise<void> {
+    await runLogin([...this.#command(), 'auth', 'logout'], this.#env(account), undefined, SIGN_OUT_MS)
   }
 
   /**
@@ -314,7 +464,7 @@ export class ClaudeAdapter implements AgentAdapter {
     const inbox = new Inbox()
     const reading = (async () => {
       for await (const line of process.lines) inbox.answered(line)
-      inbox.ended(process.stderr.trim() || 'Claude ended')
+      inbox.ended(process.ended('Claude ended').message)
     })()
     let late = false
     const timer = setTimeout(() => {
@@ -389,7 +539,7 @@ export class ClaudeAdapter implements AgentAdapter {
       ...['--no-session-persistence', '--setting-sources', 'project', '--strict-mcp-config'],
       ...['--settings', JSON.stringify({ ...SAFE, ...CHECKING }), '--mcp-config', JSON.stringify(config)],
     ]
-    return new AgentProcess(command, { cwd: this.#checkFolder(), env: env(account) })
+    return new AgentProcess(command, { cwd: this.#checkFolder(), env: this.#env(account) })
   }
 
   /**
@@ -455,11 +605,44 @@ export class ClaudeAdapter implements AgentAdapter {
   }
 
   detect() {
-    return detectCli('claude', this.#chosen, WINDOWS_PLACES)
+    return detectCli('claude', this.#chosen, WINDOWS_PLACES, undefined, this.ownEnv())
   }
 
   useCli(path: string | null): void {
     this.#chosen = path
+  }
+
+  useTelemetry(on: boolean): void {
+    this.#telemetry = on
+  }
+
+  ownEnv(): Record<string, string> {
+    return this.#telemetry ? {} : NO_TELEMETRY
+  }
+
+  telemetryOff() {
+    const metrics = process.env.DISABLE_TELEMETRY
+      ? 'DISABLE_TELEMETRY'
+      : IS_ON.test(process.env.DO_NOT_TRACK ?? '')
+        ? 'DO_NOT_TRACK'
+        : null
+    const errors = process.env.DISABLE_ERROR_REPORTING ? 'DISABLE_ERROR_REPORTING' : null
+    return metrics || errors ? { metrics, errors } : null
+  }
+
+  /** The environment of every Claude Code of a login that Vecdo starts, whatever for: nothing here starts one without it. */
+  #env(account: Account, more: Record<string, string> = {}): Record<string, string | undefined> {
+    return cleanEnv({
+      // On Windows commands may also go through PowerShell, which needs no Git Bash.
+      ...(ON_WINDOWS ? { CLAUDE_CODE_USE_POWERSHELL_TOOL: '1' } : {}),
+      // Naming the default folder would make the CLI look for a different login.
+      ...(account.home ? { CLAUDE_CONFIG_DIR: account.home } : {}),
+      // Each account would remember other things about the same project.
+      CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
+      DISABLE_AUTOUPDATER: '1',
+      ...this.ownEnv(),
+      ...more,
+    })
   }
 
   /** The settings, instructions and servers of a project that Claude Code follows in its folder (`keepUnmade`). */
@@ -522,6 +705,7 @@ export class ClaudeAdapter implements AgentAdapter {
    * `makeOwnFolder` heals it, and a folder of a task is looked at again right before it goes.
    */
   async tidy(): Promise<void> {
+    await this.#forgetTold()
     const root = this.#options.tmpDir
     const before = Date.now() - TIDY_AFTER_MS
     let names: string[]
@@ -538,6 +722,17 @@ export class ClaudeAdapter implements AgentAdapter {
       if (!isRealFolder(root) || !isRealFolder(folder)) continue
       await removeTree(folder).catch((error) => console.error(`${folder} could not be removed`, error))
     }
+  }
+
+  /** Where a run finds what it is told when that is too long for its command line. The file goes with the run. */
+  get #toldDir(): string {
+    return join(this.#options.linkDir, 'told')
+  }
+
+  /** What an engine that was ended in the middle of a run left there: the rules of the user, which nobody reads again. */
+  async #forgetTold(): Promise<void> {
+    if (!isRealFolder(this.#options.linkDir) || !isRealFolder(this.#toldDir)) return
+    await removeTree(this.#toldDir).catch((error) => console.error(`${this.#toldDir} could not be removed`, error))
   }
 
   /**
@@ -599,7 +794,7 @@ export class ClaudeAdapter implements AgentAdapter {
   adopt(chat: CliChat, cwd: string): void {
     if (!chat.file) throw new Error('This conversation has no file')
     const root = this.#options.historyDir
-    const shared = join(root, 'claude', cwd.replace(/[^a-zA-Z0-9]/g, '-'))
+    const shared = historyOf(root, cwd)
     // Agents may write both folders: only the file itself, never what a link in its place leads to, like the key of the
     // engine, never into what one leads to, and never waiting for a pipe.
     mkdirSync(root, { recursive: true, mode: 0o700 })
@@ -610,12 +805,30 @@ export class ClaudeAdapter implements AgentAdapter {
     }
   }
 
+  /** Below the name of the new folder too, as `adopt` does with one of the user's own. */
+  followTask(sessionId: string, from: string, to: string): boolean {
+    const file = join(historyOf(this.#options.historyDir, from), `${basename(sessionId)}.jsonl`)
+    if (!existsSync(file)) return false
+    try {
+      this.adopt({ sessionId: basename(sessionId), title: '', cwd: from, updatedAt: 0, file }, to)
+      return true
+    } catch {
+      return false
+    }
+  }
+
   #command(): string[] {
     return this.#options.command ?? [findCli('claude', this.#chosen, WINDOWS_PLACES)]
   }
 }
 
 const COST_SO_FAR = { type: 'control_request', request_id: 'cost', request: { subtype: 'get_usage' } }
+/**
+ * The same for a login. "get_usage" makes the CLI ask Anthropic for the limits of the plan, each time in a new process,
+ * and with many tasks that was often enough for Anthropic to refuse the question for everybody (429, 2026-12-31). This one
+ * the CLI answers itself, in words (2.1.358). One that does not know it is asked as before.
+ */
+const SESSION_COST = { type: 'control_request', request_id: 'cost', request: { subtype: 'get_session_cost' } }
 
 /** The start of a conversation is enough for its folder and title, and the files can be large. */
 const START_BYTES = 128 * 1024
@@ -698,7 +911,12 @@ const THINKING = { showThinkingSummaries: true }
 const mcpConfig = ({ hub, direct }: Pick<TurnInput, 'hub' | 'direct'>) => ({
   mcpServers: {
     ...(hub
-      ? { [HUB_NAME]: { type: 'http', url: hub.url, headers: { Authorization: `Bearer \${${TOKEN_VARIABLE}}` } } }
+      ? {
+          [HUB_NAME]: {
+            ...{ type: 'http', url: hub.url, timeout: TOOL_TIMEOUT_MS },
+            headers: { Authorization: `Bearer \${${TOKEN_VARIABLE}}` },
+          },
+        }
       : {}),
     ...Object.fromEntries(direct.map(({ name, url }) => [name, { type: 'http', url }])),
   },
@@ -752,10 +970,16 @@ const userMessage = (uuid: string, content: string | object[]) => ({
 
 /**
  * The messages of a run in the queue of the CLI. It takes the user's messages that come while Claude works in at its
- * next step, and answers those that came too late for that in another round of the same process. The message that starts
- * the run can wait in the queue too: a conversation that goes on first reports the commands that the run before left
- * running in the background, in a round of its own without the message (seen with 2.1.339). The CLI says what becomes of
- * each message with `command_lifecycle`.
+ * next step, and answers those that came too late for that in another round of the same process. The CLI says what becomes
+ * of each message with `command_lifecycle`.
+ *
+ * The message that starts the run may have to wait too: a conversation that goes on first reports the commands that the
+ * run before left running in the background, like one that was stopped or paused, in a round of its own without the
+ * message. That round can be over before the CLI has read the message and said anything of it, because the message stands
+ * behind `get_usage`, for which the CLI asks Anthropic with a login, and that takes seconds (measured with 2.1.354 to
+ * 2.1.358). A run that took the end of that round for its own closed the input of an agent that had not begun, and after
+ * Resume the task said "Done" and had done nothing (seen from 2026-12-23 on). So once the CLI has named
+ * `msg_lifecycle_v1`, which it does at the start of each round, a message counts from the moment in which it was sent.
  */
 export class Inbox {
   /** After the end, a message would come too late. */
@@ -819,6 +1043,7 @@ export class Inbox {
 
   /** The id of a message of the user that the CLI has taken in, from one of its lines. */
   read(line: string): string | null {
+    if (line.startsWith('{"type":"system"') && line.includes('"msg_lifecycle_v1"')) this.#reports = true
     if (!line.includes('"command_lifecycle"')) return null
     // biome-ignore lint/suspicious/noExplicitAny: the format belongs to the CLI and changes between versions
     let frame: any
@@ -833,7 +1058,17 @@ export class Inbox {
     const id = this.#waiting.get(frame.command_uuid) ?? null
     this.#waiting.delete(frame.command_uuid)
     // Also "cancelled", "discarded" and "refused": then it never got it, and the engine gives it after the run.
-    return frame.state === 'started' || frame.state === 'completed' ? id : null
+    const isTaken = frame.state === 'started' || frame.state === 'completed'
+    this.#begun ||= isTaken && id === null
+    return isTaken ? id : null
+  }
+
+  /** The CLI has taken in the message that starts the run. */
+  #begun = false
+
+  /** Whether that message is in the conversation. An older CLI, which does not say it, is taken to begin with it. */
+  get begun(): boolean {
+    return this.#begun || !this.#reports
   }
 
   /** Whether the CLI still answers a message after the end of this round. */
@@ -843,14 +1078,37 @@ export class Inbox {
 }
 
 /**
+ * The kinds of jobs that are agents which the CLI started itself: they work like the one of the chat. Only the first was
+ * measured (2.1.358). The other kinds are commands, what only watches something, and what runs on another computer.
+ */
+const OWN_AGENTS: unknown[] = ['local_agent', 'local_workflow', 'in_process_teammate']
+
+/**
  * The commands that the agent runs in the background, which the CLI lists with `background_tasks_changed` whenever they
  * change: a long render, a build, or a watcher that ends when the user has done something outside Vecdo. Like Claude Code
  * itself, a run that may wait does not end with the answer while one of them runs: the CLI wakes the agent when one ends,
  * in another round of the same process. Ending the process would stop them.
+ *
+ * One that ends while the agent writes its answer has left the list before the `result`, and the CLI wakes the agent
+ * right after it. A run that ended there closed the input of an agent that went on, whose tools then all failed, and the
+ * task stood still as finished (seen on 2026-12-21). `queued_turn_count` of the result counts only messages of a person.
+ * So the run also goes on while the agent has not heard of an end (`#news`), and after any of them has ended until the
+ * CLI says that it is idle, which it does only when nothing is left. Several that end together get a round each, of which
+ * only the last asks the model. All of it was measured with 2.1.341, 2.1.346 and 2.1.353; an older CLI that does not say
+ * its state is waited for only by `#news`.
  */
 export class Background {
   readonly #mayWait: boolean
   #jobs: Job[] = []
+  /** One of them has ended in this run. */
+  #ended = false
+  /** One of them has ended after the last request to the model, which takes in all that ended before it. */
+  #news = false
+  /** What the CLI says about its session. `null` when it does not. */
+  #idle: boolean | null = null
+  /** The agent has ended its answer, and no other round has begun. */
+  #answered = false
+  /** What was said last: that the run waits. */
   #waiting = false
   #shown = false
 
@@ -860,48 +1118,75 @@ export class Background {
 
   /** What a line of the CLI says about them: their list, or that the agent works again after it waited. */
   read(line: string): AgentEvent[] {
-    if (line.includes('"background_tasks_changed"')) {
-      // biome-ignore lint/suspicious/noExplicitAny: the format belongs to the CLI and changes between versions
-      let message: any
-      try {
-        message = JSON.parse(line)
-      } catch {
-        return []
-      }
-      if (message.type !== 'system' || !Array.isArray(message.tasks)) return []
-      // biome-ignore lint/suspicious/noExplicitAny: see above
-      this.#jobs = message.tasks.map((task: any) => ({
-        id: String(task.task_id ?? ''),
-        title: String(task.description || 'A command in the background'),
-        since: Number.isSafeInteger(task.start_time) ? task.start_time : Date.now(),
-      }))
-      // When the last one has ended, the CLI wakes the agent at once.
-      if (this.#jobs.length === 0) this.#waiting = false
-      return [this.#event()]
+    // Agents that Claude starts itself report in the same stream, also while the one of the chat waits for them.
+    if (line.startsWith('{"type":"stream_event"') || line.startsWith('{"type":"assistant"'))
+      return line.includes('"parent_tool_use_id":"') ? [] : this.#works()
+    if (!line.includes('"type":"system"')) return []
+    // biome-ignore lint/suspicious/noExplicitAny: the format belongs to the CLI and changes between versions
+    let message: any
+    try {
+      message = JSON.parse(line)
+    } catch {
+      return []
     }
+    if (message.type !== 'system') return []
+    if (message.subtype === 'session_state_changed') this.#idle = message.state === 'idle'
+    if (message.subtype === 'status' && message.status === 'requesting') this.#news = false
     // A new round: one of them ended, or the user wrote something.
-    if (this.#waiting && (line.startsWith('{"type":"stream_event"') || line.startsWith('{"type":"assistant"'))) {
-      this.#waiting = false
-      return [this.#event()]
+    if (message.subtype === 'init') return this.#works()
+    if (message.subtype !== 'background_tasks_changed' || !Array.isArray(message.tasks)) return []
+    // biome-ignore lint/suspicious/noExplicitAny: see above
+    const jobs: Job[] = message.tasks.map((task: any) => ({
+      id: String(task.task_id ?? ''),
+      title: String(task.description || 'A command in the background'),
+      since: Number.isSafeInteger(task.start_time) ? task.start_time : Date.now(),
+      ...(OWN_AGENTS.includes(task.task_type) ? { works: true as const } : {}),
+    }))
+    if (this.#jobs.some(({ id }) => !jobs.some((job) => job.id === id))) {
+      this.#ended = true
+      this.#news = true
     }
-    return []
+    this.#jobs = jobs
+    // When the last one has ended, the CLI wakes the agent at once.
+    if (jobs.length === 0) this.#waiting = false
+    return [this.#event()]
   }
 
-  /** Whether the run goes on after an answer, because the agent goes on when one of them ends. */
+  /** Whether the run goes on after an answer, because the agent goes on when one of them ends, or has ended. */
   get waits(): boolean {
-    return this.#mayWait && this.#jobs.length > 0
+    return this.#mayWait && (this.#jobs.length > 0 || this.#news || (this.#ended && this.#idle === false))
   }
 
-  /** The agent has ended its answer, and the run waits for them. */
-  waiting(): AgentEvent {
+  /** The agent has ended its answer, and the run waits. Nothing to show while only the CLI has to say that it is idle. */
+  waiting(): AgentEvent[] {
+    this.#answered = true
+    if (this.#jobs.length === 0 && !this.#news) return []
     this.#waiting = true
-    return this.#event()
+    return [this.#event()]
+  }
+
+  /** Whether the CLI has to go on at once after the answer, or be idle, since nothing runs any more. */
+  get due(): boolean {
+    return this.#answered && this.#jobs.length === 0
+  }
+
+  /** Whether nothing comes any more after the answer, as the CLI says. */
+  get over(): boolean {
+    return this.due && this.#idle === true && !this.#news
   }
 
   /** At the end of the run, which also ends them: that nothing runs any more, when something was shown. */
   ended(): AgentEvent[] {
     if (!this.#shown || (this.#jobs.length === 0 && !this.#waiting)) return []
     this.#jobs = []
+    this.#waiting = false
+    return [this.#event()]
+  }
+
+  /** The agent works again. */
+  #works(): AgentEvent[] {
+    this.#answered = false
+    if (!this.#waiting) return []
     this.#waiting = false
     return [this.#event()]
   }
@@ -954,14 +1239,18 @@ async function* follow(
   start: () => { process: AgentProcess; isLost: boolean; fresh: boolean },
   input: TurnInput,
   inbox: Inbox,
+  wakeMs: number,
 ): AsyncGenerator<AgentEvent> {
   const { process, isLost, fresh } = start()
   if (isLost) yield { type: 'notice', text: CONVERSATION_LOST }
-  const parse = claudeParser(input.cwd)
-  const costs = input.key && new CostMeter()
+  const parse = claudeParser(input.cwd, input.text)
+  const costs = input.key && new CostMeter(fresh)
   const usage = new UsageMeter(fresh)
+  const shell = new ShellFolder(input.cwd)
   // A reviewer or the Decider only looks: what it left running ends with it.
   const background = new Background(!input.readOnly)
+  /** The steps that go on in the background, whose results are no end of them. */
+  const goOn = new Set<string>()
   // When the CLI said on stderr that it could not use the keychain: right after macOS shows its own dialog about it, or
   // before. A login that could not be renewed is renewed outside the guard, and the runner says so itself.
   let keychain = false
@@ -970,6 +1259,34 @@ async function* follow(
     keychain = true
     return [{ type: 'notice', text: KEYCHAIN_CLOSED }]
   }
+  /** The start of the conversation, which the CLI said before it had read the message of the run. */
+  let early: AgentEvent | null = null
+  /** The end of an answer after which the run waits for another round of the CLI. */
+  let answered: AgentEvent | null = null
+  /** The CLI has begun none and is not idle: its input is ended, so that it ends too. */
+  let gaveUp = false
+  let late: NodeJS.Timeout | undefined
+  const watchTheClock = () => {
+    if (!background.due) {
+      clearTimeout(late)
+      late = undefined
+      return
+    }
+    late ??= setTimeout(() => {
+      gaveUp = true
+      inbox.closed = true
+      void process.finish()
+    }, wakeMs).unref()
+  }
+  const end = async function* (event: AgentEvent): AsyncGenerator<AgentEvent> {
+    clearTimeout(late)
+    inbox.closed = true
+    yield* background.ended()
+    // The conversation has to be completely on disk before another turn can continue it.
+    await process.finish()
+    yield* keychainNotice()
+    yield event
+  }
   for await (const line of process.lines) {
     yield* keychainNotice()
     if (!line.includes('"type":"stream_event"')) input.log(line) // the full text follows in one piece
@@ -977,7 +1294,7 @@ async function* follow(
     if (inbox.answered(line)) continue
     const request = requestIn(line)
     if (request) {
-      answerRequest(request, input).then(
+      answerRequest(request, input, shell).then(
         (response) => process.send({ type: 'control_response', response }),
         (error: unknown) => {
           // Never no answer, or Claude waits for it for ever, as the re-review of the freedom fixes found: a refusal that
@@ -996,7 +1313,13 @@ async function* follow(
       )
       continue
     }
+    shell.read(line)
     yield* usage.read(line)
+    if (!input.key) {
+      const said = limitsIn(line)
+      if (said.length > 0) input.limitsSaid?.(said)
+      if (isUnknownCost(line)) process.send(COST_SO_FAR)
+    }
     if (costs) {
       yield* costs.read(line)
       // After every answer of the model that used a tool.
@@ -1006,39 +1329,66 @@ async function* follow(
         yield { type: 'turn.failed', reason: 'auth', message: `The API key "${input.account.label}" was not accepted` }
         return
       }
+      // Nobody is asked about the money any more, so a CLI that does not say what it costs may not spend any.
+      if (isNoCost(line)) {
+        process.kill()
+        const message = `Claude Code does not say what it costs, so Vecdo cannot keep the budget of "${input.account.label}". Update Vecdo, or go on with an account that you sign in to.`
+        yield { type: 'turn.failed', reason: 'other', message }
+        return
+      }
     }
     const taken = inbox.read(line)
+    if (early && inbox.begun) {
+      yield early
+      early = null
+    }
     if (taken) {
       yield { type: 'message.read', id: taken }
       continue
     }
     yield* background.read(line)
+    // A message of the user that is still in the queue of the CLI gets another round too.
+    if (answered && background.over && !inbox.pending) return yield* end(answered)
+    watchTheClock()
+    for (const { tool, job } of claudeJobs(line)) {
+      goOn.add(tool)
+      input.goesOn?.(tool, job)
+    }
+    for (const { tool, ok, printed } of claudeResults(line)) if (!goOn.has(tool)) input.ended?.(tool, ok, printed)
     for (const event of parse(line)) {
+      // From this event on the engine takes the message for read. A task that is paused, stopped or cut off in the round
+      // of the CLI before that would lose it: the agent has no word of it, and nothing would say it again.
+      if (event.type === 'session.started' && !inbox.begun) {
+        early = event
+        continue
+      }
       // Another round answers what came at the end, or the message of the run after the CLI reported what was left.
       if (event.type === 'turn.finished' && inbox.pending) continue
       // The CLI wakes the agent when one of them ends, in another round of the same process.
       if (event.type === 'turn.finished' && background.waits) {
-        yield background.waiting()
+        answered = event
+        yield* background.waiting()
+        watchTheClock()
         continue
       }
-      if (event.type === 'turn.finished' || event.type === 'turn.failed') {
-        inbox.closed = true
-        yield* background.ended()
-        // The conversation has to be completely on disk before another turn can continue it.
-        await process.finish()
-        yield* keychainNotice()
-        yield event
-        return
-      }
+      if (event.type === 'turn.finished' || event.type === 'turn.failed') return yield* end(event)
       yield event
     }
   }
-  throw new Error(process.stderr.trim() || 'Claude ended without a result')
+  if (gaveUp && answered) return yield* end(answered)
+  throw process.ended('Claude ended without a result')
 }
 
-/** Turns the running total of the CLI into what was added each time. */
+/**
+ * Turns the running total of the CLI into what was added each time. A conversation that goes on has cost something before,
+ * which the CLI says first. `fresh`: a new one, which has cost nothing yet.
+ */
 class CostMeter {
-  #total: number | null = null
+  #total: number | null
+
+  constructor(fresh: boolean) {
+    this.#total = fresh ? 0 : null
+  }
 
   read(line: string): AgentEvent[] {
     if (!line.includes('"total_cost_usd"')) return []
@@ -1067,6 +1417,7 @@ export class UsageMeter {
   }
 
   read(line: string): AgentEvent[] {
+    if (this.#total === null && line.startsWith('{"type":"control_response"')) this.#total = costInWords(line)
     if (!line.includes('"total_cost_usd"')) return []
     const message = JSON.parse(line)
     if (message.type !== 'result') {
@@ -1091,6 +1442,95 @@ export class UsageMeter {
   }
 }
 
+/** What a conversation has cost so far, from the words that answer `SESSION_COST`: "Estimated cost:  $0.0041". */
+function costInWords(line: string): number | null {
+  const { response } = JSON.parse(line)
+  if (response?.request_id !== SESSION_COST.request_id) return null
+  const [, usd] =
+    /^\s*(?:Estimated|Total) cost:\s*\$([\d,]+(?:\.\d+)?)/m.exec(String(response.response?.text ?? '')) ?? []
+  return usd === undefined ? null : Number(usd.replaceAll(',', ''))
+}
+
+/** The answer of a CLI that does not know `SESSION_COST`. To `COST_SO_FAR` it has what it costs, or nothing knows it. */
+function isUnknownCost(line: string): boolean {
+  if (!line.startsWith('{"type":"control_response"') || !line.includes('get_session_cost')) return false
+  const { response } = JSON.parse(line)
+  return response?.request_id === SESSION_COST.request_id && response.subtype === 'error'
+}
+
+/** The windows of Anthropic that count every model, by their names beside an answer. */
+const SAID_WINDOWS: Record<string, LimitWindow['period']> = { five_hour: 'session', seven_day: 'week' }
+
+/**
+ * How full the limits are, which Anthropic says with each answer of the model and the CLI passes on when it changes
+ * (`rate_limit_event`, 2.1.358). Those of one model are left out: nothing there says of which model they are.
+ */
+export function limitsIn(line: string): SaidLimit[] {
+  if (!line.startsWith('{"type":"rate_limit_event"')) return []
+  const windows = JSON.parse(line).rate_limit_info?.unifiedWindows
+  if (!windows || typeof windows !== 'object') return []
+  return Object.entries(SAID_WINDOWS).flatMap(([name, period]) => {
+    const { utilization, resetsAt } = windows[name] ?? {}
+    if (typeof utilization !== 'number' || !(utilization >= 0)) return []
+    if (!Number.isSafeInteger(resetsAt) || resetsAt <= 0) return []
+    return [{ period, usedPercent: Math.round(utilization * 1_000) / 10, resetsAt: resetsAt * 1_000 }]
+  })
+}
+
+/**
+ * Why Claude Code has no limits of a login. Its answer to "get_usage" does not say it: when Anthropic refuses the
+ * question, the CLI answers with the figures that it had before, as if nothing was (measured with 2.1.358 on 2027-01-01
+ * against a pretended Anthropic). Only what it says for finding mistakes names the error, and for how long it will not ask
+ * again. That holds for its own process alone, so Vecdo has to keep it. Only these numbers are read, nothing is kept.
+ */
+export class UsageRefusal {
+  #rest = ''
+  #status: number | null = null
+  #waitMs: number | null = null
+  #error = ''
+  #words = ''
+
+  /** What it said to people, without all that is for finding mistakes. */
+  get words(): string {
+    return this.#words.slice(-2_000)
+  }
+
+  read(said: string): void {
+    const lines = (this.#rest + said).split('\n')
+    this.#rest = lines.pop() ?? ''
+    for (const line of lines) this.#line(line)
+  }
+
+  #line(line: string): void {
+    if (!/^\d{4}-\d{2}-\d{2}T\S+ \[[A-Z]+\]/.test(line)) {
+      if (line.trim() && !/^\s/.test(line)) this.#words += `${line}\n`
+      return
+    }
+    const wait = /fetchUtilization: (\d{3}) remembered .*not asking again for (\d+)s/.exec(line)
+    if (wait) {
+      this.#status = Number(wait[1])
+      this.#waitMs = Number(wait[2]) * 1_000
+      return
+    }
+    if (!/usage data|\/api\/oauth\/usage/.test(line)) return
+    const status = /status(?: code |=)(\d{3})/.exec(line)
+    if (status) this.#status = Number(status[1])
+    else this.#error = line
+  }
+
+  /** `late`: the CLI did not answer in time. */
+  problem(late: boolean, now = Date.now()): LimitsProblem {
+    if (this.#rest) this.read('\n')
+    return limitsProblemOf({ status: this.#status, text: this.#error, waitMs: this.#waitMs, late }, now)
+  }
+}
+
+/** The answer to `COST_SO_FAR` without what it costs, like that of a CLI that does not know the question any more. */
+function isNoCost(line: string): boolean {
+  if (!line.includes('"control_response"') || line.includes('"total_cost_usd"')) return false
+  return JSON.parse(line).response?.request_id === COST_SO_FAR.request_id
+}
+
 /** Claude tries for minutes with a key that is wrong. */
 function isRefusedKey(line: string): boolean {
   return line.includes('"subtype":"api_retry"') && JSON.parse(line).error === 'authentication_failed'
@@ -1110,10 +1550,38 @@ function requestIn(line: string): ControlRequest | null {
 /** The tools of Claude Code that read files themselves, which Vecdo checks for files with keys. */
 const FILE_TOOLS = ['Read', 'Grep', 'Glob', 'NotebookRead']
 
+/**
+ * Where the shell of Claude stands. It keeps a `cd` into a folder of the task for the commands after it, and goes back to
+ * the first folder only after one that leads out of those, as its own tool says it (2.1.358). It never says so with a
+ * command, so after a line that may have left the folder of the task, that of the next ones is not known until the CLI
+ * starts anew. That they went back is not believed either: another command may have run in between.
+ */
+export class ShellFolder {
+  readonly #root: string
+  #left = false
+
+  constructor(root: string) {
+    this.#root = root
+  }
+
+  /** The folder of a command that is about to run, as `permit` takes it, before what that one changes. */
+  of(command: string, dialect: Dialect): undefined | null {
+    const folder = this.#left ? null : undefined
+    this.#left ||= mayLeave(command, this.#root, dialect)
+    return folder
+  }
+
+  /** Its own tool for a worktree takes the whole conversation to another folder. */
+  read(line: string): void {
+    if (line.includes('"name":"EnterWorktree"')) this.#left = true
+  }
+}
+
 /** Claude wants to use a tool that needs an answer first. */
 async function answerRequest(
   { request_id, request }: ControlRequest,
   { ask, permit, direct, useTool, cwd, readable = [] }: TurnInput,
+  folder: ShellFolder,
 ) {
   if (request.subtype !== 'can_use_tool') {
     return { subtype: 'error', request_id, error: `Not supported by this client: ${request.subtype}` }
@@ -1137,12 +1605,9 @@ async function answerRequest(
     const answers: Record<string, string> = {}
     await Promise.all(
       (input.questions as ClaudeQuestion[]).map(async ({ question, options, multiSelect }) => {
-        answers[question] = await ask({
-          title: question,
-          detail: null,
-          options: options.map(({ label, description }) => ({ label, description: description ?? null })),
-          multiple: multiSelect ?? false,
-        })
+        const choices = options.map(({ label, description }) => ({ label, description: description ?? null }))
+        const asked = { title: question, detail: null, options: choices, multiple: multiSelect ?? false }
+        answers[question] = await ask(asked, true)
       }),
     )
     response = { behavior: 'allow', updatedInput: { ...input, answers } }
@@ -1151,7 +1616,7 @@ async function answerRequest(
     const about = typeof input.description === 'string' ? input.description : null
     const shell = tool_name === 'PowerShell' ? 'powershell' : 'sh'
     const tool = typeof request.tool_use_id === 'string' ? request.tool_use_id : undefined
-    const permission = await permit(input.command, undefined, about, shell, tool)
+    const permission = await permit(input.command, folder.of(input.command, shell), about, shell, tool)
     if (!permission.allowed) response = { behavior: 'deny', message: permission.message }
   } else {
     // A tool of a server it connects to itself: those that only read run, the others ask, like the hub's.
@@ -1179,13 +1644,93 @@ interface ClaudeQuestion {
 
 const thought = (text: string): AgentEvent => ({ type: 'thinking', text })
 
-/** Translates the output of `claude --output-format stream-json`. */
-export function claudeParser(cwd: string): (line: string) => AgentEvent[] {
+/** How Claude says with the result of a command that it goes on in the background (2.1.340). */
+const IN_BACKGROUND = /^Command running in background with ID: (\w+)/
+
+/** What a line of the CLI says, `null` for one that is no part of its protocol, like a warning. */
+function saidIn(line: string): Json | null {
+  try {
+    return JSON.parse(line)
+  } catch {
+    return null
+  }
+}
+
+/** The results of tools in a line, also those of agents that Claude started itself. */
+function resultsIn(said: Json | null): Json[] {
+  const content = said?.type === 'user' ? said.message?.content : null
+  if (!Array.isArray(content)) return []
+  return content.filter((block) => block?.type === 'tool_result' && typeof block.tool_use_id === 'string')
+}
+
+/**
+ * Which steps go on in the background, and as which of the jobs that the CLI lists. It says so once it has listed the job
+ * and before the step has its result: of a command that the agent left there, of one that the CLI moved there because its
+ * time was over, and of its tool that watches something, also where an agent that it started itself did that (2.1.358). An
+ * older one says it only with that result.
+ */
+export function claudeJobs(line: string): { tool: string; job: string }[] {
+  if (line.includes('"subtype":"task_started"')) {
+    const { type, tool_use_id, task_id, is_backgrounded } = saidIn(line) ?? {}
+    const isSaid = type === 'system' && typeof tool_use_id === 'string' && typeof task_id === 'string'
+    return isSaid && is_backgrounded === true ? [{ tool: tool_use_id, job: task_id }] : []
+  }
+  if (!line.includes('"tool_result"')) return []
+  const said = saidIn(line)
+  const results = resultsIn(said)
+  // What the CLI says of a result besides its words is about the one result of such a line.
+  const named = results.length === 1 ? said?.tool_use_result?.backgroundTaskId : undefined
+  return results.flatMap((block) => {
+    const job = typeof named === 'string' ? named : IN_BACKGROUND.exec(printedIn(block.content))?.[1]
+    return job ? [{ tool: block.tool_use_id, job }] : []
+  })
+}
+
+/** How tools ended, with what they gave the agent, unless they go on in the background (`claudeJobs`). */
+export function claudeResults(line: string): { tool: string; ok: boolean; printed: string }[] {
+  if (!line.includes('"tool_result"')) return []
+  return resultsIn(saidIn(line)).map((block) => ({
+    ...{ tool: block.tool_use_id, ok: !block.is_error, printed: printedIn(block.content) },
+  }))
+}
+
+/** The words of a result, which is a text or a list of blocks with texts and pictures. */
+const printedIn = (content: unknown): string =>
+  typeof content === 'string'
+    ? content
+    : Array.isArray(content)
+      ? content.map((block) => (typeof block?.text === 'string' ? block.text : '')).join('\n')
+      : ''
+
+/** What a command of Claude Code itself says that it did, like /compact, which has no words in its result (2.1.358). */
+const COMMAND_SAID = /^<local-command-stdout>([\s\S]*)<\/local-command-stdout>$/
+/** After /clear, which says nothing at all. */
+const CLEARED = 'Cleared. The agent begins anew and does not know any more what was said here before.'
+
+/**
+ * Translates the output of `claude --output-format stream-json`. `asked`: the message of the run, which may be a command
+ * of Claude Code itself.
+ */
+export function claudeParser(cwd: string, asked = ''): (line: string) => AgentEvent[] {
   const blocks = new TextBlocks()
+  /** What such a command did, where its result does not say it. */
+  let did = ''
+  /**
+   * The words of a round that asked no model. A command of Claude Code itself, like /cost, gives them only in its result,
+   * so nothing of it was shown, and the task said "Done". Not a round that the CLI began by itself (`origin`).
+   */
+  const withoutModel = ({ num_turns, origin, result }: Json): AgentEvent[] => {
+    if (num_turns !== 0 || origin) return []
+    const text = String(result ?? '').trim() || did || (/^\/\w/.test(asked) ? 'Claude Code did this itself.' : '')
+    did = ''
+    return text ? [{ type: 'text.delta', text }] : []
+  }
   /** Questions, which the user sees themselves, so their results show nowhere either. */
   const hidden = new Set<string>()
   let session: string | undefined
   let failure: AgentEvent | undefined
+  /** The last answer was whole, without a tool after which the agent goes on. */
+  let whole = false
   /** The last request of the turn: what it sent and got back is what the context window holds now. */
   // biome-ignore lint/suspicious/noExplicitAny: the format belongs to the CLI and changes between versions
   let last: { usage: any; model: string } | undefined
@@ -1193,6 +1738,8 @@ export function claudeParser(cwd: string): (line: string) => AgentEvent[] {
   const windows = new Map<string, number>()
   /** What was said last about the window, so that the same is not said again. */
   let told = ''
+  /** When the limit resets that refused the last request, which the CLI says exactly before its words of it (2.1.358). */
+  let resetsAt: number | undefined
   /** How full the context window is after the last request, said after every request, not only at the end. */
   const context = (): AgentEvent[] => {
     if (!last) return []
@@ -1222,8 +1769,14 @@ export function claudeParser(cwd: string): (line: string) => AgentEvent[] {
         session = message.session_id
         return [{ type: 'session.started', nativeSessionId: message.session_id }]
 
+      case 'conversation_reset':
+        did = CLEARED
+        return []
+
       case 'stream_event': {
         const { event } = message
+        if (event.type === 'message_start') whole = false
+        if (event.type === 'message_delta') whole = event.delta?.stop_reason === 'end_turn'
         if (event.type === 'content_block_start' && event.content_block.type === 'text') blocks.start()
         if (event.type === 'content_block_delta' && event.delta.type === 'text_delta')
           return blocks.delta(event.delta.text)
@@ -1237,7 +1790,13 @@ export function claudeParser(cwd: string): (line: string) => AgentEvent[] {
       case 'assistant':
         if (message.error) {
           const text: string = message.message.content.find((c: { type: string }) => c.type === 'text')?.text ?? ''
-          failure = { type: 'turn.failed', reason: reasonOf(message.error, text), message: text || message.error }
+          const reason = reasonOf(message.error, text)
+          failure = {
+            type: 'turn.failed',
+            reason,
+            message: text || message.error,
+            ...(reason === 'limit' ? { resetsAt } : {}),
+          }
           return []
         }
         // The CLI makes some messages itself, without asking a model.
@@ -1261,7 +1820,18 @@ export function claudeParser(cwd: string): (line: string) => AgentEvent[] {
             }),
         ]
 
+      case 'rate_limit_event': {
+        // Also said while something is left, with the window that is the fullest then.
+        const { status, resetsAt: at } = message.rate_limit_info ?? {}
+        resetsAt = status === 'rejected' && Number.isSafeInteger(at) && at > 0 ? at * 1000 : undefined
+        return []
+      }
+
       case 'user':
+        if (typeof message.message.content === 'string') {
+          const [, said = ''] = COMMAND_SAID.exec(message.message.content) ?? []
+          did = stripVTControlCharacters(said).trim() || did
+        }
         if (!Array.isArray(message.message.content)) return []
         return message.message.content
           .filter((c: { type: string; tool_use_id: string }) => c.type === 'tool_result' && !hidden.has(c.tool_use_id))
@@ -1279,14 +1849,17 @@ export function claudeParser(cwd: string): (line: string) => AgentEvent[] {
         }
         const said = context()
         // "subtype" is "success" even when the account has reached its limit.
-        if (!message.is_error) return [...said, { type: 'turn.finished' }]
+        if (!message.is_error) return [...withoutModel(message), ...said, { type: 'turn.finished' }]
         if (message.subtype === 'error_max_budget_usd') {
+          // The CLI looks after each answer, so also after the last one, of which nothing is missing (2.1.358).
+          if (whole) return [...said, { type: 'turn.finished' }]
           return [...said, { type: 'turn.failed', reason: 'limit', message: 'The budget for this month is used up' }]
         }
         if (failure) return [...said, failure]
         const why = String(message.result ?? message.errors ?? 'Unknown error')
         // Like a login whose token could not be renewed, because the data guard keeps the keychain closed.
-        return [...said, { type: 'turn.failed', reason: reasonOf(undefined, why), message: why }]
+        const reason = reasonOf(undefined, why)
+        return [...said, { type: 'turn.failed', reason, message: why, ...(reason === 'limit' ? { resetsAt } : {}) }]
       }
     }
     return []
@@ -1304,6 +1877,9 @@ function skillOf(input: Record<string, unknown>): string | null {
   return typeof name === 'string' && name.trim() ? name.trim() : null
 }
 
+/** Whether a turn runs in the guard of Windows, as a reviewer also does with Full access. */
+const inWindowsGuard = (input: TurnInput) => ON_WINDOWS && (!input.unguarded || input.readOnly)
+
 /**
  * The tools a turn leaves out: Git Bash in the guard of Windows, whose commands go through the PowerShell tool there, and
  * Claude's own sign-in tools of the servers it connects to itself (`SIGN_IN_TOOLS`).
@@ -1315,11 +1891,11 @@ function skillOf(input: Record<string, unknown>): string | null {
  * what the empty `--setting-sources` is for. The words of Vecdo take the place of those that tell Claude Code to work on
  * code, which it does not, and which cost about 2,400 tokens in each of its turns.
  */
-const onlyHub = ({ instructions }: TurnInput): string[] => ['--tools', '', '--system-prompt', instructions]
+const NO_TOOLS = ['--tools', '']
 
 function disallowedTools(input: TurnInput): string[] {
   const tools = [
-    ...(ON_WINDOWS && (!input.unguarded || input.readOnly) ? ['Bash'] : []),
+    ...(inWindowsGuard(input) ? ['Bash'] : []),
     ...input.direct.flatMap(({ name }) => SIGN_IN_TOOLS.map((tool) => `mcp__${name}__${tool}`)),
   ]
   return tools.length > 0 ? ['--disallowedTools', tools.join(',')] : []
@@ -1378,6 +1954,9 @@ export function claudeInfo({ account, models }: any, usage: any, settings?: any)
       })),
   }
 }
+
+/** The two models that read command lines, by their names in the CLI. Whoever changes one measures it first. */
+const MEASURED = ['Sonnet 5.6', 'Opus 5.6'] as const
 
 /** The levels of a model, with ultracode after them when the CLI can run it. */
 const withUltracode = (levels: Effort[], workflows: boolean): Effort[] =>
@@ -1547,17 +2126,59 @@ function claudeSettings(account: Pick<Account, 'home'>): string[] {
   ]
 }
 
-function env(account: Account): Record<string, string | undefined> {
-  return cleanEnv({
-    // On Windows commands may also go through PowerShell, which needs no Git Bash.
-    ...(ON_WINDOWS ? { CLAUDE_CODE_USE_POWERSHELL_TOOL: '1' } : {}),
-    // Naming the default folder would make the CLI look for a different login.
-    ...(account.home ? { CLAUDE_CONFIG_DIR: account.home } : {}),
-    // Each account would remember other things about the same project.
-    CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
-    DISABLE_AUTOUPDATER: '1',
-  })
+/**
+ * What turns off the metrics and the error reports of Claude Code. Any value but an empty one does, also `0`, so they are
+ * left out while telemetry is on. Not CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, which turns off more than that.
+ */
+const NO_TELEMETRY = { DISABLE_TELEMETRY: '1', DISABLE_ERROR_REPORTING: '1' }
+
+/** When DO_NOT_TRACK counts for Claude Code, which reads it as yes or no, unlike the two above (tried with 2.1.358). */
+const IS_ON = /^(1|true|yes|on)$/i
+
+/** What Claude Code asks with once it takes a code (2.1.358). An older one does not, and then only the browser counts. */
+const ASKS_FOR_CODE = /paste code here/i
+/** Where Anthropic signs its users in, for a plan and for the Console. */
+const SIGN_IN_HOSTS = ['claude.ai', 'claude.com', 'platform.claude.com', 'console.anthropic.com']
+
+/**
+ * The page that shows a code, in what `claude auth login` says: the one that it prints, while the one that it opens
+ * itself comes back to this computer. https at Anthropic itself, with no user or port in the address, and going nowhere
+ * but to the page there that shows the code, when it says where it goes: that of 2.1.358 does not.
+ */
+export function codePageIn(said: string): string | null {
+  if (!ASKS_FOR_CODE.test(said)) return null
+  const atAnthropic = (url: string, path: string) => {
+    try {
+      const { protocol, host, username, password, pathname } = new URL(url)
+      return protocol === 'https:' && SIGN_IN_HOSTS.includes(host) && !username && !password && pathname.endsWith(path)
+    } catch {
+      return false
+    }
+  }
+  const pages = said.match(/https:\/\/[\x21-\x7e]+/g) ?? []
+  return (
+    pages.find(
+      (page) =>
+        atAnthropic(page, '/oauth/authorize') &&
+        new URL(page).searchParams.getAll('redirect_uri').every((back) => atAnthropic(back, '/oauth/code/callback')),
+    ) ?? null
+  )
 }
+
+/** The code of Claude's page, which has two halves. Claude Code refuses the same, but in words for a terminal (2.1.358). */
+function wholeCode(pasted: string): string {
+  const code = signInCode(pasted)
+  if (/^\d{4,8}$/.test(code)) {
+    const why = 'That is a code for the browser, like one from an e-mail. Enter it there.'
+    throw new RequestError('invalid', `${why} The page then shows a longer code: paste that one here.`)
+  }
+  if (!/^[^#]+#[^#]+$/.test(code))
+    throw new RequestError('invalid', 'That is not the whole code. Copy all of it, including the # in the middle.')
+  return code
+}
+
+/** Where the conversations of a folder are for all accounts, by the name that Claude makes from it. */
+const historyOf = (historyDir: string, cwd: string) => join(historyDir, 'claude', cwd.replace(/[^a-zA-Z0-9]/g, '-'))
 
 /**
  * Claude keeps conversations in the folder of the account, below a name made from the working folder. That name
@@ -1566,7 +2187,7 @@ function env(account: Account): Record<string, string | undefined> {
 function shareHistory(historyDir: string, { account, cwd }: TurnInput): string {
   const name = cwd.replace(/[^a-zA-Z0-9]/g, '-')
   if (name.length > 200) throw new Error(`The path of the workspace is too long: ${cwd}`) // Claude shortens it then
-  const shared = join(historyDir, 'claude', name)
+  const shared = historyOf(historyDir, cwd)
   mkdirSync(shared, { recursive: true, mode: 0o700 })
   const link = join(claudeHome(account), 'projects', name)
   mkdirSync(dirname(link), { recursive: true, mode: 0o700 })

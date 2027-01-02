@@ -21,6 +21,15 @@ const GOOGLE = `AIza${'Sy0123456789abcdefghijklmnopqrstu_-'.slice(0, 35)}`
 const CLAUDE_SIGN_IN = `sk-ant-oat01-${'Zz9'.repeat(10)}`
 const PEM = ['-----BEGIN OPENSSH PRIVATE KEY-----', 'b3BlbnNzaC1rZXk', 'AAAA', '-----END OPENSSH PRIVATE KEY-----']
 
+/**
+ * The time in ms that this thread has worked, as it counts it. A computer that is busy with other work does not stretch
+ * it, as it does the wall clock: at a load of 300, words that take 0.8 s of work took 5.7 s by the clock.
+ */
+function worked(): number {
+  const { user, system } = typeof process.threadCpuUsage === 'function' ? process.threadCpuUsage() : process.cpuUsage()
+  return (user + system) / 1000
+}
+
 /** A store of secrets for the tests: the same value gets the same name, and a name is not used twice. */
 function store() {
   const kept: { value: string; name: string; note: string }[] = []
@@ -128,9 +137,9 @@ describe('what is hidden and kept', () => {
   test('the note of a very long line is its end, at once, also after a long run of marks', () => {
     for (const mark of ['=', '(', ' :', '🔑']) {
       const { kept, keep } = store()
-      const started = performance.now()
+      const started = worked()
       hideInChat(`${mark.repeat(200_000)} the admin password: hunter2-Xk9!`, prose, keep)
-      expect(performance.now() - started, mark).toBeLessThan(2_000)
+      expect(worked() - started, mark).toBeLessThan(2_000)
       const [note = ''] = kept.map((secret) => secret.note)
       expect(note.length, mark).toBeLessThanOrEqual(80)
       expect(note.startsWith('…') && note.endsWith(' the admin password'), `${mark}: ${note}`).toBe(true)
@@ -388,9 +397,9 @@ describe('words that stream in', () => {
     const masker = new ChatMasker(store().keep)
     const piece = 'x'.repeat(4_096)
     let shown = ''
-    const started = performance.now()
+    const started = worked()
     for (let n = 0; n < 2_000; n++) shown += masker.push(piece)
-    expect(performance.now() - started).toBeLessThan(2_000)
+    expect(worked() - started).toBeLessThan(2_000)
     expect(shown.length).toBe(piece.length * 2_000 - 64)
     expect(shown + masker.flush()).toBe(piece.repeat(2_000))
   })
@@ -928,9 +937,9 @@ describe('what the task has as a secret already', () => {
     }))
     const many = new KnownValues(secrets)
     const text = `${'Some words of an answer, with Value- and others. '.repeat(20_000)}${secrets[499]?.value}`
-    const started = performance.now()
+    const started = worked()
     expect(hideInChat(text, prose, store().keep, 0, many).endsWith('🔑 key-499 (hidden)')).toBe(true)
-    expect(performance.now() - started).toBeLessThan(2_000)
+    expect(worked() - started).toBeLessThan(2_000)
   })
 })
 
@@ -944,13 +953,13 @@ test('long words with a secret at every step take no longer for each one, whole 
   ]
   for (const text of inputs) {
     const name = text.slice(0, 19)
-    let started = performance.now()
+    let started = worked()
     secretsIn(text)
-    expect(performance.now() - started, `${name} whole`).toBeLessThan(4_000)
-    started = performance.now()
+    expect(worked() - started, `${name} whole`).toBeLessThan(4_000)
+    started = worked()
     const masker = new ChatMasker(() => 'x')
     for (let at = 0; at < text.length; at += 64 * 1024) masker.push(text.slice(at, at + 64 * 1024))
     masker.flush()
-    expect(performance.now() - started, `${name} as it streams in`).toBeLessThan(8_000)
+    expect(worked() - started, `${name} as it streams in`).toBeLessThan(8_000)
   }
 })

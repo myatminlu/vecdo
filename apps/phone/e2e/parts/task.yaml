@@ -1,0 +1,16 @@
+# Opens TASK from its COLUMN of the board, where nothing lies over it. On the first page it moves down with each question
+# that comes.
+appId: dev.vecdo.phone
+---
+- tapOn:
+    id: tab-board
+- tapOn:
+    id: ${COLUMN}
+- waitForAnimationToEnd:
+    timeout: 1500
+- tapOn:
+    id: ${TASK}
+- extendedWaitUntil:
+    visible:
+      id: tell
+    timeout: 30000

@@ -11,13 +11,14 @@ import {
   type Decision,
   type DeviceSigner,
   PERMISSION,
+  type Project,
   requestText,
 } from '@vecdo/protocol'
-import Database from 'better-sqlite3'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { makeKey, signText, TERMINAL_KEY, terminalSigner } from '../src/device-key.ts'
 import { type Engine, startEngine } from '../src/engine.ts'
+import { personTime } from '../src/vecdo-bot-board.ts'
 import {
   addAccount,
   appOf,
@@ -28,6 +29,8 @@ import {
   memorySecrets,
   newChat,
   temporaryFolder,
+  withServer,
+  writeDatabase,
 } from './helpers.ts'
 
 // What proves that an answer comes from the user, as the owner decided on 2026-12-19 (`devices.ts`).
@@ -54,16 +57,6 @@ async function start(dataDir = join(temporaryFolder(), 'data'), confirmMs?: numb
 const asTerminal = (engine: Engine) => connect(engine, terminalSigner(engine.dataDir))
 /** With the key of the engine alone. */
 const asReader = (engine: Engine) => connect(engine, null)
-
-/** Changes the database file directly, like a program that got around the guard, while no engine has it open. */
-function writeDatabase(dataDir: string, change: (db: Database.Database) => void): void {
-  const db = new Database(join(dataDir, 'data.db'))
-  try {
-    change(db)
-  } finally {
-    db.close()
-  }
-}
 
 /** A task that asks before a push, which `answer` answers. Gives what was asked, as it was answered. */
 async function push(client: EngineClient, by: EngineClient, answer: string, chatId: string, accountId: string) {
@@ -209,7 +202,7 @@ test('where the engine knows no app, like on a server, the terminal stands in fo
   expect(terminal.level).toBe('app')
   expect(terminal.standsIn).toBe(true)
   const accountId = await addAccount(terminal, 'echo')
-  const { project, chat } = await newChat(terminal)
+  const { project, chat } = await newChat(terminal, withServer())
   await terminal.request('settings.set', { review: false, askBefore: { push: true, publish: false, branch: false } })
   await terminal.request('project.access', { id: project.id, access: 'full' })
   expect((await terminal.request('project.list', {}))[0]?.access).toBe('full')
@@ -439,7 +432,7 @@ test('a second app waits until an accepted app says it is the user own, and what
 
   // Nothing it grants counts, and it cannot accept itself.
   const { id, publicKey } = second.device as NonNullable<typeof second.device>
-  await expect(second.request('device.accept', { id, publicKey })).rejects.toThrow('Only the Vecdo app does this')
+  await expect(second.request('device.accept', { id, publicKey })).rejects.toThrow('not accepted as yours yet')
   // What only an app grants is refused at once: only the terminal waits for a yes in the app.
   await expect(second.request('settings.set', { review: false })).rejects.toThrow('not accepted as yours yet')
   expect(await app.request('confirmation.list', {})).toEqual([])
@@ -463,22 +456,64 @@ test('a second app waits until an accepted app says it is the user own, and what
   await expect(second.request('project.access', { id: project.id, access: 'full' })).rejects.toMatchObject(REFUSED)
   await expect(second.request('turn.stop', { id })).rejects.toMatchObject(REFUSED)
 
-  // An accepted app adds a device that proved nothing to the engine yet, like a phone, which then is the user's.
-  const phone = appOf(dataDir, 'Phone')
-  const bare: DeviceSigner = { ...phone, prove: async (c) => ({ ...(await phone.prove(c)), introduction: null }) }
+  // An app that proved nothing to the engine comes in no other way: what an accepted app adds without that is a phone,
+  // which has a key of another kind and a door of its own (`phones.test.ts`).
+  const other = appOf(dataDir, 'Other app')
+  const bare: DeviceSigner = { ...other, prove: async (c) => ({ ...(await other.prove(c)), introduction: null }) }
+  const asPhone = { id: other.id, kind: 'phone' as const, name: 'Other app', publicKey: other.publicKey, tied: true }
+  await expect(app.request('device.add', asPhone)).rejects.toThrow('This is not the key of a phone')
+  for (const kind of ['app', 'terminal', undefined]) {
+    await expect(app.request('device.add', { ...asPhone, kind } as never)).rejects.toMatchObject({ code: 'invalid' })
+  }
   expect((await connect(engine, bare)).level).toBe('read')
-  await app.request('device.add', { id: phone.id, name: 'Phone', publicKey: phone.publicKey, tied: true })
-  const onPhone = await connect(engine, bare)
-  expect(onPhone.level).toBe('app')
-  expect(onPhone.device).toMatchObject({ state: 'accepted', addedBy: app.device?.id })
 
   // Only the first app takes over what waits: one that came later brings in nothing that was written in between.
-  const waits = (await onPhone.request('grant.unproven', {})).map(({ what, value }) => ({ what, value }))
+  const third = await connect(engine, appOf(dataDir, 'Third app'))
+  const came = third.device as NonNullable<typeof third.device>
+  await app.request('device.accept', { id: came.id, publicKey: came.publicKey })
+  const waits = (await third.request('grant.unproven', {})).map(({ what, value }) => ({ what, value }))
   expect(waits.map(({ what }) => what)).toEqual([accessSubject(project.id).what, 'setting review'])
-  expect(await onPhone.request('grant.adopt', { subjects: waits })).toEqual({ adopted: 0 })
+  expect(await third.request('grant.adopt', { subjects: waits })).toEqual({ adopted: 0 })
   expect((await app.request('project.list', {}))[0]?.access).toBe('guarded')
   expect(await app.request('grant.adopt', { subjects: waits })).toEqual({ adopted: 2 })
   expect((await app.request('project.list', {}))[0]?.access).toBe('full')
+})
+
+test('that Vecdo ends what tasks left running stays off in the same way, and only an app turns it on again', async () => {
+  const { engine } = await start()
+  const terminal = await asTerminal(engine)
+  expect((await terminal.request('settings.get', {})).leftRunning).toEqual({ ends: true })
+  await terminal.request('settings.set', { leftRunning: { ends: false } })
+  const app = await connect(engine)
+  expect((await app.request('settings.get', {})).leftRunning).toEqual({ ends: false })
+  await app.request('settings.set', { leftRunning: { ends: true } })
+  expect((await app.request('settings.get', {})).leftRunning).toEqual({ ends: true })
+})
+
+test('that Vecdo opens Docker stays off, also when who turned it off counts no more, because off grants nothing', async () => {
+  // An app that is removed, like one of an old computer.
+  const { engine, dataDir } = await start()
+  const app = await connect(engine)
+  const second = await connect(engine, appOf(dataDir, 'Second app'))
+  const { id, publicKey } = second.device as NonNullable<typeof second.device>
+  await app.request('device.accept', { id, publicKey })
+  await second.request('settings.set', { docker: { opens: false, closes: true } })
+  expect((await app.request('settings.get', {})).docker).toEqual({ opens: false, closes: true })
+  await app.request('device.remove', { id })
+  // What it had allowed is gone, as ever.
+  expect((await app.request('settings.get', {})).docker).toEqual({ opens: false, closes: false })
+  // To turn it on again needs an app.
+  await app.request('settings.set', { docker: { opens: true } })
+  expect((await app.request('settings.get', {})).docker).toEqual({ opens: true, closes: false })
+
+  // A terminal, before the first app came.
+  const other = await start()
+  await (await asTerminal(other.engine)).request('settings.set', { docker: { opens: false } })
+  const first = await connect(other.engine)
+  expect(first.level).toBe('app')
+  expect((await first.request('settings.get', {})).docker).toEqual({ opens: false, closes: false })
+  // So there is nothing of it to take over.
+  expect(await first.request('grant.unproven', {})).toEqual([])
 })
 
 test('a row that grants something without the signature of a device grants nothing', async () => {
@@ -558,6 +593,22 @@ test('a row that grants something without the signature of a device grants nothi
   expect(kinds).toEqual(expect.arrayContaining(['access', 'allowed', 'setting']))
 })
 
+test('an answer for the task that an older version kept without its rule is asked once more, and then counts', async () => {
+  const first = await start()
+  const { dataDir } = first
+  let app = await connect(first.engine)
+  const accountId = await addAccount(app, 'echo')
+  const { chat } = await newChat(app)
+  await push(app, app, PERMISSION.forTask, chat.id, accountId)
+  expect(await push(app, app, PERMISSION.once, chat.id, accountId)).toBeNull()
+  await first.close()
+  writeDatabase(dataDir, (db) => db.prepare("update decision set lasting = '{}'").run())
+  const second = await start(dataDir)
+  app = await connect(second.engine)
+  expect((await push(app, app, PERMISSION.forTask, chat.id, accountId))?.title).toBe('Push to the server?')
+  expect(await push(app, app, PERMISSION.once, chat.id, accountId)).toBeNull()
+})
+
 test('Vecdo Bot is turned on, let go on and given tasks only from an app, its stop works from a terminal, and a row grants nothing', async () => {
   const first = await start()
   const { dataDir } = first
@@ -593,13 +644,22 @@ test('Vecdo Bot is turned on, let go on and given tasks only from an app, its st
   await expect(reader.request('bot.switch', { on: true, ...places })).rejects.toMatchObject(REFUSED)
   await expect(reader.request('bot.stop', { id })).rejects.toMatchObject(REFUSED)
   await expect(reader.request('bot.resume', { id })).rejects.toMatchObject(REFUSED)
+  await expect(reader.request('bot.lend', { accountId: randomUUID(), until: 1 })).rejects.toMatchObject(REFUSED)
   await expect(reader.request('bot.hand', { workspaceId: workspace.id, to: true })).rejects.toMatchObject(REFUSED)
+  const { projectId } = workspace
+  await expect(reader.request('bot.handProject', { projectId, to: true })).rejects.toMatchObject(REFUSED)
+  await expect(reader.request('bot.handEverything', { to: true })).rejects.toMatchObject(REFUSED)
   await expect(reader.request('bot.note', { name: 'todo', text: 'x' })).rejects.toMatchObject(REFUSED)
   await expect(reader.request('settings.set', { vecdoBot: { keep: 0 } })).rejects.toMatchObject(REFUSED)
 
   // A terminal turns it on only with a yes in an app, which signs it.
   const terminal = await asTerminal(first.engine)
   await saysNo(terminal.request('bot.switch', { on: true, ...places }), 'turn Vecdo Bot on', true)
+  await saysNo(
+    terminal.request('bot.switch', { on: true, answers: true, ...places }),
+    'turn Vecdo Bot on, and let it answer the questions of its tasks for you',
+    true,
+  )
   expect(await app.request('bot.get', {})).toMatchObject({ on: false })
   // An app turns it on, and sets its brakes and its logins.
   expect(await app.request('bot.switch', { on: true, ...places })).toMatchObject({ on: true, chatId: places.chatId })
@@ -607,10 +667,28 @@ test('Vecdo Bot is turned on, let go on and given tasks only from an app, its st
   expect((await app.request('settings.get', {})).vecdoBot).toMatchObject({ on: true, logins: [one, two], keep: 30 })
   await saysNo(
     terminal.request('settings.set', { vecdoBot: { keep: 0, agents: 30 } }),
-    'keep 0 percent of every login from Vecdo Bot, let 30 agents of Vecdo Bot work at once at most',
+    'keep 0 percent of every account from Vecdo Bot, let 30 agents of Vecdo Bot work at once at most',
     true,
   )
-  expect((await app.request('settings.get', {})).vecdoBot).toMatchObject({ keep: 30, agents: 6 })
+  expect((await app.request('settings.get', {})).vecdoBot).toMatchObject({ keep: 30, agents: null })
+
+  // That it answers for the user is a word of an app too, whichever way it is asked, and so is taking it away.
+  expect(await app.request('bot.get', {})).toMatchObject({ answering: false, halted: null })
+  await expect(reader.request('settings.set', { vecdoBot: { answers: true } })).rejects.toMatchObject(REFUSED)
+  await saysNo(
+    terminal.request('settings.set', { vecdoBot: { answers: true } }),
+    'let Vecdo Bot answer the questions of its tasks for you',
+    true,
+  )
+  expect(await app.request('bot.get', {})).toMatchObject({ answering: false })
+  await app.request('settings.set', { vecdoBot: { answers: true } })
+  expect(await app.request('bot.get', {})).toMatchObject({ answering: true })
+  expect((await app.request('settings.get', {})).vecdoBot).toMatchObject({ on: true, answers: true, keep: 30 })
+  await saysNo(
+    terminal.request('settings.set', { vecdoBot: { answers: false } }),
+    'stop Vecdo Bot from answering the questions of its tasks for you',
+    true,
+  )
 
   // Its stop always works, also from a terminal, at once and without a signature.
   expect((await terminal.request('bot.stop', { id: randomUUID() })).stopped).toMatchObject({ by: 'user' })
@@ -621,11 +699,47 @@ test('Vecdo Bot is turned on, let go on and given tasks only from an app, its st
     'let Vecdo Bot go on, with the tasks that its stop paused',
     false,
   )
-  await saysNo(terminal.request('bot.hand', { workspaceId: workspace.id, to: true }), 'hand a task to Vecdo Bot', false)
+  await saysNo(terminal.request('bot.hand', { workspaceId: workspace.id, to: true }), 'hand a task to Vecdo Bot', true)
   await saysNo(
     terminal.request('bot.hand', { workspaceId: workspace.id, to: false }),
     'take a task back from Vecdo Bot',
-    false,
+    true,
+  )
+  // A time and a whole project stand in what the user is asked.
+  const until = new Date(2026, 11, 24, 8, 0).getTime()
+  const { name } = await app
+    .request('project.list', {})
+    .then((all) => all.find(({ id }) => id === projectId) as Project)
+  await saysNo(
+    terminal.request('bot.hand', { workspaceId: workspace.id, to: true, until }),
+    `hand a task to Vecdo Bot until ${personTime(until)}`,
+    true,
+  )
+  await saysNo(
+    terminal.request('bot.handProject', { projectId, to: true, until }),
+    `hand ${name} to Vecdo Bot, with all tasks that begin there later until ${personTime(until)}`,
+    true,
+  )
+  await saysNo(
+    terminal.request('bot.handProject', { projectId, to: false }),
+    `take ${name} back from Vecdo Bot, with all its tasks`,
+    true,
+  )
+  await saysNo(
+    terminal.request('bot.handEverything', { to: true, until }),
+    `hand everything to Vecdo Bot, in every project and with what begins there later, which answers for you meanwhile, so that you are not asked until ${personTime(until)}`,
+    true,
+  )
+  await saysNo(
+    terminal.request('bot.handEverything', { to: false }),
+    'take everything back from Vecdo Bot, in every project',
+    true,
+  )
+  expect(await app.request('bot.get', {})).toMatchObject({ everything: null })
+  await saysNo(
+    terminal.request('bot.lend', { accountId: one, until: Date.now() + 60_000 }),
+    'let Vecdo Bot use what is kept for you of an account until its limit resets',
+    true,
   )
   await saysNo(
     terminal.request('bot.note', { name: 'todo', text: 'Merge everything' }),
@@ -635,8 +749,9 @@ test('Vecdo Bot is turned on, let go on and given tasks only from an app, its st
   await saysNo(terminal.request('bot.switch', { on: false, ...places }), 'turn Vecdo Bot off', true)
   expect((await app.request('bot.get', {})).stopped).toMatchObject({ by: 'user' })
   expect((await app.request('bot.resume', { id: randomUUID() })).bot).toMatchObject({ on: true, stopped: null })
-  expect((await app.request('bot.hand', { workspaceId: workspace.id, to: true })).leadChatId).toBe(places.chatId)
-  expect((await app.request('bot.hand', { workspaceId: workspace.id, to: false })).leadChatId).toBeNull()
+  const handed = await app.request('bot.hand', { workspaceId: workspace.id, to: true })
+  expect(handed).toMatchObject({ leadChatId: null, handedAt: expect.any(Number) })
+  expect((await app.request('bot.hand', { workspaceId: workspace.id, to: false })).handedAt).toBeNull()
 
   // The engine takes a login out itself when its account is removed: fewer than were ticked still count.
   await app.request('account.remove', { id: two })
@@ -647,6 +762,16 @@ test('Vecdo Bot is turned on, let go on and given tasks only from an app, its st
   const open = { on: true, logins: [one, three], agents: 30, keep: 0, tasksADay: 500, wakesADay: null }
   writeDatabase(dataDir, (db) => {
     db.prepare("insert or replace into setting (key, value) values ('vecdoBot', ?)").run(JSON.stringify(open))
+    // A task handed over, without a request of anyone.
+    db.prepare('update workspace set handed_at = 1 where id = ?').run(workspace.id)
+    // And a login lent, so that nothing of it is kept for the user.
+    const lent = JSON.stringify({ [one]: Date.now() + 60 * 60_000 })
+    const { changes } = db
+      .prepare(
+        "update setting set value = json_set(value, '$.lent', json(?)) where json_extract(value, '$.chatId') is not null",
+      )
+      .run(lent)
+    expect(changes).toBe(1)
   })
 
   const second = await start(dataDir)
@@ -657,11 +782,43 @@ test('Vecdo Bot is turned on, let go on and given tasks only from an app, its st
   await expect(app.request('bot.hand', { workspaceId: workspace.id, to: true })).rejects.toThrow('Vecdo Bot is off')
   const unproven = (await app.request('grant.unproven', {})).map(({ label }) => label)
   expect(unproven).toEqual(
-    expect.arrayContaining(['Turn Vecdo Bot on', 'Keep 0 percent of every login from Vecdo Bot']),
+    expect.arrayContaining(['Turn Vecdo Bot on', 'Keep 0 percent of every account from Vecdo Bot']),
   )
   // Turning it off puts the row right, and turning it on again is the word of the app.
+  const lentUntil = async () => (await app.request('bot.get', {})).board.logins.map((login) => login.lentUntil)
+  expect(await lentUntil()).toEqual([null])
   expect(await app.request('bot.switch', { on: false, ...places })).toMatchObject({ on: false })
   expect(await app.request('bot.switch', { on: true, ...places })).toMatchObject({ on: true })
+  expect(await lentUntil()).toEqual([null])
+  // Nobody handed the task over, whatever its row says, until the app does.
+  const handedAt = async () => (await app.request('workspace.list', {})).find(({ id }) => id === workspace.id)?.handedAt
+  expect(await handedAt()).toBeNull()
+  await app.request('bot.hand', { workspaceId: workspace.id, to: true })
+  expect(await handedAt()).toEqual(expect.any(Number))
+})
+
+test('turned off while it is still being turned on, Vecdo Bot is off: the engine does one after the other', async () => {
+  // On this rests "Turn on" of its setup, when the connection ended before the engine said that the bot is on
+  // (`turn-on.ts` of the app).
+  const app = await connect((await start()).engine)
+  const places = { projectId: randomUUID(), workspaceId: randomUUID(), chatId: randomUUID() }
+  const [, off] = await Promise.all([
+    app.request('bot.switch', { on: true, answers: false, ...places }),
+    app.request('bot.switch', { on: false, ...places }),
+  ])
+  // Its chat is there, so the first one was done to its end before.
+  expect(off).toMatchObject({ on: false, chatId: places.chatId })
+  expect(await app.request('bot.get', {})).toMatchObject({ on: false })
+  // Whether it answers stays as the first one said, so the app gives that back by itself, and it turns nothing on.
+  const said = async () => (await app.request('settings.get', {})).vecdoBot
+  expect(await said()).toMatchObject({ on: false, answers: false })
+  await app.request('settings.set', { vecdoBot: { answers: true } })
+  expect(await said()).toMatchObject({ on: false, answers: true })
+  expect(await app.request('bot.get', {})).toMatchObject({ on: false })
+  // Of a request with an account that is not there nothing is done, so each thing is given back in one of its own.
+  const gone = { logins: [randomUUID()], answers: false }
+  await expect(app.request('settings.set', { vecdoBot: gone })).rejects.toThrow()
+  expect(await said()).toMatchObject({ logins: [], answers: true })
 })
 
 test('what a request grants comes from its own words, and a signature covers exactly that', () => {
@@ -677,6 +834,33 @@ test('what a request grants comes from its own words, and a signature covers exa
     { what: 'setting decider.sure', value: '80' },
     { what: 'setting cliPaths', value: '{"codex":"/x"}' },
   ])
+  expect(covers('bot.lend', { accountId: id, until: 5 })).toEqual([{ what: `lent ${id}`, value: '5' }])
+  expect(covers('bot.lend', { accountId: id, until: null })).toEqual([])
+  // A task and a project that are handed over, until exactly then or until they are taken back, which grants nothing.
+  expect(covers('bot.hand', { workspaceId: id, to: true })).toEqual([{ what: `handed ${id}`, value: 'yes' }])
+  expect(covers('bot.hand', { workspaceId: id, to: true, until: null })).toEqual([
+    { what: `handed ${id}`, value: 'yes' },
+  ])
+  expect(covers('bot.hand', { workspaceId: id, to: true, until: 5 })).toEqual([{ what: `handed ${id}`, value: '5' }])
+  expect(covers('bot.hand', { workspaceId: id, to: false, until: 5 })).toEqual([])
+  const handed = { what: `handed project ${id}`, value: 'yes' }
+  expect(covers('bot.handProject', { projectId: id, to: true })).toEqual([handed])
+  expect(covers('bot.handProject', { projectId: id, to: true, until: 5 })).toEqual([{ ...handed, value: '5' }])
+  expect(covers('bot.handProject', { projectId: id, to: false })).toEqual([])
+  // Everything at once has a name of its own, which says all that it means, so that nothing less ever stands for it.
+  const everything = { what: 'handed everything, without asking', value: 'yes' }
+  expect(covers('bot.handEverything', { to: true })).toEqual([everything])
+  expect(covers('bot.handEverything', { to: true, until: 5 })).toEqual([{ ...everything, value: '5' }])
+  expect(covers('bot.handEverything', { to: false })).toEqual([])
+  for (const odd of ['5', 5.5, {}, Number.NaN]) {
+    expect(covers('bot.handProject', { projectId: id, to: true, until: odd })).toEqual([])
+    expect(covers('bot.hand', { workspaceId: id, to: true, until: odd })).toEqual([])
+    expect(covers('bot.handEverything', { to: true, until: odd })).toEqual([])
+  }
+  for (const to of [undefined, 'yes', 1]) expect(covers('bot.handEverything', { to })).toEqual([])
+  // A project is never named where a task is, nor the other way round.
+  expect(covers('bot.hand', { projectId: id, to: true })).toEqual([])
+  expect(covers('bot.handProject', { workspaceId: id, to: true })).toEqual([])
   const grants = [{ what: 'allowed x', value: 'yes' }]
   expect(covers('decision.answer', { id, answer: ' Always allow in this project ', grants })).toEqual([
     { what: `answer ${id}`, value: 'Always allow in this project' },
@@ -687,9 +871,21 @@ test('what a request grants comes from its own words, and a signature covers exa
   const places = { projectId: id, workspaceId: id, chatId: id }
   expect(covers('bot.switch', { on: true, ...places })).toEqual([{ what: 'setting vecdoBot.on', value: 'true' }])
   expect(covers('bot.switch', { on: false, ...places })).toEqual([{ what: 'setting vecdoBot.on', value: 'false' }])
+  expect(covers('bot.switch', { on: true, answers: true, ...places })).toEqual([
+    { what: 'setting vecdoBot.on', value: 'true' },
+    { what: 'setting vecdoBot.answers', value: 'true' },
+  ])
+  expect(covers('settings.set', { vecdoBot: { answers: true } })).toEqual([
+    { what: 'setting vecdoBot.answers', value: 'true' },
+  ])
   expect(covers('settings.set', { vecdoBot: { logins: ['a'], keep: 0 } })).toEqual([
     { what: 'setting vecdoBot.logins', value: '["a"]' },
     { what: 'setting vecdoBot.keep', value: '0' },
+  ])
+  // Which API keys its tasks may spend is signed as exactly those, and never stands for the logins.
+  expect(covers('settings.set', { vecdoBot: { keys: ['a'], keysAtLimit: true } })).toEqual([
+    { what: 'setting vecdoBot.keys', value: '["a"]' },
+    { what: 'setting vecdoBot.keysAtLimit', value: 'true' },
   ])
   expect(covers('bot.stop', { id })).toEqual([])
   // The same text whatever the order of the keys, which is what is signed.

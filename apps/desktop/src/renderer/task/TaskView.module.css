@@ -36,6 +36,13 @@
   scrollbar-gutter: stable both-edges;
 }
 
+/* The keys are in it after the user went to its end with them. Nothing fades then, which would leave gaps in the line. */
+.scroll:focus-visible {
+  mask-image: none;
+  outline: 1px solid var(--line-focus);
+  outline-offset: -1px;
+}
+
 .scroll::-webkit-scrollbar {
   width: 8px;
 }
@@ -78,41 +85,8 @@
   pointer-events: none;
 }
 
-/* The tab to the latest message floats over the end of the chat, above the composer, with nothing behind it. */
-.latest {
-  composes: uiMedium from "../type.module.css";
-  position: absolute;
-  z-index: 2;
-  top: -40px;
-  left: 0;
-  right: 0;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  width: max-content;
-  height: 26px;
-  margin: 0 auto;
-  padding: 0 11px;
-  border: 1px solid var(--line-card);
-  border-radius: 13px;
-  background: var(--bg-raised);
-  color: var(--text-soft);
-  font-size: 12px;
-  box-shadow: 0 6px 16px rgb(0 0 0 / calc(0.4 * var(--shadow)));
-  animation: vecdo-rise var(--motion-fast) var(--ease-out);
-}
-
-.latest:hover {
-  background: var(--bg-control);
-  color: var(--text-main);
-}
-
-.fresh {
-  color: var(--status-running);
-}
-
-:root[data-motion="less"] .latest {
-  animation: none;
+.scroll:focus-visible ~ .dockUnderChat::before {
+  content: none;
 }
 
 /* In place of the composer while a decision waits, which is answered in its card. */
@@ -281,6 +255,15 @@
   margin: 0;
   color: var(--status-danger);
   overflow-wrap: anywhere;
+}
+
+/* Nothing went wrong: it only lacks something that one press gets. */
+.startingError[data-look="asks"] {
+  border-color: var(--line-waiting);
+}
+
+.startingError[data-look="asks"] .startingErrorText {
+  color: var(--text-main);
 }
 
 .startingActions {

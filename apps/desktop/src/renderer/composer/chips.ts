@@ -1,4 +1,6 @@
-import type { SharedFolder, TextChip } from '@vecdo/protocol'
+import { Reference, type SharedFolder, type TextChip } from '@vecdo/protocol'
+import { shortPath } from '../../shared/paths.ts'
+import { bytesOf } from '../parts/viewer.ts'
 import { type Draft, FILES_ONLY, FOLDERS_ONLY } from './attachments.ts'
 
 // Files and folders in the words of a message, as chips, like in Conductor, as the owner asked on 2026-12-10: added
@@ -7,13 +9,15 @@ import { type Draft, FILES_ONLY, FOLDERS_ONLY } from './attachments.ts'
 
 /**
  * A chip: a file of the message (`file`, its bytes kept by `keepFile`), a folder that its agent reads where it is, or a
+ * file that stays there like it (`folder` with `file`), because it is too large or one too many (`adding.ts`), or a
  * secret of its task (`secret`), whose value its agent reads from the file at `path`: the chip has its name, never its
- * value.
+ * value; or something of Vecdo that was picked from a list in a message to Vecdo Bot (`ref`), with its name then.
  */
 export type Chip =
   | { k: 'file'; id: string; name: string }
-  | { k: 'folder'; path: string }
+  | { k: 'folder'; path: string; file?: true }
   | { k: 'secret'; chatId: string; name: string; path: string }
+  | { k: 'ref'; ref: Reference; name: string }
 
 /** A part of the words of a message: words, or a chip. */
 export type Part = string | Chip
@@ -31,6 +35,9 @@ export const CLIP_TYPE = 'application/vnd.vecdo.message+json'
 /** The text of a composer for a chip. */
 export const tokenOf = (chip: Chip): string => `${OPEN}${JSON.stringify(chip)}${CLOSE}`
 
+/** A name on one line, because its words stand in a line of the message. */
+const oneLine = (name: string) => name.replace(/\s+/g, ' ').trim()
+
 /** A chip as written in a token or on the clipboard, `null` for anything else. */
 export function chipOf(value: unknown): Chip | null {
   if (typeof value !== 'object' || value === null) return null
@@ -38,9 +45,14 @@ export function chipOf(value: unknown): Chip | null {
   const text = (key: string) => (typeof chip[key] === 'string' && chip[key] !== '' ? (chip[key] as string) : null)
   if (chip.k === 'file' && text('id') && text('name'))
     return { k: 'file', id: text('id') ?? '', name: text('name') ?? '' }
-  if (chip.k === 'folder' && text('path')) return { k: 'folder', path: text('path') ?? '' }
+  if (chip.k === 'folder' && text('path'))
+    return { k: 'folder', path: text('path') ?? '', ...(chip.file === true ? { file: true } : {}) }
   if (chip.k === 'secret' && text('chatId') && text('name') && text('path'))
     return { k: 'secret', chatId: text('chatId') ?? '', name: text('name') ?? '', path: text('path') ?? '' }
+  if (chip.k === 'ref' && text('name')) {
+    const ref = Reference.safeParse(chip.ref)
+    return ref.success ? { k: 'ref', ref: ref.data, name: oneLine(text('name') ?? '') } : null
+  }
   return null
 }
 
@@ -134,13 +146,21 @@ export function chipsIn(text: string): Chip[] {
   })
 }
 
-/** What tells two chips apart: a file by its id, a folder by its path, a secret by its task and name. */
+/** The chip of what the engine found at a place: a folder, or a file that stays there. */
+export const placeChip = ({ path, file }: SharedFolder): Chip => ({ k: 'folder', path, ...(file ? { file } : {}) })
+
+/** How a chip looks, which its icon says: a file that stays where it is looks like a file, with a small arrow. */
+export const lookOf = (chip: Chip) => (chip.k === 'folder' && chip.file ? 'place' : chip.k)
+
+/** What tells two chips apart: a file by its id, a folder by its path, a secret by its task and name, the rest by its id. */
 export const keyOf = (chip: Chip) =>
   chip.k === 'file'
     ? `file:${chip.id}`
     : chip.k === 'folder'
       ? `folder:${chip.path}`
-      : `secret:${chip.chatId}:${chip.name}`
+      : chip.k === 'ref'
+        ? `ref:${chip.ref.kind}:${chip.ref.id}:${chip.ref.projectId ?? ''}`
+        : `secret:${chip.chatId}:${chip.name}`
 
 /**
  * What the app says of a secret wherever it shows one, and no more than holds, from the review of PR #201: its value is
@@ -154,24 +174,34 @@ export const SECRET_SAYS =
 /** The same in a few words, for one line, like the heading of a menu. */
 export const SECRET_SAYS_SHORT = 'kept out of the chat'
 
-/** What a chip shows: the name of a file or a secret, the last folder of a path. */
+/** What something that was picked is said to be. */
+export const REF_SAYS: Record<Reference['kind'], string> = {
+  project: 'Project',
+  login: 'Account for the tasks of Vecdo Bot',
+  task: 'Task',
+  skill: 'Skill',
+}
+
+/** What a chip shows: the last name of a path, the name of everything else. */
 export function nameOf(chip: Chip): string {
-  if (chip.k === 'file' || chip.k === 'secret') return chip.name
+  if (chip.k !== 'folder') return chip.name
   return chip.path.split(/[\\/]/).filter(Boolean).at(-1) ?? chip.path
 }
 
 /**
- * The words that an agent reads for a chip, in the place where it is: the whole path of a folder, the name of a file,
- * which comes with the message, and for a secret where its file is, never its value. And how to use it: inside a
- * command, so that the value stays out of the conversation that its CLI keeps, which a tool that reads the file would
- * put there.
+ * The words that an agent reads for a chip, in the place where it is: the whole path of a folder and of a file that
+ * stays where it is, the name of a file that comes with the message, and for a secret where its file is, never its value.
+ * And how to use it: inside a command, so that the value stays out of the conversation that its CLI keeps, which a tool
+ * that reads the file would put there.
  */
 export const wordOf = (chip: Chip): string =>
   chip.k === 'file'
     ? chip.name
     : chip.k === 'folder'
       ? chip.path
-      : `the secret "${chip.name}" (in ${chip.path}: use it only inside a command, straight from this file, and never print or write its value)`
+      : chip.k === 'ref'
+        ? `${chip.ref.kind === 'skill' ? '/' : '@'}${chip.name}`
+        : `the secret "${chip.name}" (in ${chip.path}: use it only inside a command, straight from this file, and never print or write its value)`
 
 /** The words of `wordOf` for a secret, with its name and where its file is. */
 const SECRET_WORDS =
@@ -201,10 +231,21 @@ export function shownOf(text: string, chips: TextChip[]): string {
   return shown + text.slice(at)
 }
 
-/** A secret of another task, like one pasted into its composer: its agent could not read it, so only its name goes. */
-export const forChat = (parts: Part[], chatId: string | null): Part[] =>
+/**
+ * Parts as another composer takes them. A secret of another task is only its name, because its agent could not read it.
+ * What was picked for Vecdo Bot is looked up again with `find`, and only words where there is no such thing.
+ */
+export const forChat = (
+  parts: Part[],
+  chatId: string | null,
+  find: ((ref: Reference) => Chip | null) | undefined = undefined,
+): Part[] =>
   joined(
-    parts.map((part) => (typeof part !== 'string' && part.k === 'secret' && part.chatId !== chatId ? part.name : part)),
+    parts.map((part) => {
+      if (typeof part === 'string') return part
+      if (part.k === 'ref') return find?.(part.ref) ?? wordOf(part)
+      return part.k === 'secret' && part.chatId !== chatId ? part.name : part
+    }),
   )
 
 /** The names of the secrets in the text of a composer that are not of this chat, whose agent could not read them. */
@@ -219,25 +260,38 @@ export const wordsOf = (text: string): string =>
     .map((part) => (typeof part === 'string' ? part : wordOf(part)))
     .join('')
 
+/**
+ * What a new task is called after: the words of its message as the user sees them, a chip by its name. The whole path
+ * of a file would leave no room for what to do with it. Chips alone have no words of their own (`outgoing`).
+ */
+export const titledBy = (text: string): string =>
+  ownWordsOf(text).trim()
+    ? partsOf(text)
+        .map((part) => (typeof part === 'string' ? part : nameOf(part)))
+        .join('')
+        .trim()
+    : outgoing(text).words
+
 /** What a message sends: its words for the agent, where its chips are in them, and its files and folders. */
 export interface Outgoing {
   words: string
   chips: TextChip[]
   files: KeptFile[]
+  /** The whole paths of its folders, and of its files that stay where they are. */
   folders: string[]
 }
 
 /**
  * What a message sends of its words and chips, as the owner chose on 2026-12-10: each chip as `wordOf` says, in its
  * place, with where it is, for the chat to draw it there. A file whose bytes Vecdo no longer has is only its name.
- * Words of chips alone say what comes with them, like before, and the chat shows the files above them then. A secret
- * among them has no other place than its words, so those stay.
+ * Words of chips alone say what comes with them, like before, and the chat shows the files above them then. A secret or
+ * something that was picked has no other place than its words, so those stay.
  */
 export function outgoing(text: string): Outgoing {
   const { words, chips, files, folders } = keptWords(text)
-  if (!ownWordsOf(text).trim() && !chips.some(({ secret }) => secret)) {
-    const only = files.length > 0 ? FILES_ONLY : folders.length > 0 ? FOLDERS_ONLY : ''
-    return { words: only, chips: [], files, folders }
+  if (!ownWordsOf(text).trim() && !chips.some(({ secret, ref }) => secret || ref)) {
+    const hasFiles = files.length > 0 || chipsIn(text).some((chip) => chip.k === 'folder' && chip.file)
+    return { words: hasFiles ? FILES_ONLY : folders.length > 0 ? FOLDERS_ONLY : '', chips: [], files, folders }
   }
   return { words, chips, files, folders }
 }
@@ -265,6 +319,10 @@ export function keptWords(text: string): Outgoing {
       chips.push({ ...at, secret: part.name })
       continue
     }
+    if (part.k === 'ref') {
+      chips.push({ ...at, ref: part.ref })
+      continue
+    }
     const kept = keptFile(part.id)
     if (!kept) continue
     chips.push({ ...at, attachment: kept.id })
@@ -288,22 +346,19 @@ export const ownWordsOf = (text: string): string =>
     .join('')
 
 /**
- * What another app gets when chips are pasted there: a folder as its whole path, and a file as the path where it came
- * from when Vecdo knows it, else its name. The home folder is shown as ~.
+ * What another app gets when chips are pasted there: a folder, or a file that stays where it is, as its whole path, and
+ * another file as the path where it came from when Vecdo knows it, else its name. The home folder is shown as ~.
  */
 export function plainOf(parts: Part[], fromOf: (id: string) => string | null, home: string | null): string {
-  const short = (path: string) => {
-    const own = home?.replace(/\/$/, '')
-    return own && (path === own || path.startsWith(`${own}/`)) ? `~${path.slice(own.length)}` : path
-  }
   return parts
     .map((part) => {
       if (typeof part === 'string') return part
-      if (part.k === 'folder') return short(part.path)
+      if (part.k === 'folder') return shortPath(part.path, home)
       // Never its value, nor where its file is: its name.
       if (part.k === 'secret') return `🔑 ${part.name}`
+      if (part.k === 'ref') return wordOf(part)
       const from = fromOf(part.id)
-      return from ? short(from) : part.name
+      return from ? shortPath(from, home) : part.name
     })
     .join('')
 }
@@ -339,15 +394,14 @@ export interface KeptFile extends Draft {
 }
 
 /** The address of a picture for its chip. */
-export function thumbOf(draft: Draft): string | null {
-  if (!draft.preview) return null
-  const bytes = Uint8Array.from(atob(draft.data), (char) => char.charCodeAt(0))
-  return URL.createObjectURL(new Blob([bytes], { type: draft.mediaType }))
+export function thumbOf({ mediaType, data }: Draft): string | null {
+  if (!/^image\/(png|jpeg|gif|webp)$/.test(mediaType)) return null
+  return URL.createObjectURL(new Blob([bytesOf(data)], { type: mediaType }))
 }
 
 /** The files of chips, by their ids, kept while Vecdo runs, so that a chip can be copied into another composer. */
 const files = new Map<string, KeptFile>()
-/** The folders of chips as the engine described them, by their paths. */
+/** The folders of chips, and the files that stay where they are, as the engine described them, by their paths. */
 const folders = new Map<string, SharedFolder>()
 
 /** At most this many files are kept for chips; the oldest that no composer has go first. */
@@ -382,8 +436,7 @@ export async function fileOfEngine(
   try {
     const { name, mediaType, data } = await read(id)
     const size = Math.floor((data.length * 3) / 4) - (data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0)
-    const preview = /^image\/(png|jpeg|gif|webp)$/.test(mediaType) ? `data:${mediaType};base64,${data}` : null
-    const draft = { id: as, name, mediaType, data, size, preview }
+    const draft = { id: as, name, mediaType, data, size }
     return { ...draft, from: null, thumb: thumbOf(draft) }
   } catch {
     return null

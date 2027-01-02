@@ -1,8 +1,10 @@
 import { type DeciderRun, type Decision, FULL_ACCESS, PERMISSION, type TrashItem, trashOnly } from '@vecdo/protocol'
 import {
+  type ComponentProps,
   type KeyboardEvent,
   type ReactNode,
   useCallback,
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -13,19 +15,28 @@ import iconArrowUp from '../assets/icon-arrow-up.svg'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
 import iconChevronRight from '../assets/icon-chevron-right-12.svg'
 import iconChevronUp from '../assets/icon-chevron-up-14.svg'
-import iconFile from '../assets/icon-file-14.svg'
 import iconNext from '../assets/icon-next.svg'
 import iconPrevious from '../assets/icon-previous.svg'
 import iconShield from '../assets/icon-shield.svg'
+import { BotMark } from '../bot/BotMark.tsx'
+import { BotSays } from '../bot/BotSays.tsx'
 import { BotSuggestion, BotTag } from '../bot/BotSuggestion.tsx'
+import { looksFirst } from '../bot/plan.ts'
 import { composing } from '../composer/MessageEditor.tsx'
 import { DeciderAdvice } from '../decider/DeciderAnswer.tsx'
 import { adviceOfRun, type DeciderAdviceInfo } from '../decider/plan.ts'
 import { bridge } from '../engine.ts'
+import type { MenuRow } from '../parts/Menu.tsx'
 import { Button, CheckBox, Icon } from '../parts/parts.tsx'
+import { withTasks } from '../parts/TaskLink.tsx'
+import { useMeant } from '../parts/useMeant.ts'
 import { Viewer } from '../parts/Viewer.tsx'
+import { PermissionHere } from '../permission/FullPermission.tsx'
 import { shortPath } from '../settings/plan.ts'
 import { formatBytes } from '../settings/storage.ts'
+import { keysOf } from '../shell/shortcuts.ts'
+import { onMac, theTrash } from '../where.ts'
+import { answerOnce, useAnswering } from './answering.ts'
 import { copySelection } from './copying.ts'
 import styles from './DecisionCard.module.css'
 import {
@@ -41,12 +52,16 @@ import {
   SCOPES,
   scopeNote,
   startingScope,
+  unansweredNote,
 } from './decisions.ts'
 import { useFileViewer } from './file-preview.ts'
 import { cardDraft, escapeFolds, focusAfter, forgetCardDraft, keepCardDraft, keptNote } from './fold.ts'
+import { PageRow } from './PageRow.tsx'
 import type { Locator } from './paths.ts'
 import { LazyPicture, type Read, ShownFiles, useOrigins } from './ShownFiles.tsx'
-import { alsoShown, choicePictures, type Shown, type ShownPage } from './shown.ts'
+import { alsoShown, choicePictures, type PageBeside, type Shown, type ShownPage } from './shown.ts'
+import { Tried } from './Tried.tsx'
+import { useReady } from './together.ts'
 import { elapsed } from './transcript.ts'
 
 /** The other decisions that wait, which the card goes through one at a time. */
@@ -80,6 +95,7 @@ export function DecisionCard({
   read,
   locator = null,
   onOpenTask = null,
+  handOver = null,
 }: {
   decision: Decision
   /** What the Decider thinks of it, when it is turned on: that it thinks, or its advice. */
@@ -106,13 +122,15 @@ export function DecisionCard({
    */
   shown?: readonly Shown[]
   /** The page that was shown for it, like mock-ups to choose from, and what previews it beside the chat. */
-  page?: ShownPage | null
+  page?: PageBeside | null
   onPage?: ((page: ShownPage) => void) | null
   read?: Read | undefined
   /** Where the originals of its pictures are: of the task that asked. */
   locator?: Locator | null
   /** Opens the task that asks, where the card shows questions of several. */
   onOpenTask?: (() => void) | null
+  /** "Hand to Vecdo Bot" of the task that asks, or "Take back from Vecdo Bot", as in its menu. */
+  handOver?: MenuRow | null
 }) {
   const look = lookOf(decision)
   const permission = look === 'scoped' || look === 'once'
@@ -129,12 +147,8 @@ export function DecisionCard({
     if (isTrash) return
     keepCardDraft(decision.id, scope === starting ? { picked, words } : { picked, words, scope })
   }, [decision.id, isTrash, starting, picked, words, scope])
-  /** An answer, from any part of the card: what was kept for it goes once it went. */
-  const onAnswer = (answer: string) =>
-    answerIt(answer).then((done) => {
-      if (done) forgetCardDraft(decision.id)
-      return done
-    })
+  const { answer: sending, late } = useAnswering(decision.id)
+  const onAnswer = (answer: string) => sendOnce(decision.id, answer, answerIt)
   const command = decision.detail === null ? null : commandOf(decision.detail, folder)
   // What the agent says the command does comes first; the command opens under it. A sign-in says what it is for.
   const about = permission || look === 'signIn' ? decision.about : null
@@ -145,11 +159,15 @@ export function DecisionCard({
   const consequence = permission
     ? (decision.consequence ?? (keptFirst ? undefined : CONSEQUENCES[decision.category]))
     : undefined
+  const here = useContext(PermissionHere)
+  const unanswered = unansweredNote(decision, {
+    ...{ minutes: here?.settings?.answerAfter, full: here?.isOn(decision.chatId) === true },
+  })
   const note =
     look === 'question'
       ? decision.options.length > 0
-        ? pickedNote(decision, picked, words)
-        : null
+        ? pickedNote(decision, picked, words, unanswered)
+        : unanswered
       : look === 'spend'
         ? 'Nothing more is spent before you answer.'
         : look === 'once'
@@ -158,9 +176,7 @@ export function DecisionCard({
             : keptFirst
               ? 'Asked every time.'
               : 'Asked every time, because it can lose data.'
-          : scope === PERMISSION.always
-            ? scopeNote(decision, scope)
-            : null
+          : scopeNote(decision, scope)
 
   // Choices with pictures, which the agent gave with ask_user: each picture on its choice, the rest beside them.
   const withPictures = look === 'question' && decision.options.some(({ picture }) => picture)
@@ -174,19 +190,19 @@ export function DecisionCard({
   // while the user still thinks, costs nothing. The buttons of a permission name what they do, and do it at once.
   const picks = look === 'question' && decision.options.length > 0
   const choose = (label: string) => {
+    if (sending !== null) return
     if (!decision.multiple) return setPicked([label])
     const next = picked.includes(label) ? picked.filter((other) => other !== label) : [...picked, label]
     // In the order of the question, however they were clicked.
     setPicked(decision.options.flatMap((option) => (next.includes(option.label) ? [option.label] : [])))
   }
-  const [sending, setSending] = useState(false)
   const ready = answerOf(picked, words)
   const sendPicked = () => {
-    if (ready === null || sending) return
-    setSending(true)
-    // Not sent, like while the engine starts again: all of it is still there.
-    void onAnswer(ready).finally(() => setSending(false))
+    if (ready !== null) void onAnswer(ready)
   }
+  // On a page with the cards of other tasks, one press sends this answer with theirs. Only what was picked, because words
+  // alone may not be finished, and never a permission, each of which takes a press of its own.
+  useReady(decision.id, picks && picked.length > 0 && sending === null ? sendPicked : null)
 
   const pager = count > 1 ? { position, count, onMove } : null
   if (decision.trash) {
@@ -234,11 +250,13 @@ export function DecisionCard({
         // One answer for the whole line: the question is about the most severe of what it does.
         <p className={styles.consequence}>Also in this command: {alsoInWords(decision)}</p>
       )}
+      {decision.tried && <Tried tried={decision.tried} />}
       {decider && <DeciderAdvice run={decider} />}
       {suggestion && <BotSuggestion suggestion={suggestion} />}
+      <BotSays decision={decision} />
 
       {look === 'question' || look === 'spend' || look === 'signIn'
-        ? decision.detail && <p className={styles.explanation}>{decision.detail}</p>
+        ? decision.detail && <p className={styles.explanation}>{withTasks(decision.detail)}</p>
         : command &&
           (open ? (
             <div className={styles.commandBox}>
@@ -248,12 +266,12 @@ export function DecisionCard({
               {(command.cut || about) && (
                 <span className={styles.commandLinks} data-copy="skip">
                   {command.cut && (
-                    <button type="button" className={styles.more} onClick={() => setWhole(!whole)}>
+                    <button type="button" className={styles.more} data-shows onClick={() => setWhole(!whole)}>
                       {whole ? 'Show less' : `Show all ${command.lines} lines`}
                     </button>
                   )}
                   {about && (
-                    <button type="button" className={styles.more} onClick={() => setOpen(false)}>
+                    <button type="button" className={styles.more} data-shows onClick={() => setOpen(false)}>
                       Hide the command
                     </button>
                   )}
@@ -261,7 +279,7 @@ export function DecisionCard({
               )}
             </div>
           ) : (
-            <button type="button" className={styles.folded} onClick={() => setOpen(true)}>
+            <button type="button" className={styles.folded} data-shows onClick={() => setOpen(true)}>
               <Icon src={iconChevronRight} size={12} />
               <span>Command</span>
               <code className={styles.foldedCommand}>{firstLineOf(command.text)}</code>
@@ -271,38 +289,21 @@ export function DecisionCard({
       {look === 'signIn' && (
         <div className={styles.choices} data-copy="skip">
           {decision.options.map((option, index) => (
-            <Button
+            <AnswerButton
               key={option.label}
               look={index === 0 ? 'primary' : 'secondary'}
-              onClick={() => onAnswer(option.label)}
+              answer={option.label}
+              sending={sending}
+              onAnswer={onAnswer}
             >
               {option.label}
-            </Button>
+            </AnswerButton>
           ))}
         </div>
       )}
 
       {/* A question shows what was shown for it; a permission does not. */}
-      {look === 'question' && page && (
-        <div className={styles.page}>
-          <span className={styles.pageIcon}>
-            <Icon src={iconFile} size={14} />
-          </span>
-          <span className={styles.pageText}>
-            <span className={styles.pageTitle}>{page.title}</span>
-            <span className={styles.pageKind} data-copy="skip">
-              Page · shown for this question
-            </span>
-          </span>
-          {onPage && (
-            <span data-copy="skip">
-              <Button look="secondary" onClick={() => onPage(page)}>
-                Preview
-              </Button>
-            </span>
-          )}
-        </div>
-      )}
+      {look === 'question' && page && <PageRow beside={page} onPage={onPage ?? null} />}
       {look === 'question' &&
         (withPictures ? (
           <PictureChoices
@@ -326,7 +327,7 @@ export function DecisionCard({
           data-copy="list"
           role={decision.multiple ? 'group' : 'radiogroup'}
           aria-label={decision.title}
-          onKeyDown={decision.multiple ? undefined : (event) => pickByArrow(event, setPicked)}
+          onKeyDown={decision.multiple || sending !== null ? undefined : (event) => pickByArrow(event, setPicked)}
         >
           {decision.options.map((option, index) => {
             const on = picked.includes(option.label)
@@ -368,15 +369,26 @@ export function DecisionCard({
           hint={ownAnswerHint(decision)}
           words={words}
           onWords={setWords}
+          sending={sending !== null}
           onAnswer={onAnswer}
           onEnter={sendPicked}
         />
       )}
 
-      {(permission || look === 'spend' || note) && (
+      {(permission || look === 'spend' || note || handOver || late) && (
         <Footer
-          note={note}
-          status={picks}
+          note={late ? SENDING : note}
+          status={picks || sending !== null}
+          bot={
+            handOver && (
+              <Button look="ghost" title={handOver.title} onClick={() => handOver.onPick?.()}>
+                <span className={styles.hand}>
+                  <BotMark />
+                  {handOver.name}
+                </span>
+              </Button>
+            )
+          }
           lead={
             look === 'scoped' && (
               <label className={styles.scope}>
@@ -385,6 +397,7 @@ export function DecisionCard({
                 <select
                   className={styles.scopeSelect}
                   aria-label="How long it lasts"
+                  disabled={sending !== null}
                   value={scope}
                   onChange={(event) => setScope(event.target.value)}
                 >
@@ -401,50 +414,103 @@ export function DecisionCard({
           {picks && (
             <>
               {picked.length > 0 && (
-                <Button look="ghost" disabled={sending} onClick={() => setPicked([])}>
+                <Button look="ghost" disabled={sending !== null} onClick={() => setPicked([])}>
                   Clear
                 </Button>
               )}
-              <Button disabled={ready === null || sending} title="Send this answer · ⌘Return" onClick={sendPicked}>
-                {sending ? 'Sending…' : 'Send'}
+              <Button
+                disabled={ready === null}
+                aria-disabled={sending !== null || undefined}
+                title={`Send this answer · ${keysOf('⌘Return', onMac)}`}
+                onClick={sendPicked}
+              >
+                {sending !== null ? 'Sending…' : 'Send'}
               </Button>
             </>
           )}
           {permission && (
             <>
               {otherAnswers(decision).map((option) => (
-                <Button
+                <AnswerButton
                   key={option.label}
                   look={option.label === FULL_ACCESS ? 'secondary' : 'ghost'}
                   title={option.description ?? option.label}
-                  onClick={() => onAnswer(option.label)}
+                  answer={option.label}
+                  sending={sending}
+                  onAnswer={onAnswer}
                 >
                   {option.label === PERMISSION.everything ? 'Bypass all permissions' : option.label}
-                </Button>
+                </AnswerButton>
               ))}
-              <Button look="ghost" onClick={() => onAnswer(PERMISSION.no)}>
+              <AnswerButton look="ghost" answer={PERMISSION.no} sending={sending} onAnswer={onAnswer}>
                 Don’t allow
-              </Button>
-              <Button onClick={() => onAnswer(look === 'once' ? PERMISSION.once : scope)}>
+              </AnswerButton>
+              <AnswerButton answer={look === 'once' ? PERMISSION.once : scope} sending={sending} onAnswer={onAnswer}>
                 {look === 'once' ? 'Allow once' : 'Allow'}
-              </Button>
+              </AnswerButton>
             </>
           )}
           {look === 'spend' &&
             decision.options.toReversed().map((option, index) => (
-              <Button
+              <AnswerButton
                 key={option.label}
                 look={index === 0 ? 'ghost' : 'primary'}
-                onClick={() => onAnswer(option.label)}
+                answer={option.label}
+                sending={sending}
+                onAnswer={onAnswer}
               >
                 {option.label}
-              </Button>
+              </AnswerButton>
             ))}
         </Footer>
       )}
 
-      {!picks && <OwnAnswer hint={ownAnswerHint(decision)} words={words} onWords={setWords} onAnswer={onAnswer} />}
+      {!picks && (
+        <OwnAnswer
+          hint={ownAnswerHint(decision)}
+          words={words}
+          onWords={setWords}
+          sending={sending !== null}
+          onAnswer={onAnswer}
+        />
+      )}
     </Card>
+  )
+}
+
+/** What a card says when the engine needs a while for the answer. */
+const SENDING = 'Sending your answer…'
+
+/** An answer from any part of a card, once: what was kept for the card goes when it went. */
+const sendOnce = (id: string, answer: string, go: (answer: string) => Promise<boolean>): Promise<boolean> =>
+  answerOnce(id, answer, async () => {
+    const went = await go(answer)
+    if (went) forgetCardDraft(id)
+    return went
+  })
+
+/**
+ * A button that answers with one press. While an answer is on its way it takes none, and the one that was pressed stands
+ * out. It keeps the keys, which a disabled one loses, for when the engine does not take the answer.
+ */
+function AnswerButton({
+  answer,
+  sending,
+  onAnswer,
+  ...button
+}: {
+  answer: string
+  /** The answer that is on its way. */
+  sending: string | null
+  onAnswer: (answer: string) => Promise<boolean>
+} & Omit<ComponentProps<typeof Button>, 'onClick'>) {
+  return (
+    <Button
+      {...button}
+      aria-disabled={sending !== null || undefined}
+      data-pressed={sending === answer || undefined}
+      onClick={() => void onAnswer(answer)}
+    />
   )
 }
 
@@ -521,6 +587,7 @@ function PictureChoices({
               <button
                 type="button"
                 className={styles.pictureView}
+                data-shows
                 aria-label={`Preview ${option.label}`}
                 onClick={() => setViewing(at)}
               >
@@ -546,7 +613,8 @@ function PictureChoices({
 /**
  * The frame of every decision: who asks, and what under it. Folded while the user reads, as the owner chose on
  * 2026-12-10, it is one line in place of the head, and what it asks stays in the page, hidden, so that nothing picked or
- * typed in it is lost. Escape in it folds it; a click on the line, Show, ⌘L or a new decision opens it.
+ * typed in it is lost. Escape in it folds it; a click on the line, Show, ⌘L or a new decision opens it. To somebody who
+ * writes in the message box a new one comes as that line, over the box (box-stays.ts).
  */
 function Card({
   decision,
@@ -578,8 +646,12 @@ function Card({
   onSend?: (() => void) | null
   children: ReactNode
 }) {
+  const waits = looksFirst(decision) ?? 'Waiting for your answer'
   const body = useId()
-  const inside = useRef<HTMLDivElement>(null)
+  const card = useRef<HTMLElement>(null)
+  // The next decision comes into the place of the one that was answered, with its "Allow" where that one had it. The second
+  // half of a double click, or a press in the moment in which it comes, is not for that: nobody has read it yet.
+  const meant = useMeant(decision.id)
   const foldButton = useRef<HTMLButtonElement>(null)
   const showButton = useRef<HTMLButtonElement>(null)
   // Where the keys go after it folded or opened, by focusAfter: the user's own fold keeps them in the card, and a new
@@ -587,7 +659,7 @@ function Card({
   const byUser = useRef(false)
   const focusInside = useRef(false)
   useLayoutEffect(() => {
-    const field = inside.current?.querySelector('textarea')
+    const field = card.current?.querySelector('textarea')
     const to = focusAfter({
       byUser: byUser.current,
       folded,
@@ -612,6 +684,7 @@ function Card({
 
   return (
     <section
+      ref={card}
       className={folded ? styles.cardFolded : styles.card}
       aria-label={decision.title}
       // A copy area, read together with the chat above it when a selection runs from one into the other.
@@ -670,7 +743,7 @@ function Card({
               {pager.position} of {pager.count}
             </span>
           )}
-          <Waited since={decision.createdAt} short />
+          <Waited since={decision.createdAt} words={waits} short />
           {onStop && (
             <button
               type="button"
@@ -715,7 +788,7 @@ function Card({
           ) : (
             <span className={styles.task}>{task}</span>
           )}
-          <Waited since={decision.createdAt} />
+          <Waited since={decision.createdAt} words={waits} />
           {pager && (
             <span className={styles.pager}>
               <button
@@ -753,7 +826,7 @@ function Card({
           </button>
         </div>
       )}
-      <div ref={inside} id={body} className={styles.body} hidden={folded}>
+      <div ref={meant} id={body} className={styles.body} hidden={folded}>
         {children}
       </div>
     </section>
@@ -790,11 +863,8 @@ function TrashCard({
   const [kept, setKept] = useState<ReadonlySet<string>>(() => new Set(cardDraft(decision.id).picked))
   const [words, setWords] = useState(() => cardDraft(decision.id).words)
   useEffect(() => keepCardDraft(decision.id, { picked: [...kept], words }), [decision.id, kept, words])
-  const onAnswer = (answer: string) =>
-    answerIt(answer).then((done) => {
-      if (done) forgetCardDraft(decision.id)
-      return done
-    })
+  const { answer: sending, late } = useAnswering(decision.id)
+  const onAnswer = (answer: string) => sendOnce(decision.id, answer, answerIt)
   const going = items.filter(({ path }) => !kept.has(path))
   const known = going.every(({ bytes }) => bytes !== null)
   const total = going.reduce((sum, { bytes }) => sum + (bytes ?? 0), 0)
@@ -804,7 +874,8 @@ function TrashCard({
     else next.add(path)
     setKept(next)
   }
-  const move = () => onAnswer(kept.size === 0 ? PERMISSION.once : trashOnly(going.map(({ path }) => path)))
+  const { trash, back } = theTrash()
+  const move = kept.size === 0 ? PERMISSION.once : trashOnly(going.map(({ path }) => path))
   return (
     <Card
       decision={decision}
@@ -818,19 +889,21 @@ function TrashCard({
       onOpenTask={onOpenTask}
       kept={keptNote(kept.size, words, 'unticked')}
     >
-      <span className={styles.kind}>Move to the Trash</span>
+      <span className={styles.kind}>Move to the {trash}</span>
       <p className={styles.title}>{decision.about ?? decision.title}</p>
       <p className={styles.consequence}>
-        They go to the Trash, from where the Finder puts them back. Their space is free only when the Trash is emptied.
+        They go to the {trash}, from where {back} puts them back. Their space is free only when the {trash} is emptied.
       </p>
-      <ul className={styles.trash} aria-label="What goes to the Trash">
+      <ul className={styles.trash} aria-label={`What goes to the ${trash}`}>
         {items.map(({ path, bytes }, index) => (
           <li key={path}>
             <label className={styles.trashItem} htmlFor={`${decision.id}-${index}`}>
               <CheckBox
                 id={`${decision.id}-${index}`}
                 checked={!kept.has(path)}
-                label={`Move ${path} to the Trash`}
+                // What goes is what was ticked at the press.
+                disabled={sending !== null}
+                label={`Move ${path} to the ${trash}`}
                 onChange={(on) => toggle(path, on)}
               />
               <code className={styles.trashPath} title={path}>
@@ -841,17 +914,23 @@ function TrashCard({
           </li>
         ))}
       </ul>
-      <Footer note="Vecdo measured the sizes itself.">
-        <Button look="ghost" onClick={() => onAnswer(PERMISSION.no)}>
+      <Footer note={late ? SENDING : 'Vecdo measured the sizes itself.'} status={sending !== null}>
+        <AnswerButton look="ghost" answer={PERMISSION.no} sending={sending} onAnswer={onAnswer}>
           Don’t allow
-        </Button>
-        <Button disabled={going.length === 0} onClick={move}>
+        </AnswerButton>
+        <AnswerButton disabled={going.length === 0} answer={move} sending={sending} onAnswer={onAnswer}>
           {going.length === 0
-            ? 'Move to the Trash'
-            : `Move ${going.length === items.length && items.length > 1 ? 'all ' : ''}${known ? formatBytes(total) : going.length} to the Trash`}
-        </Button>
+            ? `Move to the ${trash}`
+            : `Move ${going.length === items.length && items.length > 1 ? 'all ' : ''}${known ? formatBytes(total) : going.length} to the ${trash}`}
+        </AnswerButton>
       </Footer>
-      <OwnAnswer hint="Or answer in your own words" words={words} onWords={setWords} onAnswer={onAnswer} />
+      <OwnAnswer
+        hint="Or answer in your own words"
+        words={words}
+        onWords={setWords}
+        sending={sending !== null}
+        onAnswer={onAnswer}
+      />
     </Card>
   )
 }
@@ -869,6 +948,7 @@ function Footer({
   note,
   status = false,
   lead,
+  bot,
   children,
 }: {
   note: ReactNode
@@ -876,6 +956,8 @@ function Footer({
   status?: boolean
   /** Before the note, like the pill of how long it lasts. */
   lead?: ReactNode
+  /** At the left, to hand the task over. */
+  bot?: ReactNode
   /** The buttons, which stay at the right. */
   children: ReactNode
 }) {
@@ -895,6 +977,7 @@ function Footer({
   }, [measure])
   return (
     <div ref={footer} className={styles.footer} data-note={ownLine ? 'line' : undefined} data-copy="skip">
+      {bot}
       {lead}
       <p ref={words} className={styles.note} role={status ? 'status' : undefined}>
         {note}
@@ -926,7 +1009,7 @@ function noteNeedsLine(row: HTMLElement, note: HTMLElement): boolean {
  * How long the decision has waited for the user, as the owner decided on 2026-12-10: only here, never on the clock of
  * the working line, which stands still meanwhile. It counts on every frame without drawing the card again.
  */
-function Waited({ since, short = false }: { since: number; short?: boolean }) {
+function Waited({ since, words, short = false }: { since: number; words: string; short?: boolean }) {
   const clock = useRef<HTMLSpanElement>(null)
   useEffect(() => {
     const timer = setInterval(() => {
@@ -935,12 +1018,12 @@ function Waited({ since, short = false }: { since: number; short?: boolean }) {
     return () => clearInterval(timer)
   }, [since])
   return short ? (
-    <span className={styles.waited} title="Waiting for your answer" ref={clock} data-copy="skip">
+    <span className={styles.waited} title={words} ref={clock} data-copy="skip">
       {elapsed(Date.now() - since)}
     </span>
   ) : (
-    <span className={styles.waited} title="Waiting for your answer">
-      <span className={styles.waitedWords}>Waiting for your answer · </span>
+    <span className={styles.waited} title={words}>
+      <span className={styles.waitedWords}>{words} · </span>
       <span ref={clock}>{elapsed(Date.now() - since)}</span>
     </span>
   )
@@ -957,26 +1040,24 @@ function OwnAnswer({
   hint,
   words,
   onWords: setWords,
+  sending,
   onAnswer,
   onEnter,
 }: {
   hint: string
   words: string
   onWords: (words: string) => void
+  /** An answer is on its way: the words stay as they are until the card goes, or until it did not go. */
+  sending: boolean
   onAnswer: (answer: string) => Promise<boolean>
   /** Return sends with this, like the words with what was picked: the card has a Send of its own then. */
   onEnter?: () => void
 }) {
   const send = () => {
     if (onEnter) return onEnter()
-    if (!words.trim()) return
-    const sent = words
-    setWords('')
-    // Not sent, like while the engine starts again: the words come back.
-    void onAnswer(sent.trim()).then((done) => {
-      if (!done) setWords(sent)
-    })
+    if (words.trim()) void onAnswer(words.trim())
   }
+  const ready = words.trim() !== '' && !sending
   return (
     <form
       className={styles.own}
@@ -991,6 +1072,7 @@ function OwnAnswer({
         rows={1}
         placeholder={hint}
         aria-label={hint}
+        readOnly={sending}
         value={words}
         onChange={(event) => setWords(event.target.value)}
         onKeyDown={(event) => {
@@ -1002,8 +1084,8 @@ function OwnAnswer({
         }}
       />
       {!onEnter && (
-        <button type="submit" className={words.trim() ? styles.ownSend : styles.ownIdle} aria-label="Send this answer">
-          <Icon src={iconArrowUp} size={14} colour={words.trim() ? 'var(--action-text)' : 'var(--text-main)'} />
+        <button type="submit" className={ready ? styles.ownSend : styles.ownIdle} aria-label="Send this answer">
+          <Icon src={iconArrowUp} size={14} colour={ready ? 'var(--action-text)' : 'var(--text-main)'} />
         </button>
       )}
     </form>

@@ -261,8 +261,13 @@ test('rights that Vecdo did not ask for are not kept, and neither is a sign-in w
   // Without a word about it, it is what was asked for.
   google.does.gives = undefined
   expect((await login()).status).toBe('connected')
-  // The same at a renewal.
+  // A new sign-in that gives more leaves the one before as it is.
+  const before = kept()
   google.does.gives = 'https://google.test/auth/mail.modify'
+  await expect(login()).rejects.toThrow('gave more rights than Vecdo asked for')
+  expect(kept()).toBe(before)
+  expect((await server()).status).toBe('connected')
+  // At a renewal it goes.
   google.anHourPasses()
   const say = await agentOf({ client }, id)
   expect(await say('tool gmail__search_threads {}')).toContain('wants you to sign in again')
@@ -298,14 +303,13 @@ test('a sign-in that Google refuses says why, and one that never comes back can 
   google.does.refuses = null
   google.does.staysOpen = true
   const waiting = client.request('mcp.login', { id })
-  const stopped = expect(waiting).rejects.toThrow('The sign-in was cancelled')
   await vi.waitFor(() => expect(openBrowser).toHaveBeenCalledTimes(3), PATIENTLY)
   // A page that does not know the state of this sign-in cannot end it.
   const back = new URL(google.asked.urls.at(-1)?.searchParams.get('redirect_uri') ?? '')
   back.search = '?code=stolen&state=guessed'
   expect((await fetch(back)).status).toBe(404)
   await client.request('mcp.stopLogin', { id, all: true })
-  await stopped
+  expect(await waiting).toMatchObject({ status: 'login' })
   google.does.staysOpen = false
   expect((await client.request('mcp.login', { id })).status).toBe('connected')
 })
@@ -331,11 +335,12 @@ test('removing a server removes its secrets, also while its sign-in is being ren
     letGo = resolve
   })
   const before = google.asked.renewing
-  const renewing = client.request('mcp.login', { id }).catch((error: Error) => error)
+  const renewing = client.request('mcp.login', { id })
   await vi.waitFor(() => expect(google.asked.renewing).toBeGreaterThan(before), PATIENTLY)
   await client.request('mcp.remove', { id })
   letGo()
-  expect(await renewing).toBeInstanceOf(Error)
+  await renewing
+  expect(await client.request('mcp.list', {})).toEqual([])
   expect([...secrets.kept.keys()].filter((key) => key.includes(id))).toEqual([])
 })
 

@@ -8,11 +8,13 @@ import iconTrash from '../assets/icon-trash.svg'
 import { Confirm } from '../parts/Confirm.tsx'
 import { Button, Icon, Tile, Toggle } from '../parts/parts.tsx'
 import { TaskMark } from '../parts/TaskMark.tsx'
+import { toneOfMark } from '../parts/task-marks.ts'
 import { useRowMenu } from '../parts/useRowMenu.tsx'
+import { useStartAtLogin } from '../settings/start-at-login.ts'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import { FollowUpCard } from '../task/FollowUpCard.tsx'
 import styles from './AutomationsPage.module.css'
-import { modeName, newsWords, nextWords, type RunState, runState, runsByDay, runTime } from './plan.ts'
+import { modeName, newsWords, nextWords, type RunState, runState, runsByDay, runsWith, runTime } from './plan.ts'
 import { Recipes } from './Recipes.tsx'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -43,7 +45,7 @@ export function AutomationsPage({
 }) {
   const { client } = state
   const [runs, setRuns] = useState<(AutomationRun & { automation: Automation })[]>([])
-  const [service, setService] = useState<{ supported: boolean; on: boolean } | null>(null)
+  const [service, startAtLogin] = useStartAtLogin(client)
   const [problem, setProblem] = useState<string | null>(null)
   const [removing, setRemoving] = useState<Automation | null>(null)
   const rowMenu = useRowMenu(220)
@@ -51,7 +53,7 @@ export function AutomationsPage({
   const followUps = data.followUps.filter(({ status }) => status === 'waiting' || status === 'failed')
 
   // The runs are read again whenever one of them changes, which the automations say with their last run.
-  const changed = automations.map(({ id, lastRun }) => `${id}:${lastRun?.id ?? ''}:${lastRun?.status ?? ''}`).join()
+  const changed = JSON.stringify(automations.map(({ id, lastRun }) => [id, lastRun]))
   // biome-ignore lint/correctness/useExhaustiveDependencies: `changed` is what makes them be read again
   useEffect(() => {
     let gone = false
@@ -69,10 +71,6 @@ export function AutomationsPage({
       gone = true
     }
   }, [client, changed])
-
-  useEffect(() => {
-    client.request('service.get', {}).then(setService, () => setService(null))
-  }, [client])
 
   const act = (work: Promise<unknown>) =>
     work.then(
@@ -118,17 +116,22 @@ export function AutomationsPage({
             </p>
           </>
         )}
+        {automations.length > 0 && service && !service.supported && (
+          <div className={styles.note}>
+            <Icon src={iconClock} />
+            <p className={styles.noteText}>
+              Automations run while Vecdo runs. After your computer restarts, open Vecdo once, so that they go on.
+            </p>
+          </div>
+        )}
         {service?.supported && !service.on && (
           <div className={styles.note}>
             <Icon src={iconClock} />
             <p className={styles.noteText}>
-              Automations run while Vecdo runs. Turn on <b>Start when you log in</b>, so that they also run after your
-              computer restarts.
+              Automations run while Vecdo runs. Turn on <b>Start with your computer</b>, so that they also run after a
+              restart.
             </p>
-            <Button
-              look="secondary"
-              onClick={() => void act(client.request('service.set', { on: true }).then(setService))}
-            >
+            <Button look="secondary" onClick={() => void act(startAtLogin(true))}>
               Turn on
             </Button>
           </div>
@@ -189,7 +192,11 @@ export function AutomationsPage({
                         </span>
                       </span>
                       <span className={styles.rowSide}>
-                        <span className={styles.next}>{automation.stopped ? 'Turned off' : nextWords(automation)}</span>
+                        <span className={styles.next}>
+                          {automation.stopped
+                            ? 'Turned off'
+                            : nextWords(automation, Date.now(), runsWith(automation, data))}
+                        </span>
                         {automation.stopped ? (
                           <span className={styles.failed} title={automation.stopped}>
                             {automation.stopped}
@@ -267,19 +274,12 @@ export function AutomationsPage({
   )
 }
 
-const stateClass = (state: RunState) =>
-  state === 'waiting'
-    ? styles.waiting
-    : state === 'running'
-      ? styles.running
-      : state === 'failed'
-        ? styles.failed
-        : styles.quiet
+const stateClass = (state: RunState) => (state === 'skipped' ? undefined : styles[toneOfMark(state)]) ?? styles.quiet
 
 /** How a run is, with the marks of the tasks; a time that started nothing has a dashed ring. */
 function RunMark({ state }: { state: RunState }) {
   if (state === 'skipped') return <span className={styles.skipped} title="Skipped" />
-  return <TaskMark status={state} colour="var(--status-running)" />
+  return <TaskMark is={state} colour="var(--status-running)" done="var(--status-done)" />
 }
 
 function LastRun({ state, words }: { state: RunState; words: string }) {

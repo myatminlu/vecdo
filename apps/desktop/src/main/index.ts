@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join, normalize } from 'node:path'
-import { OtherVersion, openEngine, readInfo } from '@vecdo/engine/launch'
+import { EngineNotStarted, OtherVersion, openEngine, readInfo } from '@vecdo/engine/launch'
 import { execFile, execFileSync } from '@vecdo/engine/processes'
 import { BrowserCommand } from '@vecdo/protocol'
 import {
@@ -19,10 +19,12 @@ import {
   Menu,
   Notification,
   nativeTheme,
+  powerMonitor,
   protocol,
   shell,
 } from 'electron'
 import { BUTTON_COLOURS, isThemeChoice, WINDOW_COLOURS } from '../shared/appearance.ts'
+import type { Bridge } from '../shared/bridge.ts'
 import { boundsOf, isAppKey, isBrowserAction, isBrowserTab, isEscapeKey } from '../shared/browser.ts'
 import { appName, extensionOf, fileNameOf, OPENER_SCRIPT, opensSafely, shownPath } from '../shared/files.ts'
 import type { Note } from '../shared/notes.ts'
@@ -30,14 +32,26 @@ import { PAGE_POLICY, PAGE_SCHEME, PAGES_KEPT, SHOWN_TYPES, withEscapeScript } f
 import { lidAwakeScript, sleepDisabledIn } from '../shared/power.ts'
 import { secretsOnClipboard } from '../shared/secrets.ts'
 import type { RestartWhen } from '../shared/updates.ts'
+import { ComesBack } from '../shared/window-back.ts'
 import { runForAgent } from './agent-browser.ts'
-import { Browsers, clearBrowsingData, keepBrowsingData, setUpBrowserSession, withPages } from './browser.ts'
+import {
+  Browsers,
+  clearBrowsingData,
+  keepBrowsingData,
+  nameBrowser,
+  setUpBrowserSession,
+  withPages,
+} from './browser.ts'
 import { ownSigner, serveDevice } from './device.ts'
+import { engineGate } from './engine-gate.ts'
+import { endIdeaWindow, isIdeaWindow, serveIdeaWindow } from './idea-window.ts'
 import { canImport, importCookies, importedSites, importProfiles, importSites, removeImported } from './imports.ts'
 import { keepKeyboard, startKeepingKeyboard, watchTyping } from './keyboard.ts'
-import { systemNoteId } from './note-ids.ts'
 import { artifactEscapeScript } from './page-scripts.ts'
-import { setTrayWaiting, startTray, waitingDot } from './tray.ts'
+import { ShownNotes } from './shown-notes.ts'
+import { offerSpelling, serveSpelling } from './spelling.ts'
+import { startAtLogin, startedInBackground, startsAtLogin } from './start-at-login.ts'
+import { needYou, setTrayWaiting, startTray, waitingDot } from './tray.ts'
 import {
   checkForUpdate,
   closeUpdatedNote,
@@ -47,6 +61,8 @@ import {
   startUpdates,
   updateStatus,
 } from './updates.ts'
+import { closeMicrophone, guardMicrophone, serveVoice } from './voice.ts'
+import { windowPreferences } from './window-preferences.ts'
 
 // The desktop app is one window. It is a client of the engine, like the terminal command, and both share one engine.
 
@@ -111,15 +127,17 @@ const CAPTURE_LIMIT_MS = 60_000
  */
 const SECOND = process.platform === 'win32' && !CAPTURE && !app.requestSingleInstanceLock()
 if (SECOND) app.exit(0)
+nameBrowser()
 
 /** The engine, started first when needed. One of another version that runs turns is only restarted with `restart`. */
-async function engine(restart = false): Promise<{ url: string; token: string } | { otherVersion: number | null }> {
+async function engine(restart = false): ReturnType<Bridge['engine']> {
   try {
     // With the key of this app, so that stopping an engine of another version is its own request.
-    const client = await openEngine({ node: NODE, restart, device: ownSigner() })
+    const client = await engineGate.through(() => openEngine({ node: NODE, restart, device: ownSigner() }))
     client.close() // the window connects itself
   } catch (error) {
     if (error instanceof OtherVersion) return { otherVersion: error.running }
+    if (error instanceof EngineNotStarted) return { notStarted: { why: error.why, log: error.log } }
     throw error
   }
   const info = readInfo()
@@ -142,37 +160,35 @@ const windowButtons = () => ({
   height: 48,
 })
 
-function createWindow(): void {
+function createWindow({ hidden = false } = {}): void {
   const window = new BrowserWindow({
     ...{ width: 1440, height: 900, minWidth: 960, minHeight: 640, show: false, backgroundColor: windowColour() },
     // The window bar of the design, with the buttons of macOS in it, or those of Windows over its right end.
     ...(process.platform === 'darwin' ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 18, y: 18 } } : {}),
     ...(process.platform === 'win32' ? { titleBarStyle: 'hidden', titleBarOverlay: windowButtons() } : {}),
-    webPreferences: {
-      preload: join(import.meta.dirname, '../preload/index.cjs'),
-      sandbox: true,
-      contextIsolation: true,
-      nodeIntegration: false,
-      // The viewer of PDFs of Chromium, for the PDFs of a chat.
-      plugins: true,
-    },
+    webPreferences: windowPreferences(join(import.meta.dirname, '../preload/index.cjs')),
   })
   if (CAPTURE) capture(window, CAPTURE)
   // A build for the test of updates works without coming onto the screen of the user.
-  else if (!__VECDO_TEST_HOME__) window.once('ready-to-show', () => window.show())
+  // Nor does one that Windows started with the session, until the user opens it from the notification area.
+  else if (!__VECDO_TEST_HOME__ && !hidden) window.once('ready-to-show', () => window.show())
   // On macOS, closing the window only hides it, so that notifications go on, and the app ends with ⌘Q. On Windows the
   // same, with the icon in the notification area, as the owner chose on 2026-12-10, and the app ends with Ctrl+Q there.
   window.on('close', (event) => {
     if (!['darwin', 'win32'].includes(process.platform) || quitting) return
     event.preventDefault()
     window.hide()
+    // Nobody speaks to a window that they closed.
+    closeMicrophone(window)
   })
   window.webContents.setWindowOpenHandler(({ url }) => {
     openOutside(url)
     return { action: 'deny' }
   })
   window.webContents.on('will-navigate', (event) => event.preventDefault())
+  bringBack(window)
   watchTyping(window)
+  offerSpelling(window)
   // Ctrl+Q ends the app on Windows, like ⌘Q of the menu on a Mac.
   if (process.platform === 'win32') {
     window.webContents.on('before-input-event', (event, input) => {
@@ -238,12 +254,50 @@ function createWindow(): void {
   window.on('restore', front)
   browsers = new Browsers(window)
   window.on('closed', () => {
+    // Without the window of the app, the box goes too, so that the app can end.
+    endIdeaWindow()
     browsers?.closeAll()
     browsers = null
   })
   // While developing, the page comes from the dev server of electron-vite.
   if (process.env.ELECTRON_RENDERER_URL) void window.loadURL(process.env.ELECTRON_RENDERER_URL)
   else void window.loadFile(join(import.meta.dirname, '../renderer/index.html'))
+}
+
+/**
+ * Opens the page of the window again when it stopped, like when something killed its process: else the window stays
+ * empty. The engine and the agents are other processes and go on meanwhile.
+ */
+function bringBack(window: BrowserWindow): void {
+  const back = new ComesBack()
+  window.webContents.on('render-process-gone', (_, { reason, exitCode }) => {
+    if (quitting || CAPTURE || window.isDestroyed()) return
+    console.error(`The page of the window stopped: ${reason} (${exitCode})`)
+    // Nobody can see that it listens, or stop it.
+    closeMicrophone(window)
+    // Not within the event, where Chromium still puts the page away.
+    setImmediate(async () => {
+      if (quitting || window.isDestroyed()) return
+      if (back.stopped(Date.now()) === 'ask') {
+        const { response } = await dialog.showMessageBox(window, {
+          type: 'warning',
+          message: 'The window of Vecdo keeps stopping',
+          detail: 'Your agents go on. Open the window again, or do it later from the Dock or the taskbar.',
+          buttons: ['Open again', 'Later'],
+          defaultId: 0,
+          cancelId: 1,
+        })
+        if (response !== 0) return
+        back.startOver()
+      }
+      reopenPage(window)
+    })
+  })
+}
+
+/** Loads the page of a window again where it stopped. */
+function reopenPage(window: BrowserWindow): void {
+  if (!quitting && !window.isDestroyed() && window.webContents.isCrashed()) window.webContents.reload()
 }
 
 /** Waits until the screen has its data, then saves its picture. Ends with an error when the page cannot be loaded. */
@@ -278,6 +332,8 @@ function capture(window: BrowserWindow, file: string): void {
 
 ipcMain.handle('vecdo:engine', (_, restart: unknown) => engine(restart === true))
 serveDevice()
+serveVoice(NODE, CAPTURE !== undefined)
+serveSpelling()
 ipcMain.handle('vecdo:pick-folder', async (event) => {
   if (CAPTURE && CAPTURE_FOLDER) return CAPTURE_FOLDER
   const window = BrowserWindow.fromWebContents(event.sender)
@@ -328,6 +384,9 @@ ipcMain.on('vecdo:browser-go', (_, tab: unknown, url: unknown) => {
 ipcMain.on('vecdo:browser-act', (_, tab: unknown, action: unknown) => {
   if (isBrowserTab(tab) && isBrowserAction(action)) browsers?.act(tab, action)
 })
+ipcMain.on('vecdo:browser-focus', (_, tab: unknown) => {
+  if (isBrowserTab(tab)) browsers?.focus(tab)
+})
 ipcMain.on('vecdo:browser-place', (_, tab: unknown, bounds: unknown) => {
   browsers?.place(isBrowserTab(tab) ? tab : null, boundsOf(bounds))
 })
@@ -341,6 +400,9 @@ ipcMain.on('vecdo:browser-close', (_, tab: unknown) => {
 })
 ipcMain.on('vecdo:browser-keep', (_, tabs: unknown) => {
   if (Array.isArray(tabs) && tabs.every(isBrowserTab)) browsers?.keep(tabs)
+})
+ipcMain.on('vecdo:browser-work', (_, tabs: unknown) => {
+  if (Array.isArray(tabs) && tabs.every(isBrowserTab)) browsers?.atWork(tabs)
 })
 ipcMain.handle('vecdo:browser-clear', () => clearBrowsingData())
 // The sign-ins of the user's own browsers, site by site. Only the names of sites go to the window, never a cookie.
@@ -520,6 +582,12 @@ ipcMain.handle('vecdo:lid-awake', async (_, on: unknown) => {
   return lidAwake()
 })
 
+/** Whether Vecdo starts with Windows, for Settings › General. `null` elsewhere, and for a copy that is not installed. */
+ipcMain.handle('vecdo:start-at-login', (_, on: unknown) => {
+  if (process.platform !== 'win32' || !app.isPackaged) return null
+  return typeof on === 'boolean' ? startAtLogin(app, process.execPath, on) : startsAtLogin(app, process.execPath)
+})
+
 /** Whether a window is in front of the others, and has the keys, like for a notification that it shows itself. */
 const isFront = (window: BrowserWindow) => window.isVisible() && !window.isMinimized() && window.isFocused()
 
@@ -535,6 +603,9 @@ ipcMain.on('vecdo:theme', (_, choice: unknown) => {
 })
 // Whether Vecdo comes in front again when an app of an agent takes the keyboard while the user types (keyboard.ts). The
 // window keeps the choice too, and sends it each time it starts.
+// The box that keeps an idea from any app. Not during a capture, which would take the key from the app of the user.
+if (!CAPTURE) serveIdeaWindow(windowColour)
+else ipcMain.handle('vecdo:idea-key', () => true)
 ipcMain.on('vecdo:keep-keyboard', (_, on: unknown) => {
   if (typeof on === 'boolean') keepKeyboard(on)
 })
@@ -542,12 +613,11 @@ ipcMain.on('vecdo:keep-keyboard', (_, on: unknown) => {
 nativeTheme.on('updated', () => {
   for (const window of BrowserWindow.getAllWindows()) {
     window.setBackgroundColor(windowColour())
-    if (process.platform === 'win32') window.setTitleBarOverlay(windowButtons())
+    if (process.platform === 'win32' && !isIdeaWindow(window)) window.setTitleBarOverlay(windowButtons())
   }
 })
 
-/** Notifications that are shown, so that one can be replaced or taken away. A notification that is forgotten closes. */
-const notes = new Map<string, Notification>()
+const notes = new ShownNotes((options) => new Notification(options))
 
 ipcMain.on('vecdo:notify', (event, note: Note) => {
   // A notification that cannot be shown is told in the log, and the app goes on: never a dialog of an error.
@@ -558,46 +628,32 @@ ipcMain.on('vecdo:notify', (event, note: Note) => {
   }
 })
 
-/** Shows a notification for a window that is not in front, by the ids that this system takes (`systemNoteId`). */
+/** Nobody has used the computer for so many seconds: what the window shows in front is seen by nobody. */
+const IDLE_S = 5 * 60
+const isIdle = () => ['idle', 'locked'].includes(powerMonitor.getSystemIdleState(IDLE_S))
+
+/** Shows a notification for a window that is not in front. */
 function notify(sender: Electron.WebContents, note: Note): void {
   const window = BrowserWindow.fromWebContents(sender)
+  if (!window || !Notification.isSupported()) return
   // In front, the window shows it itself.
-  if (!window || !Notification.isSupported() || (window.isVisible() && window.isFocused())) return
-  notes.get(note.id)?.close()
-  const ids = { id: systemNoteId(note.id), groupId: systemNoteId(note.group) }
-  const shown = new Notification({
-    ...{ ...ids, title: note.title, body: note.body, silent: !note.sound },
-    actions: note.actions.map((text) => ({ type: 'button' as const, text })),
-    hasReply: note.reply,
-    replyPlaceholder: 'Your answer',
-  })
-  const answer = (response: object) => {
-    notes.delete(note.id)
-    if (!window.isDestroyed()) window.webContents.send('vecdo:note', { id: note.id, ...response })
-  }
-  shown.on('click', () => {
-    if (!window.isDestroyed()) {
+  if (window.isVisible() && window.isFocused() && !(note.whenIdle && isIdle())) return
+  notes.show(note, (response) => {
+    if (window.isDestroyed()) return
+    if (response.kind === 'click') {
       window.show()
       window.focus()
     }
-    answer({ kind: 'click' })
+    window.webContents.send('vecdo:note', response)
   })
-  shown.on('action', (details) => answer({ kind: 'action', index: details.actionIndex }))
-  shown.on('reply', (details) => answer({ kind: 'reply', text: details.reply }))
-  shown.on('close', () => notes.delete(note.id))
-  notes.set(note.id, shown)
-  shown.show()
 }
-ipcMain.on('vecdo:unnotify', (_, id: string) => {
-  notes.get(id)?.close()
-  notes.delete(id)
-})
+ipcMain.on('vecdo:unnotify', (_, id: string) => notes.takeAway(id))
 ipcMain.on('vecdo:badge', (event, count: number) => {
   const waiting = Math.max(0, Math.floor(count))
   // Windows has no badge on its taskbar, but a small picture over the icon: a dot of the colour of waiting.
   if (process.platform === 'win32') {
     const window = BrowserWindow.fromWebContents(event.sender)
-    window?.setOverlayIcon(waiting > 0 ? waitingDot() : null, waiting > 0 ? `${waiting} waiting for you` : '')
+    window?.setOverlayIcon(waiting > 0 ? waitingDot() : null, waiting > 0 ? needYou(waiting) : '')
     setTrayWaiting(waiting)
   } else app.setBadgeCount(waiting)
 })
@@ -639,16 +695,23 @@ function devIcon(): void {
 // Vecdo again there brings the window of the one that runs, as the Dock does on a Mac.
 if (process.platform === 'win32' && !SECOND) {
   app.setAppUserModelId(process.env.VECDO_BUNDLE_ID || 'org.vecdo.desktop')
-  app.on('second-instance', () => showWindow())
+  // Not when Windows starts it with the session and the user was faster.
+  app.on('second-instance', (_, argv) => {
+    if (!startedInBackground(argv)) showWindow()
+  })
 }
+
+/** The window of the app, not the box that keeps an idea. */
+const appWindow = () => BrowserWindow.getAllWindows().find((window) => !isIdeaWindow(window))
 
 /** Brings the window to the front, or opens it again. */
 function showWindow(): void {
-  const [window] = BrowserWindow.getAllWindows()
+  const window = appWindow()
   if (!window) {
     createWindow()
     return
   }
+  reopenPage(window)
   if (window.isMinimized()) window.restore()
   window.show()
   window.focus()
@@ -662,16 +725,18 @@ if (!SECOND)
       Menu.setApplicationMenu(null)
       startTray(showWindow)
     }
-    setUpBrowserSession(`${app.getName()}/${app.getVersion()}`)
-    createWindow()
+    setUpBrowserSession()
+    guardMicrophone()
+    createWindow({ hidden: startedInBackground() })
     // Not while a screen is captured, which ends at once.
     if (!CAPTURE) void startUpdates()
     if (!CAPTURE) startKeepingKeyboard()
   })
 app.on('activate', () => {
-  const [window] = BrowserWindow.getAllWindows()
-  if (window) window.show()
-  else createWindow()
+  const window = appWindow()
+  if (!window) return createWindow()
+  reopenPage(window)
+  window.show()
 })
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit()

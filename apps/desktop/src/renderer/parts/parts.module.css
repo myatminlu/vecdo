@@ -27,10 +27,10 @@
   color: var(--text-main);
 }
 
-/* The one main action of a screen, like Send: Ember, with text in the colour of the window (docs/brand). */
+/* The one main action of a screen, like Send: Ember, with dark text in both themes (tokens.css). */
 .ember {
   background: var(--brand-ember);
-  color: var(--bg-window);
+  color: var(--on-ember);
 }
 
 .ember:hover:enabled {
@@ -54,8 +54,15 @@
   overflow-wrap: anywhere;
 }
 
-.button:disabled {
+.button:disabled,
+.button[aria-disabled="true"]:not([data-pressed]) {
   opacity: 0.4;
+}
+
+/* Around buttons of which each press has to be meant (`useMeant`): they stand as they would without it. */
+.held {
+  flex: none;
+  display: flex;
 }
 
 /* Check box: a real one, drawn like the design. Off: a frame. On: filled, with a tick in the colour of its words. */
@@ -110,6 +117,31 @@
   flex: none;
   display: block;
   border-radius: 50%;
+}
+
+/* How something is, in front of its words, on their first line. */
+.state {
+  flex: none;
+  display: inline-block;
+  margin-right: 6px;
+  vertical-align: -2px;
+}
+
+/* It goes on by itself: its arrows turn, but not for who asked for less motion. */
+.stateWorks {
+  composes: state;
+  animation: state-turn 900ms linear infinite;
+  --draws: 15ms;
+}
+
+@keyframes state-turn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+:root[data-motion="less"] .stateWorks {
+  animation: none;
 }
 
 /* An icon of one colour: its shape, filled with the colour it is given. */
@@ -198,8 +230,13 @@
   border-radius: 7px;
 }
 
-/* Segmented: a few choices side by side, the chosen one filled. Real radio buttons, which cannot be seen. */
+/*
+ * Segmented: a few choices side by side, the chosen one filled. Real radio buttons, which cannot be seen. They are placed
+ * in here: placed in the window, they would stay behind when their page scrolls, and the browser would push the whole
+ * window up to show the one that gets the focus.
+ */
 .segmented {
+  position: relative;
   flex: none;
   display: flex;
   gap: 2px;
@@ -209,6 +246,12 @@
   border: none;
   border-radius: 9px;
   background: var(--bg-control);
+}
+
+.segmentedWraps {
+  composes: segmented;
+  flex-wrap: wrap;
+  max-width: 100%;
 }
 
 .segment {

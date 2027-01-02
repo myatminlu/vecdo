@@ -1,6 +1,7 @@
 import {
   type Account,
   AGENT_NAMES,
+  type Agent,
   ago,
   type Chat,
   dollars,
@@ -14,29 +15,19 @@ import {
   type McpServer,
   type Model,
   type Settings,
+  type SettingsPlace,
   type Skill,
+  WITHOUT_METRICS,
+  WITHOUT_TELEMETRY,
 } from '@vecdo/protocol'
+import { shortPath } from '../../shared/paths.ts'
+import { nextMonth } from '../composer/limits.ts'
+import { theKeychain } from '../where.ts'
 
 // What the Settings pages show, without React, so that tests can check them.
 
 /** The pages of Settings that are there. The others of the sidebar come later. */
-export type SettingsPage =
-  | 'general'
-  | 'appearance'
-  | 'notifications'
-  | 'storage'
-  | 'usage'
-  | 'shortcuts'
-  | 'agents'
-  | 'instructions'
-  | 'about'
-  | 'bot'
-  | 'models'
-  | 'decider'
-  | 'skills'
-  | 'when'
-  | 'devices'
-  | `project:${string}`
+export type SettingsPage = SettingsPlace | `project:${string}`
 
 /** A tab of the Agents page: the logins of one agent, or every API key. */
 export type AgentTab = Family | 'keys'
@@ -62,17 +53,21 @@ export function headingNote(accounts: Account[], tab: AgentTab): string {
   return `${accounts.filter((account) => account.info?.signedIn).length} signed in`
 }
 
-/** A folder in the home folder of the user with "~", like "~/vecdo/accounts/claude-work". */
-export function shortPath(path: string, home: string | null): string {
-  if (!home) return path
-  const end = home.replace(/\/+$/, '')
-  return path === end || path.startsWith(`${end}/`) ? `~${path.slice(end.length)}` : path
-}
+export { shortPath }
 
 /** The status of a login. A check that has not come yet says nothing wrong. */
 export function statusOf(account: Account): { text: string; connected: boolean } {
   if (account.info === null) return { text: 'Not checked yet', connected: false }
   return account.info.signedIn ? { text: 'Connected', connected: true } : { text: 'Not signed in', connected: false }
+}
+
+/**
+ * Whether the user set an account as the one that new tasks start on. `null`: it cannot be, like a key, which costs money,
+ * or a login that is not signed in, or the engine is older and knows no such setting.
+ */
+export function startsHere(settings: Settings | null, { id, kind, info }: Account): boolean | null {
+  if (kind !== 'login' || !settings || settings.startsOn === undefined) return null
+  return settings.startsOn === id || (info?.signedIn ? false : null)
 }
 
 /** The second line of an account: the email of a login, or which API and the end of a key. */
@@ -89,14 +84,14 @@ export function secondLine(account: Account): string {
     : 'Sign in again to use it'
 }
 
-/** The titles of the tasks an account works on now, like "Upgrade Next.js and Coupon codes at checkout". */
+/** The titles of the tasks that have an account now, also where it only waits, like "Upgrade Next.js and Coupon codes". */
 export function workingOn(account: Account, chats: Chat[]): string {
   const titles = chats
     .filter(
       ({ status, lastTurn }) => (status === 'running' || status === 'waiting') && lastTurn?.accountId === account.id,
     )
     .map((chat) => chat.title)
-  if (titles.length === 0) return 'Nothing now'
+  if (titles.length === 0) return 'None'
   return titles.length === 1 ? (titles[0] ?? '') : `${titles.slice(0, -1).join(', ')} and ${titles.at(-1)}`
 }
 
@@ -106,21 +101,24 @@ export interface Detail {
   value: string
   /** A path, in Geist Mono. */
   code?: boolean
+  /** The budget of a key, which the user can change right there. */
+  budget?: boolean
 }
 
-/** Settings / Account details: up to four facts about an account. */
+/** Settings / Account details: a few facts about an account. */
 export function detailsOf(
   account: Account,
   chats: Chat[],
   { macOS, home }: { macOS: boolean; home: string | null },
+  now = Date.now(),
 ): Detail[] {
   const agent = AGENT_NAMES[account.family]
-  const working = { label: 'Working on', value: workingOn(account, chats) }
+  const working = { label: 'Tasks now', value: workingOn(account, chats) }
   if (account.kind === 'key') {
     return [
       { label: 'Runs with', value: agent },
-      { label: 'Kept in', value: macOS ? 'The Keychain on this Mac' : 'The keychain of this computer' },
-      { label: 'Monthly limit', value: `${dollars(account.budget ?? 0)}, then the task stops and asks you` },
+      { label: 'Kept in', value: macOS ? 'The Keychain on this Mac' : theKeychain().replace(/^t/, 'T') },
+      ...budgetDetails(account, now),
       working,
     ]
   }
@@ -132,6 +130,20 @@ export function detailsOf(
       : { label: 'Its folder', value: `The usual one of ${agent}` },
     ...(models > 0 ? [{ label: 'Models', value: `${models} with this plan` }] : []),
     working,
+  ]
+}
+
+/** What a key has spent, and its budget. */
+function budgetDetails({ budget, spent }: Account, now: number): Detail[] {
+  const was = dollars(Math.round(spent * 100) / 100)
+  if (budget === null)
+    return [
+      { label: 'Spent this month', value: was },
+      { label: 'Monthly budget', value: 'None: each task asks before it spends', budget: true },
+    ]
+  return [
+    { label: 'Spent this month', value: `${was} of ${dollars(budget)}. It starts again on ${nextMonth(now)}` },
+    { label: 'Monthly budget', value: dollars(budget), budget: true },
   ]
 }
 
@@ -189,6 +201,34 @@ export function withoutDefault(settings: Settings, family: Family): Settings['de
   return rest
 }
 
+/**
+ * The switch for the telemetry of Claude Code, with what goes with it, which the user reads before they turn it off.
+ * `null`: the engine is older and turns nothing off. Where Vecdo itself was started without that telemetry, the switch
+ * never says that it is sent (`Agent.telemetryOff`), and with nothing left that it changes, it cannot be pressed.
+ */
+export function telemetryRow(
+  { claudeTelemetry }: Pick<Settings, 'claudeTelemetry'>,
+  agent: Pick<Agent, 'telemetryOff'> | null,
+): { on: boolean; fixed: boolean; detail: string } | null {
+  if (claudeTelemetry === undefined) return null
+  const { metrics = null, errors = null } = agent?.telemetryOff ?? {}
+  if (metrics && errors) {
+    const started = `Off, because Vecdo was started with ${metrics} and ${errors}, which it leaves as they are.`
+    return { on: false, fixed: true, detail: `${started} ${WITHOUT_METRICS}` }
+  }
+  const part = metrics
+    ? `Now only error reports, because Vecdo was started with ${metrics}.`
+    : errors
+      ? `Now only usage metrics, because Vecdo was started with ${errors}.`
+      : null
+  const sent = claudeTelemetry
+    ? (part ?? 'Claude Code sends them to Anthropic by itself.')
+    : 'Claude Code sends none of them to Anthropic.'
+  const begins = 'An agent that works now follows a change from its next turn.'
+  const without = metrics && claudeTelemetry ? WITHOUT_METRICS : WITHOUT_TELEMETRY
+  return { on: claudeTelemetry, fixed: false, detail: `${sent} ${without} ${begins}` }
+}
+
 /** A command line as its words, like a shell splits it: spaces apart, quotes keep spaces in a word. */
 export function splitCommand(line: string): string[] {
   const words: string[] = []
@@ -220,13 +260,15 @@ export function headerOf(line: string): [string, string] | null {
 
 /** What a server says next to its name, and whether it is connected. */
 export function serverStatus(server: McpServer): { text: string; tone: 'done' | 'waiting' | 'off' } {
+  if (server.signingIn) return { text: 'Signing in…', tone: 'waiting' }
   switch (server.status) {
     case 'connected':
       return { text: 'Connected', tone: 'done' }
     case 'login':
       return { text: 'Sign in needed', tone: 'off' }
     case 'waiting':
-      return { text: 'Connecting…', tone: 'off' }
+      // Nothing connects to it until then, like after a start of Vecdo or once it closed the connection itself.
+      return { text: 'Connects when an agent needs it', tone: 'off' }
     case 'failed':
       return { text: 'Not connected', tone: 'off' }
     case 'direct':
@@ -236,7 +278,7 @@ export function serverStatus(server: McpServer): { text: string; tone: 'done' | 
 
 /**
  * A server that the CLIs connect to themselves, like Figma: how many of the logins that can are signed in to it, like
- * "1 of 6 logins". Amber while some are not, so that it is seen before an agent needs it.
+ * "1 of 6 accounts". Amber while some are not, so that it is seen before an agent needs it.
  */
 export function directStatus(logins: McpLogin[]): { text: string; tone: 'done' | 'waiting' | 'off' } {
   const able = logins.filter(({ state }) => state !== 'unsupported')
@@ -245,7 +287,8 @@ export function directStatus(logins: McpLogin[]): { text: string; tone: 'done' |
   if (able.every(({ state }) => state === 'unknown')) return { text: 'Not checked yet', tone: 'off' }
   const signedIn = able.filter(({ state }) => state === 'signedIn').length
   return {
-    text: able.length === 1 ? (signedIn === 1 ? 'Signed in' : 'Not signed in') : `${signedIn} of ${able.length} logins`,
+    text:
+      able.length === 1 ? (signedIn === 1 ? 'Signed in' : 'Not signed in') : `${signedIn} of ${able.length} accounts`,
     tone: signedIn === able.length ? 'done' : 'waiting',
   }
 }
@@ -307,13 +350,14 @@ export const signInProblem = (login: McpLogin, cli: string): string | null =>
 export const missingLogins = (logins: McpLogin[]) =>
   logins.filter(({ state }) => state === 'signedOut' || state === 'unknown')
 
-/** Like "5 tools, 2 ask first". */
-export function toolsNote(server: McpServer): string {
+/** Like "5 tools, 2 ask first", or with full permission, when none asks, "5 tools, 2 may change something". */
+export function toolsNote(server: McpServer, fullPermission = false): string {
   const count = server.tools.length
   const asking = server.tools.filter((tool) => tool.asks).length
   const tools = count === 1 ? '1 tool' : `${count} tools`
   if (asking === 0) return tools
-  return asking === count && count > 1 ? `${tools}, all ask first` : `${tools}, ${asking} ask first`
+  const what = fullPermission ? 'may change something' : 'ask first'
+  return `${tools}, ${asking === count && count > 1 ? 'all' : asking} ${what}`
 }
 
 /**
@@ -323,7 +367,7 @@ export function toolsNote(server: McpServer): string {
 export function foundDetail(server: FoundMcpServer, home: string | null): string {
   const from = `In ${server.from.join(' and ')}${server.project ? `, for ${shortPath(server.project, home)}` : ''}`
   const what = server.command
-    ? server.command.map((word) => (word.startsWith('/') ? shortPath(word, home) : word)).join(' ')
+    ? server.command.map((word) => shortPath(word, home)).join(' ')
     : (() => {
         const url = new URL(server.url ?? 'http://unknown')
         return `${url.host}${server.headers.length > 0 ? `, with ${server.headers.join(', ')}` : ''}`

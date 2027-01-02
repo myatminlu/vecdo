@@ -28,9 +28,9 @@ const SECRET_PATTERNS: RegExp[] = [
   /(^|\/)\.codex\/auth\.json$/,
   /(^|\/)\.gemini\/oauth_creds\.json$/,
   /(^|\/)library\/(keychains|cookies)(\/|$)/,
-  /\/(cookies|cookies\.binarycookies|login data|login data for account|web data|logins\.json|key4\.db|cookies\.sqlite)(-journal)?$/,
+  /\/(cookies|cookies\.binarycookies|login data|login data for account|(account )?web data|logins(-backup)?\.json|key4\.db|cookies\.sqlite)(-journal)?$/,
   // Tokens of more CLIs, as the re-review of the freedom fixes found.
-  /(^|\/)\.aws\/cli\/cache(\/|$)/,
+  /(^|\/)\.aws\/(cli|login|boto)\/cache(\/|$)/,
   /(^|\/)\.fly\/config\.yml$/,
   /(^|\/)\.config\/(stripe\/config\.toml|github-copilot\/(apps|hosts)\.json|doctl\/config\.yaml|netlify\/config\.json)$/,
   /(^|\/)com\.vercel\.cli\/(data\/)?auth\.json$/,
@@ -40,6 +40,20 @@ const SECRET_PATTERNS: RegExp[] = [
   /\/serviceaccount\/token$/,
   /^\/etc\/(shadow|gshadow|master\.passwd|sudoers)$/,
   /^\/etc\/ssh\/ssh_host_[^/]*_key$/,
+]
+
+/** The certificates that every Mac comes with, on the part of its disk that nothing writes: public, and no keys. */
+export const ROOT_CERTIFICATES = '/System/Library/Keychains/SystemRootCertificates.keychain'
+
+/** Programs that name a file with keys without showing it, like ssh -i, chmod or ls. */
+export const USES_KEYS: ReadonlySet<string> = new Set(
+  `cd pushd ls stat test [ chmod chown ssh ssh-add ssh-keygen file du wc realpath basename dirname mkdir touch`.split(
+    ' ',
+  ),
+)
+
+/** Files of Vecdo itself among them. A command that wants one of these touches a trip wire of Vecdo Bot (authority.ts). */
+const VECDO_PATTERNS: RegExp[] = [
   // Vecdo's own: the key of the engine, also while it is written, the key that seals its secrets, the database with its
   // copies, what it keeps of keys for the turns, and the keys of the user's devices.
   /(^|\/)vecdo\/(engine\.json(\.new)?|terminal\.key(\.new)?|seal\.key|data\.db[^/]*|(private|turn-keys|device-keys)\/.+)$/,
@@ -60,6 +74,21 @@ const asCompared = (path: string) => path.replaceAll('\\', '/').replace(/\/+$/, 
 /** Reading these folders, or anything in them or all above them, is reading a secret from now on. */
 export function keepFromAgents(...folders: string[]): void {
   for (const folder of folders) KEPT_FROM_AGENTS.add(asCompared(folder))
+}
+
+/** Whether what is judged now named a file of Vecdo itself, for `reachesVecdo`. */
+let named = false
+
+/** Judges a command, and says whether it wants a file of Vecdo itself, like its key, its database or what it keeps. */
+export function reachesVecdo<T>(judge: () => T): { found: T; reached: boolean } {
+  const before = named
+  named = false
+  try {
+    const found = judge()
+    return { found, reached: named }
+  } finally {
+    named = before
+  }
 }
 
 /** Whether a path, as `asCompared` writes it, is one of the folders of `keepFromAgents`, or in one. */
@@ -130,8 +159,11 @@ export function isSecretPath(path: string, folder = process.cwd()): boolean {
   const home = homedir().replaceAll('\\', '/').toLowerCase()
   for (const candidate of candidates) {
     const normal = candidate.replaceAll('\\', '/').toLowerCase()
-    if (SECRET_PATTERNS.some((pattern) => pattern.test(normal))) return true
-    if (isKeptFromAgents(asCompared(candidate))) return true
+    if (VECDO_PATTERNS.some((pattern) => pattern.test(normal)) || isKeptFromAgents(asCompared(candidate))) {
+      named = true
+      return true
+    }
+    if (candidate !== ROOT_CERTIFICATES && SECRET_PATTERNS.some((pattern) => pattern.test(normal))) return true
     // Files of tools with tokens and passwords that are secrets only in the home folder: a project's own .npmrc is not.
     if (HOME_SECRETS.some((name) => normal === `${home}/${name}`)) return true
   }
@@ -173,7 +205,7 @@ const ANYWHERE_NAMES =
 
 /** Names of files that hold secrets in some folder, which code is checked for, like 'Login Data' in that of a browser. */
 const SECRET_NAMES =
-  /^(id_(rsa|dsa|ecdsa|ed25519)(_sk)?|\.netrc|\.git-credentials|\.pgpass|\.pypirc|\.npmrc|\.yarnrc\.yml|\.my\.cnf|\.mylogin\.cnf|\.vault-token|credentials(\.json|\.toml|\.db)?|access_tokens\.db|application_default_credentials\.json|hosts\.yml|auth\.json|config\.(json|yml|yaml|toml)|config|token|\.credentials\.json|oauth_creds\.json|login\.keychain(-db)?|cookies(\.sqlite|\.binarycookies)?|login data( for account)?|web data|key4\.db|logins\.json|engine\.json|data\.db)$/i
+  /^(id_(rsa|dsa|ecdsa|ed25519)(_sk)?|\.netrc|\.git-credentials|\.pgpass|\.pypirc|\.npmrc|\.yarnrc\.yml|\.my\.cnf|\.mylogin\.cnf|\.vault-token|credentials(\.json|\.toml|\.db)?|access_tokens\.db|application_default_credentials\.json|hosts\.yml|auth\.json|config\.(json|yml|yaml|toml)|config|token|\.credentials\.json|oauth_creds\.json|login\.keychain(-db)?|cookies(\.sqlite|\.binarycookies)?|login data( for account)?|(account )?web data|key4\.db|logins(-backup)?\.json|engine\.json|data\.db)$/i
 
 /** Programs that never read the files that their words name. */
 const NEVER_READS = new Set([
@@ -205,7 +237,7 @@ export function beforePath(word: string, windows = process.platform === 'win32')
 }
 
 /** What `secretPath` said of a word in a folder lately, for long lines and repeated words. */
-const judged = new Map<string, { at: number; secret: boolean }>()
+const judged = new Map<string, { at: number; secret: boolean; vecdo: boolean }>()
 
 /**
  * Whether one path, as a word names it, is a file with secrets that a command could show: one that is there, or a
@@ -215,29 +247,37 @@ const judged = new Map<string, { at: number; secret: boolean }>()
 function secretPath(value: string, folder: string, unsure: boolean): boolean {
   const key = `${ownSecrets[0] ?? ''}\0${folder}\0${unsure}\0${value}`
   const kept = judged.get(key)
-  if (kept && Date.now() - kept.at < 10_000) return kept.secret
+  if (kept && Date.now() - kept.at < 10_000) {
+    named ||= kept.vecdo
+    return kept.secret
+  }
+  const { found: secret, reached } = reachesVecdo(() => isSecretWord(value, folder, unsure))
+  const vecdo = secret && reached
+  named ||= vecdo
+  if (judged.size > 5_000) judged.clear()
+  judged.set(key, { at: Date.now(), secret, vecdo })
+  return secret
+}
+
+function isSecretWord(value: string, folder: string, unsure: boolean): boolean {
   const expanded = expandHome(value)
-  let secret: boolean
   if (/[$%`]/.test(expanded)) {
     // Not expanded: by what it names, without the disk. A name alone, like $OUT/credentials.json, only when it is a
     // secret wherever it is; one with its folders, like $X/.ssh/id_ed25519, by them, as the re-review of cc88d93 asked.
     const tail = expanded.slice(beforePath(expanded).length)
-    secret = ANYWHERE_NAMES.test(basename(expanded)) || (/[\\/].*[\\/]/.test(tail) && isSecretPath(tail, '/'))
-  } else if (unsure && !isAbsolute(expanded)) {
+    return ANYWHERE_NAMES.test(basename(expanded)) || (/[\\/].*[\\/]/.test(tail) && isSecretPath(tail, '/'))
+  }
+  if (unsure && !isAbsolute(expanded)) {
     // After cd to a folder that Vecdo cannot tell, the same.
     const relative = `/${expanded.replace(/^(\.?[\\/])+/, '')}`
-    secret = ANYWHERE_NAMES.test(basename(expanded)) || (/[\\/].*[\\/]/.test(relative) && isSecretPath(relative, '/'))
-  } else {
-    // PowerShell takes \\ between folders also on macOS and Linux.
-    const whole = wholePath(value, folder)
-    const onThisDisk = process.platform === 'win32' ? whole : whole.replaceAll('\\', '/')
-    secret =
-      (isSecretPath(value, folder) || isSecretPath(onThisDisk, folder)) &&
-      (/[*?[]/.test(value) || existsSync(onThisDisk))
+    return ANYWHERE_NAMES.test(basename(expanded)) || (/[\\/].*[\\/]/.test(relative) && isSecretPath(relative, '/'))
   }
-  if (judged.size > 5_000) judged.clear()
-  judged.set(key, { at: Date.now(), secret })
-  return secret
+  // PowerShell takes \\ between folders also on macOS and Linux.
+  const whole = wholePath(value, folder)
+  const onThisDisk = process.platform === 'win32' ? whole : whole.replaceAll('\\', '/')
+  return (
+    (isSecretPath(value, folder) || isSecretPath(onThisDisk, folder)) && (/[*?[]/.test(value) || existsSync(onThisDisk))
+  )
 }
 
 /**
@@ -252,11 +292,108 @@ const PATHS_IN =
 const NAMES_HOME =
   /~|\bHOME(PATH)?\b|homedir|home_dir|expanduser|Path\.home|Dir\.home|user\.home|USERPROFILE|UserHomeDir|GetFolderPath|getpwuid/i
 
+/**
+ * What the name of a file or a folder has in it when it is of passwords, keys, sign-ins or settings: these anywhere, also
+ * where its words are written together or apart, like service-account and serviceaccount.
+ */
+const SAYS_SECRET = [
+  ...['secret', 'passw', 'passphrase', 'passcode', 'credential', 'token', 'cookie', 'oauth', 'vault', 'mnemonic'],
+  ...[
+    'privatekey',
+    'privkey',
+    'apikey',
+    'accesskey',
+    'signingkey',
+    'sshkey',
+    'ed25519',
+    'keystore',
+    'keychain',
+    'keyring',
+  ],
+  ...[
+    'serviceaccount',
+    'adminsdk',
+    'recoverycode',
+    'backupcode',
+    'seedphrase',
+    '2fa',
+    'webhook',
+    'databaseurl',
+    'dburl',
+  ],
+  ...['connectionstr', 'connstr', 'htpasswd', 'pgpass', 'netrc', 'npmrc', 'dotenv', 'storagestate', 'tfstate'],
+  ...['bashhistory', 'zshhistory', 'shellhistory', 'bitwarden', 'dashlane', 'authenticator'],
+  ...[
+    'စကားဝှက်',
+    'လျှို့ဝှက်',
+    'kennwort',
+    'contrase',
+    'motdepasse',
+    'wachtwoord',
+    'пароль',
+    '密码',
+    '密碼',
+    'パスワード',
+    '비밀번호',
+  ],
+]
+/** What only one of its words has in it, because two others beside each other may have it, like blog-index. */
+const IN_A_WORD = ['login', 'signin', 'session', 'config', 'setting', 'pwd', 'jwt']
+/** How one of its words ends, like rootkey, dbpass and awscreds, and the words that only end like that. */
+const AT_ITS_END = ['key', 'pass', 'cred', 'auth']
+const ENDS_BY_CHANCE = new Set([
+  ...['monkey', 'donkey', 'turkey', 'hockey', 'jockey', 'whiskey', 'hickey', 'lackey', 'sacred'],
+  ...['compass', 'bypass', 'overpass', 'underpass', 'surpass', 'encompass', 'trespass'],
+])
+/** Words that say it only alone. */
+const AS_A_WORD = new Set([
+  ...['rsa', 'dsa', 'ecdsa', 'ssh', 'gpg', 'pgp', 'pem', 'cert', 'certs', 'certificate', 'certificates', 'ssl', 'tls'],
+  ...['otp', 'totp', 'mfa', 'pin', 'dsn', 'sid', 'sa', 'salt', 'wallet', 'env', 'environ', 'environment'],
+  ...['conf', 'confs', 'cfg', 'cnf', 'ini', 'prefs', 'preferences', 'private', 'wallets', 'gnupg'],
+  ...['kubeconf', 'kubeconfs', 'gitrc', 'pypirc', 'yarnrc', 'tfvars'],
+])
+
+/**
+ * Whether a name says itself that it is of passwords, keys, sign-ins or settings, by the words that Vecdo knows for them,
+ * like service-account, dbPasswords, creds or rootkey. One that says nothing of that may have them all the same.
+ */
+export function saysSecret(name: string): boolean {
+  const letters = [...name.normalize('NFC')]
+  const isSmall = (letter = '') => letter >= 'a' && letter <= 'z'
+  const isCapital = (letter = '') => letter >= 'A' && letter <= 'Z'
+  const isDigit = (letter: string) => letter >= '0' && letter <= '9'
+  let together = ''
+  // What signs like - and _ part, alone, and with a capital that begins a word: after a small letter, as in dbKeys and
+  // KEYs, and the last one of several too, as in RSAKey. Nobody can tell which of these it is, so each of them counts.
+  const [whole, parted, words]: [string[], string[], string[]] = [[''], [''], ['']]
+  for (const [n, letter] of letters.entries()) {
+    const [before, after] = [letters[n - 1], letters[n + 1]]
+    const isLetter = isSmall(letter) || isCapital(letter)
+    if (isLetter || isDigit(letter) || letter > '~') together += letter.toLowerCase()
+    const begins = !isLetter || (isCapital(letter) && isSmall(before))
+    const beginsLast = begins || (isCapital(letter) && isCapital(before) && isSmall(after))
+    for (const [all, isNew] of [[whole, !isLetter] as const, [parted, begins] as const, [words, beginsLast] as const]) {
+      if (isNew) all.push('')
+      if (isLetter) all.push(`${all.pop()}${letter.toLowerCase()}`)
+    }
+  }
+  const oneOf = (word: string) => (word.endsWith('s') && !word.endsWith('ss') ? word.slice(0, -1) : word)
+  const says = (word: string) => {
+    const one = oneOf(word)
+    const ends = AT_ITS_END.some((end) => one.endsWith(end)) && !ENDS_BY_CHANCE.has(one)
+    return ends || AS_A_WORD.has(word) || IN_A_WORD.some((part) => word.includes(part))
+  }
+  // Without its capitals two words may look like another one, as those of blogIndex do, so there only all of it counts.
+  const isOne = (word: string) => AS_A_WORD.has(word) || [...IN_A_WORD, ...AT_ITS_END].includes(oneOf(word))
+  return SAYS_SECRET.some((part) => together.includes(part)) || [...words, ...parted].some(says) || whole.some(isOne)
+}
+
 /** Whether a path names a file with secrets by its words alone, without the disk, like .ssh/id_ed25519 or .npmrc. */
-function namesSecret(path: string): boolean {
+export function namesSecret(path: string): boolean {
   const normal = path.replaceAll('\\', '/').toLowerCase()
   return (
     SECRET_PATTERNS.some((pattern) => pattern.test(normal)) ||
+    VECDO_PATTERNS.some((pattern) => pattern.test(normal)) ||
     HOME_SECRETS.includes(normal) ||
     SECRET_NAMES.test(basename(normal))
   )

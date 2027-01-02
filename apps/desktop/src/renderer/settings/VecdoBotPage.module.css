@@ -5,6 +5,25 @@
   color: var(--status-waiting);
 }
 
+/* A trip wire was touched: why it answers nothing any more, with the way back. */
+.halted {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 10px;
+  padding: 10px 12px 10px 16px;
+  border: 1px solid var(--line-waiting);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--status-waiting) 9%, var(--bg-panel));
+}
+
+.haltedText {
+  composes: ui soft from "../type.module.css";
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
 .empty {
   composes: meta quiet from "../type.module.css";
   padding: 18px 16px;
@@ -30,12 +49,32 @@
   min-width: 0;
 }
 
+/* Burmese letters reach above and below the line, which what is cut at its sides must not cut. */
 .loginName {
   composes: uiMedium main cut from "../type.module.css";
+  margin-block: -5px;
+  padding-block: 5px;
 }
 
 .loginDetail {
   composes: meta quiet cut from "../type.module.css";
+}
+
+.loginDetail[data-low] {
+  color: var(--status-waiting);
+}
+
+/* What is left of a key, and beside it why nothing starts on it. */
+.keyDetail {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+/* The budget of a key under its row, in line with its name. */
+.budgeting {
+  padding: 2px 16px 14px 44px;
 }
 
 .number {
@@ -63,6 +102,15 @@
   background: transparent;
   font-variant-numeric: tabular-nums;
   text-align: right;
+}
+
+/* Room for "No limit". */
+.orNone {
+  width: 58px;
+}
+
+.orNone::placeholder {
+  color: var(--text-quiet);
 }
 
 .unit {

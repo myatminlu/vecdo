@@ -1,12 +1,33 @@
 import { randomUUID } from 'node:crypto'
-import { type Confirmation, isProven, type Proof, RequestError } from '@vecdo/protocol'
+import {
+  AT_ONCE,
+  type Confirmation,
+  doneAnyway,
+  FULL_ACCESS_KEEPS,
+  FULL_ACCESS_MEANS,
+  FULL_PERMISSION_RISK,
+  type FullAccess,
+  getsFullAccess,
+  isProven,
+  LEFT_OUT_THEN,
+  type Proof,
+  RequestError,
+  STAYS,
+  STILL_GUARDED,
+  type Stays,
+  WITHOUT_TELEMETRY,
+} from '@vecdo/protocol'
 import type { Store } from './store.ts'
+import { personTime } from './vecdo-bot-board.ts'
+import { inLine } from './vecdo-bot-lines.ts'
 
 // What `vecdo` in a terminal asks that only an app grants, as the owner chose on 2026-12-19: the terminal waits, the app
 // shows what it would do, and nothing changes until the user says yes there (`devices.ts`).
 
 /** How long a terminal waits for the yes. */
 const WAIT_MS = 10 * 60_000
+/** How long Vecdo Bot waits for the app that sent the message in which the user asked for it, which answers by itself. */
+const ASKED_WAIT_MS = 60_000
 /** Whose values are never shown: a key of an API, the variables and headers of a server. */
 const SECRET = /key|token|secret|password|authorization|env|headers/i
 const DETAIL_MAX = 2_000
@@ -42,9 +63,15 @@ export class Confirmations {
 
   /**
    * Waits until the user says yes in an app, and gives the app that said so, with its signature when the request needs
-   * one. A no, a terminal that went away and too long a wait end it with an error, and nothing was changed.
+   * one. A no, a terminal that went away and too long a wait end it with an error, and nothing was changed. `asked`: the
+   * user asked Vecdo Bot for it with this message (in-their-place.ts), so the app that they wrote it in says yes itself.
    */
-  ask(from: object, method: string, params: unknown): Promise<{ by: string; proof: Proof | undefined }> {
+  ask(
+    from: object,
+    method: string,
+    params: unknown,
+    asked?: Confirmation['asked'],
+  ): Promise<{ by: string; proof: Proof | undefined }> {
     const id = randomUUID()
     const { title, detail } = describe(this.#store, method, params)
     const confirmation = {
@@ -55,12 +82,19 @@ export class Confirmations {
       detail,
       proven: isProven(method),
       at: Date.now(),
+      ...(asked ? { asked } : {}),
     }
+    const late = asked
+      ? 'The app of the owner has to sign this, and none did, so it is probably closed. Nothing was changed. It is done when they write it again with the app open.'
+      : 'Nobody confirmed it in the Vecdo app in time. Nothing was changed.'
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.#drop(id)
-        reject(new RequestError('unauthorized', 'Nobody confirmed it in the Vecdo app in time. Nothing was changed.'))
-      }, this.#waitMs)
+      const timer = setTimeout(
+        () => {
+          this.#drop(id)
+          reject(new RequestError('unauthorized', late))
+        },
+        asked ? Math.min(ASKED_WAIT_MS, this.#waitMs) : this.#waitMs,
+      )
       timer.unref()
       this.#waiting.set(id, { confirmation, from, resolve, reject, timer })
       this.#changed()
@@ -121,8 +155,23 @@ const shown = (value: unknown): string => {
   return text.length > DETAIL_MAX ? `${text.slice(0, DETAIL_MAX - 1)}…` : text
 }
 
+/** The risk of full permission, told before the user turns it on, in the words that the app says it in everywhere. */
+const riskOf = (store: Store): string => {
+  const { askBefore, fullAccess } = store.getSettings()
+  return [
+    `${FULL_PERMISSION_RISK.lead} ${FULL_PERMISSION_RISK.text}`,
+    ...[STILL_GUARDED, LEFT_OUT_THEN, doneAnyway(askBefore, fullAccess), AT_ONCE],
+  ]
+    .filter(Boolean)
+    .join('\n')
+}
+
 /** How a switch is called after "From the terminal:", for the switches the user knows by name. */
 const SWITCHES: Record<string, [on: string, off: string]> = {
+  fullPermission: [
+    'turn full permission on, so that agents work without asking you first',
+    'turn full permission off, so that agents ask you first',
+  ],
   autoSwitch: ['go on with another account at a limit', 'stop going on with another account at a limit'],
   review: ['review the work of agents', 'stop reviewing the work of agents'],
   goOnAtReset: ['go on when a limit resets', 'stop going on when a limit resets'],
@@ -130,6 +179,10 @@ const SWITCHES: Record<string, [on: string, off: string]> = {
   learnPreferences: ['learn how you like to work', 'stop learning how you like to work'],
   wakeLeads: ['tell a chat about the tasks it started', 'stop telling a chat about the tasks it started'],
   cleanUpFinished: ['archive finished tasks by itself', 'stop archiving finished tasks by itself'],
+  claudeTelemetry: [
+    'let Claude Code send Anthropic its usage metrics and error reports',
+    'stop Claude Code from sending Anthropic its usage metrics and error reports',
+  ],
   'askBefore.push': ['ask before a push to other branches', 'stop asking before a push to other branches'],
   'askBefore.publish': ['ask before publishing', 'stop asking before publishing'],
   'askBefore.branch': ['ask before agents push their own branch', 'stop asking before agents push their own branch'],
@@ -137,6 +190,12 @@ const SWITCHES: Record<string, [on: string, off: string]> = {
     'ask before git history goes that Vecdo kept first',
     'stop asking before git history goes that Vecdo kept first',
   ],
+  'askBefore.unread': [
+    'ask before scripts that Vecdo cannot read first',
+    'stop asking before scripts that Vecdo cannot read first, in the data guard',
+  ],
+  'docker.opens': ['open Docker by itself when work needs it', 'stop opening Docker by itself'],
+  'docker.closes': ['close Docker again when it opened it itself', 'leave Docker open that it opened itself'],
   'decider.merge': ['let the Decider merge when everything is green', 'stop the Decider from merging'],
 }
 
@@ -153,40 +212,84 @@ export function settingInWords(key: string, value: unknown): string[] {
   if (key === 'vecdoBot' && value && typeof value === 'object') {
     return Object.entries(value).map(([part, each]) => {
       if (part === 'on') return each ? 'turn Vecdo Bot on' : 'turn Vecdo Bot off'
+      if (part === 'answers') {
+        return each
+          ? 'let Vecdo Bot answer the questions of its tasks for you'
+          : 'stop Vecdo Bot from answering the questions of its tasks for you'
+      }
       if (part === 'logins') {
         const logins = Array.isArray(each) ? each.length : 0
-        return `let Vecdo Bot use ${logins} ${logins === 1 ? 'login' : 'logins'} that you ticked`
+        return `let Vecdo Bot use ${logins} ${logins === 1 ? 'account' : 'accounts'} that you ticked`
       }
+      if (part === 'keys') {
+        const keys = Array.isArray(each) ? each.length : 0
+        if (keys === 0) return 'let the tasks of Vecdo Bot use no API key'
+        return `let the tasks of Vecdo Bot spend the budget of ${keys} ${keys === 1 ? 'API key' : 'API keys'} that you ticked`
+      }
+      if (part === 'keysAtLimit') {
+        return each
+          ? 'let the tasks of Vecdo Bot go on with a ticked API key by themselves when no ticked account has anything left'
+          : 'stop the tasks of Vecdo Bot from going on with an API key by themselves'
+      }
+      if (part === 'agents' && each === null)
+        return 'let as many agents of Vecdo Bot work at once as this computer has room for'
+      if (part === 'tasksADay' && each === null) return 'let Vecdo Bot start as many tasks a day as the work needs'
       if (part === 'agents') return `let ${String(each)} agents of Vecdo Bot work at once at most`
-      if (part === 'keep') return `keep ${String(each)} percent of every login from Vecdo Bot`
+      if (part === 'worksOn')
+        return each === null ? 'let Vecdo choose the account of Vecdo Bot' : 'choose the account of Vecdo Bot'
+      if (part === 'keep') return `keep ${String(each)} percent of every account from Vecdo Bot`
       if (part === 'tasksADay') return `let Vecdo Bot start ${String(each)} tasks a day at most`
-      if (part === 'wakesADay') {
-        return each === null
-          ? 'wake Vecdo Bot with no daily limit'
-          : `wake Vecdo Bot ${String(each)} times a day at most`
-      }
       return `set ${part} of Vecdo Bot to ${JSON.stringify(each)}`
     })
   }
-  if (key === 'askBefore' && value && typeof value === 'object') {
+  if (key === 'fullAccess' && value && typeof value === 'object') {
+    return Object.entries(value as Partial<FullAccess>).map(([part, each]) => {
+      if (part === 'all')
+        return each
+          ? 'give every project Full access, also those that you add later'
+          : 'take back Full access for every project'
+      const what = STAYS[part as Stays]
+      if (each === 'nowhere') return `let agents do this by themselves where they have Full access: ${what}`
+      return `keep ${what} yours ${each === 'web' ? 'in web frontends' : 'in every project'}`
+    })
+  }
+  if ((key === 'askBefore' || key === 'docker') && value && typeof value === 'object') {
     return Object.entries(value).map(([part, each]) => {
-      const words = SWITCHES[`askBefore.${part}`]
-      return words && typeof each === 'boolean' ? (each ? words[0] : words[1]) : `set askBefore.${part}`
+      const words = SWITCHES[`${key}.${part}`]
+      return words && typeof each === 'boolean' ? (each ? words[0] : words[1]) : `set ${key}.${part}`
     })
   }
   const words = SWITCHES[key]
   if (words && typeof value === 'boolean') return [value ? words[0] : words[1]]
+  if (key === 'fullPermission') return ['let agents ask you first until you choose about full permission']
   if (key === 'answerAfter') {
     return [value === null ? 'never answer a question by itself' : `answer a question after ${String(value)} minutes`]
   }
+  if (key === 'startsOn') {
+    return [value === null ? 'start new tasks on the account of your last message' : 'choose the account of new tasks']
+  }
   return [`change the setting ${key}`]
 }
+
+/** Until when something would be handed to Vecdo Bot, after what it is. */
+const untilWords = (until: unknown): string => (typeof until === 'number' ? ` until ${personTime(until)}` : '')
 
 /** The task of a chat, as the user sees it in the sidebar. */
 function taskOf(store: Store, chatId: unknown): string {
   const chat = store.findChat(String(chatId))
   return (chat && store.findWorkspace(chat.workspaceId)?.name) || 'a task'
 }
+
+/** The tasks of a request for many by their names, which their ids say to nobody. */
+function those(store: Store, given: unknown): string {
+  const ids = Array.isArray(given) ? given.map((one: { workspaceId?: unknown }) => String(one?.workspaceId ?? '')) : []
+  const names = ids.map((id) => `“${inLine(store.findWorkspace(id)?.name ?? 'a task that is gone', 60)}”`)
+  const more = names.length > NAMED ? ` and ${names.length - NAMED} more` : ''
+  return `${ids.length} ${ids.length === 1 ? 'task' : 'tasks'}: ${names.slice(0, NAMED).join(', ')}${more},`
+}
+
+/** How many tasks a question names. */
+const NAMED = 12
 
 /** What a request would do, in words after "From the terminal:", and the exact request without secrets. */
 export function describe(store: Store, method: string, params: unknown): { title: string; detail: string | null } {
@@ -215,7 +318,25 @@ export function describe(store: Store, method: string, params: unknown): { title
         const changed = Object.entries(value).filter(([part, each]) => differs(each, was[part]))
         return changed.length > 0 ? settingInWords(key, Object.fromEntries(changed)) : []
       })
-    return { title: words.join(', ') || 'keep the settings as they are', detail }
+    const risks = given.fullPermission === true && now.fullPermission !== true ? [riskOf(store)] : []
+    if ((given.fullAccess as Partial<FullAccess> | undefined)?.all && !store.fullAccess().all)
+      risks.push(getsFullAccess(store.listProjects()), FULL_ACCESS_MEANS, FULL_ACCESS_KEEPS)
+    if (given.claudeTelemetry === false && now.claudeTelemetry !== false) risks.push(WITHOUT_TELEMETRY)
+    return {
+      title: words.join(', ') || 'keep the settings as they are',
+      detail: [...risks, detail].join('\n'),
+    }
+  }
+  if (method === 'project.fullPermission') {
+    const name = named('project', given.project)
+    const isOn = given.on === true || (given.on === null && store.getSettings().fullPermission === true)
+    return {
+      title:
+        given.on === null
+          ? `take full permission in ${name} from the settings, where it is ${isOn ? 'on' : 'off'}`
+          : `turn full permission ${given.on ? 'on' : 'off'} in ${name}`,
+      detail: isOn ? riskOf(store) : null,
+    }
   }
   if (method === 'project.access') {
     const name = named('project', given.id)
@@ -241,7 +362,10 @@ export function describe(store: Store, method: string, params: unknown): { title
     'checks.set': `set the checks of ${named('project', given.projectId)}`,
     'ci.set': `set the CI on this computer of ${named('project', given.projectId)}`,
     'project.remove': `forget ${named('project', given.id)} and delete its tasks`,
-    'workspace.delete': 'delete a task with its folder',
+    'workspace.archive': 'archive a task with files that only its folder has, which go for good',
+    'workspace.delete': 'delete a task with its folder and its copies for Undo',
+    'workspace.archiveMany': `archive ${those(store, given.tasks)} with files that only their folders have, which go for good`,
+    'workspace.deleteMany': `delete ${those(store, given.tasks)} with their folders and their copies for Undo`,
     'storage.clean': 'delete what Vecdo keeps on the disk',
     'branch.cleanup': `delete the merged branches of ${named('project', given.projectId)}`,
     'account.add': `add the account ${String(given.label ?? '')}${given.key ? ' with an API key' : ''}`,
@@ -275,9 +399,26 @@ export function describe(store: Store, method: string, params: unknown): { title
     'decider.forget': 'make the Decider forget a lesson',
     'decider.pause': given.paused ? 'pause the Decider for a topic' : 'let the Decider decide a topic again',
     'allowed.remove': 'ask again for a command that is always allowed',
-    'bot.switch': given.on ? 'turn Vecdo Bot on' : 'turn Vecdo Bot off',
+    'bot.switch': given.on
+      ? `turn Vecdo Bot on${given.answers === true ? ', and let it answer the questions of its tasks for you' : ''}`
+      : 'turn Vecdo Bot off',
     'bot.resume': 'let Vecdo Bot go on, with the tasks that its stop paused',
-    'bot.hand': given.to ? 'hand a task to Vecdo Bot' : 'take a task back from Vecdo Bot',
+    'bot.hand': given.to ? `hand a task to Vecdo Bot${untilWords(given.until)}` : 'take a task back from Vecdo Bot',
+    'bot.handProject': given.to
+      ? `hand ${named('project', given.projectId)} to Vecdo Bot, with all tasks that begin there later${untilWords(given.until)}`
+      : `take ${named('project', given.projectId)} back from Vecdo Bot, with all its tasks`,
+    'bot.handEverything': given.to
+      ? `hand everything to Vecdo Bot, in every project and with what begins there later, which answers for you meanwhile, so that you are not asked${untilWords(given.until)}`
+      : 'take everything back from Vecdo Bot, in every project',
+    'bot.manage':
+      given.who === 'bot'
+        ? 'let Vecdo Bot manage the tasks of a main chat directly'
+        : 'let a main chat manage its own tasks again, not Vecdo Bot',
+    'bot.lend':
+      given.until === null
+        ? 'take back what is kept for you of an account'
+        : 'let Vecdo Bot use what is kept for you of an account until its limit resets',
+    'bot.handOver': `let Vecdo Bot do this by itself from now on: ${String(given.rule || given.title || '')}`,
     'bot.note': given.text ? `change the note ${String(given.name ?? '')} of Vecdo Bot` : 'delete a note of Vecdo Bot',
   }
   return { title: titles[method] ?? method, detail }

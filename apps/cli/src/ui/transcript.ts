@@ -1,11 +1,14 @@
 import { Container, Markdown, Spacer, Text } from '@earendil-works/pi-tui'
 import {
   type ChatEvent,
+  checksWaitFor,
   EFFORT_NAMES,
   type Effort,
   findStatus,
   forUser,
-  goesOnAt,
+  lackWords,
+  letDoLine,
+  pausedBy,
   pausedDetail,
   problemsIn,
   retriesOf,
@@ -15,23 +18,34 @@ import {
   TurnReviews,
   WorkClock,
   waitingFor,
+  waitsWords,
+  wentOnText,
   wokeLine,
   wokeTasks,
   workedUntil,
 } from '@vecdo/protocol'
+import { DoneCount, notRunWords } from '../done.ts'
 import {
+  answeredWords,
   describeAbout,
   dollars,
+  FROM_PHONE,
   forUserWords,
+  goalLine,
   keptWords,
+  lacksDocker,
   lastLines,
+  learnedWords,
+  movedWords,
+  replyLine,
   secretWords,
   thoughtLine,
+  unreadWords,
   VERBS,
   whenWords,
 } from '../print.ts'
 import { deliveredText, STATUS_COLOURS, statusText } from '../status.ts'
-import { Lines, spokenText } from './parts.ts'
+import { cardText, Lines, spokenText } from './parts.ts'
 import { amber, blue, bold, colored, green, markdownTheme, quiet, red } from './theme.ts'
 
 /**
@@ -40,6 +54,10 @@ import { amber, blue, bold, colored, green, markdownTheme, quiet, red } from './
  */
 export class Transcript extends Container {
   readonly #accountName: (id: string) => string
+  /** Whether an account is an API key. */
+  readonly #isKey: (id: string) => boolean
+  /** Who works on the turn of now. */
+  #accountId = ''
   /** What the agent says now, and the checklist of its status once that is whole. */
   #text: { component: Markdown; text: string; status: Text | null } | null = null
   #last: 'tool' | 'other' = 'other'
@@ -57,10 +75,13 @@ export class Transcript extends Container {
   /** The reviews of the turn, and whether the one of now looks at only the fixes of what the one before found. */
   readonly #reviews = new TurnReviews()
   #fixes = false
+  /** What went without asking in the turn of now, for one line at its end: every command is in the log. */
+  readonly #done = new DoneCount()
 
-  constructor(accountName: (id: string) => string) {
+  constructor(accountName: (id: string) => string, isKey: (id: string) => boolean = () => false) {
     super()
     this.#accountName = accountName
+    this.#isKey = isKey
   }
 
   /** Starts again with nothing, after the screen was cleared. */
@@ -99,8 +120,8 @@ export class Transcript extends Container {
     return worked ? workedUntil(worked, now) : 0
   }
 
-  show({ event, at }: Pick<ChatEvent, 'event' | 'at'>): void {
-    this.#work.add({ at, event })
+  show({ event, turnId = '', at }: Pick<ChatEvent, 'event' | 'at'> & Partial<Pick<ChatEvent, 'turnId'>>): void {
+    this.#work.add({ at, turnId, event })
     this.#reviews.add(event)
     if (event.type !== 'text.delta' && this.#text) {
       this.#showText(true)
@@ -109,7 +130,9 @@ export class Transcript extends Container {
     switch (event.type) {
       case 'turn.started': {
         this.#cost = 0
+        this.#accountId = event.accountId
         this.#skills.clear()
+        this.#done.clear()
         if (event.movedFrom)
           this.say(
             `${this.#accountName(event.movedFrom)} is paused. ${this.#accountName(event.accountId)} goes on.`,
@@ -117,12 +140,18 @@ export class Transcript extends Container {
           )
         // Above the message, like in the composer of the app.
         if (event.about) this.#add(new Text(quiet(describeAbout(event.about)), 3, 0))
+        if (event.quote) this.#add(new Text(quiet(replyLine(event.quote)), 3, 0))
         if (event.byDecider) this.#add(new Text(quiet('The Decider, in your place:'), 3, 0))
         // Vecdo woke the chat about its tasks: its own quiet lines, never a message of the user.
         if (event.woke) {
           this.#add(new Text(quiet(`${wokeLine(event.woke)}\n${wokeTasks(event.woke)}`), 3, 0))
+        } else if (event.letDo) {
+          this.#add(new Text(quiet(letDoLine(event.letDo)), 3, 0))
+        } else if (event.wentOn) {
+          this.#add(new Text(quiet(wentOnText(event.wentOn)), 3, 0))
         } else {
           if (event.byVecdo) this.#add(new Text(quiet('Vecdo, while you were away:'), 3, 0))
+          if (event.fromPhone) this.#add(new Text(quiet(FROM_PHONE), 3, 0))
           this.#add(spokenText(event.text))
         }
         this.#changeWho(event.accountId, event.model, event.effort)
@@ -130,6 +159,9 @@ export class Transcript extends Container {
       }
       case 'thinking':
         this.#add(new Text(quiet(thoughtLine(event.text)), 3, 0))
+        break
+      case 'answer.begins':
+        if (!event.alone) this.#add(new Text(quiet(event.to.map(replyLine).join('\n')), 3, 0))
         break
       case 'text.delta':
         if (this.#text) {
@@ -160,18 +192,30 @@ export class Transcript extends Container {
         // Right below it when nothing came in between, otherwise with the name.
         if (!event.ok) {
           const name = event.id === this.#lastTool ? '' : ` ${this.#tools.get(event.id) ?? ''}`
-          this.#tool(`  ${red('└ failed')}${quiet(name)}`)
+          this.#tool(
+            event.instead ? quiet(`  └ ${notRunWords(event.instead)}${name}`) : `  ${red('└ failed')}${quiet(name)}`,
+          )
         }
         break
       case 'message.added':
+        // What the user let it do from their list: the words beside it are for its agent.
+        if (event.letDo) {
+          this.#add(new Text(quiet(letDoLine(event.letDo)), 3, 0))
+          break
+        }
         // Written while the agent works. It takes it in at its next step, which only says so when it ends without.
         if (event.about) this.#add(new Text(quiet(describeAbout(event.about)), 3, 0))
+        if (event.quote) this.#add(new Text(quiet(replyLine(event.quote)), 3, 0))
+        if (event.fromPhone) this.#add(new Text(quiet(FROM_PHONE), 3, 0))
         this.#add(spokenText(event.text))
         this.#add(new Text(quiet('It takes this in at its next step.'), 3, 0))
         break
       case 'account.switched':
-        if (event.by === 'user') this.say(`You switched to ${this.#accountName(event.to)}, ${event.model}.`, quiet)
-        else
+        this.#accountId = event.to
+        if (event.by) {
+          const how = event.by === 'bot' ? ', as you wrote to Vecdo Bot' : ''
+          this.say(`You switched to ${this.#accountName(event.to)}, ${event.model}${how}.`, quiet)
+        } else
           this.say(`${this.#accountName(event.from)} reached its limit. ${this.#accountName(event.to)} goes on.`, amber)
         break
       case 'cost':
@@ -182,7 +226,11 @@ export class Transcript extends Container {
         break
       case 'decision.answered':
         this.#add(
-          new Text(`${amber('?')} ${this.#questions.get(event.decisionId) ?? ''}\n  ${bold(event.answer)}`, 2, 0),
+          new Text(
+            `${amber('?')} ${this.#questions.get(event.decisionId) ?? ''}\n  ${event.instead ? quiet(answeredWords(event)) : `${bold(event.answer)}${event.byBot ? quiet(' · by Vecdo Bot') : ''}`}`,
+            2,
+            0,
+          ),
         )
         break
       case 'preference':
@@ -191,13 +239,41 @@ export class Transcript extends Container {
       case 'backup':
         this.say(keptWords(event), quiet)
         break
+      case 'learned':
+        this.say(learnedWords(event), quiet)
+        break
+      case 'task.moved':
+        this.say(movedWords(event), quiet)
+        break
+      case 'unread.ran':
+        this.say(unreadWords(event), quiet)
+        break
+      case 'passed':
+        this.#done.add(event)
+        break
+      case 'lead.asked':
+      case 'lend.asked':
+      case 'app.asked':
+      case 'tasks.renamed':
+      case 'handed':
+        this.say(event.text, quiet)
+        break
+      case 'card.asked':
+        this.#add(cardText(event.text))
+        break
+      case 'tasks.switched':
+        this.say([event.text, event.warning].filter(Boolean).join('\n'), quiet)
+        break
+      case 'goal':
+        this.say(goalLine(event), quiet)
+        break
       case 'followup':
         this.say(`Looks again ${whenWords(event.dueAt)}: ${event.title}`, quiet)
         break
       case 'notice':
         // What only the user can decide or do is shown whole, in the colour of what waits for them.
         if (forUser(event)) this.#add(new Text(forUserWords(event, amber), 2, 0))
-        else this.say(event.text)
+        else this.say(event.text, lacksDocker(event) ? amber : quiet)
         break
       case 'retry':
         this.say(retryLine(event, at), amber)
@@ -214,7 +290,7 @@ export class Transcript extends Container {
         this.#add(new Text(secretWords(event).line, 2, 0))
         break
       case 'turn.waits':
-        this.say(goesOnAt(event.until), amber)
+        this.say(waitsWords(event, this.#accountName(event.accountId)), amber)
         break
       case 'review.started': {
         this.#lastTool = 'review'
@@ -237,6 +313,9 @@ export class Transcript extends Container {
         }
         break
       }
+      case 'check.waiting':
+        this.#tool(`  ${quiet(`The checks wait: ${checksWaitFor(event)}`)}`)
+        break
       case 'check.started':
         this.#lastTool = `check ${event.name}`
         this.#tool(`  ${blue('◆')} ${quiet(`Check ${event.name}: ${event.command}`)}`)
@@ -244,11 +323,14 @@ export class Transcript extends Container {
       case 'check.finished': {
         // Right below it when nothing came in between, otherwise with the name.
         const name = this.#lastTool === `check ${event.name}` ? '' : ` ${event.name}`
-        const took = `${event.seconds} s`
-        if (event.ok) this.#tool(`  ${green('└ passed')}${quiet(`${name} · ${took}`)}`)
+        // One that is only said to have lacked a service did not run again for that.
+        const how = quiet(`${name}${event.needs && event.seconds === 0 ? '' : ` · ${event.seconds} s`}`)
+        if (event.ok) this.#tool(`  ${green('└ passed')}${how}`)
         else {
-          this.#tool(`  ${red('└ failed')}${quiet(`${name} · ${took}`)}`)
-          this.#tool(quiet(lastLines(event.output, 12)))
+          // One that lacked a service of the project says nothing of the code.
+          this.#tool(`  ${event.needs ? amber('└ not tested') : red('└ failed')}${how}`)
+          if (event.needs) this.addChild(new Text(quiet(lackWords(event.needs)), 4, 0))
+          if (event.output) this.#tool(quiet(lastLines(event.output, 12)))
         }
         break
       }
@@ -267,8 +349,8 @@ export class Transcript extends Container {
   }
 
   /**
-   * A merge that the Decider decided, as the engine verifies it: a line when it starts, one for each step that is done,
-   * and one at the end. Never again what was shown.
+   * A merge that the Decider decided, or that its task asked for while the user is not asked, as the engine verifies it: a
+   * line when it starts, one for each step that is done, and one at the end. Never again what was shown.
    */
   #merge({ runId, merge }: Extract<TurnEvent, { type: 'merge' }>): void {
     const shown = this.#merges.get(runId) ?? new Set<string>()
@@ -278,25 +360,28 @@ export class Transcript extends Container {
       shown.add(key)
       this.#tool(line)
     }
-    const { number, title, base, sha } = merge
-    once(
-      'start',
-      `  ${blue('◆')} ${quiet(`The Decider merges #${number} ${title} into ${base} when everything is green`)}`,
-    )
+    const { number, title, base, sha, unasked, commit } = merge
+    const who = unasked ? 'Vecdo' : 'The Decider'
+    once('start', `  ${blue('◆')} ${quiet(`${who} merges #${number} ${title} into ${base} when everything is green`)}`)
     for (const { kind, state, text } of merge.steps) {
       if (state === 'waiting' || state === 'running') continue
       const mark = state === 'ok' ? green('✓') : state === 'not-run' ? amber('!') : red('✗')
       once(`${kind} ${state} ${text}`, `  ${mark} ${quiet(`${MERGE_STEPS[kind]}: ${text}`)}`)
     }
-    if (merge.state === 'merged')
+    if (merge.state === 'merged') {
+      const said = `#${number} into ${base}, exactly ${sha.slice(0, 7)}`
+      once('end', `  ${green(unasked ? '◆ Merged by Vecdo' : '◆ Merged by the Decider')} ${quiet(said)}`)
+      // Comes a moment later, when GitHub says which one it is.
+      if (commit)
+        once('commit', `  ${quiet(`It is commit ${commit.slice(0, 10)}. Press Revert on GitHub to take it back.`)}`)
+    }
+    if (merge.state === 'fixing')
+      once('end', `  ${amber('◆ Not merged yet:')} ${quiet(`${merge.why ?? ''} The agent fixes it first.`)}`)
+    if (merge.state === 'left')
       once(
         'end',
-        `  ${green('◆ Merged by the Decider')} ${quiet(`#${number} into ${base}, exactly ${sha.slice(0, 7)}`)}`,
+        `  ${amber(unasked ? '◆ Not merged:' : '◆ The Decider leaves the merge to you:')} ${quiet(merge.why ?? '')}`,
       )
-    else if (merge.state === 'fixing')
-      once('end', `  ${amber('◆ Not merged yet:')} ${quiet(`${merge.why ?? ''} The agent fixes it first.`)}`)
-    else if (merge.state === 'left')
-      once('end', `  ${amber('◆ The Decider leaves the merge to you:')} ${quiet(merge.why ?? '')}`)
   }
 
   /** Where a new or another task begins. */
@@ -314,10 +399,12 @@ export class Transcript extends Container {
   }
 
   #end(event: Extract<TurnEvent, { type: 'turn.finished' | 'turn.failed' | 'turn.stopped' | 'turn.paused' }>): void {
+    const done = this.#done.line()
+    if (done) this.say(done)
+    this.#done.clear()
     const took = duration(this.#work.worked?.ms ?? 0) + (this.#cost ? ` · ${dollars(this.#cost)}` : '')
     if (event.type === 'turn.paused') {
-      const who = event.by === 'user' ? 'Paused by you' : 'Paused, because its account is paused'
-      this.say(`${who} after ${took}. ${pausedDetail(event)} To go on: /unpause`.replace('  ', ' '), amber)
+      this.say(`${pausedBy(event)} after ${took}. ${pausedDetail(event)} To go on: /unpause`.replace('  ', ' '), amber)
       return
     }
     // What became of the problems that a review found, as the owner decided (A): fixed, or left to the user. Or that
@@ -337,7 +424,13 @@ export class Transcript extends Container {
     } else if (event.type === 'turn.finished') this.say(`Done in ${took}`)
     else if (event.type === 'turn.failed') {
       this.say(`Failed: ${event.message}`, red)
-      if (event.reason === 'limit') this.say('Choose another account or agent with /account, then /continue')
+      // Whether and when it goes on by itself is said under it, once Vecdo has found that out.
+      if (event.reason === 'limit')
+        this.say(
+          this.#isKey(this.#accountId)
+            ? 'Give the API key a larger budget with /budget, or choose another account or agent with /account, then /continue'
+            : 'To go on now, choose another account or agent with /account, then /continue',
+        )
       else if (retriesOf(event.reason) > 0) this.say('To go on when it works again: /continue')
     } else if (event.by === 'user') this.say(`Stopped after ${took}`, amber)
     else this.say('Cut off, because the engine was stopped. To go on: /continue', amber)

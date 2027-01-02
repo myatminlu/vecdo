@@ -1,6 +1,7 @@
 // Probe of the independent re-review of ead0d898: the three decisions of round 4 with my own variants, the shell
 // reader, and ordinary local commands. Kept as a test: what it says must stay as reviewed, in expected/.
 import { mkdirSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { afterEach, beforeEach, test, vi } from 'vitest'
 
@@ -15,6 +16,9 @@ import * as databases from '../../src/databases.ts'
 import { concernsOf, forReadOnlyTurns } from '../../src/policy.ts'
 import { temporaryFolder } from '../helpers.ts'
 import { probeOutput } from './log.ts'
+
+// The temporary folder has its name on every computer, as on a Mac: what "$TMPDIR"/… deletes is as free as in /tmp.
+process.env.TMPDIR ??= tmpdir()
 
 const probe: any = (databases as any).probe
 const original = { ...probe }

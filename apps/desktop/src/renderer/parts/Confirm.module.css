@@ -14,11 +14,17 @@
   gap: 14px;
   width: 460px;
   max-width: calc(100vw - 48px);
+  max-height: calc(100vh - 32px);
   padding: 22px 24px 20px;
   border: 1px solid var(--line-card);
   border-radius: 16px;
   background: var(--bg-raised);
   box-shadow: 0 24px 60px rgb(0 0 0 / calc(0.6 * var(--shadow)));
+  outline: none;
+}
+
+.wide {
+  width: 580px;
 }
 
 .title {
@@ -29,11 +35,16 @@
   overflow-wrap: anywhere;
 }
 
+/* What is too long for the window scrolls, and the title and the buttons stay in sight. The room keeps the focus whole. */
 .text {
   composes: ui soft from "../type.module.css";
   display: flex;
   flex-direction: column;
   gap: 8px;
+  min-height: 0;
+  margin: -4px;
+  padding: 4px;
+  overflow-y: auto;
   overflow-wrap: anywhere;
 }
 

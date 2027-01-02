@@ -7,6 +7,7 @@ import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { detectChecks, isChecking, runCheck, scriptsOf, setupFor } from '../src/checks.ts'
 import { startEngine } from '../src/engine.ts'
+import { ENOUGH_INSTRUCTIONS } from '../src/enough-words.ts'
 import { CHECKS_AGAIN, CHECKS_STOP } from '../src/instructions.ts'
 import {
   addAccount,
@@ -21,6 +22,7 @@ import {
   temporaryRepository,
   textOf,
 } from './helpers.ts'
+import { says } from './vecdo-bot-setup.ts'
 
 const files = (root: string, all: Record<string, string>) => {
   for (const [name, text] of Object.entries(all)) {
@@ -140,6 +142,11 @@ function writer(plan: (text: string) => Record<string, string> | null) {
       return {
         stop() {},
         events: (async function* () {
+          // Who reads whether they stop the work finds nothing of that here. One that says nothing is asked once more.
+          if (input.instructions === ENOUGH_INSTRUCTIONS) {
+            yield { type: 'text.delta' as const, text: says('no', 'They stop nothing.') }
+            return yield { type: 'turn.finished' as const }
+          }
           const all = plan(input.text)
           if (all) files(input.cwd, all)
           yield { type: 'text.delta' as const, text: all ? `wrote ${Object.keys(all).join(', ')}` : 'nothing to do' }
@@ -154,14 +161,17 @@ function writer(plan: (text: string) => Record<string, string> | null) {
 /** A check that fails while code.txt has a bug, and says so. */
 const NO_BUGS = `node -e "const t = require('fs').readFileSync('code.txt', 'utf8'); if (t.includes('bug')) { console.error('code.txt has a bug: ' + t); process.exitCode = 1 }"`
 
-async function setup(plan: (text: string) => Record<string, string> | null) {
+async function setup(
+  plan: (text: string) => Record<string, string> | null,
+  checkQueue?: { crowded: () => boolean; lookMs: number; patienceMs?: number },
+) {
   const { adapter, told } = writer(plan)
   const echo = echoAdapter({ delayMs: 0 })
   const guard = vi.fn((command: string[], _writable: string[]) => command)
   const engine = await startEngine(
     join(temporaryFolder(), 'data'),
     { claude: adapter, echo, codex: echo, antigravity: echo },
-    { guard, secrets: memorySecrets() },
+    { guard, secrets: memorySecrets(), ...(checkQueue ? { checkQueue } : {}) },
   )
   onTestFinished(() => engine.close())
   const client = await connect(engine)
@@ -171,7 +181,7 @@ async function setup(plan: (text: string) => Record<string, string> | null) {
   const events = await collect(client, chat.id)
   const start = (text = 'Write the code') =>
     client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId, model: 'writer', text })
-  return { client, told, guard, chat, project, workspace, events, start }
+  return { client, engine, told, guard, chat, project, workspace, events, start }
 }
 
 const kinds = (events: ChatEvent[]) =>
@@ -231,11 +241,16 @@ test('after three tries the user decides, also in their own words and with a not
   await ended(events)
   expect(events.at(-1)?.event).toEqual({ type: 'turn.failed', reason: 'checks', message: 'These checks fail: test' })
   expect(kinds(events).filter((kind) => kind === 'test failed')).toHaveLength(10) // the first and after each fix
-  expect(told).toHaveLength(10)
-  expect(told[4]?.text).toContain('The user says: Try a smaller change')
-  expect(told[5]?.text).not.toContain('The user says')
-  expect(told[7]?.text).toContain('The user says: Only the first line')
-  expect(told[7]?.text).not.toContain(CHECKS_AGAIN)
+  // Whether their own words end the work an independent check reads as well (enough-rounds.test.ts).
+  const [reads, fixes] = [true, false].map((is) =>
+    told.filter(({ instructions }) => (instructions === ENOUGH_INSTRUCTIONS) === is),
+  )
+  expect(reads).toHaveLength(2)
+  expect(fixes).toHaveLength(10)
+  expect(fixes?.[4]?.text).toContain('The user says: Try a smaller change')
+  expect(fixes?.[5]?.text).not.toContain('The user says')
+  expect(fixes?.[7]?.text).toContain('The user says: Only the first line')
+  expect(fixes?.[7]?.text).not.toContain(CHECKS_AGAIN)
 })
 
 test('nothing is checked when nothing has changed, or when the user has turned the checks off', async () => {
@@ -281,6 +296,86 @@ test('a stop during a check ends the check and the turn', async () => {
   expect(events.at(-1)?.event).toEqual({ type: 'turn.stopped', by: 'user' })
   expect(events.find(({ event }) => event.type === 'check.finished')?.event).toMatchObject({ ok: false })
   await vi.waitFor(() => expect(isAlive(Number(readFileSync(pidFile, 'utf8')))).toBe(false), { timeout: 10_000 })
+})
+
+const typesOf = (events: ChatEvent[]) => events.map(({ event }) => event.type)
+const seen = (events: ChatEvent[], type: TurnEvent['type']) =>
+  vi.waitFor(() => expect(typesOf(events)).toContain(type), { timeout: 30_000 })
+
+test('on a very busy computer the checks wait, say so, and then check the files as they are', async () => {
+  let busy = true
+  const { client, project, workspace, events, start } = await setup(() => ({ 'code.txt': 'one bug' }), {
+    ...{ crowded: () => busy, lookMs: 20 },
+  })
+  await client.request('checks.set', { projectId: project.id, checks: [{ name: 'test', command: NO_BUGS }] })
+  await start()
+  await seen(events, 'check.waiting')
+  expect(events.at(-1)?.event).toEqual({
+    ...{ type: 'check.waiting', waitsFor: 'computer', running: 0 },
+    checks: [{ name: 'test', command: NO_BUGS }],
+  })
+  expect(typesOf(events)).not.toContain('check.started') // nothing says that it runs
+  // The user mends it in their editor meanwhile: what is checked is what is there when it is its turn.
+  writeFileSync(join(workspace.path, 'code.txt'), 'mended')
+  await new Promise((resolve) => setTimeout(resolve, 1_500))
+  busy = false
+  await ended(events)
+  expect(kinds(events)).toEqual(['test passed', 'turn.finished'])
+  // The waiting is no work of the agent, and none of the seconds of the check.
+  const at = (type: TurnEvent['type']) => events.find(({ event }) => event.type === type)?.at ?? 0
+  const waited = at('check.started') - at('check.waiting')
+  expect(waited).toBeGreaterThan(1_000)
+  const { total } = await client.request('usage.get', { edges: [0, Date.now() + 60_000] })
+  const all = at('turn.finished') - at('turn.started')
+  expect((total.seconds.claude ?? 0) * 1000).toBeLessThan(all - waited + 200)
+})
+
+test('a stop and a pause end the waiting of the checks at once, and nothing starts later', async () => {
+  let busy = true
+  const { client, project, chat, events, start } = await setup(() => ({ 'code.txt': randomUUID() }), {
+    ...{ crowded: () => busy, lookMs: 20 },
+  })
+  await client.request('checks.set', { projectId: project.id, checks: [{ name: 'test', command: NO_BUGS }] })
+  const turn = await start()
+  await seen(events, 'check.waiting')
+  await client.request('turn.stop', { id: turn.id })
+  expect(events.at(-1)?.event).toEqual({ type: 'turn.stopped', by: 'user' })
+
+  await start('Again')
+  await vi.waitFor(() => expect(typesOf(events).filter((type) => type === 'check.waiting')).toHaveLength(2), {
+    timeout: 30_000,
+  })
+  await client.request('pause.start', { id: randomUUID(), chatIds: [chat.id] })
+  await seen(events, 'turn.paused')
+  busy = false
+  // Neither of them holds a place: the checks of the task run when it goes on.
+  await client.request('pause.resume', { id: randomUUID(), chatIds: [chat.id] })
+  await seen(events, 'turn.finished')
+  expect(typesOf(events).filter((type) => type === 'check.started')).toHaveLength(1)
+})
+
+test('the end of the engine ends the waiting of the checks', async () => {
+  const { client, engine, project, events, start } = await setup(() => ({ 'code.txt': 'new' }), {
+    ...{ crowded: () => true, lookMs: 20 },
+  })
+  await client.request('checks.set', { projectId: project.id, checks: [{ name: 'test', command: NO_BUGS }] })
+  await start()
+  await seen(events, 'check.waiting')
+  const closing = performance.now()
+  await engine.close()
+  expect(performance.now() - closing).toBeLessThan(20_000)
+  expect(typesOf(events)).not.toContain('check.started')
+})
+
+test('a computer that stays busy holds the checks up only for a while', async () => {
+  const { client, project, events, start } = await setup(() => ({ 'code.txt': 'new' }), {
+    ...{ crowded: () => true, lookMs: 20, patienceMs: 200 },
+  })
+  await client.request('checks.set', { projectId: project.id, checks: [{ name: 'test', command: NO_BUGS }] })
+  await start()
+  await ended(events)
+  expect(typesOf(events)).toContain('check.waiting')
+  expect(kinds(events)).toEqual(['test passed', 'turn.finished'])
 })
 
 test('clients see the checks of a project, found or set', async () => {

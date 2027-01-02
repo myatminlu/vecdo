@@ -205,6 +205,21 @@
   min-width: 0;
 }
 
+/* It waits for the browser: what to do there, a new page, and Cancel. */
+.signingIn {
+  margin: 0 12px 12px;
+  padding: 10px 12px 10px 14px;
+  border: 1px solid var(--line-card);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--bg-control) 45%, transparent);
+  animation: vecdo-fade var(--motion-fast) ease-out;
+}
+
+/* The budget of a key, while the user changes it. */
+.budgeting {
+  composes: signingIn;
+}
+
 /* Its CLI is signed in as someone else now: what the account is, and the two ways on. */
 .changed {
   display: flex;
@@ -264,6 +279,15 @@
 .planOut {
   composes: plan;
   color: var(--status-waiting);
+}
+
+/* The budget of a key, and beside it the way to change it. */
+.budget {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
 }
 
 .now {
@@ -405,6 +429,11 @@
   composes: ui soft cut from "../type.module.css";
   flex: none;
   width: 120px;
+}
+
+.weekOld {
+  composes: week;
+  color: var(--text-quiet);
 }
 
 .working {
@@ -552,7 +581,16 @@
   }
 
   .names[data-pause] .plan,
-  .names[data-pause] .planOut {
+  .names[data-pause] .planOut,
+  .names[data-pause] .budget {
     display: none;
   }
+}
+
+.forReaders {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
 }

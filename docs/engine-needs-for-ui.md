@@ -23,7 +23,7 @@ From `AGENTS.md`, and what the owner decided:
 - Agents start only through `apps/engine/src/guard.ts`. Adapters call `permit` before every command and `ask` for every question. The user can always answer in their own words.
 - Everything specific to one CLI stays in its adapter in `apps/engine/src/adapters`.
 - After a change to `apps/engine/src/schema.ts` run `pnpm --filter @vecdo/engine db:generate --name <what>`. Never edit a migration that is on `main`.
-- Run `pnpm check` before saying something is done, and `pnpm check:all` before a push.
+- Before saying something is done, check it as the beginning of `AGENTS.md` says.
 - Tests never use the real data in `~/vecdo`.
 - Commits and pull requests are by Myat Min Lu. Merging to `main` needs the owner's yes.
 
@@ -45,11 +45,15 @@ From `AGENTS.md`, and what the owner decided:
 | Check again, sign in again | `account.check`, `account.login` |
 | Effort of a model and a message (part 1) | `Model.efforts`, `Model.defaultEffort`, `turn.start` with `effort`, `Turn.effort` |
 | Changes of a task (part 9) | `Workspace.base`, `workspace.changes`, `workspace.diff` |
-| Checks under the changes (part 9) | `check.started`, `check.finished`, `checks.get`, `checks.set` |
+| Checks under the changes (part 9) | `check.waiting`, `check.started`, `check.finished`, `checks.get`, `checks.set` |
+| Why a command of an agent has not begun yet: it waits for the tests and builds of others, for the computer, or for a place among the agents that the user allows at once | `Chat.held` (`what`, `since`, `waitsFor`). No screen has it yet: the owner sees it first |
 | A review in a clean session | `Settings.review`, `Settings.reviewer`, `review.started`, `review.finished` |
 | API keys with a budget (part 6) | `Account.kind`, `Account.budget`, `Account.spent`, the `cost` event |
 | Skills and tools | `skill.list`, `mcp.list`, `mcp.add`, `mcp.login`, `mcp.remove` |
 | First launch (part 10) | `agent.list`, `import.scan`, `import.chats`, `import.open`, `Chat.continues` |
+| What the work of a task left running, like a server: that Vecdo or the user stopped it, or that it still runs | `programs` of a `notice` (`name`, `ports`, `ended`, `id`, `loses`, `byUser`), whose words the chat shows. "Start again" is a reply of the user to that notice, with the words of `startAgain` |
+| "Stop" in that line and in the tab Computer, and whether any of it ends by itself | `leftRunning.stop` with the ids, which the tab has from `own` in `computer.look`, also in a row with the `count` 0, whose task left only containers or simulators, and `isSameLeft` for two of them, because a later look may say a little differently when the same thing began; `Settings.leftRunning` |
+| The charts of the tab Computer | `history` of `computer.now`, `cpu.user`, `cpu.name` and `graphics`, and `holds` of `computer.look` |
 
 ## What to add
 
@@ -121,7 +125,7 @@ All numbers say what is left, never what is used. The usage button sits right be
 
 ### 4. The model menu
 
-**Built:** `Settings.lastUsed` in #18 (for each family the login, model, effort and time of the last message, only logins; that is `lastAccount` below, with the model and effort as well), and in the pull request after #19 `Settings.modelOrder` (keys made by `modelKey`, like `claude:opus`), `Settings.defaults` for "Model for new tasks", and one rule for the model of a new task, `newTaskModel(account, defaults)` in `packages/protocol`, which the CLI uses instead of its own (`vecdo models`). A new task starts with the last used login, and with the "Model for new tasks" of its agent when the account offers it, else with the model of the last message.
+**Built:** `Settings.lastUsed` in #18 (for each family the login, model, effort and time of the last message, only logins; that is `lastAccount` below, with the model and effort as well), and in the pull request after #19 `Settings.modelOrder` (keys made by `modelKey`, like `claude:opus`), `Settings.defaults` for "Model for new tasks", and one rule for the model of a new task, `newTaskModel(account, defaults)` in `packages/protocol`, which the CLI uses instead of its own (`vecdo models`). A new task starts with the login that the user set for new tasks (`Settings.startsOn`), else with the last used one, and with the "Model for new tasks" of its agent when the account offers it, else with the model that the user last used with that agent. `newTaskStart(accounts, settings)` says it all.
 
 **Screens:** "Menu / Models" on screens 2, 2b ("Moving a model"), 2c ("Searching models and accounts") and 6b. One list with the models of all signed-in families (for example Opus 5.5, Fable 5.2, Sonnet 5.5, GPT-6.2 Sol, Antigravity default, Haiku 5.5). Each row has a drag handle, the effort and a shortcut (⌃⌘2, ⌃⌘3 …). The row "Account" opens "Menu / Accounts" (accounts by family with what is left, API keys with the dollars left, "Add account"). The row "Effort" opens "Menu / Effort". One search finds both models and accounts.
 

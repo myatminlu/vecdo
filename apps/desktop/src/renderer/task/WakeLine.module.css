@@ -79,6 +79,36 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* One that says all of it, however long: its mark, its arrow and its time stand by its first line. */
+.lineOfWords {
+  composes: line;
+  align-items: flex-start;
+}
+
+.lineOfWords .mark,
+.lineOfWords .chevron {
+  margin-top: 3px;
+}
+
+.lineOfWords .time {
+  margin-top: 1px;
+}
+
+.wraps {
+  composes: ui quiet from "../type.module.css";
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.wraps b {
+  font-weight: 500;
+  color: var(--text-soft);
+}
+
+.lineOfWords:enabled:hover .wraps {
+  color: var(--text-soft);
+}
+
 .tasks {
   display: flex;
   flex-direction: column;

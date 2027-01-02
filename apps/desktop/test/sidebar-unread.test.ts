@@ -33,8 +33,9 @@ function ManageHarness({
   const manage = useManage({
     client: {} as EngineClient,
     projects,
+    tasks: [],
     unreadTasks,
-    seeingChatId: null,
+    seeing: [],
     onMarkRead,
     onMarkUnread,
     onMarkAllRead,
@@ -43,6 +44,7 @@ function ManageHarness({
     onTaskGone: () => {},
     onProjectGone: () => {},
     onCleanUp: () => {},
+    onDelete: () => {},
   })
   onCapture(manage.taskRows, manage.projectRows)
   return null
@@ -166,9 +168,10 @@ test('Sidebar marks unread finished tasks, shows collapsed project badges, and f
         tasks,
         route: { kind: 'task', workspaceId: seenWhileOpen.workspace.id },
         macOS: true,
-        seeingChatId: seenWhileOpen.chat.id,
+        seeing: [seenWhileOpen.chat.id],
         onMarkAllRead,
         onRoute: () => {},
+        onOpenBeside: () => {},
         onAddProject: () => {},
         onSearch: () => {},
         onKeepIdea: () => {},
@@ -327,7 +330,7 @@ test('Task context menu offers Mark as read, Mark as unread, Mark all read, and 
   const projectRowsFn: (p: Project, count: number) => MenuRow[] = capturedProjectRows
 
   const unreadMenu = taskRowsFn(unread)
-  expect(unreadMenu.map((r) => r.name)).toEqual(['Mark as read', 'Mark all read', 'Archive', 'Delete…'])
+  expect(unreadMenu.map((r) => r.name)).toEqual(['Mark as read', 'Mark all read', 'Hide', 'Archive', 'Delete…'])
   unreadMenu.find((r) => r.key === 'mark-read')?.onPick?.()
   expect(onMarkRead).toHaveBeenCalledWith(unread.chat)
   unreadMenu.find((r) => r.key === 'mark-all-read')?.onPick?.()
@@ -335,15 +338,16 @@ test('Task context menu offers Mark as read, Mark as unread, Mark all read, and 
   expect(onMarkAllRead).toHaveBeenCalledWith([unread])
 
   const readMenu = taskRowsFn(read)
-  expect(readMenu.map((r) => r.name)).toEqual(['Mark as unread', 'Mark all read', 'Archive', 'Delete…'])
+  expect(readMenu.map((r) => r.name)).toEqual(['Mark as unread', 'Mark all read', 'Hide', 'Archive', 'Delete…'])
   readMenu.find((r) => r.key === 'mark-unread')?.onPick?.()
   expect(onMarkUnread).toHaveBeenCalledWith(read.chat)
 
   const runningMenu = taskRowsFn(running)
-  expect(runningMenu.map((r) => r.name)).toEqual(['Mark all read', 'Archive', 'Delete…'])
+  expect(runningMenu.map((r) => r.name)).toEqual(['Mark all read', 'Hide', 'Archive', 'Delete…'])
 
   const projMenu = projectRowsFn(vecdo, 3)
   expect(projMenu.map((r) => r.name)).toEqual([
+    'Rename…',
     'Mark all read',
     'Clean up finished tasks…',
     'Hide from the sidebar',
@@ -355,6 +359,7 @@ test('Task context menu offers Mark as read, Mark as unread, Mark all read, and 
   // Hidden projects on ProjectHome get Mark all read for their own unread tasks.
   const hiddenProjMenu = projectRowsFn(hiddenProj, 1)
   expect(hiddenProjMenu.map((r) => r.name)).toEqual([
+    'Rename…',
     'Mark all read',
     'Clean up finished tasks…',
     'Show in the sidebar',
@@ -418,6 +423,7 @@ test('Shell holds keptUnread using live lastSeq when row menu opened before a ne
       if (
         method === 'decision.list' ||
         method === 'automation.list' ||
+        method === 'followup.list' ||
         method === 'idea.list' ||
         method === 'preference.list' ||
         method === 'skill.list' ||

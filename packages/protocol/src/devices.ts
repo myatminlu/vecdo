@@ -5,9 +5,16 @@ import { z } from 'zod'
 // (`challengeText`) to prove who connects, and every request that grants something (`requestText`), which the engine
 // keeps with what it granted. `vecdo` in a terminal has a key among Vecdo's own files, which proves less.
 
-/** `app`: an app of the user, like the desktop app or later a phone. `terminal`: `vecdo` in a terminal of this computer. */
-export const DeviceKind = z.enum(['app', 'terminal'])
+/**
+ * `app`: an app of the user on a computer. `terminal`: `vecdo` in a terminal of this computer. `phone`: a phone of the
+ * user, which an app added: it has a door and a protocol of its own (`phone.ts`), never comes in as an app, and what it
+ * signs grants nothing.
+ */
+export const DeviceKind = z.enum(['app', 'terminal', 'phone'])
 export type DeviceKind = z.infer<typeof DeviceKind>
+/** The devices that connect as a client of the engine (`device.prove`). */
+export const ClientKind = DeviceKind.exclude(['phone'])
+export type ClientKind = z.infer<typeof ClientKind>
 
 /**
  * What a connection may do. `read`: only read, which is all that the key in `engine.json` gives. `terminal`: also start
@@ -66,6 +73,11 @@ export const Confirmation = z.object({
   detail: z.string().nullable(),
   /** Whether the answer has to be signed (`PROVEN`), with `requestText` of exactly this method and these params. */
   proven: z.boolean(),
+  /**
+   * The message of the user to Vecdo Bot that asked for it (`words`). The app that sent it says yes by itself, because
+   * they said it there already. Without it a terminal asks.
+   */
+  asked: z.object({ messageId: z.uuid(), words: z.string() }).optional(),
   at: z.int(),
 })
 export type Confirmation = z.infer<typeof Confirmation>
@@ -86,7 +98,10 @@ export function canonical(value: unknown): string {
 
 const HEAD = 'vecdo device 1'
 
-/** What a device signs to prove that it is the one that connects: the engine made `challenge` for this connection. */
+/**
+ * What an app or the terminal signs to prove that it is the one that connects: the engine made `challenge` for this
+ * connection. A phone signs other words (`phoneText`).
+ */
 export const challengeText = (deviceId: string, challenge: string) => [HEAD, 'prove', deviceId, challenge].join('\n')
 
 /** What the key of the terminal signs to bring in an app that the engine does not know yet. */
@@ -103,15 +118,32 @@ export const requestText = (deviceId: string, at: number, method: string, params
  */
 export const PROVEN = [
   'project.access',
+  'project.fullPermission',
   'settings.set',
+  'permission.begin',
   'decision.answer',
   'grant.adopt',
   'device.accept',
   'device.add',
   'bot.switch',
+  'bot.hand',
+  'bot.handProject',
+  'bot.handEverything',
+  'bot.lend',
+  'bot.handOver',
+  'bot.pressCard',
 ] as const
 export type Proven = (typeof PROVEN)[number]
 export const isProven = (method: string): method is Proven => (PROVEN as readonly string[]).includes(method)
+
+/**
+ * What an app signs of a message that the user writes, beside the message itself (`turn.start`), so that the engine knows
+ * later that they wrote it in an app of theirs: their words are what lets Vecdo Bot and the tasks do what they asked for.
+ */
+export const WORDS = 'turn.words'
+/** A longer message is mostly what somebody passes on, and asks for nothing that needs this. */
+export const MOST_WORDS = 4_000
+export const wordsSubject = (messageId: string, text: string): Subject => ({ what: `words ${messageId}`, value: text })
 
 /**
  * The settings that say what agents, the Decider and Vecdo may do by themselves. Changing one needs an app, and a value
@@ -119,6 +151,9 @@ export const isProven = (method: string): method is Proven => (PROVEN as readonl
  * of the model menu, are only how the app looks.
  */
 export const GOVERNING = [
+  'fullPermission',
+  // Full access for every project, and what stays the user's own then.
+  'fullAccess',
   'autoSwitch',
   'review',
   'goOnAtReset',
@@ -130,17 +165,26 @@ export const GOVERNING = [
   'reviewer',
   'cliPaths',
   'cliAutoUpdate',
+  // What Claude Code tells its maker of how the user works.
+  'claudeTelemetry',
   'askBefore',
   'answerAfter',
+  'startsOn',
   'defaults',
   'splitDefaults',
   'decider',
   'vecdoBot',
+  // How long Talk shows what it will do before it does it, and what Google gets.
+  'voice',
+  // Whether Vecdo opens and closes an app of the user by itself.
+  'docker',
+  // And whether it ends what tasks left running.
+  'leftRunning',
 ] as const
 export const isGoverning = (key: string): boolean => (GOVERNING as readonly string[]).includes(key)
 
 /** The settings of which each switch is granted by itself, since one request can change only some of them. */
-const IN_PARTS = new Set(['askBefore', 'decider', 'vecdoBot'])
+const IN_PARTS = new Set(['askBefore', 'decider', 'fullAccess', 'vecdoBot', 'voice', 'docker', 'leftRunning'])
 
 /** What a value of a governing setting grants: one subject, or one for each of its switches. */
 export function settingSubjects(key: string, value: unknown): Subject[] {
@@ -158,8 +202,23 @@ export function settingSubjects(key: string, value: unknown): Subject[] {
  */
 export const botSubject = (on: boolean): Subject => ({ what: 'setting vecdoBot.on', value: canonical(on) })
 
+/** Whether Vecdo Bot answers the questions of its tasks, which `bot.switch` and `settings.set` both change. */
+export const botAnswersSubject = (answers: boolean): Subject => ({
+  what: 'setting vecdoBot.answers',
+  value: canonical(answers),
+})
+
 /** A project with Full access. */
 export const accessSubject = (projectId: string): Subject => ({ what: `access ${projectId}`, value: 'full' })
+
+/**
+ * Full permission of one project: on, off, or as in the settings (`null`), so that the newest of them is what a device
+ * of the user said. Only `true` grants something by itself.
+ */
+export const fullPermissionSubject = (projectId: string, on: boolean | null): Subject => ({
+  what: `full permission ${projectId}`,
+  value: canonical(on),
+})
 
 /** A command or a tool that is always allowed in a project. */
 export const allowedSubject = (
@@ -167,15 +226,88 @@ export const allowedSubject = (
   rule: { category: string; title: string; detail: string | null },
 ): Subject => ({ what: `allowed ${canonical([projectId, rule.category, rule.title, rule.detail])}`, value: 'yes' })
 
+/** What makes a rule that Vecdo Bot learned the one that it is (`LearnedRule`). `projectId` `null`: in every project. */
+export interface LearnedKey {
+  projectId: string | null
+  category: string
+  title: string
+  rule: string
+  covers: string
+}
+
+/** What the user handed over to Vecdo Bot, exactly this. */
+export const learnedSubject = ({ projectId, category, title, rule, covers }: LearnedKey): Subject => ({
+  what: `learned ${canonical([projectId, category, title, rule, covers])}`,
+  value: 'yes',
+})
+
+/** Until when something is handed over, as its value: exactly that time, or `yes` until the user takes it back. */
+const untilValue = (until: number | null): string => (until === null ? 'yes' : String(until))
+
+/** A task that the user handed to Vecdo Bot, until then or until they take it back. */
+export const handedSubject = (workspaceId: string, until: number | null = null): Subject => ({
+  what: `handed ${workspaceId}`,
+  value: untilValue(until),
+})
+
+/** A whole project that they handed over, with the tasks that begin in it later. */
+export const handedProjectSubject = (projectId: string, until: number | null = null): Subject => ({
+  what: `handed project ${projectId}`,
+  value: untilValue(until),
+})
+
+/**
+ * Everything at once: every project but This computer, with what begins there later, and that Vecdo Bot does not ask the
+ * user meanwhile. Its name says both, so that no signature for less ever stands for it.
+ */
+export const handedEverythingSubject = (until: number | null = null): Subject => ({
+  what: 'handed everything, without asking',
+  value: untilValue(until),
+})
+
+/** A login that the user lent to Vecdo Bot below what is kept for them, until exactly then. */
+export const lentSubject = (accountId: string, until: number): Subject => ({
+  what: `lent ${accountId}`,
+  value: String(until),
+})
+
+/** A card that Vecdo Bot prepared, whose button the user pressed. */
+export const cardSubject = (cardId: string): Subject => ({ what: `card ${cardId}`, value: 'yes' })
+
+/**
+ * The settings that a card can change (`CardWords.settings`): with what new tasks of the user start. Never one of the
+ * brakes of Vecdo Bot, of what is kept of a login, of what is asked or of the Decider: those the user changes in Settings
+ * alone.
+ */
+export const CARD_SETTINGS = ['startsOn', 'defaults'] as const
+
 /** An answer to a question, as given. */
 export const answerSubject = (decisionId: string, answer: string): Subject => ({
   what: `answer ${decisionId}`,
   value: answer,
 })
 
-/** A device that an accepted device says is the user's. */
+/**
+ * A script that runs without a question for the rest of a task, in this chat of it. `mark`: a digest of what the script and
+ * all that it loads say, and of how it runs (script-for-task.ts of the engine).
+ */
+export const scriptSubject = (chatId: string, mark: string): Subject => ({
+  what: `script ${chatId} ${mark}`,
+  value: 'yes',
+})
+
+/** An app that an accepted device says is the user's. */
 export const deviceSubject = (deviceId: string, publicKey: string): Subject => ({
   what: `device ${deviceId}`,
+  value: publicKey,
+})
+
+/**
+ * A phone that an accepted device added. Another name than that of an app, so that nobody makes an app of a phone, or a
+ * phone of an app, by writing another kind into the database: the signature is only for the one.
+ */
+export const phoneSubject = (deviceId: string, publicKey: string): Subject => ({
+  what: `phone ${deviceId}`,
   value: publicKey,
 })
 
@@ -189,6 +321,18 @@ export function covers(method: string, params: unknown): Subject[] {
   if (method === 'project.access') {
     return given.access === 'full' && typeof given.id === 'string' ? [accessSubject(given.id)] : []
   }
+  if (method === 'project.fullPermission') {
+    const { project, on } = given
+    const says = on === null || typeof on === 'boolean'
+    return says && typeof project === 'string' ? [fullPermissionSubject(project, on)] : []
+  }
+  if (method === 'permission.begin') {
+    const { answerAfter } = given
+    return [
+      ...settingSubjects('fullPermission', true),
+      ...(answerAfter === undefined ? [] : settingSubjects('answerAfter', answerAfter)),
+    ]
+  }
   if (method === 'settings.set') {
     return Object.entries(given)
       .filter(([key, value]) => isGoverning(key) && value !== undefined)
@@ -198,12 +342,48 @@ export function covers(method: string, params: unknown): Subject[] {
     if (typeof given.id !== 'string' || typeof given.answer !== 'string') return []
     return [answerSubject(given.id, given.answer.trim()), ...subjects(given.grants)]
   }
-  if (method === 'bot.switch') return typeof given.on === 'boolean' ? [botSubject(given.on)] : []
+  if (method === 'bot.switch') {
+    if (typeof given.on !== 'boolean') return []
+    return [botSubject(given.on), ...(typeof given.answers === 'boolean' ? [botAnswersSubject(given.answers)] : [])]
+  }
+  if (method === 'bot.hand' || method === 'bot.handProject' || method === 'bot.handEverything') {
+    const { to, until = null, workspaceId, projectId } = given
+    // A time that is none hands nothing over, rather than without an end.
+    if (to !== true || (until !== null && !Number.isSafeInteger(until))) return []
+    const end = until as number | null
+    if (method === 'bot.handEverything') return [handedEverythingSubject(end)]
+    const id = method === 'bot.hand' ? workspaceId : projectId
+    if (typeof id !== 'string') return []
+    return [(method === 'bot.hand' ? handedSubject : handedProjectSubject)(id, end)]
+  }
+  if (method === 'bot.lend') {
+    const { accountId, until } = given
+    return typeof accountId === 'string' && Number.isSafeInteger(until) ? [lentSubject(accountId, Number(until))] : []
+  }
+  if (method === 'bot.pressCard') {
+    if (typeof given.id !== 'string') return []
+    const { settings = {} } = (given.words ?? {}) as { settings?: Record<string, unknown> }
+    const changed = CARD_SETTINGS.filter((key) => settings[key] !== undefined)
+    return [cardSubject(given.id), ...changed.flatMap((key) => settingSubjects(key, settings[key]))]
+  }
+  if (method === 'bot.handOver') {
+    const { projectId, category, title, rule, covers: read } = given
+    const words = [category, title, rule, read].every((each) => typeof each === 'string')
+    if (!words || (projectId !== null && typeof projectId !== 'string')) return []
+    return [learnedSubject({ projectId, category, title, rule, covers: read } as LearnedKey)]
+  }
+  if (method === WORDS) {
+    const { id, text } = given
+    return typeof id === 'string' && typeof text === 'string' && text.length <= MOST_WORDS
+      ? [wordsSubject(id, text)]
+      : []
+  }
   if (method === 'grant.adopt') return subjects(given.subjects)
   if (method === 'device.accept' || method === 'device.add') {
-    return typeof given.id === 'string' && typeof given.publicKey === 'string'
-      ? [deviceSubject(given.id, given.publicKey)]
-      : []
+    if (typeof given.id !== 'string' || typeof given.publicKey !== 'string') return []
+    if (method === 'device.accept') return [deviceSubject(given.id, given.publicKey)]
+    // Only a phone is added this way. One that says nothing of its kind, or another one, grants nothing.
+    return given.kind === 'phone' ? [phoneSubject(given.id, given.publicKey)] : []
   }
   return []
 }
@@ -211,7 +391,7 @@ export function covers(method: string, params: unknown): Subject[] {
 /** How a client proves its device and signs. The key itself stays where it is kept: only these reach it. */
 export interface DeviceSigner {
   id: string
-  kind: DeviceKind
+  kind: ClientKind
   name: string
   publicKey: string
   tied: boolean

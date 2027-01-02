@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { once } from 'node:events'
 import { closeSync, constants, fstatSync, mkdirSync, openSync, readSync, statSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -11,11 +12,17 @@ import {
   type OAuthClientProvider,
   type OAuthDiscoveryState,
   OAuthError,
+  ProtocolError,
+  ProtocolErrorCode,
+  SdkError,
+  SdkErrorCode,
+  SdkHttpError,
   type StoredOAuthClientInformation,
   type StoredOAuthTokens,
   StreamableHTTPClientTransport,
   type StreamableHTTPClientTransportOptions,
   type Tool,
+  type Transport,
   UnauthorizedError,
 } from '@modelcontextprotocol/client'
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
@@ -35,13 +42,19 @@ import {
 } from '@vecdo/protocol'
 import type { AgentAdapter, CliServer, DirectServer } from './adapter.ts'
 import { onlyReads } from './adapters/servers.ts'
-import { cleanEnv } from './agent-process.ts'
+import { asSaid, cleanEnv } from './agent-process.ts'
+import { giveWay, givingWay } from './give-way.ts'
 import type { Guard } from './guard.ts'
 import { cliMaintenance, ensureCliReady } from './install.ts'
+import { isWindows, startable } from './platform.ts'
 import type { Secrets } from './secrets.ts'
+import type { Asker } from './sign-ins.ts'
 import type { Store, StoredMcpServer } from './store.ts'
+import { cachesIn } from './task-caches.ts'
 
 const CONNECT_TIMEOUT_MS = 30_000
+/** The same on Windows for a server that npx and the like download first, which took 18 to 30 seconds on one of GitHub. */
+const DOWNLOAD_TIMEOUT_MS = 120_000
 const LOGIN_TIMEOUT_MS = 5 * 60_000
 /** How long agents wait for servers that are still connecting, before they get the tools of the others. */
 const LIST_WAIT_MS = 5_000
@@ -172,11 +185,12 @@ interface Signing {
   families: Set<Family> | null
 }
 
-/** A sign-in that waits for the browser to come back, with what the server said. */
-interface Returned {
-  serverId: string
-  resolve(answer: URLSearchParams): void
-  reject(error: Error): void
+/** The sign-in to a server that the engine connects to itself, while its page is open in the browser. */
+interface OpenSignIn {
+  by: Asker
+  stop: AbortController
+  /** Once nothing of it goes on any more, however it ended. */
+  ended: Promise<void>
 }
 
 /** What the engine knows about a server while it runs. */
@@ -212,12 +226,44 @@ interface Options {
   google?: readonly GoogleServer[]
 }
 
+/** A server on this computer, which gives way like the agents that use it, with what it starts, like a browser. */
+class ServerTransport extends StdioClientTransport {
+  override async start(): Promise<void> {
+    await super.start()
+    giveWay(this.pid)
+  }
+}
+
+/** A tool of a server that surely did not work: it was never called, or its server said so. */
+export class ToolFailed extends Error {}
+
+const failed = (error: unknown): never => {
+  throw new ToolFailed(error instanceof Error ? error.message : String(error), { cause: error })
+}
+
+/** The codes with which the SDK also says itself that an answer does not fit the schema of its tool. */
+const OF_ANSWERS: number[] = [ProtocolErrorCode.InvalidParams, ProtocolErrorCode.InvalidRequest]
+
+/**
+ * Whether an error of a tool says that it surely failed: its server answered with an error, or did not take the call.
+ * Not when no answer came, in time or before the connection closed, nor where the answer may only not fit the schema of
+ * the tool (`hasSchema`): it may have done all of its work then.
+ */
+function saysFailed(error: unknown, hasSchema: boolean): boolean {
+  if (error instanceof ProtocolError) return !(hasSchema && OF_ANSWERS.includes(error.code))
+  if (error instanceof SdkHttpError) return error.status >= 400 && error.status < 500 && error.status !== 408
+  if (error instanceof SdkError) return error.code === SdkErrorCode.NotConnected
+  return error instanceof UnauthorizedError
+}
+
 /** The MCP servers the user has added, and the connections of the engine to them. */
 export class McpServers {
   readonly #options: Options
   readonly #live = new Map<string, Live>()
   /** Sign-ins that wait for the browser, by their `state`. */
-  readonly #logins = new Map<string, Returned>()
+  readonly #logins = new Map<string, { resolve(answer: URLSearchParams): void; reject(error: Error): void }>()
+  /** The same by server, one for each, with what ends it. */
+  readonly #open = new Map<string, OpenSignIn>()
   /** How the client secrets of Google's servers that this engine has used begin, to know one wherever it is written. */
   readonly #clientSecrets = new Set<string>()
   readonly #changeListeners = new Set<(change: Change) => void>()
@@ -391,7 +437,7 @@ export class McpServers {
       return own
     }
     const other = this.#options.store.getMcpServer(client.of)
-    const saved = this.#google(other) ? await new Login(other, this.#options, null).clientInformation() : undefined
+    const saved = this.#google(other) ? await new Login(other, this.#options).clientInformation() : undefined
     if (!saved) throw new RequestError('invalid', `${other.name} has no client of your own to share`)
     return saved
   }
@@ -528,7 +574,7 @@ export class McpServers {
     const server = this.#options.store.getMcpServer(id)
     // So that the automatic import does not bring it back from the settings of a CLI.
     this.#options.store.rememberMcpRemoved(mcpFingerprint(server), true)
-    this.stopLogin(id, true)
+    await this.#endSignIn(server.id)
     await this.#disconnect(server.id)
     this.#live.delete(server.id)
     this.#options.store.removeMcpServer(server.id)
@@ -542,29 +588,67 @@ export class McpServers {
 
   /**
    * The sign-in of the server in the browser, for servers that want one. To one that the CLIs connect to themselves, each
-   * login of a CLI that can signs in with its own sign-in, one after the other.
+   * login of a CLI that can signs in with its own sign-in, one after the other. Taken back (`stopLogin`) or begun anew,
+   * it is no failure: the server is as it was before, with the connection and the sign-in that it had.
    */
-  async login(id: string, accountId?: string): Promise<McpServer> {
+  async login(id: string, accountId: string | undefined, by: Asker): Promise<McpServer> {
     const server = this.#options.store.getMcpServer(id)
     if (server.url && isDirect(server.url)) return this.#signInDirect(server, accountId)
     if (!server.url)
       throw new RequestError('invalid', `${server.name} is a program on this computer, it has no sign-in`)
-    await this.#disconnect(server.id)
+    // One at a time: a newer one takes the place of the one before, like after the user closed the page of that one.
+    const before = this.#open.get(id)
+    before?.stop.abort()
+    const stop = new AbortController()
+    const ended = Promise.withResolvers<void>()
+    const open: OpenSignIn = { by, stop, ended: ended.promise }
+    this.#open.set(id, open)
+    this.#changed(id)
+    const live = this.#liveOf(id)
+    let signedIn = false
+    try {
+      await before?.ended
+      await this.#signIn(server, stop.signal)
+      // From here on it works with the new sign-in, also where an attempt with the one of before still runs.
+      await live.connecting?.catch(() => {})
+      await this.#disconnect(id)
+      Object.assign(live, { status: 'waiting', error: null })
+      signedIn = true
+    } catch (error) {
+      if (!stop.signal.aborted) throw error
+    } finally {
+      if (this.#open.get(id) === open) this.#open.delete(id)
+      ended.resolve()
+      this.#changed(id)
+    }
+    if (this.#live.get(id) !== live) throw new RequestError('not_found', `${server.name} was removed`)
+    if (signedIn) await this.#connect(server).catch(() => {})
+    return this.#describe(server)
+  }
+
+  /** Signs in with the page of the server in the browser, until `signal` ends it. Only one that works is kept. */
+  async #signIn(server: StoredMcpServer, signal: AbortSignal): Promise<void> {
+    const headers = await this.#headers(server)
+    signal.throwIfAborted()
     const state = randomBytes(16).toString('base64url')
     const google = this.#google(server)
-    const auth = new Login(server, this.#options, state, google)
-    const transport = new StreamableHTTPClientTransport(new URL(server.url), {
+    const auth = new Login(server, this.#options, { state, signal, google })
+    const transport = new StreamableHTTPClientTransport(new URL(server.url ?? ''), {
       authProvider: auth,
-      requestInit: { headers: await this.#headers(server) },
+      requestInit: { headers },
+      // Also for what the transport asks for the sign-in alone, which goes on when only the transport is closed.
+      fetch: (url, init) =>
+        fetch(url, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, signal]) : signal }),
     })
     let timer: NodeJS.Timeout | undefined
     const answer = new Promise<URLSearchParams>((resolve, reject) => {
       timer = setTimeout(() => reject(new RequestError('busy', 'The sign-in took too long')), LOGIN_TIMEOUT_MS)
-      this.#logins.set(state, { serverId: server.id, resolve, reject })
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+      this.#logins.set(state, { resolve, reject })
     })
     answer.catch(() => {}) // looked at below, or not needed because no sign-in was necessary
     try {
-      if (google) await this.#signInAtGoogle(google, auth, new URL(server.url), answer)
+      if (google) await this.#signInAtGoogle(google, auth, new URL(server.url ?? ''), answer, signal)
       else {
         const client = new Client({ name: 'Vecdo', version: '0.0.0' })
         await client.connect(transport)
@@ -577,13 +661,15 @@ export class McpServers {
         throw new RequestError('unauthorized', `${server.name} lets only the apps on its own list sign in.`)
       if (!(error instanceof UnauthorizedError)) throw new RequestError('internal', short(error))
       // With all that the browser brought back, of which the SDK checks who it is from (RFC 9207).
-      await transport.finishAuth(await answer)
+      const given = await answer
+      await transport.finishAuth(given).catch((error: Error) => {
+        const why = asSaid(error.message.replaceAll(given.get('code') || '\n', '…'))
+        throw new RequestError('unauthorized', `${server.name} did not take the sign-in: “${why}”`)
+      })
     } finally {
       clearTimeout(timer)
       this.#logins.delete(state)
     }
-    await this.#connect(server).catch(() => {})
-    return this.#describe(server)
   }
 
   /**
@@ -595,8 +681,9 @@ export class McpServers {
     auth: Login,
     serverUrl: URL,
     answer: Promise<URLSearchParams>,
+    signal: AbortSignal,
   ): Promise<void> {
-    const request = { serverUrl, scope, fetchFn: fetchInTime }
+    const request = { serverUrl, scope, fetchFn: fetchInTime(signal) }
     if ((await authorize(auth, request)) !== 'REDIRECT') return
     const said = await answer
     // `iss` says who answered, which Google always sends and the SDK wants to see (RFC 9207).
@@ -619,7 +706,7 @@ export class McpServers {
         accountId ? account.id === accountId : this.#signInOf(server.id, account.id).state !== 'signedIn',
       )
       if (accountId && logins.length === 0)
-        throw new RequestError('invalid', `This login cannot sign in to ${server.name}`)
+        throw new RequestError('invalid', `This account cannot sign in to ${server.name}`)
       run.families = new Set(logins.map(({ family }) => family))
       for (const account of logins) {
         if (run.stopped) break
@@ -687,15 +774,27 @@ export class McpServers {
     return { signedIn: state === 'signedIn', error }
   }
 
-  /** Stops waiting for the sign-in that is open now, and with `all` also for the logins after it. */
-  stopLogin(id: string, all: boolean): void {
-    for (const login of this.#logins.values()) {
-      if (login.serverId === id) login.reject(new RequestError('busy', 'The sign-in was cancelled'))
-    }
+  /**
+   * Stops waiting for the sign-in that is open now, and with `all` also for the logins after it. Answers once it has
+   * ended: what its page still sends counts no more. One that has worked in that moment stays.
+   */
+  async stopLogin(id: string, all: boolean): Promise<void> {
+    await this.#endSignIn(id)
     const run = this.#signing.get(id)
     if (!run) return
     run.stopped ||= all
     run.current?.abort()
+  }
+
+  async #endSignIn(id: string): Promise<void> {
+    const open = this.#open.get(id)
+    open?.stop.abort()
+    await open?.ended
+  }
+
+  /** Who asked for sign-ins is gone, like a terminal after Ctrl+C: nobody waits for them any more. */
+  left(by: Asker): void {
+    for (const open of this.#open.values()) if (open.by === by) open.stop.abort()
   }
 
   /** Asks the CLI of each login again whether it is signed in to a server that the CLIs connect to themselves. */
@@ -789,11 +888,9 @@ export class McpServers {
       login.resolve(params)
       return 'code'
     }
+    const said = asSaid(params.get('error_description') ?? params.get('error')?.replaceAll('_', ' ') ?? '')
     login.reject(
-      new RequestError(
-        'unauthorized',
-        params.get('error_description') ?? params.get('error') ?? 'The sign-in was refused',
-      ),
+      new RequestError('unauthorized', said ? `The sign-in page said: “${said}”` : 'The sign-in was refused'),
     )
     return 'refused'
   }
@@ -856,36 +953,37 @@ export class McpServers {
     return this.#options.adapters[family].mcpLogin ? [] : this.direct()
   }
 
+  /** Uses a tool of a server. With `ToolFailed` it surely did not work; any other error leaves open what it did. */
   async call(name: string, tool: string, args: Record<string, unknown>): Promise<CallToolResult> {
     const server = this.#options.store.listMcpServers().find((s) => s.name === name)
-    if (!server) throw new Error(`There is no server ${name} any more`)
+    if (!server) throw new ToolFailed(`There is no server ${name} any more`)
+    // Its sign-in may have ended: then the tool was not used, and whoever called it hears what the user can do.
+    const signedOut = (error: unknown) => wantsSignIn(error) && server.headers.length === 0
+    const notDone = (error: unknown) => failed(signedOut(error) ? signInAgain(name) : error)
+    let { client } = this.#liveOf(server.id)
+    if (!client) {
+      await this.#connect(server).catch(notDone)
+      client = this.#liveOf(server.id).client
+    }
+    if (!client) throw new ToolFailed(`${name} is not connected: ${this.#liveOf(server.id).error ?? 'unknown'}`)
+    const options = { timeout: CALL_TIMEOUT_MS, resetTimeoutOnProgress: true, onprogress: () => {} }
     try {
-      let { client } = this.#liveOf(server.id)
-      if (!client) {
-        await this.#connect(server)
-        client = this.#liveOf(server.id).client
-      }
-      if (!client) throw new Error(`${name} is not connected: ${this.#liveOf(server.id).error ?? 'unknown'}`)
-      const options = { timeout: CALL_TIMEOUT_MS, resetTimeoutOnProgress: true, onprogress: () => {} }
       return (await client.callTool({ name: tool, arguments: args }, options)) as CallToolResult
     } catch (error) {
-      if (!wantsSignIn(error) || server.headers.length > 0) throw error
-      // Its sign-in ended while it was connected, or before: said in the list of servers, and to whoever called it.
-      const live = this.#liveOf(server.id)
-      if (live.status === 'connected') {
+      if (signedOut(error)) {
+        const live = this.#liveOf(server.id)
         await this.#disconnect(server.id)
         Object.assign(live, { status: 'login', error: signInFirst(server, error), tools: [] })
         this.#changed(server.id)
+        return notDone(error)
       }
-      throw new RequestError(
-        'unauthorized',
-        `${name} wants you to sign in again: open Settings › MCP and skills › ${name} and choose Sign in.`,
-      )
+      const hasSchema = this.#liveOf(server.id).tools.some((one) => one.name === tool && one.outputSchema)
+      return saysFailed(error, hasSchema) ? failed(error) : Promise.reject(error)
     }
   }
 
   async close(): Promise<void> {
-    for (const login of this.#logins.values()) login.reject(new RequestError('busy', 'The engine is shutting down'))
+    await Promise.all([...this.#open.keys()].map((id) => this.#endSignIn(id)))
     await Promise.all([...this.#live.keys()].map((id) => this.#disconnect(id)))
   }
 
@@ -931,7 +1029,8 @@ export class McpServers {
       asks: asks(tool, server),
     }))
     const ownBrowser = bringsBrowser(server.command) ? { ownBrowser: true } : {}
-    return { ...server, status: live.status, error: live.error, tools, logins: [], ...ownBrowser }
+    const signingIn = this.#open.has(server.id) ? { signingIn: true } : {}
+    return { ...server, status: live.status, error: live.error, tools, logins: [], ...signingIn, ...ownBrowser }
   }
 
   #liveOf(id: string): Live {
@@ -971,7 +1070,8 @@ export class McpServers {
           live.status = 'waiting' // connects again when it is needed
           if (this.#live.get(server.id) === live) this.#changed(server.id)
         }
-        await withTimeout(client.connect(await this.#transport(server, live)), CONNECT_TIMEOUT_MS, () => client.close())
+        const ms = isWindows && downloadsFirst(server.command) ? DOWNLOAD_TIMEOUT_MS : CONNECT_TIMEOUT_MS
+        await connectWithin(client, await this.#transport(server, live), ms)
         // Removed in the meantime. Its program must not keep running.
         if (this.#live.get(server.id) !== live) return void (await client.close())
         live.client = client
@@ -1019,20 +1119,24 @@ export class McpServers {
       const folder = this.folderOf(server.id)
       mkdirSync(folder, { recursive: true, mode: 0o700 })
       const own = server.env.length > 0 ? await this.#options.secrets.readText(secretOf(server.id, 'env')) : null
+      // npx keeps its packages there too on Windows, or it would download them at every start (task-caches.ts).
+      const caches = isWindows ? cachesIn(join(folder, 'caches')) : {}
       const env = Object.fromEntries(
-        Object.entries(cleanEnv({ ...browserEnv(server.command), ...(own ? JSON.parse(own) : {}) })).filter(
+        Object.entries(cleanEnv({ ...caches, ...browserEnv(server.command), ...(own ? JSON.parse(own) : {}) })).filter(
           (entry): entry is [string, string] => entry[1] !== undefined,
         ),
       )
       const settings = server.command.some(isChromeDevtools) ? chromeSettings(env) : null
-      const [command = '', ...args] = this.#options.guard(
-        withoutBrowserWindow(
-          withOwnBrowserProfile(withoutBrowserSandbox(server.command), chromeChosenIn(settings)),
-          settings !== null && (settings === 'unreadable' || chromeChosenIn(settings) || 'headless' in settings),
-        ),
-        [folder, ...server.folders],
+      const program = withoutBrowserWindow(
+        withOwnBrowserProfile(withoutBrowserSandbox(server.command), chromeChosenIn(settings)),
+        settings !== null && (settings === 'unreadable' || chromeChosenIn(settings) || 'headless' in settings),
       )
-      const transport = new StdioClientTransport({ command, args, env, cwd: folder, stderr: 'pipe' })
+      const guarded = this.#options.guard(isWindows ? startable(program, env.PATH) : program, [
+        folder,
+        ...server.folders,
+      ])
+      const [command = '', ...args] = givingWay(guarded)
+      const transport = new ServerTransport({ command, args, env, cwd: folder, stderr: 'pipe' })
       live.stderr = ''
       transport.stderr?.on('data', (data) => {
         live.stderr = (live.stderr + data).slice(-ERROR_LENGTH)
@@ -1040,7 +1144,7 @@ export class McpServers {
       return transport
     }
     const google = this.#google(server)
-    const login = new Login(server, this.#options, null, google)
+    const login = new Login(server, this.#options, { google })
     const options: StreamableHTTPClientTransportOptions = {
       authProvider: login,
       requestInit: { headers: await this.#headers(server) },
@@ -1050,7 +1154,7 @@ export class McpServers {
       // Google's servers answer also without a sign-in until a tool is used, so it is renewed first, which says whether
       // it still holds. A tool that wants another scope fails: Vecdo never asks for more.
       const serverUrl = new URL(server.url ?? '')
-      await authorize(login, { serverUrl, scope: google.scope, fetchFn: fetchInTime })
+      await authorize(login, { serverUrl, scope: google.scope, fetchFn: fetchInTime() })
       options.onInsufficientScope = 'throw'
     }
     return new StreamableHTTPClientTransport(new URL(server.url ?? ''), options)
@@ -1110,10 +1214,21 @@ const refusedApp = (error: unknown) =>
 class LoginNeeded extends Error {}
 
 /** The requests of a sign-in, which fail after a while instead of holding up every agent that waits for the tools. */
-const fetchInTime: typeof fetch = (input, init) =>
-  fetch(input, { ...init, signal: AbortSignal.timeout(CONNECT_TIMEOUT_MS) })
+const fetchInTime =
+  (signal?: AbortSignal): typeof fetch =>
+  (input, init) => {
+    const late = AbortSignal.timeout(CONNECT_TIMEOUT_MS)
+    return fetch(input, { ...init, signal: signal ? AbortSignal.any([late, signal]) : late })
+  }
 
 const wantsSignIn = (error: unknown) => error instanceof UnauthorizedError || error instanceof LoginNeeded
+
+/** What an agent or an automation hears that uses a server whose sign-in has ended. */
+const signInAgain = (name: string) =>
+  new RequestError(
+    'unauthorized',
+    `${name} wants you to sign in again: open Settings › MCP and skills › ${name} and choose Sign in.`,
+  )
 
 const signInFirst = ({ name }: StoredMcpServer, error: unknown) =>
   error instanceof LoginNeeded && error.message
@@ -1123,7 +1238,9 @@ const signInFirst = ({ name }: StoredMcpServer, error: unknown) =>
 /** Why a sign-in with a client of the user's own did not work, in words that say what to do. */
 function signInFailed(error: unknown, { label }: GoogleServer): RequestError {
   const said = error instanceof Error ? error.message : String(error)
-  const code = error instanceof OAuthError ? error.code : /client_user_mismatch|access_denied/.exec(said)?.[0]
+  // The browser brings the code back as words (`callback`).
+  const code =
+    error instanceof OAuthError ? error.code : /client_user_mismatch|access_denied/.exec(said.replaceAll(' ', '_'))?.[0]
   if (code === 'client_user_mismatch') {
     return new RequestError(
       'unauthorized',
@@ -1149,7 +1266,8 @@ interface Saved {
 }
 
 /**
- * What a server needs for OAuth, kept in the keychain. Without `state` it never opens the browser. With `google`, the
+ * What a server needs for OAuth, kept in the keychain. Without `state` it never opens the browser. With it, it is a
+ * sign-in of the user, of which nothing is kept until it has worked, nor once `signal` has ended it. With `google`, the
  * client is the user's own, which Vecdo neither registers nor forgets, and only its one scope is ever asked for or kept.
  */
 class Login implements OAuthClientProvider {
@@ -1157,16 +1275,24 @@ class Login implements OAuthClientProvider {
   readonly #options: Options
   readonly #state: string | null
   readonly #google: GoogleServer | null
+  readonly #signal: AbortSignal | undefined
   #verifier = ''
   #discovery: OAuthDiscoveryState | undefined
+  /** How the server knows Vecdo since this sign-in, which the tokens of the one before do not go with. */
+  #client: StoredOAuthClientInformation | undefined
   /** The server took the sign-in back, or it has expired. */
   #ended = false
 
-  constructor(server: StoredMcpServer, options: Options, state: string | null, google: GoogleServer | null = null) {
+  constructor(
+    server: StoredMcpServer,
+    options: Options,
+    { state, signal, google = null }: { state?: string; signal?: AbortSignal; google?: GoogleServer | null } = {},
+  ) {
     this.#server = server
     this.#options = options
-    this.#state = state
+    this.#state = state ?? null
     this.#google = google
+    this.#signal = signal
   }
 
   get redirectUrl(): string {
@@ -1188,6 +1314,7 @@ class Login implements OAuthClientProvider {
   }
 
   async clientInformation(): Promise<StoredOAuthClientInformation | undefined> {
+    if (this.#client) return this.#client
     const saved = await this.#saved()
     // The engine listens on another port after a restart. A sign-in then needs a registration for the new address, but
     // a client of the user's own is the same for every address on this computer.
@@ -1196,7 +1323,8 @@ class Login implements OAuthClientProvider {
   }
 
   async saveClientInformation(client: StoredOAuthClientInformation): Promise<void> {
-    await this.#save({ ...(await this.#saved()), client, redirectUrl: this.redirectUrl })
+    if (this.#state) this.#client = client
+    else await this.#save({ ...(await this.#saved()), client, redirectUrl: this.redirectUrl })
   }
 
   async tokens(): Promise<StoredOAuthTokens | undefined> {
@@ -1206,15 +1334,22 @@ class Login implements OAuthClientProvider {
   async saveTokens(tokens: StoredOAuthTokens): Promise<void> {
     const wrong = this.#google && wrongScope(tokens, this.#google)
     if (wrong) {
-      await this.invalidateCredentials('tokens')
+      // What is renewed gave more than Vecdo may have, so it goes. A new sign-in leaves the one before as it is.
+      if (!this.#state) await this.invalidateCredentials('tokens')
       throw new LoginNeeded(wrong)
     }
-    await this.#save({ ...(await this.#saved()), tokens })
+    const saved = await this.#saved()
+    this.#signal?.throwIfAborted()
+    // Those of before, on which the SDK only puts its mark: they do not go with what a sign-in that still runs has.
+    if (this.#state && tokens.access_token === saved.tokens?.access_token) return
+    const client = this.#client ? { client: this.#client, redirectUrl: this.redirectUrl } : {}
+    await this.#save({ ...saved, ...client, tokens })
   }
 
   /** The server does not accept the tokens, or the client, any more. A client of the user's own only they can change. */
   async invalidateCredentials(what: 'all' | 'client' | 'tokens' | 'verifier' | 'discovery'): Promise<void> {
     if (what === 'verifier' || what === 'discovery') return
+    this.#signal?.throwIfAborted()
     const { client, tokens, ...rest } = await this.#saved()
     const keepsClient = this.#google !== null || what === 'tokens'
     const keepsTokens = what === 'client'
@@ -1227,13 +1362,15 @@ class Login implements OAuthClientProvider {
   }
 
   async redirectToAuthorization(url: URL): Promise<void> {
-    if (!this.#state) {
+    const signal = this.#signal
+    if (!this.#state || !signal) {
       // The SDK asks for a new sign-in also when it could not reach the server to renew one that still holds.
       if (this.#google && (await this.tokens())?.refresh_token) {
         throw new Error('Its sign-in could not be renewed just now. Vecdo tries again by itself.')
       }
       throw new LoginNeeded(this.#ended ? 'Its sign-in has ended: it was taken back or has expired.' : '')
     }
+    signal.throwIfAborted()
     if (this.#google) {
       // The last word on what Google is asked for, whatever its server lists or the SDK adds.
       url.searchParams.set('scope', this.#google.scope)
@@ -1241,7 +1378,9 @@ class Login implements OAuthClientProvider {
       url.searchParams.set('access_type', 'offline')
       url.searchParams.set('prompt', 'select_account consent')
     }
-    await this.#options.openBrowser(url.href)
+    // What opens the browser can run for as long as that does, like `xdg-open` of Linux where none was open yet.
+    await Promise.race([this.#options.openBrowser(url.href), once(signal, 'abort')])
+    signal.throwIfAborted()
   }
 
   saveCodeVerifier(verifier: string): void {
@@ -1302,6 +1441,12 @@ async function listAll(client: Client): Promise<Tool[]> {
   return tools
 }
 
+const DOWNLOADERS = /^(npx|npm|pnpx|pnpm|yarn|bunx|bun|uvx|uv|pipx)(\.(cmd|exe))?$/i
+
+/** Whether a program is started by one that downloads it first, like `npx -y …`, also as `cmd /c npx -y …`. */
+export const downloadsFirst = (command: readonly string[] | null): boolean =>
+  command?.slice(0, 3).some((word) => DOWNLOADERS.test(word.split(/[\\/]/).at(-1) ?? '')) ?? false
+
 /** A server that did not answer in time. */
 export class NoAnswer extends Error {}
 
@@ -1320,6 +1465,10 @@ export function browserHint(
   if (platform !== 'darwin' || !waits) return null
   return `If it waits for you in the browser, like to sign in: a server that is a program runs in the data guard, where nothing opens a page in your browser. When the server has an address, add it by that instead, and Vecdo signs in itself: vecdo mcp add <name> --url <address>, then vecdo mcp login <name>`
 }
+
+/** Waits `ms` for the first answer of a server, which the client itself would give up on after 60 seconds. */
+export const connectWithin = (client: Client, transport: Transport, ms: number): Promise<void> =>
+  withTimeout(client.connect(transport, { timeout: ms }), ms, () => client.close())
 
 async function withTimeout<T>(work: Promise<T>, ms: number, cancel: () => unknown): Promise<T> {
   let timer: NodeJS.Timeout | undefined

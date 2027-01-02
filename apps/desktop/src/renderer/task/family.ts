@@ -1,23 +1,42 @@
-import type { ArtifactKind, ChatEvent } from '@vecdo/protocol'
+import {
+  type ArtifactKind,
+  type ChatEvent,
+  letDoLine,
+  type Quote,
+  type StatusKind,
+  wentOnLine,
+  writerOf,
+} from '@vecdo/protocol'
 import { shownOf } from '../composer/chips.ts'
+import { isMarked } from '../done/plan.ts'
 import type { Member } from '../shell/lead.ts'
+import type { Read } from '../state/feed.ts'
 import { type HandedOver, handedOverOf } from './delivered.ts'
+import { ENDS_WITH_IT, STAYS_ENDED } from './enough.ts'
 import type { Shown } from './shown.ts'
-import type { Block } from './transcript.ts'
+import { type Block, seqOf } from './transcript.ts'
 
 // What the tasks of a main chat did, said and were asked, as lines of the main chat in the order they happened, so that
 // the user follows and manages all of them from there. No React here, so that tests can check it.
 
 /** What happened in a task of a main chat, for one line of the main chat. */
 export type FamilyEvent =
-  /** What it said at the end of a turn. */
-  | { kind: 'said'; text: string }
-  /** A message to it, from the user or from the agent of the main chat. */
-  | { kind: 'to'; text: string }
+  /** What it said at the end of a turn. `over`: what of its status is over, because the user ended the work after it. */
+  | { kind: 'said'; text: string; over?: readonly StatusKind[] }
+  /**
+   * A message to it, from the user or from the agent of the main chat, with the one that it replies to. `sending`: the
+   * engine does not have it yet.
+   */
+  | { kind: 'to'; text: string; by: Quote['who']; quote?: Quote; sending?: boolean }
+  /**
+   * What Vecdo told it: that the user lets it do something from their list of what was set aside (`letDoLine`), or that it
+   * goes on because nobody answered what it asked (`wentOnLine`).
+   */
+  | { kind: 'letDo'; text: string }
   /** A question that waits for the user, with its place among all that wait in the main chat. */
   | { kind: 'asked'; question: string; order: number }
-  /** A question that was answered, here or in the task. */
-  | { kind: 'answered'; question: string; answer: string }
+  /** A question that was answered, here or in the task, or what became of it instead, see `insteadLine`. */
+  | { kind: 'answered'; decisionId: string; question: string; answer: string; byBot?: boolean; instead?: string }
   /** A page it showed, like a plan or a design, with the project of its task, whose page it is. */
   | { kind: 'artifact'; name: string; artifact: string; artifactKind: ArtifactKind; projectId: string }
   /**
@@ -35,21 +54,27 @@ export type FamilyEvent =
   | { kind: 'ended'; how: 'failed' | 'stopped' | 'paused'; text: string }
 
 /**
- * A line of a task in its main chat: when, which task by its number and title, and what. `seq`: the event of the task's
- * chat that it starts with, which keeps the line the same while other tasks add theirs.
+ * A line of a task in its main chat: when, which task by its number, its title and its chat, and what. `seq`: the event
+ * of the task's chat that it starts with, which keeps the line the same while other tasks add theirs.
  */
-export type FamilyLine = { at: number; seq: number; member: number; title: string } & FamilyEvent
+export type FamilyLine = { at: number; seq: number; member: number; title: string; chatId: string } & FamilyEvent
 
 /**
  * The lines of one task from its events. Its first message is the job the main chat gave it, which the card of the split
- * shows, so it is left out. `order`: the place of each waiting question in the main chat, by its id.
+ * shows, so it is left out. `order`: the place of each waiting question in the main chat, by its id. `start`: only what
+ * comes after that event has lines, where the beginning of the chat is not read.
  */
-export function familyLines(member: Member, events: ChatEvent[], order: ReadonlyMap<string, number>): FamilyLine[] {
-  const base = { member: member.number, title: member.task.chat.title }
+export function familyLines(
+  member: Member,
+  events: ChatEvent[],
+  order: ReadonlyMap<string, number>,
+  start = 0,
+): FamilyLine[] {
+  const base = { member: member.number, title: member.task.chat.title, chatId: member.task.chat.id }
   const { id: workspaceId, projectId } = member.task.workspace
   const lines: FamilyLine[] = []
   const questions = new Map<string, string>()
-  let started = 0
+  let started = start > 0 ? 1 : 0
   /** What the agent wrote since it last did something else. */
   let words = ''
   /** The turn of the last line, when that line has files that the next file of the same turn joins. */
@@ -80,18 +105,24 @@ export function familyLines(member: Member, events: ChatEvent[], order: Readonly
     if (words.trim()) said = words.trim()
     words = ''
   }
+  /** What came before the start only says how the first turn after it stands. */
+  let begun = start === 0
   for (const { at, seq, event, turnId } of events) {
+    if (!begun && seq > start) {
+      begun = true
+      lines.length = 0
+    }
     const before = lines.length
     const here = { ...base, at, seq }
     switch (event.type) {
       case 'turn.started':
-        if (started++ > 0) lines.push({ ...here, kind: 'to', text: shownOf(event.text, event.chips ?? []) })
+        if (started++ > 0) lines.push({ ...here, ...messageOf(event) })
         words = ''
         said = ''
         handedOver = null
         break
       case 'message.added':
-        lines.push({ ...here, kind: 'to', text: shownOf(event.text, event.chips ?? []) })
+        lines.push({ ...here, ...messageOf(event) })
         break
       case 'text.delta':
         words += event.text
@@ -103,6 +134,7 @@ export function familyLines(member: Member, events: ChatEvent[], order: Readonly
         break
       // The checks and the review of Vecdo come after an answer: until 2026-12-10 they wiped it, so that a task of a
       // project with checks never showed in its main chat what it had said.
+      case 'check.waiting':
       case 'check.started':
       case 'review.started':
         answered()
@@ -113,9 +145,17 @@ export function familyLines(member: Member, events: ChatEvent[], order: Readonly
         words = ''
         break
       case 'turn.finished':
-        answered()
-        if (said) lines.push({ ...here, kind: 'said', text: said })
+      case 'turn.paused':
+        // One that only answered, while the user lets its work rest, says what it said as after any turn.
+        if (event.type === 'turn.finished' || event.still) {
+          answered()
+          const isCut = event.type === 'turn.finished' && event.cut === 'rests'
+          if (said) lines.push({ ...here, kind: 'said', text: said, ...(isCut ? { over: STAYS_ENDED } : {}) })
+          handOver(at)
+          break
+        }
         handOver(at)
+        lines.push({ ...here, kind: 'ended', how: 'paused', text: '' })
         break
       // What an answer handed over before the turn ended badly is still handed over, like in the chat of the task.
       case 'turn.failed':
@@ -126,10 +166,6 @@ export function familyLines(member: Member, events: ChatEvent[], order: Readonly
         handOver(at)
         lines.push({ ...here, kind: 'ended', how: 'stopped', text: '' })
         break
-      case 'turn.paused':
-        handOver(at)
-        lines.push({ ...here, kind: 'ended', how: 'paused', text: '' })
-        break
       case 'decision.asked': {
         questions.set(event.decisionId, event.title)
         const place = order.get(event.decisionId)
@@ -138,8 +174,10 @@ export function familyLines(member: Member, events: ChatEvent[], order: Readonly
       }
       case 'decision.answered':
         lines.push({
-          ...{ ...here, kind: 'answered' },
+          ...{ ...here, kind: 'answered', decisionId: event.decisionId },
           ...{ question: questions.get(event.decisionId) ?? '', answer: event.answer },
+          ...(event.byBot ? { byBot: true } : {}),
+          ...(event.instead ? { instead: event.instead } : {}),
         })
         break
       case 'artifact':
@@ -164,10 +202,26 @@ export function familyLines(member: Member, events: ChatEvent[], order: Readonly
     if (lines.length > before || event.type === 'turn.started') filesOf = null
   }
   // A turn that still runs, like one that waits for its jobs, which may take hours: what it handed over so far.
-  const running: { at: number } | null = handedOver
-  if (running) handOver(running.at)
-  return lines
+  const running: { at: number; seq: number } | null = handedOver
+  if (running && running.seq > start) handOver(running.at)
+  // What its last answer leaves waits for nobody once the user ended the work, here as in its own chat.
+  const last = lines.findLast(({ kind }) => kind === 'said' || kind === 'to')
+  if (last?.kind === 'said' && isMarked(member.task.chat)) last.over = ENDS_WITH_IT
+  return begun ? lines : []
 }
+
+/** A message to a task, as its main chat shows it. */
+const messageOf = (
+  event: Extract<ChatEvent['event'], { type: 'turn.started' | 'message.added' }>,
+): Extract<FamilyEvent, { kind: 'to' | 'letDo' }> =>
+  event.letDo
+    ? { kind: 'letDo', text: letDoLine(event.letDo) }
+    : event.type === 'turn.started' && event.wentOn
+      ? { kind: 'letDo', text: wentOnLine(event.wentOn) }
+      : {
+          ...{ kind: 'to', text: shownOf(event.text, event.chips ?? []), by: writerOf(event) },
+          ...(event.quote ? { quote: event.quote } : {}),
+        }
 
 /** The tasks a main chat split off at about one time, which one card shows. */
 const ONE_SPLIT_MS = 60_000
@@ -186,16 +240,27 @@ export function splitsOf(members: Member[]): { at: number; members: Member[] }[]
 }
 
 /**
+ * Since when all of a main chat and of its tasks is read, each of which is read back to a message of its own. What came
+ * before that would have gaps, so it shows only once the others are read as far back. `null`: from the beginning.
+ */
+export function readSince(reads: Iterable<Pick<Read, 'start' | 'events'>>): number | null {
+  const since = [...reads].flatMap(({ start, events: [first] }) => (start > 0 && first ? [first.at] : []))
+  return since.length > 0 ? Math.max(...since) : null
+}
+
+/**
  * The blocks of a main chat with the lines of its tasks and the cards of its splits among them, by time. The time of a
  * block of the main chat is that of the event it starts with; something of a task that happened at the same time comes
- * after it.
+ * after it. `since`: only what happened then or later (`readSince`).
  */
 export function withFamily(
   blocks: Block[],
   events: ChatEvent[],
   lines: FamilyLine[],
   splits: { at: number; members: Member[] }[],
+  since: number | null = null,
 ): Block[] {
+  const isRead = (at: number) => since === null || at >= since
   const atOf = new Map(events.map(({ seq, at }) => [String(seq), at]))
   const added: { at: number; block: Block }[] = [
     ...splits.map((split, n) => ({
@@ -208,14 +273,15 @@ export function withFamily(
     })),
   ]
     .map((each) => each as { at: number; block: Block })
+    .filter(({ at }) => isRead(at))
     .toSorted((a, b) => a.at - b.at)
   const merged: Block[] = []
   let next = 0
   let time = 0
   for (const block of blocks) {
-    time = Math.max(time, atOf.get(block.key) ?? time)
+    time = Math.max(time, atOf.get(String(seqOf(block))) ?? time)
     while (next < added.length && (added[next]?.at ?? 0) < time) merged.push((added[next++] as { block: Block }).block)
-    merged.push(block)
+    if (isRead(time)) merged.push(block)
   }
   while (next < added.length) merged.push((added[next++] as { block: Block }).block)
   return merged
@@ -230,31 +296,25 @@ export interface Plan {
   member: number | null
   /** The project of that task, whose page it is. Not said for a page of the main chat itself. */
   projectId?: string
+  /** The chat of that task, which may have brought it from another project. */
+  chatId?: string
   /** How many times it was shown: the same name again replaces it. */
   version: number
   at: number
 }
 
-/** The pages of a main chat and of its tasks, the newest first. */
-export function plansOf(own: Block[], ownEvents: ChatEvent[], lines: FamilyLine[]): Plan[] {
-  const atOf = new Map(ownEvents.map(({ seq, at }) => [String(seq), at]))
-  const shown = [
-    ...own.flatMap((block) =>
-      block.type === 'artifact'
-        ? [{ name: block.name, title: block.title, kind: block.kind, member: null, at: atOf.get(block.key) ?? 0 }]
-        : [],
-    ),
-    ...lines.flatMap((line) =>
-      line.kind === 'artifact'
-        ? [
-            {
-              ...{ name: line.name, title: line.artifact, kind: line.artifactKind, member: line.member, at: line.at },
-              projectId: line.projectId,
-            },
-          ]
-        : [],
-    ),
-  ].toSorted((a, b) => a.at - b.at)
+/** The pages of a main chat and of its tasks, the newest first, from the events of each. `member`: none for its own. */
+export function plansOf(chats: { member: Member | null; events: readonly ChatEvent[] }[]): Plan[] {
+  const shown = chats
+    .flatMap(({ member, events }) =>
+      events.flatMap(({ at, event }) => {
+        if (event.type !== 'artifact') return []
+        const page = { name: event.name, title: event.title, kind: event.kind, member: member?.number ?? null, at }
+        const of = member && { projectId: member.task.workspace.projectId, chatId: member.task.chat.id }
+        return [{ ...page, ...of }]
+      }),
+    )
+    .toSorted((a, b) => a.at - b.at)
   const plans = new Map<string, Plan>()
   for (const page of shown) {
     const version = (plans.get(page.name)?.version ?? 0) + 1

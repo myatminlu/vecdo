@@ -3,8 +3,9 @@ import iconFile from '../assets/icon-file-14.svg'
 import { sizeOf } from '../composer/attachments.ts'
 import { bridge } from '../engine.ts'
 import { Icon } from '../parts/parts.tsx'
+import { type Picture, pictureOfFile, showPicture } from '../parts/picture.ts'
 import { type Origin, type ViewedFile, Viewer } from '../parts/Viewer.tsx'
-import { kindOfFile, pictureType, textBadge } from '../parts/viewer.ts'
+import { kindOfFile, textBadge } from '../parts/viewer.ts'
 import { useFileViewer } from './file-preview.ts'
 import type { Locator } from './paths.ts'
 import { REVEAL_LABEL, useWhereOf } from './places.tsx'
@@ -83,6 +84,7 @@ function Thumb({ shown, read, onView }: { shown: Shown; read?: Read | undefined;
       title={shown.file.name}
       aria-label={`Preview ${caption}`}
       disabled={!onView}
+      data-shows
       onClick={onView}
     >
       <LazyPicture file={shown.file} read={read} className={styles.frame} />
@@ -103,6 +105,7 @@ function FileCard({ shown, onView }: { shown: Shown; onView?: (() => void) | und
       data-copy-text={file.name}
       title={shown.title ? `${shown.title}\n${file.name}` : file.name}
       disabled={!onView}
+      data-shows
       onClick={onView}
     >
       <span className={styles.badge}>{badge ?? <Icon src={iconFile} size={14} />}</span>
@@ -127,28 +130,22 @@ export function LazyPicture({
   className?: string | undefined
 }) {
   const box = useRef<HTMLSpanElement>(null)
-  const [near, setNear] = useState(false)
-  const [picture, setPicture] = useState<string | null>(() => pictures.get(file.id)?.ready ?? null)
+  const [picture, setPicture] = useState<string | null>(() => pictures.get(file.id)?.ready?.address ?? null)
+  // One that is kept shows at once.
+  const [near, setNear] = useState(picture !== null)
   useEffect(() => {
     const element = box.current
-    if (!element || near || picture) return
+    if (!element || near) return
     const watcher = new IntersectionObserver((seen) => seen.some((one) => one.isIntersecting) && setNear(true), {
       rootMargin: '240px',
     })
     watcher.observe(element)
     return () => watcher.disconnect()
-  }, [near, picture])
+  }, [near])
   useEffect(() => {
-    if (!near || picture || !read) return
-    let gone = false
-    pictureOf(file.id, read, undefined, file.name).then(
-      (url) => !gone && setPicture(url),
-      () => {}, // it stays empty, its name says what it is
-    )
-    return () => {
-      gone = true
-    }
-  }, [near, picture, read, file.id, file.name])
+    if (!near || !read) return
+    return showPicture(takePicture(file.id, read, file.name), setPicture)
+  }, [near, read, file.id, file.name])
   return (
     <span ref={box} className={className}>
       {picture && <img src={picture} alt="" draggable={false} />}
@@ -156,17 +153,37 @@ export function LazyPicture({
   )
 }
 
+/** A picture that is kept: while it is read, and then for the places that show it, and for a while after that. */
+interface Kept {
+  reading: Promise<Picture>
+  /** Once it is there. */
+  ready: Picture | null
+  /** How many places show it now. */
+  places: number
+}
+
 /**
  * The pictures read last, so that the same one is not read again for every place that shows it: the most recently used
- * first to stay, up to about 48 MB of pictures in all (64 million letters of base64), however many that are. The
- * newest one stays even when it is larger than that.
+ * first to stay, up to 32 MB of them, however many that are. Chromium has each twice, as the file and as what is drawn.
+ * One that is shown somewhere stays in any case: to forget it would free nothing, and its next place would read it again.
  */
-const pictures = new Map<string, { promise: Promise<string>; ready: string | null; letters: number }>()
-const MOST_LETTERS = 64 * 1024 * 1024
-let cachedLetters = 0
+const pictures = new Map<string, Kept>()
+const MOST_BYTES = 32 * 1024 * 1024
 
-/** How much the pictures that are kept take, in letters of base64: for tests. */
-export const keptLetters = () => cachedLetters
+/** How many bytes the pictures have that are kept: for tests. */
+export const keptBytes = () => [...pictures.values()].reduce((sum, { ready }) => sum + (ready?.size ?? 0), 0)
+
+/** Gives back the pictures that nobody used for the longest time, until the others fit. */
+function tidy(most: number): void {
+  let bytes = keptBytes()
+  for (const [id, { ready, places }] of pictures) {
+    if (bytes <= most) return
+    if (!ready || places > 0) continue
+    pictures.delete(id)
+    bytes -= ready.size
+    ready.drop()
+  }
+}
 
 /**
  * At most this many pictures are read at once. A question card shows all of its pictures together, and so many large
@@ -192,38 +209,42 @@ function inTurn<T>(read: () => Promise<T>): Promise<T> {
   })
 }
 
-/** Reads a picture once, or gives the one that was read already. `most`: how much may be kept, for tests. */
-export function pictureOf(id: string, read: Read, most = MOST_LETTERS, name = ''): Promise<string> {
-  const known = pictures.get(id)
-  if (known) {
-    // Used again: the last to go.
-    pictures.delete(id)
-    pictures.set(id, known)
-    return known.promise
-  }
-  const entry: { promise: Promise<string>; ready: string | null; letters: number } = {
-    promise: inTurn(() => read(id)).then(({ mediaType, data }) => {
-      entry.ready = `data:${pictureType(mediaType, name)};base64,${data}`
-      // Only while it is still kept: a picture that went in the meantime counts no more.
-      if (pictures.get(id) === entry) {
-        entry.letters = entry.ready.length
-        cachedLetters += entry.letters
-        for (const [oldest, kept] of pictures) {
-          if (cachedLetters <= most || oldest === id) break
-          pictures.delete(oldest)
-          cachedLetters -= kept.letters
-        }
-      }
-      return entry.ready
-    }),
+/** Reads a picture, which is kept from then on. One that cannot be read is asked for again the next time. */
+function readPicture(id: string, read: Read, name: string, most: number): Kept {
+  const kept: Kept = {
+    reading: inTurn(() => read(id)).then((content) => pictureOfFile(content, name)),
     ready: null,
-    letters: 0,
+    places: 0,
   }
-  entry.promise.catch(() => {
-    if (pictures.get(id) === entry) pictures.delete(id)
-  })
-  pictures.set(id, entry)
-  return entry.promise
+  kept.reading.then(
+    (picture) => {
+      kept.ready = picture
+      tidy(most)
+    },
+    () => pictures.delete(id),
+  )
+  return kept
+}
+
+/**
+ * Reads a picture once, or gives the one that was read already, to a place that shows it until it calls `drop` of what
+ * it got. `most`: how much may be kept, for tests.
+ */
+export async function takePicture(id: string, read: Read, name = '', most = MOST_BYTES): Promise<Picture> {
+  const kept = pictures.get(id) ?? readPicture(id, read, name, most)
+  // Used again: the last to go.
+  pictures.delete(id)
+  pictures.set(id, kept)
+  kept.places++
+  const { address, size } = await kept.reading
+  return {
+    address,
+    size,
+    drop: () => {
+      kept.places--
+      tidy(most)
+    },
+  }
 }
 
 /** Where the originals of the files are, once the viewer is open: for its Show in Finder. */

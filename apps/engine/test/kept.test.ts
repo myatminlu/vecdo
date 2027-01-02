@@ -97,11 +97,12 @@ async function setup(keeping: Keeping = {}, dataDir = join(temporaryFolder(), 'd
   const agent: AgentAdapter = {
     ...echo,
     run: (input) => {
-      if (!input.text.startsWith('do ')) return echo.run(input)
+      // Before it may stand what Vecdo tells the agent, like what was left out in its last answer.
+      const [, command] = /(?:^|\n)do ([^\n].*)$/s.exec(input.text) ?? []
+      if (command === undefined) return echo.run(input)
       return {
         stop() {},
         events: (async function* (): AsyncGenerator<AgentEvent> {
-          const command = input.text.slice(3)
           const permission = await input.permit(command)
           let said = permission.allowed ? 'ran' : `refused: ${permission.message}`
           if (permission.allowed) {
@@ -604,9 +605,95 @@ notOnWindowsYet('files are kept only where the engine can tell exactly which, in
   const [backup] = await backups()
   await client.request('backup.undo', { id: backup?.id ?? '' })
   expect(readlinkSync(join(repository, 'link'))).toBe(join(elsewhere, 'mine.txt'))
+  // But not with a / after it: then all that it leads to goes, and the link stays.
+  const [folder, inside] = [join(elsewhere, 'photos'), join(repository, 'photos')]
+  mkdirSync(folder)
+  writeFileSync(join(folder, 'one.txt'), 'of the user')
+  symlinkSync(folder, inside)
+  for (const word of [`${inside}/`, `${inside}/.`]) await not(`rm -rf ${word}`, /is a link, and with the \/ after it/)
   // After cd, the path is where the command runs.
   const after = await say(`do cd ${repository} && rm a.log b.log`, PERMISSION.once)
   expect(after.kept).toEqual([expect.objectContaining({ what: '2 files', detail: 'a.log, b.log' })])
+})
+
+notOnWindowsYet(
+  'with full permission files go without a question once they are kept and proven, with Undo',
+  async () => {
+    const { client, task, backups } = await setup()
+    const { say, project, repository, chat } = await task({ lasting: true })
+    // Where nothing holds the agent: the data guard keeps all outside the folders of the task as it is.
+    await client.request('project.access', { id: project.id, access: 'full' })
+    await client.request('settings.set', { fullPermission: true })
+    const assets = join(repository, 'assets')
+    mkdirSync(join(assets, 'icons'), { recursive: true })
+    writeFileSync(join(assets, 'icons', 'logo.svg'), '<svg/>')
+    const before = everythingIn(assets)
+
+    const command = `rm -rf ${assets}`
+    const said = await say(`do ${command}`)
+    expect(said).toMatchObject({ text: 'ran', asked: [] })
+    expect(existsSync(assets)).toBe(false)
+    const [backup, ...others] = await backups()
+    expect(others).toEqual([])
+    expect(backup).toMatchObject({ kind: 'files', status: 'kept', what: 'Folder assets', command })
+    // The chat says what was kept, and the log which step it was, so that Undo stands beside it.
+    expect(said.kept).toEqual([expect.objectContaining({ id: backup?.id, asked: false })])
+    const { passed } = await client.request('passed.list', { chatId: chat.id })
+    expect(passed).toMatchObject([
+      { category: 'data', title: 'Delete files?', detail: command, by: 'fullPermission', backupId: backup?.id },
+    ])
+    await client.request('backup.undo', { id: backup?.id ?? '' })
+    expect(everythingIn(assets)).toBe(before)
+
+    // Nothing of it is there, so nothing goes, and nobody has to know.
+    const nothing = await say(`do rm -f ${join(repository, 'not-there.log')}`)
+    expect(nothing).toMatchObject({ text: 'ran', asked: [], kept: [] })
+  },
+)
+
+notOnWindowsYet('with full permission what cannot be kept first is left out, and nothing of it is gone', async () => {
+  const { client, task, backups } = await setup({ limits: { each: 4 } })
+  const { say, project, repository } = await task({ lasting: true })
+  await client.request('project.access', { id: project.id, access: 'full' })
+  await client.request('settings.set', { fullPermission: true })
+  const elsewhere = lastingFolder()
+  const [theirs, big] = [join(elsewhere, 'mine.txt'), join(repository, 'big.bin')]
+  for (const file of [theirs, big]) writeFileSync(file, 'more than four bytes')
+  for (const [command, file, why] of [
+    [`rm ${theirs}`, theirs, /in no folder of this project/],
+    [`rm ${big}`, big, /bigger than the/],
+  ] as const) {
+    const said = await say(`do ${command}`)
+    expect(said.text, command).toContain('This has not been done, and it is left out')
+    expect(said.asked, command).toMatchObject([
+      { status: 'answered', answer: PERMISSION.no, byVecdo: true, aside: { state: 'left' } },
+    ])
+    expect(said.asked[0]?.backup, command).toMatchObject({ kept: false, text: expect.stringMatching(why) })
+    expect(existsSync(file), command).toBe(true)
+  }
+  expect(await backups()).toEqual([])
+  const { board } = await client.request('bot.get', {})
+  expect([board.aside, board.leftOut?.length]).toEqual([[], 2])
+  expect((await client.request('passed.list', {})).passed).toEqual([])
+})
+
+notOnWindowsYet('with full permission git history goes as before: kept first, with Undo, and in the log', async () => {
+  const { client, task, backups } = await setup()
+  const { say, path, chat } = await task()
+  // Also where the user wants to be asked about what Vecdo kept: with full permission they are not.
+  const { askBefore } = await client.request('settings.get', {})
+  await client.request('settings.set', { fullPermission: true, askBefore: { ...askBefore, backedUp: true } })
+  const tip = branchWith(path, 'feature', 2)
+  expect(await say('do git branch -D feature')).toMatchObject({ text: 'ran', asked: [] })
+  const [backup] = await backups()
+  const { passed } = await client.request('passed.list', { chatId: chat.id })
+  expect(passed).toMatchObject([{ detail: 'git branch -D feature', by: 'fullPermission', backupId: backup?.id }])
+  forgetLost(path)
+  await client.request('backup.undo', { id: backup?.id ?? '' })
+  expect(git(path, 'rev-parse', 'feature')).toBe(tip)
+  // What nobody could bring back, like the reflog itself, is the user's.
+  const expires = await say('do git reflog expire --expire=now --all')
+  expect(expires.asked).toMatchObject([{ status: 'answered', aside: { state: 'left' } }])
 })
 
 notOnWindowsYet(
@@ -1006,6 +1093,23 @@ notOnWindowsYet(
     writeFileSync(join(modules, '.gitmodules'), '')
     await never(`git worktree remove --force ${modules}`, /submodules/)
     expect(existsSync(modules)).toBe(true)
+    // Nor is what another repository in it has: of that the copy has only the commit that it is at, if it is at any.
+    for (const name of ['with-a-commit', 'without-one']) {
+      const holds = join(temporaryFolder(), name)
+      git(path, 'worktree', 'add', '--quiet', '-b', name, holds)
+      const lib = join(holds, 'lib')
+      mkdirSync(lib)
+      writeFileSync(join(lib, 'only-here.txt'), 'nobody else has this\n')
+      git(lib, 'init', '--quiet')
+      if (name === 'with-a-commit') {
+        git(lib, 'config', 'user.name', 'Other')
+        git(lib, 'config', 'user.email', 'other@example.com')
+        git(lib, 'add', '-A')
+        git(lib, 'commit', '--quiet', '-m', 'Only here')
+      }
+      await never(`git worktree remove --force ${holds}`, /another repository in it/)
+      expect(existsSync(join(lib, 'only-here.txt'))).toBe(true)
+    }
     // prune only forgets worktrees whose folder is gone, and leaves every folder that is there: nothing is asked.
     expect((await say('do git worktree prune')).asked).toEqual([])
     expect(existsSync(worktree)).toBe(true)

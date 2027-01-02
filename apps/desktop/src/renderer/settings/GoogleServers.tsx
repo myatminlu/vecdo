@@ -8,6 +8,7 @@ import {
 } from '@vecdo/protocol'
 import { type ReactNode, useRef, useState } from 'react'
 import { bridge } from '../engine.ts'
+import { BeginOrCancel } from '../parts/BeginOrCancel.tsx'
 import { Button, CheckBox } from '../parts/parts.tsx'
 import type { EngineState } from '../state/engine-state.ts'
 import styles from './GoogleServers.module.css'
@@ -237,25 +238,38 @@ function Steps({
   )
 }
 
-/** Above the servers while the user signs in to one in the browser, which may never come back from there. */
-export function WaitingForBrowser({ server, onCancel }: { server: McpServer; onCancel: () => void }) {
+/** Above the servers while the page of Google is open in the browser, which may never come back from there. */
+export function WaitingForGoogle({
+  state,
+  server,
+  onProblem,
+}: {
+  state: EngineState
+  server: McpServer
+  onProblem: (problem: string) => void
+}) {
   const google = googleServerAt(server.url, GOOGLE_SERVERS)
+  if (!google || !server.signingIn) return null
   return (
-    <div className={styles.waiting} role="status">
-      <span className={styles.waitingText}>
-        <span className={styles.name}>
-          {google ? `Waiting for Google in your browser: ${google.label}` : `Waiting for your browser: ${server.name}`}
+    <div className={styles.waiting}>
+      <span className={styles.waitingText} role="status">
+        <span className={styles.name}>Waiting for Google in your browser: {google.label}</span>
+        <span className={styles.can}>
+          Does Google say <code>client_user_mismatch</code>? Only the account that made the client can sign in. Cancel,
+          sign in again and choose that one.
         </span>
-        {google && (
-          <span className={styles.can}>
-            Does Google say <code>client_user_mismatch</code>? Only the account that made the client can sign in.
-            Cancel, sign in again and choose that one.
-          </span>
-        )}
       </span>
-      <Button look="secondary" onClick={onCancel}>
-        Cancel
-      </Button>
+      <BeginOrCancel
+        runs
+        begin="Sign in"
+        onBegin={() => {}}
+        onCancel={() =>
+          state.client.request('mcp.stopLogin', { id: server.id, all: true }).then(
+            () => {},
+            (error: unknown) => onProblem(messageOf(error)),
+          )
+        }
+      />
     </div>
   )
 }

@@ -15,8 +15,8 @@ const followUp = (fields: Partial<FollowUp> = {}): FollowUp => ({
 test('a follow-up says when it is due, why it waits longer, and whether it can still be changed', () => {
   expect(dueWords(at, now)).toBe('Wed, Dec 23 at 9:00 am')
   expect(dueWords(new Date(2027, 10, 1, 9).getTime(), now)).toContain('2027')
-  expect(followUpState(followUp({ reason: 'Its chat still works.' }))).toMatchObject({
-    words: 'Its chat still works.',
+  expect(followUpState(followUp({ reason: 'It starts when its chat is done.' }))).toMatchObject({
+    words: 'It starts when its chat is done.',
     open: true,
   })
   expect(followUpState(followUp({ status: 'failed', reason: 'No folder' }))).toMatchObject({ tone: 'bad', open: true })

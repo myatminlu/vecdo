@@ -1,3 +1,5 @@
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { type ChatEvent, leftText, type TurnEvent } from '@vecdo/protocol'
 import type { ReactElement } from 'react'
 import { afterEach, beforeAll, expect, test } from 'vitest'
@@ -54,6 +56,12 @@ function button(container: HTMLElement, words: string): HTMLElement {
   if (!found) throw new Error(`no button "${words}" in:\n${textOf(container)}`)
   return found
 }
+/** What the mark of what goes on says to who points at it and who hears the screen. */
+const mark = (container: HTMLElement) =>
+  container
+    .all()
+    .find((element) => element.getAttribute('role') === 'img' && element.hasAttribute('title'))
+    ?.getAttribute('aria-label')
 const click = (element: HTMLElement) => React.act(() => void dispatch(element, new FakeEvent('click')))
 function dot(container: HTMLElement, n: number) {
   const found = container.all().filter((element) => element.hasAttribute('data-dot'))[n]
@@ -106,7 +114,7 @@ const agentCard = (signIn: string | null): CardLeft => ({
       ...{ point: PRICE, url: null, signIn: null },
     },
   ],
-  next: 'Optional: answer what you want and skip the rest.',
+  next: 'The agent goes on with your answers.',
   decisionId: null,
 })
 
@@ -118,33 +126,68 @@ const deciderCard = (...whats: string[]): CardLeft => ({
   decisionId: null,
 })
 
-/** An agent's card with a sign-in that waits, and what went to the agent. */
-function signingCard(id: string, wrap: (element: ReactElement) => ReactElement = (element) => element) {
+/** An agent's card with a sign-in that waits, and what went to the agent. `signals`: what ended each sign-in. */
+function signingCard(
+  id: string,
+  wrap: (element: ReactElement) => ReactElement = (element) => element,
+  left = agentCard('Figma'),
+) {
   const signing = deferred()
   const sent: string[] = []
+  const signals: AbortSignal[] = []
   const view = mount(
     wrap(
       card({
-        ...{ id, left: agentCard('Figma'), text: '', open: true, answered: null, source: 'agent' },
+        ...{ id, left, text: '', open: true, answered: null, source: 'agent' },
         onAnswers: async (words: string) => void sent.push(words),
-        onSignIn: () => signing.promise,
+        onSignIn: (_, signal) => {
+          signals.push(signal)
+          return signing.promise
+        },
       }),
     ),
   )
-  return { ...view, signing, sent }
+  return { ...view, signing, sent, signals }
 }
 
 test('under StrictMode, as `pnpm app` runs it, a sign-in that worked answers its thing and the card goes on', async () => {
   const id = `strict:${crypto.randomUUID()}`
   const view = signingCard(id, strict)
   click(button(view.container, 'Sign in to Figma'))
-  expect(view.text()).toContain('Signing in to Figma…')
+  // One button for both, and that it goes on is a mark, which takes no room.
+  expect(view.text()).toContain('[Cancel]')
+  expect(view.text()).not.toMatch(/sign(ing)? in to Figma/i)
+  expect(mark(view.container)).toBe('Signing in to Figma…')
   view.signing.resolve()
   await settle()
   expect(store.keptOf(id)?.answers).toEqual(['Signed in to Figma', null])
-  expect(view.text()).not.toContain('Signing in to Figma…')
+  expect(mark(view.container)).toBeUndefined()
   expect(view.text()).toContain(PRICE)
   expect(view.sent).toEqual([])
+})
+
+test('the page that the things are about is in the card, from the turn that left them, and previews in one click', () => {
+  const at = (seq: number, event: TurnEvent): ChatEvent => ({ chatId: 'p', seq, at: seq * 100, turnId: 't1', event })
+  const status = JSON.stringify({ decide: { title: 'Yours', items: [{ text: 'Which one?', options: ['1', '2'] }] } })
+  const blocks = transcript([
+    at(1, { type: 'turn.started', text: 'Draw it', accountId: 'a', model: 'opus', effort: null } as TurnEvent),
+    at(2, { type: 'artifact', name: 'login', title: 'Login — 3 designs', kind: 'html' } as TurnEvent),
+    at(3, { type: 'text.delta', text: `Three.\n\n\`\`\`vecdo-status\n${status}\n\`\`\`` } as TurnEvent),
+    at(4, { type: 'turn.finished' } as TurnEvent),
+  ])
+  const block = blocks.find(({ type }) => type === 'left')
+  if (block?.type !== 'left' || !block.page) throw new Error('no page with what is left')
+  const opened: string[] = []
+  const { container, text } = mount(
+    card({
+      ...{ id: block.id, left: block.left, text: '', open: true, answered: null, source: 'agent', page: block.page },
+      ...{ onAnswers: async () => {}, onPage: ({ name }) => void opened.push(name) },
+    }),
+  )
+  expect(text()).toContain('Login — 3 designs')
+  expect(text()).toContain('Page · shown for this question')
+  click(button(container, 'Preview'))
+  expect(opened).toEqual(['login'])
 })
 
 test('under StrictMode, a sign-in that did not work says why in the card, and can be tried again', async () => {
@@ -156,6 +199,42 @@ test('under StrictMode, a sign-in that did not work says why in the card, and ca
   expect(view.text()).toContain('[Sign in to Figma]')
 })
 
+test('a sign-in is cancelled in the card, also after going to another thing, and that is no failure', async () => {
+  const id = `cancel:${crypto.randomUUID()}`
+  const view = signingCard(id, strict)
+  click(button(view.container, 'Sign in to Figma'))
+  click(dot(view.container, 1))
+  expect(view.text()).not.toContain('[Cancel]')
+  click(dot(view.container, 0))
+  click(button(view.container, 'Cancel'))
+  expect(view.signals.map(({ aborted }) => aborted)).toEqual([true])
+  // Until it has ended, no other one can begin.
+  expect(view.text()).toContain('Cancelling…')
+  expect(view.text()).not.toContain('Sign in to Figma')
+  view.signing.reject(new Error('Vecdo is not signed in to Figma.'))
+  await settle()
+  expect(view.text()).toContain('[Sign in to Figma]')
+  expect(view.text()).not.toContain('is not signed in')
+  expect(store.keptOf(id)?.answers ?? []).toEqual([])
+  click(button(view.container, 'Sign in to Figma'))
+  expect(view.signals.map(({ aborted }) => aborted)).toEqual([true, false])
+})
+
+test('a sign-in that worked in the moment of the Cancel is shown, and goes to the agent only with Send', async () => {
+  const id = `late:${crypto.randomUUID()}`
+  const { items, ...rest } = agentCard('Figma')
+  const view = signingCard(id, strict, { ...rest, items: items.slice(0, 1) })
+  click(button(view.container, 'Sign in to Figma'))
+  click(button(view.container, 'Cancel'))
+  view.signing.resolve()
+  await settle()
+  expect(store.keptOf(id)?.answers).toEqual(['Signed in to Figma'])
+  expect(view.sent).toEqual([])
+  click(button(view.container, 'Send the answer'))
+  await settle()
+  expect(view.sent).toEqual([`${FIGMA} — Signed in to Figma`])
+})
+
 test('a sign-in answers its thing by its place while another thing shows, and nothing goes early', async () => {
   const id = `place:${crypto.randomUUID()}`
   const view = signingCard(id)
@@ -164,7 +243,7 @@ test('a sign-in answers its thing by its place while another thing shows, and no
   click(dot(view.container, 1))
   expect(view.text()).toContain(PRICE)
   click(dot(view.container, 0))
-  expect(view.text()).toContain('Signing in to Figma…')
+  expect(mark(view.container)).toBe('Signing in to Figma…')
   click(dot(view.container, 1))
   view.signing.resolve()
   await settle()
@@ -176,7 +255,10 @@ test('a sign-in answers its thing by its place while another thing shows, and no
   click(button(view.container, 'Total ပဲ'))
   await settle()
   expect(view.sent).toEqual([])
-  expect(view.text()).toContain('Not sent yet.')
+  expect(view.text()).toContain('Not sent yet')
+  // What happens after Send is said on the button, and nothing is written under it.
+  expect(button(view.container, 'Send the answers').getAttribute('title')).toBe(agentCard(null).next)
+  expect(view.text()).not.toContain(agentCard(null).next)
   click(button(view.container, 'Change'))
   click(button(view.container, 'Unit price × qty'))
   click(button(view.container, 'Send the answers'))
@@ -298,6 +380,49 @@ test('the card that asks again takes the focus at the same thing, in its field a
   expect(field(second as HTMLElement).value).toBe('အခုမဝယ်ပါနဲ့')
 })
 
+test('their answers go as words of the user, whoever wrote what they answer', async () => {
+  const sent: unknown[][] = []
+  for (const source of ['agent', 'decider'] as const) {
+    const view = mount(
+      card({
+        ...{ id: `signed:${crypto.randomUUID()}`, left: deciderCard('Merge #549?'), text: '', open: true },
+        ...{ answered: null, source },
+        onAnswers: async (...all: unknown[]) => void sent.push(all),
+      }),
+    )
+    type(view.container, 'ခွင့်ပြုတယ်')
+    enter(view.container)
+    await settle()
+  }
+  const same = ['Merge #549? — ခွင့်ပြုတယ်', expect.any(String)]
+  expect(sent).toEqual([same, same])
+  // What the app puts together itself is all that goes without its signature (`EngineClient.write`): what says "go on",
+  // and the button that has the agent bring in the main branch.
+  const at = join(import.meta.dirname, '../src/renderer')
+  const starts = readdirSync(at, { recursive: true, encoding: 'utf8' })
+    .filter((path) => /\.tsx?$/.test(path))
+    .flatMap((path) =>
+      readFileSync(join(at, path), 'utf8')
+        .split('\n')
+        .filter((line) => /request\(\s*['"`]turn\.start/.test(line))
+        .map((line) => `${path.replaceAll('\\', '/')}: ${line.trim()}`),
+    )
+  expect(starts.toSorted()).toEqual([
+    "task/LimitCard.tsx: return state.client.request('turn.start', { ...turn, text: CONTINUE })",
+    "task/TaskView.tsx: await client.request('turn.start', { id, ...toItself(wordsOnly(words)) })",
+    "task/card-answers.ts: await client.request('turn.start', { id, ...withAccount(chat, answersWith), text: CONTINUE })",
+  ])
+  const task = readFileSync(join(at, 'task/TaskView.tsx'), 'utf8').split('\n')
+  const lines = task.map((line) => line.trim()).filter((line) => !/^(\/|\*)/.test(line))
+  expect(lines.filter((line) => /(?<![\w.])say\b/.test(line))).toEqual([
+    'const say = async (words: string) => {',
+    expect.stringMatching(/^say\(CONTINUE\)\.catch\(/),
+    // "Go on" of the question about what they stopped.
+    'else await say(CONTINUE)',
+    'onAskAgent={say}',
+  ])
+})
+
 test('a failed send waits for a click; Change after it goes with a new id', async () => {
   const ids: string[] = []
   let fail = true
@@ -344,7 +469,7 @@ test('in the chat, an answer given in the Decider card comes to the card that as
   const work = crypto.randomUUID()
   const PA = 'PR #12 ကို dev ထဲ merge လုပ်မလား'
   const PB = 'GitHub Pro ဝယ်မလား'
-  const PC = 'Login ခလုတ်ရဲ့ အရောင်'
+  const PC = 'Login ခလုတ်က ဘယ်အရောင်လဲ'
   const item = (what: string, point: string) => ({
     ...{ what, why: 'it is yours.', leaning: null, reason: '', sure: null, options: [], point },
   })
@@ -519,4 +644,114 @@ test('answers picked and not sent before another message stay, named, with their
       .text()
       .trim(),
   ).toBe('')
+})
+
+const MERGED = {
+  is: 'merged',
+  pulls: [{ name: '#128', state: 'merged', at: Date.now() - 3_600_000 }],
+  words: '',
+} as const
+const CLOSED = { is: 'closed', pulls: [{ ...MERGED.pulls[0], state: 'closed' }], words: '' } as const
+const TIME = /\d{1,2}:\d\d [ap]m/
+
+test('a card of which all is over is one quiet line with why, and its question can still be read', () => {
+  const props = (over: Props['over']): Props => ({
+    ...{ id: `over:${crypto.randomUUID()}`, left: deciderCard('Merge PR #128?'), text: '', open: true, answered: null },
+    ...{ source: 'decider', over },
+    onAnswers: async () => {
+      throw new Error('Nothing is sent')
+    },
+  })
+  const view = mount(card(props([MERGED])))
+  expect(view.text()).toMatch(/^#128 was merged (at|yesterday at) \d{1,2}:\d\d [ap]m\.\s*Nothing is asked any more\./)
+  expect(view.container.querySelector('textarea')).toBeNull()
+  expect(view.text()).not.toContain('Merge PR #128?')
+  click(button(view.container, 'Show'))
+  expect(view.text()).toContain('Merge PR #128?')
+  expect(view.container.querySelector('textarea')).toBeNull()
+
+  expect(mount(card(props([CLOSED]))).text()).toMatch(/^#128 was closed .*, without a merge\./)
+  // An older engine said only in words how it ended, and what they put away has no pull request.
+  const words = { is: 'merged', pulls: [], words: '#128 was merged at 10:40 am' } as const
+  expect(mount(card(props([words]))).text()).toMatch(/^#128 was merged at 10:40 am\.\s*Nothing is asked any more\./)
+  const away = { is: 'away', pulls: [], words: 'You put it away' } as const
+  expect(mount(card(props([away]))).text()).toMatch(/^You put it away\.\s*Nothing is asked any more\./)
+})
+
+test('of several things only what is still asked is asked and sent, also when one is over while it shows', async () => {
+  const sent: string[] = []
+  const id = `part:${crypto.randomUUID()}`
+  const props = (over?: Props['over']): Props => ({
+    ...{ id, left: deciderCard('Merge PR #128?', 'Buy GitHub Pro?', 'Which colour?'), text: '', open: true },
+    ...{ answered: null, source: 'decider', over, at: new Date(2026, 11, 27, 9, 40).getTime() },
+    onAnswers: async (words: string) => void sent.push(words),
+  })
+  const view = mount(card(props()))
+  expect(view.text()).toContain('Merge PR #128?')
+  expect(view.text()).toMatch(/Asked on Dec 27.* at 9:40 am/)
+  expect(view.container.all().filter((element) => element.hasAttribute('data-dot'))).toHaveLength(3)
+  // It goes in while the user looks at it.
+  view.render(card(props([MERGED, null, null])))
+  expect(view.text()).toMatch(/#128 was merged/)
+  expect(view.text()).not.toContain('Merge PR #128?')
+  expect(view.text()).toContain('Buy GitHub Pro?')
+  const dots = view.container.all().filter((element) => element.hasAttribute('data-dot'))
+  expect(dots.map((one) => one.getAttribute('aria-label'))).toEqual([
+    '1. Buy GitHub Pro?. Shown now',
+    '2. Which colour?. No answer yet',
+  ])
+  type(view.container, 'No')
+  enter(view.container)
+  expect(view.text()).toContain('Which colour?')
+  type(view.container, 'Blue')
+  enter(view.container)
+  await settle()
+  expect(sent).toEqual(['Buy GitHub Pro? — No\nWhich colour? — Blue'])
+})
+
+test('a card says what GitHub knows of the pull request it names, and how old that is, where it asks something else too', () => {
+  const at = Date.now() - 2 * 3_600_000
+  const pull = (more: object) => ({
+    ...{ number: 128, url: 'https://github.com/me/shop/pull/128', title: 'It', is: 'green', at, ...more },
+  })
+  const props = (...pulls: object[]): Props => ({
+    ...{
+      id: `old:${crypto.randomUUID()}`,
+      left: deciderCard('Merge PR #128 and change the database tonight?'),
+      text: '',
+    },
+    ...{ open: true, answered: null, source: 'decider', pulls: pulls as never, onAnswers: async () => {} },
+  })
+  const fresh = mount(card(props(pull({})))).text()
+  expect(fresh).not.toMatch(/GitHub has not answered|was merged/)
+  const old = mount(card(props(pull({ asOf: at })))).text()
+  expect(old).toMatch(/GitHub has not answered since (yesterday at )?\d{1,2}:\d\d [ap]m, so this may be old\./)
+  expect(old).toMatch(TIME)
+  const merged = mount(
+    card(props(pull({ is: 'merged' }), pull({ number: 12, is: 'closed', url: 'x/me/shop/pull/12' }))),
+  )
+  expect(merged.text()).toMatch(/#128 was merged/)
+  expect(merged.text()).not.toMatch(/#12 was/)
+  // It is still asked, with a field for the answer.
+  expect(merged.text()).toContain('change the database tonight?')
+  expect(field(merged.container)).not.toBeNull()
+})
+
+test('a card that the user answered in the chat of Vecdo Bot says so, with their words', () => {
+  const at = Date.now() - 60_000
+  const view = mount(
+    card({
+      ...{
+        id: `bot:${crypto.randomUUID()}`,
+        left: deciderCard('Merge PR #128?'),
+        text: '',
+        open: false,
+        answered: null,
+      },
+      ...{ source: 'decider', replyId: crypto.randomUUID(), elsewhere: { at, text: 'ထည့်မယ်' } },
+      onAnswers: async () => {},
+    }),
+  )
+  expect(view.text()).toMatch(/^You wrote to it in the chat of Vecdo Bot .*:\s*“ထည့်မယ်”/)
+  expect(view.container.querySelector('textarea')).toBeNull()
 })

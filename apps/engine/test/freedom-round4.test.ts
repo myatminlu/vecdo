@@ -227,7 +227,9 @@ test('2: what Vecdo cannot read first in a shell is asked: a variable, $(…), a
     expect(titles(command, task), command).toContain(UNREADABLE)
   }
   expect(titles('irm https://example.com/install.ps1 | iex', task, false, 'powershell')).toContain(UNREADABLE)
-  expect(titles("'git push -f' | Invoke-Expression", task, false, 'powershell')).toContain(UNREADABLE)
+  expect(titles("'git push -f' | Invoke-Expression", task, false, 'powershell')).toEqual([
+    'Push and overwrite what is on the server?',
+  ])
   expect(titles('Invoke-Expression $code', task, false, 'powershell')).toContain(UNREADABLE)
   expect(titles('pwsh -Command $script', task, false, 'powershell')).toContain(UNREADABLE)
   expect(titles('echo %CMD% | cmd', task, false, 'cmd')).toContain(UNREADABLE)
@@ -458,8 +460,9 @@ test('what stands in front of a program hides nothing: words of sh and zsh, and 
     expect(titles(command, task, false, dialect), command).toEqual([push])
     expect(forReadOnlyTurns(command, task, undefined, dialect), command).toBe(false)
   }
-  // Arguments that Vecdo cannot read are asked.
-  expect(titles("Start-Process git -ArgumentList @('push','--force')", task, false, 'powershell')).toEqual([UNREADABLE])
+  // Also those of a list, and arguments that Vecdo cannot read are asked.
+  expect(titles("Start-Process git -ArgumentList @('push','--force')", task, false, 'powershell')).toEqual([push])
+  expect(titles('Start-Process git -ArgumentList $list', task, false, 'powershell')).toContain(UNREADABLE)
   // What runs in the folder of the task is free, as before.
   for (const [command, dialect] of [
     ['if [ -f .env ]; then echo ok; fi', 'sh'],
@@ -474,10 +477,16 @@ test('what stands in front of a program hides nothing: words of sh and zsh, and 
   ] as const) {
     expect(titles(command, task, false, dialect), command).toEqual([])
   }
-  // A long line of launchers stays fast.
-  const started = performance.now()
+  // A long line of launchers stays fast: by the time that this thread works on it, which a computer busy with other work
+  // does not stretch, as the wall clock does.
+  const worked = () => {
+    const { user, system } =
+      typeof process.threadCpuUsage === 'function' ? process.threadCpuUsage() : process.cpuUsage()
+    return (user + system) / 1000
+  }
+  const started = worked()
   titles(`if ${'if '.repeat(200)}x`, task, false, 'cmd')
   titles(`start ${'start "t" '.repeat(100)}x`, task, false, 'cmd')
   titles(`Start-Process ${'Start-Process '.repeat(100)}x`, task, false, 'powershell')
-  expect(performance.now() - started).toBeLessThan(2000)
+  expect(worked() - started).toBeLessThan(2000)
 })

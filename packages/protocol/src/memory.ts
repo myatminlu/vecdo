@@ -365,6 +365,29 @@ export function formatDailyLog(
   return { text: `${base}\n${added.join('\n')}\n`, added }
 }
 
+/**
+ * Takes the facts that a task learned out of a memory file, for when the task goes to another project: the bullet lines
+ * whose last attribution tag names it, with the day of each. `text`: the file without them.
+ */
+export function takeFactsOf(
+  raw: string,
+  workspace: string,
+): { text: string; facts: (LearnedFact & { day: string })[] } {
+  const facts: (LearnedFact & { day: string })[] = []
+  let pinned = false
+  const kept = raw.split('\n').filter((line) => {
+    const heading = /^##\s+(.*)$/.exec(line.trim())
+    if (heading) pinned = /^pinned\b/i.test(heading[1] ?? '')
+    const tag = /^\s*[-*]\s+(.*\S)\s+\(([^()\n]+),\s*(\d{4}-\d{2}-\d{2})\)\s*$/.exec(line)
+    if (!tag?.[1] || tag[2] !== workspace || !tag[3]) return true
+    const text = stripSourceTags(tag[1].replace(/^\[pin\]\s*/i, ''))
+    if (!text) return true
+    facts.push({ text, pinned, day: tag[3] })
+    return false
+  })
+  return { text: kept.join('\n'), facts }
+}
+
 /** Pins a fact into `## Pinned` (removing any matching unpinned duplicate from `## Key Facts`). */
 export function pinMemoryFact(raw: string, fact: string): string {
   const cleaned = clampFact(

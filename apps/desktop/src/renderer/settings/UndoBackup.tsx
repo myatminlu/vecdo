@@ -38,9 +38,17 @@ export function UndoBackup({ backup, onClose }: { backup: Backup; onClose: () =>
       onClose={onClose}
     >
       <p>
-        {backup.detail ? `${backup.detail}. ` : ''}It comes back to{' '}
-        <span className={own.where}>{shortPath(backup.where, bridge?.home ?? null)}</span>, as it was before{' '}
-        <span className={own.where}>{shortCommand(backup.command, bridge?.home ?? null)}</span>.
+        {backup.detail ? `${backup.detail}. ` : ''}
+        {backup.kind === 'database' ? (
+          'All of it is again'
+        ) : (
+          <>
+            It comes back to <span className={own.where}>{shortPath(backup.where, bridge?.home ?? null)}</span>,
+          </>
+        )}{' '}
+        as it was before <span className={own.where}>{shortCommand(backup.command, bridge?.home ?? null)}</span>.
+        {backup.kind === 'database' &&
+          ' What was written into it since then is not in it, and what is connected to it has to connect again.'}
       </p>
       {lines === null && <p>Looking at what is there now…</p>}
       {lines !== null && lines.length > 0 && (

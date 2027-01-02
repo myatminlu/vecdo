@@ -13,6 +13,10 @@ test('the keys of the app, with ⌘ on a Mac and Ctrl elsewhere, also with a Bur
   expect(shortcutOf(press('n', 'KeyN'), false)).toBeNull()
   expect(shortcutOf(press('n', 'KeyN', { metaKey: false, ctrlKey: true }), false)).toBe('new')
   expect(shortcutOf(press('ည', 'KeyN'), true)).toBe('new') // by the place of the key
+  // In a chat ⌘N opens a tab beside it; ⇧⌘N always shows the screen New conversation.
+  expect(shortcutOf(press('N', 'KeyN', { shiftKey: true }), true)).toBe('newScreen')
+  expect(shortcutOf(press('ည', 'KeyN', { shiftKey: true }), true)).toBe('newScreen')
+  expect(shortcutOf(press('N', 'KeyN', { shiftKey: true, metaKey: false, ctrlKey: true }), false)).toBe('newScreen')
   expect(shortcutOf(press('k', 'KeyK'), true)).toBe('search')
   expect(shortcutOf(press('i', 'KeyI'), true)).toBe('decisions')
   expect(shortcutOf(press(',', 'Comma'), true)).toBe('settings')
@@ -30,6 +34,16 @@ test('the keys of the app, with ⌘ on a Mac and Ctrl elsewhere, also with a Bur
   expect(shortcutOf(press('Enter', 'Enter', { shiftKey: true, metaKey: false, ctrlKey: true }), false)).toBe('whole')
   expect(shortcutOf(press('Enter', 'Enter'), true)).toBeNull()
   expect(shortcutOf(press('Enter', 'Enter', { shiftKey: true, metaKey: false }), true)).toBeNull()
+  // Files and pictures, and a folder, into the message.
+  expect(shortcutOf(press('u', 'KeyU'), true)).toBe('files')
+  expect(shortcutOf(press('U', 'KeyU', { shiftKey: true }), true)).toBe('folder')
+  expect(shortcutOf(press('က', 'KeyU'), true)).toBe('files')
+  expect(shortcutOf(press('u', 'KeyU', { metaKey: false, ctrlKey: true }), false)).toBe('files')
+  // ⇧⌘M writes down what the user says and ⇧⌘L talks; ⌘M alone puts the window away, as the menu does.
+  expect(shortcutOf(press('m', 'KeyM', { shiftKey: true }), true)).toBe('dictate')
+  expect(shortcutOf(press('မ', 'KeyM', { shiftKey: true, metaKey: false, ctrlKey: true }), false)).toBe('dictate')
+  expect(shortcutOf(press('l', 'KeyL', { shiftKey: true }), true)).toBe('talk')
+  expect(shortcutOf(press('m', 'KeyM'), true)).toBeNull()
   // The panel has ⇧⌘D, and Option is not ours.
   expect(shortcutOf(press('d', 'KeyD', { shiftKey: true }), true)).toBeNull()
   expect(shortcutOf(press('n', 'KeyN', { altKey: true }), true)).toBeNull()
@@ -92,4 +106,6 @@ test('⌘/ opens all the keyboard shortcuts, and "Hold ⌘" is "Hold Ctrl" outsi
   expect(keysOf('Hold ⌘', false)).toBe('Hold Ctrl')
   expect(keysOf('⇧⌘D', false)).toBe('Ctrl+Shift+D')
   expect(keysOf('⌘1', true)).toBe('⌘1')
+  expect(keysOf('⌘Click or ⌘Return', false)).toBe('Ctrl+Click or Ctrl+Return')
+  expect(keysOf('⇧Click, or ⇧↑ and ⇧↓', false)).toBe('Shift+Click, or Shift+↑ and Shift+↓')
 })

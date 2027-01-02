@@ -1,6 +1,7 @@
 import type { McpServer } from '@vecdo/protocol'
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest'
 import type { EngineData, EngineState } from '../src/renderer/state/engine-state.ts'
+import { MEANT_MS } from '../src/renderer/voice/presses.ts'
 import { dispatch, FakeEvent, type HTMLElement, type HTMLInputElement, installDom, textOf } from './dom.ts'
 
 // Adding Gmail and Google Calendar in Settings › MCP and skills, drawn by react-dom in a small DOM: what the user sees,
@@ -34,7 +35,7 @@ let servers: McpServer[]
 let asked: { method: string; params: Record<string, unknown> }[]
 /** Why the engine refuses a server that it should add, by its name. */
 let refused: Record<string, string>
-let browser: { id: string; back: (error?: Error) => void }[]
+let browser: { id: string; back: (how?: Error | 'cancelled') => void }[]
 const of = (method: string) => asked.filter((each) => each.method === method).map(({ params }) => params)
 
 async function request(method: string, params: Record<string, unknown>) {
@@ -46,12 +47,26 @@ async function request(method: string, params: Record<string, unknown>) {
     servers = [...servers, added]
     return added
   }
-  if (method === 'mcp.login')
+  if (method === 'mcp.login') {
+    const id = String(params.id)
+    const now = (more: Partial<McpServer>) => {
+      servers = servers.map(({ signingIn: _, ...each }) => (each.id === id ? { ...each, ...more } : each))
+      return servers.find((each) => each.id === id)
+    }
+    now({ signingIn: true })
     return new Promise((resolve, reject) =>
-      browser.push({ id: String(params.id), back: (error) => (error ? reject(error) : resolve({})) }),
+      browser.push({
+        id,
+        back: (how) => {
+          const after = now(how === undefined ? { status: 'connected' } : {})
+          if (how instanceof Error) reject(how)
+          else resolve(after)
+        },
+      }),
     )
+  }
   if (method === 'mcp.stopLogin') {
-    for (const { id, back } of browser) if (id === params.id) back(new Error('The sign-in was cancelled'))
+    for (const { id, back } of browser) if (id === params.id) back('cancelled')
     return {}
   }
   return []
@@ -89,7 +104,8 @@ const find = (tag: string, words: string) => {
   if (!found) throw new Error(`no ${tag} "${words}" in:\n${text()}`)
   return found
 }
-const click = (words: string) => React.act(async () => void dispatch(find('button', words), new FakeEvent('click')))
+const click = (words: string) =>
+  React.act(async () => void dispatch(find('button', words), new FakeEvent('click', { detail: 0 })))
 /** Enter in a field, or the button that adds. */
 const submit = () =>
   React.act(async () => void dispatch(container.querySelector('form') as HTMLElement, new FakeEvent('submit')))
@@ -109,7 +125,10 @@ const untick = (name: string) =>
     box.checked = false
     dispatch(box, new FakeEvent('click'))
   })
-const comesBack = (error?: Error) => React.act(async () => browser.at(-1)?.back(error))
+const comesBack = async (error?: Error) => {
+  await React.act(async () => browser.at(-1)?.back(error))
+  await draw()
+}
 const openForm = async () => {
   await draw()
   await click('Add server')
@@ -159,7 +178,11 @@ test('a sign-in that never comes back from the browser is cancelled, also the on
   await type('keychain', SECRET)
   await submit()
   await draw()
+  // Cancel stands there for a moment first, so that a double click on the button before it does not press it.
+  const later = performance.now() + MEANT_MS + 1
+  vi.spyOn(performance, 'now').mockReturnValue(later)
   await click('Cancel')
+  await draw()
   expect(of('mcp.stopLogin')).toEqual([{ id: of('mcp.add')[0]?.id, all: true }])
   expect(of('mcp.login')).toHaveLength(1)
   expect(text()).not.toContain('Waiting')

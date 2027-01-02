@@ -1,0 +1,16 @@
+/* How a command ended in the guard, on its card and on the list of what is set aside. */
+.tried {
+  composes: ui soft from "../type.module.css";
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.printed {
+  composes: code soft from "../type.module.css";
+  padding: 7px 12px;
+  border-radius: 8px;
+  background: var(--bg-code);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

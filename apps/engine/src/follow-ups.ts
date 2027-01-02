@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import {
   type Account,
   type Chat,
+  FAMILY_NAMES,
   type FollowUp,
   isPaused,
   leftNow,
@@ -11,18 +12,21 @@ import {
   RequestError,
   type Turn,
 } from '@vecdo/protocol'
+import type { SaidEnough } from './enough.ts'
+import { isDue, WAITS_FOR_THEM } from './enough-words.ts'
 import { dueFollowUp } from './instructions.ts'
 import type { Runner } from './runner.ts'
 import type { Store } from './store.ts'
-import { goesOnWith, isFull, keptFrom, ofBot } from './vecdo-bot-rules.ts'
+import { in24Hours } from './vecdo-bot-lines.ts'
+import { closedKeyIn, goesOnWith, isFull, keptFrom, ofBot } from './vecdo-bot-rules.ts'
 import type { Workspaces } from './workspaces.ts'
 
 // Follow-ups: what an agent looks at again at a time to come, like the logs a week after a release, as the owner chose on
 // 2026-12-17. At its time Vecdo goes on in the same chat, where everything about it was said, so there is no inbox: the
 // answer is in the chat and a notification, and a question is in the Decision Box. One that only reads is planned without
 // a question and works like an automation that only reports, so it can also plan no other. Any other was allowed by the
-// user. Only logins of the same agent run them, never an API key. Times that passed while the computer was off start when
-// it is back.
+// user. Only logins of the same agent run them, or the API key of the chat as far as its budget. Times that passed while
+// the computer was off start when it is back.
 
 /** How often the engine looks whether a time has come. Its timers stop while a Mac sleeps, so it compares the clock. */
 const TICK_MS = 30_000
@@ -37,6 +41,8 @@ export class FollowUps {
   readonly #tickMs: number
   readonly #now: () => number
   #timer: NodeJS.Timeout | null = null
+  /** Asks the user, once, whether work that they stopped goes on. */
+  #enough: Pick<SaidEnough, 'wants' | 'holds' | 'read'> | null = null
   /** Those that start now, so that a look of the clock does not start them twice. */
   readonly #starting = new Set<string>()
   #closed = false
@@ -53,6 +59,10 @@ export class FollowUps {
     this.#runner = parts.runner
     this.#tickMs = parts.tickMs ?? TICK_MS
     this.#now = parts.now ?? Date.now
+  }
+
+  useEnough(enough: Pick<SaidEnough, 'wants' | 'holds' | 'read'>): void {
+    this.#enough = enough
   }
 
   begin(): void {
@@ -84,6 +94,7 @@ export class FollowUps {
     const invalid = (message: string) => new RequestError('invalid', message)
     if (!title || title.length > 120) throw invalid('Give it a short title.')
     if (!prompt || prompt.length > 8_000) throw invalid('Say what to do then, in at most 8,000 letters.')
+    if (this.#store.enoughOf(chatId)) throw invalid('The user ended the work here, so nothing is planned any more.')
     const at = timeOf(when)
     if (at === null) throw invalid('Give the time like 2026-12-23 or 2026-12-23T09:00.')
     this.#inTime(at)
@@ -94,9 +105,10 @@ export class FollowUps {
     }
     // Said now, while somebody can do something about it.
     const { lastTurn } = this.#store.getChat(chatId)
-    const family = lastTurn && this.#store.getAccount(lastTurn.accountId).family
-    if (!this.#store.listAccounts().some((account) => account.kind === 'login' && account.family === family)) {
-      throw invalid('Follow-ups work with logins, never with an API key, and this agent has no login here.')
+    if (!this.#hasAccount(lastTurn)) {
+      throw invalid(
+        'Follow-ups work with an account that you sign in to, or with the API key of this chat when it has a budget for a month. This agent has neither here.',
+      )
     }
     return at
   }
@@ -122,12 +134,16 @@ export class FollowUps {
     return this.#store.changeFollowUp(id, { ...changes, status: 'waiting', reason: null })
   }
 
-  /** The user starts it before its time, or again after it could not. */
+  /**
+   * The user starts it before its time, or again after it could not. What it has to wait for first, like its chat that
+   * works, is no problem of the user, as they asked on 2026-12-19: it is due from now on, and starts by itself then.
+   */
   async startNow(id: string): Promise<FollowUp> {
     const followUp = this.#store.getFollowUp(id)
     if (followUp.status === 'started') return followUp
     if (followUp.status === 'cancelled') throw new RequestError('invalid', `"${followUp.title}" was cancelled`)
     const after = await this.#start(followUp, true)
+    if (after.status === 'waiting') return this.#store.changeFollowUp(id, { dueAt: Math.min(after.dueAt, this.#now()) })
     if (after.status !== 'started') throw new RequestError('busy', after.reason ?? 'It cannot start now')
     return after
   }
@@ -140,7 +156,8 @@ export class FollowUps {
 
   /**
    * Goes on in the chat of a follow-up, in which somebody may work or wait: then it stays waiting, and says why. So it
-   * does while its task is paused, or everything after "Pause all", unless the user starts it `byHand`.
+   * does while its task is paused, or everything after "Pause all", unless the user starts it `byHand`. Where they stopped
+   * the work by itself, they are asked once whether it goes on.
    */
   async #start(followUp: FollowUp, byHand = false): Promise<FollowUp> {
     const { id, chatId, turnId, prompt } = followUp
@@ -150,24 +167,46 @@ export class FollowUps {
       followUp.reason === reason && followUp.status === 'waiting'
         ? followUp
         : this.#store.changeFollowUp(id, { status: 'waiting', reason })
+    const asksThem = () => {
+      this.#enough?.wants(chatId, isDue(followUp.title), { followUp: id })
+      return waits(WAITS_FOR_THEM)
+    }
     try {
       // The engine ended right after the turn had started.
       if (this.#store.findTurn(turnId)) return this.#store.changeFollowUp(id, { status: 'started', reason: null })
       const chat = this.#store.getChat(chatId)
+      const holdsAll = this.#store.held() || this.#store.heldWithBot(chatId)
+      if (!byHand && !holdsAll && this.#store.isStopped(chatId)) return asksThem()
       if (!byHand && this.#store.held(chatId))
         return waits(chat.status === 'paused' ? 'Its task is paused.' : 'Everything is paused.')
-      if (chat.status === 'running' || chat.status === 'waiting') return waits('Its chat still works.')
+      if (chat.status === 'running' || chat.status === 'waiting') return waits('It starts when its chat is done.')
+      // What they wrote there last is still read, which says whether it may start.
+      if (!byHand && chat.lastTurn && this.#enough?.read(chat.lastTurn.id))
+        return waits('It starts when its chat is done.')
+      // Its chat is about to go on with what a shutdown or a limit cut off, and that comes first.
+      if (!byHand && chat.lined) return waits('It starts when its chat is done.')
       if (!byHand && isFull(this.#store, chatId)) return waits('As many agents of Vecdo Bot work as you allow.')
       const atLimit = chat.status === 'failed' && chat.lastTurn?.failure?.reason === 'limit'
       const by = this.#login(chat)
-      if (!by || (atLimit && this.#store.getSettings().goOnAtReset))
-        return waits('It waits for an account with something left.')
+      // Waiting for one would never end, and nobody would hear of it.
+      if (!by && chat.lastTurn && !this.#hasAccount(chat.lastTurn)) {
+        const { family } = this.#store.getAccount(chat.lastTurn.accountId)
+        const reason = `No account of ${FAMILY_NAMES[family]} is left that it may use. Add one, and start it again.`
+        return this.#store.changeFollowUp(id, { status: 'failed', reason })
+      }
+      // What the budget of a key stopped does not go on by itself, so nothing comes before this.
+      const goesOn = atLimit && by?.account.kind === 'login' && this.#store.getSettings().goOnAtReset
+      if (!by || goesOn) return waits('It waits for an account with something left.')
+      // They wrote there since they stopped it, and nobody knows whether that asks for work, like where that turn failed.
+      if (!byHand && this.#enough?.holds(chatId, followUp, false)) return asksThem()
       // Often done with and put away by then: it comes back, with its branch and all it had.
       if (this.#store.getWorkspace(chat.workspaceId).archivedAt !== null)
         await this.#workspaces.restore(chat.workspaceId)
       if (this.#closed || this.#store.getFollowUp(id).status === 'cancelled') return this.#store.getFollowUp(id)
       const params = { id: turnId, chatId, accountId: by.account.id, model: by.model, effort: by.effort, text: prompt }
-      this.#runner.start(params, followUp, dueFollowUp(followUp, this.#now()))
+      const full = this.#store.fullPermissionIn(chatId)
+      // What the user starts by hand does not wait until the computer has room.
+      this.#runner.start(params, followUp, dueFollowUp(followUp, this.#now(), full), [], null, byHand)
       return this.#store.changeFollowUp(id, { status: 'started', reason: null })
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error)
@@ -178,16 +217,27 @@ export class FollowUps {
     }
   }
 
+  /** Whether an account is left here that the follow-ups of a chat may use: a login of its agent, or its own key with a budget. */
+  #hasAccount(lastTurn: Turn | null): boolean {
+    if (!lastTurn) return false
+    const own = this.#store.getAccount(this.#store.goesOnAs(lastTurn).accountId)
+    const works = ({ id, kind, family, budget }: Account) =>
+      family === own.family && (kind === 'login' || (id === own.id && budget !== null))
+    return this.#store.listAccounts().some(works)
+  }
+
   /**
-   * Who works on it: the login that worked in the chat last, with its model, else another login of the same agent with
-   * something left. `null` when there is none now. Never another agent or a key, which only the user chooses.
+   * Who works on it: who worked in the chat last, with its model, else another login of the same agent with something
+   * left. `null` when there is none now. Never another agent, nor another key, which only the user chooses: the one of
+   * the chat only as far as its budget.
    */
   #login({ id: chatId, lastTurn }: Chat): { account: Account; model: string; effort: Turn['effort'] } | null {
     if (!lastTurn) return null
-    const { accountId, model, effort } = lastTurn
+    const { accountId, model, effort } = this.#store.goesOnAs(lastTurn)
     const last = this.#store.getAccount(accountId)
     const works = (account: Account) => {
-      if (account.kind !== 'login' || account.removedAt !== null || isPaused(account, this.#now())) return false
+      if (account.removedAt !== null || isPaused(account, this.#now())) return false
+      if (closedKeyIn(this.#store, chatId, account)) return false
       const { left, sure } = leftNow(account, model)
       return !sure || left !== 0
     }
@@ -201,9 +251,9 @@ export class FollowUps {
   }
 }
 
-/** A time of this computer as agents write it, like "2026-12-23", "2026-12-23 09:00" or with its zone. */
+/** A time of this computer as agents write it, like "2026-12-23", "2026-12-23 09:00", "2026-12-23 9:00 AM" or with its zone. */
 export function timeOf(when: string): number | null {
-  const given = when.trim().replace(/^(\d{4}-\d{2}-\d{2}) (?=\d)/, '$1T')
+  const given = in24Hours(when.trim()).replace(/^(\d{4}-\d{2}-\d{2}) (?=\d)/, '$1T')
   if (!/^\d{4}-\d{2}-\d{2}(T.+)?$/.test(given)) return null
   const at = new Date(given.includes('T') ? given : `${given}T09:00`).getTime()
   return Number.isNaN(at) ? null : at

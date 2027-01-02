@@ -1,5 +1,6 @@
-import type { ReactNode, Ref } from 'react'
+import { type ReactNode, type Ref, useId, useState } from 'react'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
+import iconDisclosure from '../assets/icon-disclosure.svg'
 import { Icon } from '../parts/parts.tsx'
 import styles from './rows.module.css'
 
@@ -16,6 +17,41 @@ export function SettingsHeading({ title, note, action }: { title: string; note?:
   )
 }
 
+/** What only some want to read: a heading that opens it. Closed at first, so that the page says what counts for all. */
+export function SettingsFold({
+  title,
+  note,
+  onClose,
+  children,
+}: {
+  title: string
+  note?: string
+  onClose?: () => void
+  children: ReactNode
+}) {
+  const [open, setOpen] = useState(false)
+  const inside = useId()
+  return (
+    <>
+      <button
+        type="button"
+        className={styles.fold}
+        aria-expanded={open}
+        aria-controls={open ? inside : undefined}
+        onClick={() => {
+          setOpen(!open)
+          if (open) onClose?.()
+        }}
+      >
+        <Icon src={iconDisclosure} size={12} className={styles.foldMark} />
+        <span className={styles.headingTitle}>{title}</span>
+        {note !== undefined && <span className={styles.headingNote}>{note}</span>}
+      </button>
+      {open && <div id={inside}>{children}</div>}
+    </>
+  )
+}
+
 /** A list of Settings / Row or Settings / Account in a card. Each row after the first has a line above it. */
 export function SettingsList({ children, label }: { children: ReactNode; label?: string }) {
   return (
@@ -28,6 +64,7 @@ export function SettingsList({ children, label }: { children: ReactNode; label?:
 /** Settings / Row: one setting with its control on the right. */
 export function SettingsRow({
   name,
+  codeName,
   marks,
   detail,
   code,
@@ -35,6 +72,8 @@ export function SettingsRow({
   control,
 }: {
   name: string
+  /** The name is a command, in Geist Mono, whole. */
+  codeName?: boolean
   /** What stands next to the name, like the chip "this one" of a device. */
   marks?: ReactNode
   /** The quiet line under the name. */
@@ -49,7 +88,7 @@ export function SettingsRow({
     <div className={wrap ? styles.rowWrap : styles.row}>
       <span className={styles.text}>
         {marks === undefined ? (
-          <span className={styles.name}>{name}</span>
+          <span className={codeName ? styles.nameCode : styles.name}>{name}</span>
         ) : (
           <span className={styles.nameLine}>
             <span className={styles.name}>{name}</span>
@@ -65,20 +104,33 @@ export function SettingsRow({
   )
 }
 
-/** Choice: the value of a setting that opens a menu. */
+/** Choice: the value of a setting that opens a menu. `name`: of what, for screen readers, where several say the same. */
 export function Choice({
   label,
+  name,
   open,
+  disabled = false,
   onClick,
   ref,
 }: {
   label: string
+  name?: string
   open: boolean
+  disabled?: boolean
   onClick: () => void
   ref?: Ref<HTMLButtonElement>
 }) {
   return (
-    <button ref={ref} type="button" className={styles.choice} aria-expanded={open} onClick={onClick}>
+    <button
+      ref={ref}
+      type="button"
+      className={styles.choice}
+      aria-label={name && `${name}: ${label}`}
+      aria-haspopup="menu"
+      aria-expanded={open}
+      disabled={disabled}
+      onClick={onClick}
+    >
       <span className={styles.choiceLabel}>{label}</span>
       <Icon src={iconChevronDown} size={12} />
     </button>

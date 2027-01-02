@@ -61,10 +61,37 @@
   mask-image: url("../assets/icon-folder-14.svg");
 }
 
+/* A file that is too large, or one too many, to come with the message: it stays where it is, as its small arrow says. */
+.chipPlace .chipIcon {
+  -webkit-mask-image: url("../assets/icon-file-linked-14.svg");
+  mask-image: url("../assets/icon-file-linked-14.svg");
+}
+
 /* A secret of the task: its name with a key, never its value. */
 .chipSecret .chipIcon {
   -webkit-mask-image: url("../assets/icon-key-18.svg");
   mask-image: url("../assets/icon-key-18.svg");
+}
+
+/* Something of Vecdo that was picked from a list for Vecdo Bot: a project, an account, a task or a skill. */
+.chipRef[data-ref="project"] .chipIcon {
+  -webkit-mask-image: url("../assets/icon-repository.svg");
+  mask-image: url("../assets/icon-repository.svg");
+}
+
+.chipRef[data-ref="login"] .chipIcon {
+  -webkit-mask-image: url("../assets/icon-you.svg");
+  mask-image: url("../assets/icon-you.svg");
+}
+
+.chipRef[data-ref="task"] .chipIcon {
+  -webkit-mask-image: url("../assets/icon-chat.svg");
+  mask-image: url("../assets/icon-chat.svg");
+}
+
+.chipRef[data-ref="skill"] .chipIcon {
+  -webkit-mask-image: url("../assets/icon-skills.svg");
+  mask-image: url("../assets/icon-skills.svg");
 }
 
 /*

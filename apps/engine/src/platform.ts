@@ -1,7 +1,10 @@
 import { accessSync, constants, existsSync, readlinkSync, realpathSync, symlinkSync } from 'node:fs'
+import { statfs } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { delimiter, isAbsolute, join, resolve, sep, win32 } from 'node:path'
-import { type ChildProcess, spawn } from './processes.ts'
+import { basename, delimiter, dirname, isAbsolute, join, resolve, sep, win32 } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { RequestError } from '@vecdo/protocol'
+import { type ChildProcess, execFileSync, spawn } from './processes.ts'
 import { askJobToStop, isAppExecutionAlias, JOB_STOP_MS, SHELL_OPTIONS } from './windows-helper.ts'
 
 // What differs between the systems the engine runs on, in one place, so that the rest of the engine reads the same on
@@ -25,11 +28,28 @@ export function samePath(a: string, b: string): boolean {
   return isWindows ? resolve(a).toLowerCase() === resolve(b).toLowerCase() : a === b
 }
 
+/** The one of some folders that is the same as `path`, in the letters that it has there. */
+export const sameIn = (folders: readonly string[], path: string): string | undefined =>
+  folders.find((folder) => samePath(folder, resolve(path)))
+
 /** Whether `path` is `folder` or lies in it, as the file system of this computer compares names. */
 export function isInside(folder: string, path: string): boolean {
   const [inFolder, inPath] = isWindows ? [folder.toLowerCase(), path.toLowerCase()] : [folder, path]
   const parent = inFolder.endsWith(sep) ? inFolder : `${inFolder}${sep}`
   return inPath === inFolder || inPath.startsWith(parent)
+}
+
+/** A path of Git Bash on Windows with its drive as a folder, like /c/work, as Windows names it, like C:/work. */
+export const withDrive = (path: string): string =>
+  isWindows ? path.replace(/^\/([a-z])(?:\/|$)/i, (_, drive: string) => `${drive.toUpperCase()}:/`) : path
+
+/** A path to compare where a disk may not tell capitals and the forms of a letter apart, like those of macOS. */
+export const inAnyCapitals = (path: string): string => path.normalize('NFC').toLowerCase()
+
+/** How much room the user has on the disk of `folder`, in bytes, `null` when the system does not say. */
+export async function freeOn(folder: string): Promise<number | null> {
+  const space = await statfs(folder).catch(() => null)
+  return space ? space.bavail * space.bsize : null
 }
 
 /**
@@ -52,8 +72,12 @@ export function linkTargetOf(path: string): string {
  * The whole path of a program in a folder of `PATH`, `null` when none has it. `usable`: whether a program found can be
  * taken, or else the next folder is looked at.
  */
-export function findOnPath(name: string, usable: (file: string) => boolean = () => true): string | null {
-  for (const folder of (process.env.PATH ?? '').split(delimiter)) {
+export function findOnPath(
+  name: string,
+  usable: (file: string) => boolean = () => true,
+  folders = (process.env.PATH ?? '').split(delimiter),
+): string | null {
+  for (const folder of folders) {
     if (!folder) continue
     const file = join(folder, name)
     try {
@@ -62,6 +86,52 @@ export function findOnPath(name: string, usable: (file: string) => boolean = () 
     } catch {}
   }
   return null
+}
+
+/**
+ * GIT_CONFIG_PARAMETERS, the variable of `git -c`, with which git takes paths of more than 260 characters on Windows
+ * (`core.longpaths`), after what the user has in it. The folder of a task is deeper than their own checkout, so a
+ * repository that works there could not be checked out here at all ("Filename too long"), and no task began.
+ */
+export const withLongPaths = (own = process.env.GIT_CONFIG_PARAMETERS) =>
+  own?.includes('core.longpaths') ? own : [own, "'core.longpaths=true'"].filter(Boolean).join(' ')
+
+/** What `cmd.exe` reads itself in the line with which it starts a .cmd, also between quotes. */
+const READ_BY_CMD = /[&|<>^"%!\r\n]/
+
+/**
+ * The command of a program as the helper can start it on Windows, where only an .exe starts by its name: what npm
+ * installs is a .cmd there, npx itself too, and a server that every guide starts with "npx" never ran. npm and npx are
+ * started as their own .cmd does it, by Node.js, so that every argument stays as it is, like an address with a "&". Any
+ * other .cmd runs in `cmd.exe`, which would read some characters itself, so a command with one of those is refused.
+ * What is not found stays as it is, and Windows says so. `path`: the folders to look in, as in `PATH`.
+ */
+export function startable(command: string[], path = process.env.PATH ?? ''): string[] {
+  const [name = '', ...args] = command
+  const named = /[\\/]/.test(name)
+  if (named && !isAbsolute(name)) return command
+  const find = (file: string) =>
+    named ? (existsSync(file) ? file : null) : findOnPath(file, startsInHelper, path.split(delimiter))
+  const ending = /\.(exe|com|cmd|bat)$/i.exec(name)?.[1]?.toLowerCase()
+  const program = ending ? null : find(`${name}.exe`)
+  if (program) return [program, ...args]
+  const batch =
+    ending === 'cmd' || ending === 'bat' ? find(name) : ending ? null : (find(`${name}.cmd`) ?? find(`${name}.bat`))
+  if (!batch) return command
+  const tool = /^(npm|npx)\.cmd$/i.exec(basename(batch))?.[1]?.toLowerCase()
+  const script = join(dirname(batch), 'node_modules', 'npm', 'bin', `${tool}-cli.js`)
+  if (tool && existsSync(script)) {
+    const beside = join(dirname(batch), 'node.exe')
+    const node = existsSync(beside) ? beside : findOnPath('node.exe', startsInHelper, path.split(delimiter))
+    if (node) return [node, script, ...args]
+  }
+  if ([batch, ...args].some((part) => READ_BY_CMD.test(part)))
+    throw new RequestError(
+      'invalid',
+      `Windows cannot start ${name} with these arguments: it is a .cmd file, for which cmd.exe reads & | < > ^ " % and ! itself. Start its program directly instead, like "node" with the path of its script.`,
+    )
+  // With "call", as cmd.exe takes the quotes of a path away that comes first in its line.
+  return [systemProgram('cmd.exe'), '/d', '/c', 'call', batch, ...args]
 }
 
 /**
@@ -87,10 +157,42 @@ export function cliFolders(): string[] {
 const PROGRAMS = ['git', 'gh', 'docker', 'pwsh', 'winget', 'ssh'] as const
 const found = new Map<(typeof PROGRAMS)[number], string | null>()
 
+/** The git that every Mac has, also one without git, where it is only an offer, see `isOffer`. */
+const GIT_OF_MACOS = '/usr/bin/git'
+
+/** The folder with the developer tools of Apple, as `xcode-select` says it, which opens nothing. `null` without any. */
+function developerTools(): string | null {
+  try {
+    const stdio: ('ignore' | 'pipe')[] = ['ignore', 'pipe', 'ignore']
+    return execFileSync(systemProgram('xcode-select'), ['-p'], { encoding: 'utf8', timeout: 5_000, stdio }).trim()
+  } catch {
+    return null
+  }
+}
+
+/** Whether the developer tools were there once: they are asked for only until then. */
+let hasTools = false
+
 /**
- * Finds the programs that the engine runs itself, outside the guard: when it starts, before any agent runs, and on
- * Windows again after git was installed. PATH keeps only whole paths: a folder like `.` would name the folder that a
- * program runs in, like a workspace, where an agent can make one (the review of 2026-12-11).
+ * Whether a git is none, but the offer of macOS to install one: without the developer tools, whatever starts it opens a
+ * window of Apple in front of the user, who asked for nothing. So it is never started to find out. `tools`: other ones
+ * in tests.
+ */
+export function isOffer(git: string, tools: (() => string | null) | null = null): boolean {
+  if (process.platform !== 'darwin' || git !== GIT_OF_MACOS || (hasTools && !tools)) return false
+  const folder = (tools ?? developerTools)()
+  const isThere = folder !== null && existsSync(join(folder, 'usr', 'bin', 'git'))
+  if (!tools) hasTools = isThere
+  return !isThere
+}
+
+/** The git that is first on PATH, but for the offer of macOS. */
+export const gitOnPath = (): string | null => findOnPath(isWindows ? 'git.exe' : 'git', (file) => !isOffer(file))
+
+/**
+ * Finds the programs that the engine runs itself, outside the guard: when it starts, before any agent runs, and again
+ * after git or the program of GitHub was installed. PATH keeps only whole paths: a folder like `.` would name the folder
+ * that a program runs in, like a workspace, where an agent can make one (the review of 2026-12-11).
  */
 export function findPrograms(): void {
   process.env.PATH = (process.env.PATH ?? '').split(delimiter).filter(isAbsolute).join(delimiter)
@@ -98,8 +200,19 @@ export function findPrograms(): void {
   // nothing else, like winget, which runs only outside of it (install.ts). PowerShell never takes one (`powerShell`).
   for (const name of PROGRAMS) {
     const file = isWindows ? `${name}.exe` : name
-    found.set(name, findOnPath(file, startsInHelper) ?? findOnPath(file))
+    const isOne = (path: string) => name !== 'git' || !isOffer(path)
+    found.set(name, findOnPath(file, (path) => startsInHelper(path) && isOne(path)) ?? findOnPath(file, isOne))
   }
+}
+
+/**
+ * A program that Vecdo got itself after the engine had started, which everything finds from now on. At the end of PATH, so
+ * that one of the user always counts more, and the others stay as they were found before any agent ran.
+ */
+export function takeProgram(name: (typeof PROGRAMS)[number], path: string): void {
+  if (!isAbsolute(path)) throw new Error(`${path} is no whole path`)
+  process.env.PATH = [process.env.PATH, dirname(path)].filter(Boolean).join(delimiter)
+  found.set(name, path)
 }
 
 /** What `findPrograms` found for each program, for the diagnostics: its whole path, `null` when it was not there. */
@@ -113,13 +226,20 @@ export function foundProgram(name: (typeof PROGRAMS)[number]): string | null {
 }
 
 /**
+ * The git of a Mac that has none, which fails as a missing program does: by its name it would be the offer of macOS,
+ * which opens a window. It is in a folder of macOS in which nobody can make anything, so that no git is there that
+ * `findPrograms` did not find, like that of Homebrew on a Mac with an Intel chip, or one that an agent made.
+ */
+const GIT_TO_COME = '/usr/bin/none/git'
+
+/**
  * A program that the engine runs itself, outside the guard: by the whole path that `findPrograms` found, never by its
  * name, which an agent could give a program in a folder that comes earlier on PATH, or on Windows in the folder that it
  * runs in, which is looked at first there. By its name only when it was not there then, like a CLI installed later; the
  * guard keeps the folders of PATH closed too (`closedPrograms`).
  */
 export function program(name: 'git' | 'gh' | 'docker' | 'ssh'): string {
-  return foundProgram(name) ?? name
+  return foundProgram(name) ?? (name === 'git' && process.platform === 'darwin' ? GIT_TO_COME : name)
 }
 
 /** The git that the engine runs itself, see `program`. */
@@ -137,10 +257,36 @@ export function sshCommand(): string {
 }
 
 /**
+ * With these git asks nobody for a sign-in, neither in a terminal that nobody sees nor in a window. Without the second,
+ * the Git Credential Manager, which comes with Git for Windows, opens "Connect to GitHub" in front of the user, whatever
+ * they do then, and git waits for it. What it keeps of an earlier sign-in still counts. For all that Vecdo starts by
+ * itself, also agents and their commands, but not for the terminal of the user, where they sign in.
+ */
+export function gitAsksNobody(windows = isWindows): Record<string, string> {
+  const quiet = { GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' }
+  // Git Bash, as a login shell, names a program with a window here, unless one is named already, and git asks that one
+  // when its credential manager may not. One of the user stays: it may know the password without asking.
+  return windows && !process.env.SSH_ASKPASS ? { ...quiet, SSH_ASKPASS: 'false' } : quiet
+}
+
+/**
+ * The same for the git of the engine that talks to a server, which waits for no host key of ssh either. `userAsked`: the
+ * user just asked for exactly this themselves, and the window is how they sign in for it.
+ */
+export function serverEnv({ userAsked = false } = {}): Record<string, string> {
+  const quiet = { GIT_TERMINAL_PROMPT: '0', GIT_SSH_COMMAND: sshCommand() }
+  return userAsked ? quiet : { ...gitAsksNobody(), ...quiet }
+}
+
+/** What git said, without the line of its credential manager that it may not ask: the next one says what is missing. */
+export const whatGitSaid = (said: string): string =>
+  said.replace(/^.*user interactivity has been disabled.*(?:\r?\n|$)/gim, '').trim()
+
+/**
  * The folders of the programs of the system, which only an administrator can change: never a folder of PATH that the
  * user may write in, and so an agent outside the guard, like ~/.local/bin or /opt/homebrew/bin. NixOS has its own.
  */
-const SYSTEM_FOLDERS = isWindows
+export const SYSTEM_FOLDERS = isWindows
   ? [join(process.env.SystemRoot || 'C:\\Windows', 'System32')]
   : ['/usr/bin', '/bin', '/usr/sbin', '/sbin', '/run/current-system/sw/bin']
 
@@ -235,6 +381,24 @@ export function inShell(command: string): string[] {
 
 export { SHELL_OPTIONS }
 
+/** How long what a program left running may still write into its output, once the program itself has ended. */
+const LEFT_OUTPUT_MS = 6_000
+
+/**
+ * Closes the output of a program a moment after the program has ended, so that its `close` always comes. A program that it
+ * started in a session of its own, like a server with `setsid`, is not in its group: `killTree` does not reach it, and
+ * it holds that output for as long as it runs. Whoever waits for the end of the output would wait for ever, like a
+ * task, its Stop and the end of the engine.
+ */
+export function endsWithItsProgram(child: ChildProcess): void {
+  child.once('exit', () => {
+    setTimeout(() => {
+      child.stdout?.destroy()
+      child.stderr?.destroy()
+    }, LEFT_OUTPUT_MS).unref()
+  })
+}
+
 /** How long after the helper should have ended its job `killTree` ends it itself. */
 const FOR_SURE_MS = 1_000
 
@@ -274,4 +438,40 @@ export function killTree(child: ChildProcess, signal: NodeJS.Signals = 'SIGTERM'
   try {
     process.kill(-child.pid, signal)
   } catch {} // the whole group has ended
+}
+
+/** How long a program has to end by itself after a polite end, and how long the system has after that to end it. */
+const END_GRACE_MS = 3_000
+/** How often `endTree` looks whether all of it has ended. */
+const END_LOOK_MS = 50
+
+/**
+ * Ends a process and everything it started as `killTree` does, politely first, and waits until nothing of it runs any
+ * more, so that whoever waits can change what it worked on: a program that has a lock of its own gives it back then. What
+ * does not listen is ended for sure after a moment, and this never waits longer than twice that. On Windows, which has
+ * no groups, only the process itself can be looked at.
+ */
+export async function endTree(child: ChildProcess, graceMs = END_GRACE_MS): Promise<void> {
+  const { pid } = child
+  if (pid === undefined) return
+  const runs = () => {
+    if (isWindows) return child.exitCode === null && child.signalCode === null
+    try {
+      return process.kill(-pid, 0)
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code !== 'ESRCH' // also one of its programs that runs as another user
+    }
+  }
+  if (!runs()) return
+  killTree(child)
+  const started = Date.now()
+  let forSure = false
+  while (runs() && Date.now() - started < 2 * graceMs) {
+    if (!forSure && Date.now() - started >= graceMs) {
+      forSure = true
+      killTree(child, 'SIGKILL')
+      if (isWindows) child.kill('SIGKILL') // where taskkill did not work
+    }
+    await sleep(END_LOOK_MS)
+  }
 }

@@ -1,3 +1,4 @@
+import { isOfWindows, namesIn, wayFrom } from '../../shared/paths.ts'
 import type { TaskFile } from '../panel/files.ts'
 import type { ToolStep } from './transcript.ts'
 
@@ -18,15 +19,24 @@ export interface PlaceInTask {
   path: string
 }
 
-/** A path as the shell reads it from `from`, with `.` and `..` worked out. */
+/**
+ * A path as the shell reads it from `from`, with `.` and `..` worked out. On Windows also as Git Bash writes it, in which
+ * agents run commands there: `/c/Code` for `C:\Code`.
+ */
 export function resolvePath(from: string, path: string): string {
-  const parts: string[] = []
-  for (const part of (path.startsWith('/') ? path : `${from}/${path}`).split('/')) {
+  const windows = isOfWindows(from)
+  const written = windows ? path.replace(/^\/([a-z])(?=\/|$)/i, (_, drive: string) => `${drive.toUpperCase()}:`) : path
+  const isWhole = windows ? isOfWindows(written) : written.startsWith('/')
+  // `\temp` is a folder of the same drive.
+  const start = isWhole ? [] : windows && /^[\\/]/.test(written) ? namesIn(from).slice(0, 1) : namesIn(from)
+  const parts = [...start]
+  for (const part of written.split(windows ? /[\\/]/ : '/')) {
     if (!part || part === '.') continue
     if (part === '..') parts.pop()
     else parts.push(part)
   }
-  return `/${parts.join('/')}`
+  if (!windows) return `/${parts.join('/')}`
+  return `${(isWhole ? written : from).startsWith('\\\\') ? '\\\\' : ''}${parts.join('\\')}`
 }
 
 /** Where a path of a step is among the folders of the task, read from the task's own folder. `null` outside of them. */
@@ -36,9 +46,8 @@ export function placeOf(path: string, places: TaskPlace[]): PlaceInTask | null {
   const whole = resolvePath(own.path, path)
   // The deepest first, in case one folder is inside another.
   for (const place of places.toSorted((a, b) => b.path.length - a.path.length)) {
-    if (whole === place.path) return { repository: place.repository, path: '' }
-    if (whole.startsWith(`${place.path}/`))
-      return { repository: place.repository, path: whole.slice(place.path.length + 1) }
+    const way = wayFrom(place.path, whole)
+    if (way !== null) return { repository: place.repository, path: way }
   }
   return null
 }

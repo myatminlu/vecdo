@@ -14,9 +14,11 @@ import {
 import { basename, dirname, join, sep } from 'node:path'
 import { type ChatEvent, FULL_ACCESS, PERMISSION } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
+import type { TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { Attachments } from '../src/attachments.ts'
 import { startEngine } from '../src/engine.ts'
+import { ENOUGH_INSTRUCTIONS } from '../src/enough-words.ts'
 import { type Guard, macGuard } from '../src/guard.ts'
 import { holdersOf, windowsHelper } from '../src/windows-helper.ts'
 import {
@@ -29,22 +31,34 @@ import {
   temporaryFolder,
   temporaryRepository,
   textOf,
+  timeLeft,
 } from './helpers.ts'
 
 // From the chat, an agent works with the tasks of Vecdo when the user asks it to: it reads them without asking, and
 // starts, tells and stops them after the user has said yes.
+
+/** As long as the test may still take, see `timeLeft`. */
+const patiently = timeLeft()
 
 /**
  * An engine with the echo agent, which uses a tool of the hub with "tool <name> <arguments>". `guard`: the data guard
  * of the engine, none unless a test is about it.
  */
 async function setup(guard: Guard = (command: string[]) => command) {
-  const echo = echoAdapter({ delayMs: 0 })
+  const echoes = echoAdapter({ delayMs: 0 })
+  /** What Vecdo reads in the words of the user when a task is stopped after them, one after the other. Else nothing. */
+  const reads: string[] = []
+  const read = () => reads.shift() ?? JSON.stringify({ says: 'no', why: 'They say nothing of that.' })
+  const echo = {
+    ...echoes,
+    run: (input: TurnInput) =>
+      echoes.run(input.instructions === ENOUGH_INSTRUCTIONS ? { ...input, text: read() } : input),
+  }
   const data = join(temporaryFolder(), 'data')
   const engine = await startEngine(
     data,
-    { echo, claude: echo, codex: echo, antigravity: echo },
-    { secrets: memorySecrets(), guard },
+    { echo, claude: { ...echo, keyPattern: /^sk-test-/ }, codex: echo, antigravity: echo },
+    { secrets: memorySecrets(), guard, startLine: { gapMs: 0 } },
   )
   onTestFinished(() => engine.close())
   const client = await connect(engine)
@@ -82,7 +96,7 @@ async function setup(guard: Guard = (command: string[]) => command) {
     await client.request('decision.answer', { id: asked.id, answer })
     return asked
   }
-  return { client, accountId, project, task, answerIn, data }
+  return { client, accountId, project, task, answerIn, data, reads }
 }
 
 const tool = (name: string, args: object = {}) => `tool ${name} ${JSON.stringify(args)}`
@@ -99,24 +113,55 @@ test('an agent reads the projects, tasks and accounts without asking', async () 
   const login = await task('Login page')
   await login.say('Build the login page with a magic link')
   const here = await task('Overview')
+  // Once Vecdo knows that the project is not on GitHub, where a pull request of it could still be open.
+  await vi.waitFor(
+    async () => {
+      const chats = await client.request('chat.list', {})
+      expect(chats.find(({ id }) => id === login.chat.id)?.state?.is).toBe('done')
+    },
+    { timeout: patiently(), interval: 50 },
+  )
 
   const projects = await here.say(tool('list_projects'))
   expect(projects).toContain(`${project.name} (id ${project.id})`)
   expect(projects).toContain('2 tasks')
   const tasks = await here.say(tool('list_tasks'))
-  expect(tasks).toMatch(/- Overview \(this task\) \(id [^)]+\): running/)
+  expect(tasks).toMatch(/- Overview \(this task\) \(id [^)]+\): working/)
   expect(tasks).toMatch(/- Login page \(id [^)]+\): finished, branch \S+, Echo Work echo/)
   expect(tasks).toContain('Asked: Build the login page with a magic link')
   expect(await here.say(tool('read_task', { task: 'login page' }))).toContain(
     '**User:** Build the login page with a magic link',
   )
   expect(await here.say(tool('list_accounts'))).toMatch(
-    /- Echo Work \(id [^)]+\): Echo, login, 100% left\. Models: echo \(default\)/,
+    /- Echo Work \(id [^)]+\): Echo account, 100% left\. Models: echo \(default\)/,
   )
   expect(await here.say(tool('read_task', { task: 'Nothing like it' }))).toBe(
     'Failed: There is no task "Nothing like it". list_tasks shows them.',
   )
   expect(await client.request('decision.list', {})).toEqual([])
+})
+
+test('a task is found by the name that the user sees and by the one that it was made with, and none is taken for another', async () => {
+  const { client, project, task } = await setup()
+  const called = async (made: string, title: string) => {
+    const workspace = await client.request('workspace.create', { id: randomUUID(), projectId: project.id, name: made })
+    return (await client.request('chat.create', { id: randomUUID(), workspaceId: workspace.id, title })).id
+  }
+  const board = await called('Three designs', 'Board as columns')
+  const here = await task('Overview')
+  // The list has the name that stands in the sidebar.
+  const tasks = await here.say(tool('list_tasks'))
+  expect(tasks).toContain(`- Board as columns (id ${board})`)
+  expect(tasks).not.toContain('Three designs')
+  const reads = (which: string) => here.say(tool('read_task', { task: which }))
+  for (const name of ['board as COLUMNS', 'Three designs', board])
+    expect(await reads(name)).toContain(`Board as columns (id ${board})`)
+  // Nobody can tell which of the two is meant once another one has the name that this one had.
+  const other = await called('Later', 'Three designs')
+  expect(await reads('Three designs')).toBe(
+    `Failed: Several tasks are or were called "Three designs": ${board} "Board as columns", ${other} "Three designs". Use the id.`,
+  )
+  expect(await reads(other)).toContain(`Three designs (id ${other})`)
 })
 
 test('what an agent splits off takes the model of the settings, unless the agent names one', async () => {
@@ -181,6 +226,52 @@ test('an agent starts a new task after the user says yes, with the account and m
   expect(workspaces.map(({ name }) => name).sort()).toEqual(['Payments', 'Planning'])
 })
 
+test('an agent spends no API key of the user that they did not choose for it, whatever else they allowed', async () => {
+  const { client, project, task, answerIn } = await setup()
+  const key = randomUUID()
+  await client.request('account.add', {
+    ...{ id: key, family: 'claude', label: 'Work key', home: null },
+    key: { secret: 'sk-test-1234567890', budget: 20 },
+  })
+  await client.request('account.check', { id: key })
+  const here = await task('Plan')
+  const made = async () => (await client.request('workspace.list', {})).map(({ name }) => name).toSorted()
+  const tasks = (...names: string[]) =>
+    tool('new_tasks', { tasks: names.map((name) => ({ name, task: 'x', ...(name === 'Paid' && { account: key }) })) })
+  const one = tool('new_task', { name: 'Paid', task: 'x', account: 'Work key' })
+  /** What it wants is asked, with the name of the key in the question, and the user says no. */
+  const refused = async (line: string, title: string) => {
+    const said = here.say(line)
+    expect((await answerIn(here.chat.id, PERMISSION.no)).title).toBe(title)
+    expect(await said).toContain('The user did not allow this')
+  }
+
+  // A yes for the task to several tasks is one to those with a login.
+  expect(await here.say(tasks('One', 'Two'), PERMISSION.forTask)).toContain('Started the task "Two"')
+  expect(await here.say(tasks('Three', 'Four'))).toContain('Started the task "Four"')
+  await refused(tasks('Five', 'Paid'), `Start 2 tasks in ${project.name} with Work key`)
+  // Neither Full access nor a bypass of all permissions is a word about money.
+  await client.request('project.access', { id: project.id, access: 'full' })
+  expect(await here.say(tasks('Five', 'Six'))).toContain('Started the task "Six"')
+  await refused(tasks('Seven', 'Paid'), `Start 2 tasks in ${project.name} with Work key`)
+  await refused(one, 'Start a new task with Work key · Echo')
+  await client.request('project.access', { id: project.id, access: 'guarded' })
+  await here.say('run git push origin main — Pushes it', PERMISSION.everything)
+  await refused(one, 'Start a new task with Work key · Echo')
+  expect(await made()).toEqual(['Five', 'Four', 'One', 'Plan', 'Six', 'Three', 'Two'])
+
+  // The key that the user chose for a task is no choice of its agent: what it splits off works with it too.
+  await client.request('project.access', { id: project.id, access: 'full' })
+  const paid = await task('Own')
+  const start = { id: randomUUID(), chatId: paid.chat.id, accountId: key, model: 'echo' }
+  await client.request('turn.start', { ...start, text: tool('new_task', { name: 'Part', task: 'x' }) })
+  await ended(paid.events, 1)
+  expect(textOf(paid.events)).toContain('Started the task "Part"')
+  const part = (await client.request('chat.list', {})).find(({ title }) => title === 'Part')
+  expect(part?.lastTurn?.accountId).toBe(key)
+  expect(await client.request('decision.list', { status: 'waiting' })).toEqual([])
+})
+
 test('a new task that the user does not allow is not made', async () => {
   const { client, task } = await setup()
   const here = await task('Planning')
@@ -212,8 +303,27 @@ test('an agent tells another task something, and stops it, after the user says y
   await answerIn(here.chat.id, PERMISSION.once)
   expect(await stopped).toBe('Stopped "Busy".')
   await ended(busy.events)
+  expect(busy.events.at(-1)?.event).toEqual({ type: 'turn.stopped', by: 'user', byTask: true })
+  expect(await here.say(tool('stop_task', { task: 'busy' }))).toContain('"Busy" does not work now (stopped).')
+})
+
+test('a task that the user has an agent stop is stopped without a question, and only they let it go on', async () => {
+  const { client, task, reads } = await setup()
+  const busy = await task('Busy')
+  await busy.start('ask Which way? | Left | Right')
+  await vi.waitFor(() => expect(busy.events.some(isType('decision.asked'))).toBe(true), { timeout: 10_000 })
+  const here = await task('Boss')
+  reads.push(JSON.stringify({ says: 'yes', for: 'now', words: 'stop_task', why: 'They want it to wait.' }))
+  expect(await here.say(tool('stop_task', { task: 'busy' }))).toContain(
+    'Yes, the user wants the work in "Busy" to rest for now',
+  )
+  await ended(busy.events)
+  // It is their Stop, and not one of the agent.
   expect(busy.events.at(-1)?.event).toEqual({ type: 'turn.stopped', by: 'user' })
-  expect(await here.say(tool('stop_task', { task: 'busy' }))).toBe('"Busy" does not work now (stopped).')
+  const go = tool('message_task', { task: 'busy', message: 'Take the left one' })
+  expect(await here.say(go)).toContain('The user stopped the work in "Busy" at')
+  expect(await client.request('decision.list', { status: 'waiting' })).toEqual([])
+  expect(busy.events.filter(isType('turn.started'))).toHaveLength(1)
 })
 
 test('an agent switches the folder of the project to another branch, after the user has read what that does', async () => {
@@ -286,6 +396,13 @@ test('an agent shows a file it made in the chat, like a screenshot of the app it
     title: null,
     from: join(here.workspace.path, 'shot.png'),
   })
+  if (process.platform === 'win32') {
+    // As an agent writes it that runs its commands in Git Bash.
+    const shot = join(here.workspace.path, 'shot.png')
+    const inBash = shot.replaceAll('\\', '/').replace(/^([a-z]):/i, (_, drive: string) => `/${drive.toLowerCase()}`)
+    expect(await here.say(tool('show_file', { path: inBash }))).toBe('The user sees shot.png in the chat now.')
+    expect(here.events.filter(isType('file.shown')).at(-1)?.event).toMatchObject({ from: shot })
+  }
   // A copy: the chat still has it when the agent's file is gone.
   rmSync(join(folder, 'login.png'))
   const id = shown?.type === 'file.shown' ? shown.file.id : ''
@@ -505,7 +622,7 @@ test.runIf(process.platform === 'darwin')(
     const { task, data } = await setup(macGuard)
     const here = await task('Login page')
     const closed = (name: string) =>
-      `Vecdo does not show ${name}: agents may not read it, like the key of the engine or the login of another account`
+      `Vecdo does not show ${name}: agents may not read it, like the key of the engine or the sign-in of another account`
     const key = join(data, 'engine.json')
     expect(readFileSync(key, 'utf8')).toContain('token')
     expect(await here.say(tool('show_file', { path: key }))).toContain(closed('engine.json'))
@@ -523,7 +640,7 @@ test.runIf(process.platform === 'darwin')(
     const secret = join(data, 'secrets', here.chat.id, 'test-admin')
     expect(readFileSync(secret, 'utf8')).toBe('Xy7!pq9Z')
     const never = (name: string) =>
-      `Vecdo does not show ${name}: it holds passwords, keys or logins, which agents never read and the chat never keeps`
+      `Vecdo does not show ${name}: it holds passwords, keys or sign-ins, which agents never read and the chat never keeps`
     expect(await here.say(tool('show_file', { path: secret }))).toContain(never('test-admin'))
     symlinkSync(secret, join(here.workspace.path, 'shot.png'))
     expect(await here.say(tool('show_file', { path: 'shot.png' }))).toContain(never('shot.png'))
@@ -560,7 +677,7 @@ test.runIf(process.platform === 'darwin')(
     writeFileSync(login, '{"tokens":"of another account"}')
     symlinkSync(login, join(here.workspace.path, 'other.png'))
     const closed = (name: string) =>
-      `Vecdo does not show ${name}: agents may not read it, like the key of the engine or the login of another account`
+      `Vecdo does not show ${name}: agents may not read it, like the key of the engine or the sign-in of another account`
     const ask = (picture: string) =>
       tool('ask_user', {
         question: 'Which form?',
@@ -645,12 +762,48 @@ test('an agent splits a job into several tasks with one question, and they work 
     ({ name }) => name === 'Login tests',
   )
   expect(tests?.leadChatId).toBe(here.chat.id)
-  // Too many at once, or without what to do, is refused before anyone is asked.
-  const many = Array.from({ length: 11 }, (_, n) => ({ task: `Step ${n}` }))
-  expect(await here.say(tool('new_tasks', { tasks: many }))).toContain('At most 10 tasks at once')
+  // As many as the work has parts, in one question that has all of them. One without what to do is refused before that.
+  const many = Array.from({ length: 24 }, (_, n) => ({ task: `Step ${n}`, name: `Part ${n}` }))
+  const split = here.say(tool('new_tasks', { tasks: many }))
+  const all = await answerIn(here.chat.id, PERMISSION.no)
+  expect(all.title).toBe(`Start 24 tasks in ${project.name}`)
+  expect(all.detail).toContain('24. "Part 23", Echo Work')
+  await split
   expect(await here.say(tool('new_tasks', { tasks: [{ name: 'Empty' }] }))).toContain(
     'Task 1: Say what the new task should do',
   )
+})
+
+test.each(['Stop', 'Pause all'])('%s ends what has not begun yet of several tasks', async (press) => {
+  const { client, project, task, answerIn } = await setup()
+  const here = await task('Plan')
+  const made = async () =>
+    (await client.request('workspace.list', { projectId: project.id })).filter(({ name }) => name.startsWith('Part'))
+  const tasks = Array.from({ length: 12 }, (_, n) => ({ task: `Step ${n}`, name: `Part ${n}` }))
+  const said = here.say(tool('new_tasks', { tasks })).catch(() => '')
+  await answerIn(here.chat.id, PERMISSION.once)
+  await vi.waitFor(async () => expect((await made()).length).toBeGreaterThan(0), { timeout: patiently(), interval: 5 })
+  const [chat] = await client.request('chat.list', { workspaceId: here.workspace.id })
+  await (press === 'Stop'
+    ? client.request('turn.stop', { id: chat?.lastTurn?.id ?? '' })
+    : client.request('pause.start', { id: randomUUID(), chatIds: null }))
+  if (press === 'Stop') await said
+  // What was made and not begun is gone again: its folder takes as long to go as git needs for that on this computer.
+  const begun = () =>
+    vi.waitFor(
+      async () => {
+        const left = await made()
+        const chats = await Promise.all(left.map(({ id }) => client.request('chat.list', { workspaceId: id })))
+        expect(chats.map((own) => own.map(({ lastTurn }) => lastTurn !== null))).toEqual(left.map(() => [true]))
+        return left.map(({ id }) => id).toSorted()
+      },
+      { timeout: patiently(), interval: 50 },
+    )
+  const left = await begun()
+  expect(left.length).toBeLessThan(tasks.length)
+  // And nothing more begins.
+  await new Promise((resolve) => setTimeout(resolve, 1_000))
+  expect(await begun()).toEqual(left)
 })
 
 test('an agent changes another project too, after the user says yes, and goes on in a turn where it can', async () => {
@@ -722,6 +875,13 @@ notOnWindowsYet(
     const here = await task('Simulator')
     const run = (command: string, why = 'The simulator is outside the guard') =>
       tool('run_outside_guard', { command, why })
+    /** It was tried in the guard before, which stopped it: only then is it asked. */
+    const blocked = (command: string) => here.say(`run ${command} — fails: Operation not permitted`)
+
+    // Before that nobody is asked, and its agent is told to try it.
+    expect(await here.say(run('pwd; echo booted; exit 3'))).toContain('did not see this command run in the guard')
+    expect(await client.request('decision.list', {})).toEqual([])
+    await blocked('pwd; echo booted; exit 3')
 
     // Once: it runs in the folder of the task, as the user, and the project stays guarded.
     const start = here.say(run('pwd; echo booted; exit 3'))
@@ -732,6 +892,7 @@ notOnWindowsYet(
       title: 'Run outside the data guard',
       detail: 'pwd; echo booted; exit 3',
       about: 'The simulator is outside the guard',
+      tried: { state: 'blocked', said: 'Operation not permitted' },
     })
     expect(asked.options.map(({ label }) => label)).toEqual([PERMISSION.once, FULL_ACCESS, PERMISSION.no])
     expect(asked.also).toEqual([])
@@ -742,12 +903,14 @@ notOnWindowsYet(
 
     // Refused: nothing runs, and the agent hears not to get around it.
     const marker = join(here.workspace.path, 'ran.txt')
+    await blocked(`touch ${marker}`)
     const refusing = here.say(run(`touch ${marker}`))
     await answerIn(here.chat.id, 'Not now, use the guard')
     expect(await refusing).toContain('The user did not let this run outside the data guard. They said: Not now')
     expect(existsSync(marker)).toBe(false)
 
     // Full access: it runs, the project keeps it, and the next one asks nothing.
+    await blocked('echo first')
     const full = here.say(run('echo first'))
     await answerIn(here.chat.id, FULL_ACCESS)
     expect(await full).toContain(`The user gave ${project.name} Full access`)
@@ -840,11 +1003,13 @@ test.skipIf(process.platform === 'win32' && !windowsHelper())(
     const lock = join(git('rev-parse', '--absolute-git-dir'), 'index.lock')
     writeFileSync(join(here.workspace.path, '.gitattributes'), 'slow.txt filter=slow\n')
     writeFileSync(join(here.workspace.path, 'slow.txt'), 'slow\n')
-    // git holds the lock of the index while the filter of the file runs.
-    const command = `git -c filter.slow.clean='sleep 60; cat' add slow.txt`
+    // git holds the lock of the index while the filter of the file runs, which says that its program has begun: see
+    // `slowAdd` in windows-stop.test.ts.
+    const command = `git -c filter.slow.clean='sleep 60 & echo yes > started; wait; cat' add slow.txt`
+    const isHeld = () => existsSync(lock) && existsSync(join(here.workspace.path, 'started'))
     const turn = await here.start(tool('run_outside_guard', { command, why: 'It takes long' }))
     // Windows starts PowerShell and git slowly at times on the runners of GitHub.
-    await vi.waitFor(() => expect(existsSync(lock)).toBe(true), { timeout: 60_000, interval: 50 })
+    await vi.waitFor(() => expect(isHeld()).toBe(true), { timeout: 60_000, interval: 50 })
     await client.request('turn.stop', { id: turn.id })
     await vi.waitFor(() => expect(existsSync(lock)).toBe(false), { timeout: 20_000, interval: 100 })
     // The add was stopped, not finished: a git whose filter is ended goes on without it, adds the file and takes its

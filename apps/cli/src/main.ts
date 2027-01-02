@@ -8,23 +8,42 @@ import type { EngineClient } from '@vecdo/client'
 import { openEngine, stopEngine } from '@vecdo/engine/launch'
 import {
   type Account,
+  AT_ONCE,
   type Automation,
+  atTime,
   type Chat,
   CONTINUE,
   type DeciderSettings,
+  type Decision,
+  DocsAnswer,
+  type DocsOffer,
+  DocsSetting,
   Effort,
   FAMILY_NAMES,
   Family,
   type FoundProject,
+  FULL_PERMISSION,
+  hasFullPermission,
+  isLookedFirst,
+  isOutOfSight,
+  linedWords,
   newTaskModel,
+  type Passed,
   PERMISSION,
   SecretName,
+  STATE_NAMES,
+  turningOn,
   type Workspace,
 } from '@vecdo/protocol'
 import { parseAnswer, readSecret } from './answer.ts'
+import { asideNote, describeAside, describeAsides, describeLeftOut, findAside, leftOutNote } from './aside.ts'
+import { beginPermission } from './begin.ts'
+import { answeredDocs, describeDocs, describeOffer, offeredDocs } from './docs.ts'
 import { editText } from './edit.ts'
+import { describeLog, LOG_ROWS, logAsJson } from './log.ts'
 import { describePausing, pauseFrom } from './pause-time.ts'
 import {
+  askDone,
   bold,
   describeAgents,
   describeApplied,
@@ -40,10 +59,12 @@ import {
   describeFoundChats,
   describeNonstop,
   describeReview,
+  describeRisk,
   describeServers,
   describeSkills,
   describeSync,
   describeTakenOut,
+  describeTelemetry,
   dim,
   follow,
   home,
@@ -54,12 +75,20 @@ import { copySecret } from './secret.ts'
 import {
   accountWithMostLeft,
   createTask,
+  cutOffTasks,
   defaultModel,
+  endTask,
   findTask,
+  goOnAsAsked,
+  inSight,
+  leftStopped,
   listTasks,
+  needsOf,
   pauseTasks,
   projectAt,
   resumeTasks,
+  STOPPED_ASKS,
+  standsNow,
   startingChoice,
   taskName,
 } from './tasks.ts'
@@ -73,11 +102,12 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo accounts                          what is left on every account
   vecdo accounts add claude "Work"        add an account and sign in with the browser
   vecdo accounts add codex "Work"
-  vecdo accounts add antigravity "Google" there is one login for this computer
+  vecdo accounts add antigravity "Google" there is one account for this computer
   vecdo accounts add claude "Key" --key --budget 20
-                                          an API key, with US dollars per month. Never used unless you choose it
-  vecdo accounts budget <account> 30      change what may be spent with a key in a month
-  vecdo accounts key <account>            replace the key
+                                          an API key, with its budget in US dollars a month. Used only where you choose
+                                          it. As far as its budget nobody is asked, and at the end of it its tasks stop
+  vecdo accounts budget <account> 30      change the monthly budget of an API key
+  vecdo accounts key <account>            replace the API key
   vecdo accounts login <account>          sign in again
   vecdo accounts rename <account> "New"   give it another name
   vecdo accounts pause <account>          Vecdo does not choose it by itself any more. You can still choose it yourself.
@@ -86,8 +116,8 @@ ${bold('vecdo')}: run coding agents on all your accounts
                                           What works on it then stops, and goes on with another account when
                                           auto-switch is on, else it waits for: vecdo resume
   vecdo accounts resume <account>         Vecdo may choose it again. Also takes a pause back that is still to come
-  vecdo accounts separate <account>       give the first login of your CLI a folder of its own (sign in once more)
-  vecdo accounts remove <account>         remove it from Vecdo. Old chats keep its name, its login folder stays
+  vecdo accounts separate <account>       give the account of your terminal a folder of its own (sign in once more)
+  vecdo accounts remove <account>         remove it from Vecdo. Old chats keep its name, its folder stays
   vecdo auto-switch on                    at a limit, go on with the account that has the most left
   vecdo auto-switch off
 
@@ -97,6 +127,8 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo models <agent> auto               start them with the default model of the CLI again
   vecdo agents use <agent> <program>      use this program for an agent, like: vecdo agents use claude ~/bin/claude
   vecdo agents use <agent> auto           let Vecdo find it again
+  vecdo agents telemetry off              Claude Code sends Anthropic no usage metrics and error reports. It then also
+                                          loses older models and some commands, like /ultrareview. On: it sends them
   vecdo import                            the repositories that have chats of Claude Code and Codex
   vecdo import <name> ...                 add them, also with --all
   vecdo chats                             the chats of Claude Code and Codex in this repository, numbered
@@ -110,18 +142,26 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo branches                          the branches of the repository, newest first, who has them, and how far
                                           each is from origin, like GitHub: ↓ behind, ↑ not pushed
   vecdo branches sync                     get what is new on origin, and bring forward the branches that are only behind
-  vecdo tasks                             all tasks
+  vecdo tasks                             all tasks but what you hid or archived in the app. With --hidden or
+                                          --archived only those. A message to a hidden one shows it again
   vecdo say <task> "message"              continue a task
   vecdo continue                          go on with everything that was cut off
   vecdo continue <task>
   vecdo watch <task>                      show a task from the start
   vecdo diff <task> [file]                what the task has changed, also what is not committed
   vecdo stop <task>
+  vecdo enough <task>                     mark it as done as it is: its checks, review and fixes end, and nothing goes on
+                                          there by itself until you write there. It asks first where something runs.
+                                          Take it back: vecdo enough <task> undo
+  vecdo docs                              whether finished work asks once to bring documents of this project up to date, like
+                                          the README, and which tasks ask now. Change it: vecdo docs ask, always or never
+  vecdo docs <task> yes                   its agent does that on the branch of the task. Or: no, or always in this project
   vecdo pause                             pause everything that works, at a safe point: each agent ends its step first.
                                           Questions are kept, and follow-ups and automations are held until you resume
   vecdo pause <task> [task...]            pause only these. With --anyway: also one with a command in the background
-  vecdo resume                            go on with everything that is paused. With --key: also what works with an
-                                          API key. With --anyway: also when the internet is not there
+  vecdo resume                            go on with everything, but not with what you paused by its name. With --key:
+                                          also what works with an API key without a budget. With --anyway: also when the
+                                          internet is not there
   vecdo resume <task> [task...]
   vecdo undo <task>                       put the files back to before the last message
   vecdo apply <task>                      put the changes of a task into its folder without git
@@ -129,14 +169,25 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo git connect                       give the folder without git you are in a git of its own
   vecdo decisions                         what agents wait for, in all tasks
   vecdo answer <task> <answer>            a number, or your own words
+  vecdo aside                             what is set aside for you, and what was left out: no agent waits for it
+  vecdo aside <id>                        one of them with its whole command. Your no: vecdo aside drop <id>
+  vecdo aside do <id>                     its task does exactly that, once. Only where there is no app, which does it else
   vecdo ask                               when agents ask you first
+  vecdo ask full on                       full permission: agents never stop for a permission. What cannot be undone is
+                                          left out, unless you asked for it in your own words. vecdo log says what they
+                                          did. It tells the risk first
+  vecdo ask full off                      they ask you first again. One project alone: vecdo ask full off --project <path>,
+                                          and "settings" instead of "off" makes it as all the others again
   vecdo ask push off                      let them push other branches, merge and deploy without asking. On: vecdo ask push on
   vecdo ask publish off                   let them publish without asking
   vecdo ask branch on                     ask also before they push their own branch or open its pull request
   vecdo ask kept on                       ask also before they delete git history that Vecdo kept first, for Undo
+  vecdo ask unread on                     ask every time before a script that Vecdo cannot read first
   vecdo ask after 15                      a question waits 15 minutes, then goes on with what the agent recommends. Or: never
   vecdo allowed                           the commands that are always allowed in this repository
   vecdo allowed remove <number>           ask about one of them again
+  vecdo log                               what agents did without asking you, the newest last
+  vecdo log <task> [words]                only of this task, and only what has these words. Or only words: vecdo log deploy
 
   vecdo edit rules                        what agents have to follow in this repository
   vecdo edit rules --all                  the same for all projects
@@ -160,7 +211,11 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo nonstop restart off               a task that a shutdown cut off waits for you. On: it goes on when Vecdo runs again
   vecdo nonstop tell off                  a chat is not told about the tasks it split off. On: Vecdo wakes it when one finishes, asks or fails
   vecdo nonstop awake off                 the computer may sleep while agents work or wait. On: it stays awake
-  vecdo nonstop login on                  Vecdo starts when you log in, and again after a crash. Off: when you use it
+  vecdo nonstop docker off                Docker that is closed stays closed. On: Vecdo opens it when work needs it, and
+                                          starts what the project uses in it. Close: it also closes it again after the work
+  vecdo nonstop servers off               what tasks leave running, like a server, goes on until somebody ends it. On: Vecdo
+                                          ends it once nobody has used it for a while
+  vecdo nonstop login on                  Vecdo starts with your computer, and again after a crash. Off: when you use it
   vecdo automations                       the tasks that Vecdo starts by itself at the times you set. Made in the app
   vecdo automations run <name>            start one now, also while it is off. Its next time stays
   vecdo automations off <name>            its times start nothing. On: they do again, counting from now
@@ -195,7 +250,7 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo mcp add <name> -- <command>       a server that is a program, like: vecdo mcp add browser -- npx -y chrome-devtools-mcp@latest
   vecdo mcp add <name> --url <address>    a server elsewhere. With --header "Name: value" for a key, kept in the keychain
   vecdo mcp import [name...]              bring in the servers of Claude Code, Codex and Antigravity. Without names those for all projects
-  vecdo mcp login <name>                  sign in to a server in the browser, once for all agents and accounts. Figma: each login that has not
+  vecdo mcp login <name>                  sign in to a server in the browser, once for all agents and accounts. Figma: each account that has not
   vecdo mcp trust <name> [off]            believe what it says about its tools: those it marks as reading run without asking
   vecdo mcp folders <name> [folder...]    where a program may change files besides its own folder. None: nowhere else
   vecdo mcp remove <name>
@@ -208,20 +263,24 @@ Options
   -e, --effort <level>   low, medium, high, xhigh or max. Without it the CLI decides
   -p, --project <path>   the repository of a new task, instead of the current folder. In your home folder: This computer,
                          for anything and the computer itself, without a folder
-      --default          for "accounts add": the login you already have in the terminal
-      --home <folder>    for "accounts add": a login folder you already have
-      --key              for "accounts add": use an API key instead of a login
-      --budget <dollars> for "accounts add --key": what may be spent with it in a month
+      --default          for "accounts add": the account you already use in the terminal
+      --home <folder>    for "accounts add": the folder of an account you already have
+      --key              for "accounts add": use an API key instead of signing in
+      --budget <dollars> for "accounts add --key": its monthly budget, as far as which nobody is asked for money
       --from <branch>    for "new": the branch a new task starts from, instead of the current one
       --branch <name>    for "new": go on with this branch, instead of making a new one
       --also <folder>    for "new": another repository of the project that the task may change too (more than once for several)
-      --all              for "edit rules": all projects. For "import": all repositories
+      --all              for "edit rules": all projects. For "import": all repositories. For "log": from the beginning
+      --hidden           for "tasks": those that you hid. --archived: those that were archived, with when
+      --json             for "log": one line of JSON for each, for programs like jq
       --url <address>    for "mcp add": the address of the server
       --header <header>  for "mcp add": like "Authorization: Bearer ..." (more than once for several)
       --keep <version>   for "apply": task or folder, for the files that were changed in the folder as well.
                          With --undo: before or folder
       --undo             for "apply": take the changes of the task out of the folder again
-      --anyway           for "git connect": also when tasks have changes that are not in the folder yet
+      --anyway           for "git connect": also when tasks have changes that are not in the folder yet.
+                         For "ask full on": you have read the risk. For "enough": what runs there ends, without a
+                         question, and the tasks that it split off go on
       --container <command>  for "ci set": a command that Vecdo runs in a Linux container with a copy of the commit (more than once for several)
       --image <image>    for "ci set --container": the image of that container, like node:26
 `
@@ -234,6 +293,7 @@ const OPTIONS = {
   default: { type: 'boolean' },
   home: { type: 'string' },
   all: { type: 'boolean' },
+  json: { type: 'boolean' },
   key: { type: 'boolean' },
   budget: { type: 'string' },
   url: { type: 'string' },
@@ -246,6 +306,8 @@ const OPTIONS = {
   anyway: { type: 'boolean' },
   local: { type: 'boolean' },
   copy: { type: 'boolean' },
+  hidden: { type: 'boolean' },
+  archived: { type: 'boolean' },
   container: { type: 'string', multiple: true },
   image: { type: 'string' },
   stop: { type: 'boolean' },
@@ -253,6 +315,9 @@ const OPTIONS = {
 } as const
 
 const { values: options, positionals } = readArguments()
+
+/** A person is there to read what stands on the screen, and to answer it. */
+const isInteractive = process.stdin.isTTY && process.stdout.isTTY
 
 /** Takes what a task put into its folder out again. A file that was changed in the folder since needs --keep. */
 async function unapply(client: EngineClient, workspace: Workspace): Promise<void> {
@@ -335,7 +400,7 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
       console.log(`Removed ${account.family} ${account.label} from Vecdo. Its old chats still name it.`)
       if (account.kind === 'key') return console.log(dim('Its key was removed from the keychain of this computer.'))
       const folder = account.home ?? `the folder of ${account.family} itself`
-      return console.log(dim(`Its login stays in ${folder}, so its chats can go on with another account.`))
+      return console.log(dim(`Its sign-in stays in ${folder}, so its chats can go on with another account.`))
     }
     if (action) throw new Error(`Unknown: accounts ${action}`)
     await showAccounts(client)
@@ -355,7 +420,7 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     if (!text) throw new Error('Say what to do: vecdo new "Fix the login"')
     const accounts = await client.request('account.list', {})
     const project = await projectAt(client, options.project ?? '.')
-    // Without a choice, the login, model and effort of the last message again.
+    // Without a choice, what the user set for new tasks, else the login, model and effort of the last message again.
     const start = options.account
       ? { account: pickAccount(accounts, options.account), model: null, effort: null }
       : await startingChoice(client, accounts)
@@ -397,6 +462,8 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     const accounts = await client.request('account.list', {})
     if (name) {
       const { chat, workspace } = await findTask(client, name)
+      const asked = await goOnAsAsked(client, { chat, workspace })
+      if (asked) return console.log(asked)
       // A paused task goes on with what it waited for, like with "vecdo resume".
       if (chat.status === 'paused') {
         const how = { anyway: options.anyway === true, keys: options.key === true }
@@ -406,8 +473,14 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
       const turn = { ...(await sameAgain(client, accounts, chat)), text: CONTINUE }
       return run(client, accounts, chat, workspace, turn)
     }
-    const cutOff = (await listTasks(client)).filter(({ chat }) => chat.lastTurn?.status === 'interrupted')
-    if (cutOff.length === 0) return console.log('Nothing was cut off. To go on with a task: vecdo continue <task>')
+    // Not those that go on by themselves, one after the other: all of them at once would slow the computer down.
+    const { cutOff, soon, stopped } = cutOffTasks(await listTasks(client))
+    const left = leftStopped(stopped)
+    if (left) console.log(left)
+    if (cutOff.length === 0) {
+      const what = soon > 0 ? 'What was cut off goes on by itself.' : 'Nothing was cut off.'
+      return left && soon === 0 ? undefined : console.log(`${what} To go on with a task now: vecdo continue <task>`)
+    }
     for (const { chat, workspace } of cutOff) {
       const turn = { ...(await sameAgain(client, accounts, chat)), text: CONTINUE }
       await client.request('turn.start', { id: randomUUID(), chatId: chat.id, ...turn })
@@ -483,7 +556,7 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     }
     if (!agent) {
       const families = [...new Set(accounts.filter((a) => a.kind === 'login').map(({ family }) => family))]
-      if (families.length === 0) return console.log('No logins yet. See: vecdo accounts')
+      if (families.length === 0) return console.log('No accounts that you sign in to yet. See: vecdo accounts')
       for (const family of families) {
         const account = await offers(family)
         const choice = account && newTaskModel(account, settings.defaults)
@@ -519,13 +592,15 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
 
   async agents(client, [action, agent, program]) {
     if (action === 'use') return useProgram(client, agent, program)
+    if (action === 'telemetry') return setTelemetry(client, agent)
     if (action) throw new Error(`Unknown: agents ${action}`)
-    const [agents, { cliPaths }] = await Promise.all([
+    const [agents, { cliPaths, claudeTelemetry }] = await Promise.all([
       client.request('agent.list', {}),
       client.request('settings.get', {}),
     ])
     for (const line of describeAgents(agents, cliPaths)) console.log(line)
-    console.log(dim('Add a login that is signed in: vecdo accounts add <agent> "Main" --default'))
+    for (const line of describeTelemetry(claudeTelemetry, agents)) console.log(line)
+    console.log(dim('Add an account that is signed in already: vecdo accounts add <agent> "Main" --default'))
   },
 
   async import(client, names) {
@@ -581,12 +656,21 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     console.log(describeReview(settings, await client.request('account.list', {})))
   },
 
-  async nonstop(client, [what, value]) {
+  async nonstop(client, [what, value = '']) {
     const keys = { reset: 'goOnAtReset', restart: 'goOnAfterRestart', awake: 'keepAwake', tell: 'wakeLeads' } as const
-    if (what) {
+    const docker = {
+      on: { opens: true, closes: false },
+      off: { opens: false, closes: false },
+      close: { opens: true, closes: true },
+    }
+    if (what === 'docker' && Object.hasOwn(docker, value)) {
+      await client.request('settings.set', { docker: docker[value as keyof typeof docker] })
+    } else if (what === 'servers' && (value === 'on' || value === 'off')) {
+      await client.request('settings.set', { leftRunning: { ends: value === 'on' } })
+    } else if (what) {
       if (!(Object.hasOwn(keys, what) || what === 'login') || (value !== 'on' && value !== 'off'))
         throw new Error(
-          'Say "vecdo nonstop reset off", "restart off", "awake off", "tell off" or "login on", or the other.',
+          'Say "vecdo nonstop reset off", "restart off", "awake off", "tell off", "docker off", "servers off" or "login on", or the other.',
         )
       if (what === 'login') await client.request('service.set', { on: value === 'on' })
       else await client.request('settings.set', { [keys[what as keyof typeof keys]]: value === 'on' })
@@ -724,11 +808,14 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
 
   async mcp(client, [action, name, ...command]) {
     if (!action) {
-      const [servers, accounts] = await Promise.all([
+      const [servers, accounts, settings] = await Promise.all([
         client.request('mcp.list', {}),
         client.request('account.list', {}),
+        client.request('settings.get', {}),
       ])
       for (const line of describeServers(servers, accounts)) console.log(line)
+      if (servers.length > 0 && settings.fullPermission)
+        console.log(dim('With full permission none of them asks. What deletes, publishes, pays or sends is left out.'))
       return
     }
     if (action === 'add') return addServer(client, name, command)
@@ -771,7 +858,7 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
       const accounts = await client.request('account.list', {})
       console.log(
         server.status === 'direct'
-          ? `Your browser opens ${bold(server.name)} for each login that is not signed in to it yet, one after the other. Each signs in by itself.`
+          ? `Your browser opens ${bold(server.name)} for each account that has not signed in to it yet, one after the other. Each signs in by itself.`
           : `Your browser opens the sign-in page of ${bold(server.name)}.`,
       )
       const signedIn = await client.request('mcp.login', { id: server.id })
@@ -818,14 +905,54 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     detachOnInterrupt(workspace)
     // Also the names of accounts that were removed since.
     await follow(client, chat.id, 0, await client.request('account.list', { removed: true }), taskName(workspace))
+    if (chat.lined) console.log(dim(linedWords(chat.lined, chat.status === 'running')))
+    await printOffered(client, chat, workspace)
     printPlace(workspace)
   },
 
   async stop(client, [name]) {
     const { chat, workspace } = await findTask(client, name)
-    if (chat.lastTurn?.status !== 'running') return console.log(`${taskName(workspace)} is not running.`)
+    if (!chat.lastTurn || (chat.lastTurn.status !== 'running' && !chat.lined))
+      return console.log(`${taskName(workspace)} is not running.`)
     await client.request('turn.stop', { id: chat.lastTurn.id })
     console.log(`Stopped ${taskName(workspace)}.`)
+  },
+
+  async enough(client, [name, back]) {
+    if (back !== undefined && back !== 'undo') throw new Error('Say "vecdo enough <task>", or with "undo" after it.')
+    const how = { on: back !== 'undo', anyway: options.anyway === true, ...(isInteractive ? { ask: askDone } : {}) }
+    console.log(await endTask(client, await findTask(client, name), how))
+  },
+
+  /** The documents that finished work leaves behind: the setting of the project, what is offered, and the answer to it. */
+  async docs(client, [name, word]) {
+    const setting = DocsSetting.safeParse(name)
+    if (name === undefined || (word === undefined && setting.success)) {
+      const project = await projectAt(client, options.project ?? '.')
+      if (project.computer) return console.log('This computer is no project, so nothing is asked about documents here.')
+      const now = setting.success
+        ? await client.request('project.docs', { id: project.id, docs: setting.data })
+        : project
+      for (const line of describeDocs(now)) console.log(line)
+      const tasks = (await listTasks(client)).filter(({ workspace }) => workspace.projectId === project.id)
+      for (const { chat, workspace } of tasks) if (chat.docs) printOffer(chat.docs, taskName(workspace))
+      return
+    }
+    const { chat, workspace } = await findTask(client, name)
+    const its = taskName(workspace)
+    const answer = DocsAnswer.safeParse(word)
+    if (word !== undefined && !answer.success) throw new Error(`Say "vecdo docs ${its} yes", "no" or "always".`)
+    if (!chat.docs) return console.log(`${its} asks about no documents now.`)
+    if (!answer.success) return printOffer(chat.docs, its)
+    if (answer.data !== 'no') detachOnInterrupt(workspace)
+    await client.request('chat.docs', { id: chat.id, answer: answer.data, asked: chat.docs.at })
+    const said = answeredDocs(answer.data)
+    if (said) console.log(said)
+    if (answer.data === 'no') return
+    // Its agent has begun with it, like after a message.
+    const accounts = await client.request('account.list', {})
+    if (!(await follow(client, chat.id, chat.lastSeq, accounts, its))) process.exitCode = 1
+    printPlace(workspace)
   },
 
   async pause(client, names) {
@@ -874,7 +1001,13 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     const where = home(project.path)
     if (project.git) return console.log(`${where} has git already.`)
     const anyway = options.anyway ?? false
-    const { project: now, left } = await client.request('project.connectGit', { id: project.id, anyway })
+    const { project: now, left, needsAuthor } = await client.request('project.connectGit', { id: project.id, anyway })
+    if (needsAuthor) {
+      console.log('Git writes a name and an email into each commit, and it does not know yours yet. Tell it once:')
+      console.log('  git config --global user.name "Your name"')
+      console.log('  git config --global user.email "you@example.com"')
+      return console.log(dim('Then connect it again: vecdo git connect'))
+    }
     if (!now.git) {
       const workspaces = await client.request('workspace.list', { projectId: project.id })
       console.log(`These tasks have changes that are not in ${where} yet, so it has no git yet:`)
@@ -895,19 +1028,64 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
   },
 
   async decisions(client) {
-    const [waiting, chats, workspaces] = await Promise.all([
+    const [all, chats, workspaces, tasks] = await Promise.all([
       client.request('decision.list', { status: 'waiting' }),
       client.request('chat.list', {}),
       client.request('workspace.list', {}),
+      listTasks(client),
     ])
-    if (waiting.length === 0) return console.log('Nobody waits for you.')
-    for (const decision of waiting) {
+    const seen = inSight(tasks)
+    const needs = needsOf(seen)
+    // What they hid while it waited for them already, so that they did not have it before their eyes.
+    const away = new Set(tasks.filter((task) => !seen.includes(task)).map(({ chat }) => chat.id))
+    const waiting = all.filter(({ chatId }) => !away.has(chatId))
+    const theirs = waiting.filter((decision) => !isLookedFirst(decision))
+    const inHidden = all.length - waiting.length + needsOf(tasks).length - needs.length
+    const { aside, leftOut } = await listAside(client).catch(() => ({ aside: [], leftOut: [] }))
+    if (theirs.length + needs.length === 0) console.log('Nobody waits for you.')
+    const show = (decision: Decision) => {
       const chat = chats.find((c) => c.id === decision.chatId)
       const workspace = workspaces.find((w) => w.id === chat?.workspaceId)
       console.log(`\n${dim(workspace ? taskName(workspace) : 'unknown task')}\n${bold(decision.title)}`)
       printDecision(decision)
     }
-    console.log(dim('\nAnswer with: vecdo answer <task> <number or your own words>'))
+    for (const decision of theirs) show(decision)
+    for (const { task, text, about } of needs) {
+      console.log(`\n${dim(taskName(task.workspace))}\n${bold(text)}`)
+      if (about) console.log(dim(about))
+    }
+    // What somebody looks at first says so, and comes last: they may answer it too, but nothing of it waits for them yet.
+    for (const decision of waiting.filter(isLookedFirst)) show(decision)
+    if (waiting.length > 0) console.log(dim('\nAnswer with: vecdo answer <task> <number or your own words>'))
+    if (needs.some(({ task: { chat } }) => chat.goOn)) console.log(dim(`\n${STOPPED_ASKS}`))
+    if (needs.some(({ task: { chat } }) => chat.status === 'finished' && !chat.goOn))
+      console.log(dim('\nAnswer what a task asked at the end of its answer with: vecdo say <task> "..."'))
+    if (inHidden > 0) console.log(dim(`\n${inHidden} more in tasks that you hid. See them: vecdo tasks --hidden`))
+    if (aside.length > 0) console.log(dim(asideNote(aside.length)))
+    if (leftOut.length > 0) console.log(dim(leftOutNote(leftOut.length)))
+  },
+
+  /** What only the user decides, which was set aside while their agents went on with the rest. */
+  async aside(client, [action, id]) {
+    const { aside: list, leftOut } = await listAside(client)
+    if (action === undefined) {
+      const left = describeLeftOut(leftOut, client.standsIn)
+      const parts = list.length > 0 || left.length === 0 ? [describeAsides(list, client.standsIn), left] : [left]
+      return console.log(parts.flatMap((lines) => (lines.length > 0 ? [lines.join('\n')] : [])).join('\n\n'))
+    }
+    const says = action === 'do' ? PERMISSION.once : action === 'drop' ? PERMISSION.no : null
+    if (says && !id) throw new Error(`Say which, like "vecdo aside ${action} 3f9a". See them: vecdo aside`)
+    const one = findAside(list, (says ? id : action) ?? '')
+    // All of its command, which the list may have only the beginning of.
+    const decisions = await client.request('decision.list', { chatId: one.chatId })
+    const decision = decisions.find((each) => each.id === one.decisionId) ?? null
+    console.log(describeAside(one, decision).join('\n'))
+    if (!says) return
+    if (says === PERMISSION.once && !client.standsIn)
+      throw new Error('Only the app lets its task do this: Decision Box › Set aside.')
+    const { aside } = await client.request('decision.answer', { id: one.decisionId, answer: says })
+    if (aside?.state === 'dropped') console.log('Dropped. Its task does not do it.')
+    else console.log(one.asks ? 'You are asked when its task comes to it.' : 'You let its task do it, once.')
   },
 
   async answer(client, [name, ...words]) {
@@ -926,20 +1104,63 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
   },
 
   async ask(client, [what, value]) {
-    const settings = await client.request('settings.get', {})
-    if (what === undefined) return console.log(describeAsking(settings))
+    const [settings, projects] = await Promise.all([
+      client.request('settings.get', {}),
+      client.request('project.list', {}),
+    ])
+    if (what === undefined) return console.log(describeAsking(settings, projects))
+    if (what === 'full') return askFull(client, value)
     if (what === 'after') {
       const minutes = value === 'never' ? null : Number(value)
       if (minutes !== null && !(Number.isInteger(minutes) && minutes >= 1 && minutes <= 1440))
         throw new Error('Say "vecdo ask after 15", in minutes, or "vecdo ask after never".')
-      return console.log(describeAsking(await client.request('settings.set', { answerAfter: minutes })))
+      return console.log(describeAsking(await client.request('settings.set', { answerAfter: minutes }), projects))
     }
-    const names = { push: 'push', publish: 'publish', branch: 'branch', kept: 'backedUp' } as const
+    const names = { push: 'push', publish: 'publish', branch: 'branch', kept: 'backedUp', unread: 'unread' } as const
     const name = Object.hasOwn(names, what) ? names[what as keyof typeof names] : null
     if (!name || (value !== 'on' && value !== 'off'))
-      throw new Error('Say "vecdo ask push off", "vecdo ask branch on", "vecdo ask kept on" or "vecdo ask after 15".')
+      throw new Error(
+        'Say "vecdo ask push off", "vecdo ask branch on", "vecdo ask kept on", "vecdo ask after 15" or "vecdo ask full on".',
+      )
     const askBefore = { ...settings.askBefore, [name]: value === 'on' }
-    console.log(describeAsking(await client.request('settings.set', { askBefore })))
+    console.log(describeAsking(await client.request('settings.set', { askBefore }), projects))
+  },
+
+  /** What agents did without asking, as the owner asked on 2026-12-25: so that they can follow afterwards what was done. */
+  async log(client, words) {
+    // The name of a task first, like "vecdo log vecdo/fix-login". Everything else is words to look for.
+    const task = words[0] ? await findTask(client, words[0]).catch(() => null) : null
+    const search = words.slice(task ? 1 : 0).join(' ')
+    const project = options.project ? await projectAt(client, options.project) : null
+    const only = {
+      ...(project ? { projectId: project.id } : {}),
+      ...(task ? { chatId: task.chat.id } : {}),
+      ...(search ? { search } : {}),
+    }
+    const passed: Passed[] = []
+    let more = true
+    while (more && (options.all || passed.length === 0)) {
+      const before = passed.at(-1)?.at
+      const page = await client.request('passed.list', {
+        ...only,
+        ...(before === undefined ? {} : { before }),
+        limit: options.all ? 500 : LOG_ROWS,
+      })
+      passed.push(...page.passed)
+      more = page.more && page.passed.length > 0
+    }
+    const [projects, workspaces] = await Promise.all([
+      client.request('project.list', {}),
+      client.request('workspace.list', {}),
+    ])
+    const names = { projects, workspaces }
+    if (options.json) return console.log(logAsJson(passed, names).join('\n'))
+    if (passed.length === 0)
+      return console.log(
+        search ? `Nothing that was done without asking has "${search}".` : 'Nothing was done without asking yet.',
+      )
+    for (const line of describeLog(passed, names)) console.log(line)
+    if (more) console.log(dim('\nFrom the beginning: vecdo log --all'))
   },
 
   async allowed(client, [action, which]) {
@@ -987,32 +1208,117 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
   },
 
   async tasks(client) {
-    const [projects, workspaces, chats, accounts] = await Promise.all([
+    const [projects, all, chats, accounts] = await Promise.all([
       client.request('project.list', {}),
       client.request('workspace.list', {}),
       client.request('chat.list', {}),
       client.request('account.list', {}),
     ])
     if (chats.length === 0) return console.log('No tasks yet. Start one: vecdo new "Fix the login"')
+    const chatOf = ({ id }: Workspace) => chats.findLast((c) => c.workspaceId === id)
+    const archived = all.filter(({ archivedAt }) => archivedAt !== null)
+    const hidden = all.filter(({ archivedAt, hiddenAt }) => archivedAt === null && hiddenAt)
+    const isAway = (workspace: Workspace) => {
+      const chat = chatOf(workspace)
+      return chat ? isOutOfSight(workspace, chat) : Boolean(workspace.hiddenAt)
+    }
+    const workspaces = options.archived
+      ? archived
+      : options.hidden
+        ? hidden
+        : all.filter((workspace) => workspace.archivedAt === null && !isAway(workspace))
+    if (workspaces.length === 0 && options.archived) return console.log('Nothing is archived.')
+    if (workspaces.length === 0 && options.hidden) return console.log('Nothing is hidden.')
     for (const project of projects) {
       const inProject = workspaces.filter((w) => w.projectId === project.id)
       if (inProject.length)
         console.log(`\n${bold(project.name)} ${dim(`${project.path}${project.git ? '' : ', no git'}`)}`)
-      const width = Math.max(...inProject.map((w) => taskName(w).length))
-      for (const workspace of inProject) {
-        const chat = chats.findLast((c) => c.workspaceId === workspace.id)
-        const turn = chat?.lastTurn
-        const status = chat?.status ?? 'new'
-        const account = accounts.find((a) => a.id === turn?.accountId)
-        const who = account ? `${account.family} ${account.label}` : ''
-        console.log(`  ${taskName(workspace).padEnd(width)}  ${status.padEnd(11)}  ${dim(who)}`)
-      }
+      const rows = inProject.map((workspace) => {
+        const chat = chatOf(workspace)
+        const account = accounts.find((a) => a.id === chat?.lastTurn?.accountId)
+        const now = chat ? standsNow(chat) : { is: STATE_NAMES.new.toLowerCase(), left: null }
+        const { archivedAt, hiddenAt } = workspace
+        const is = archivedAt === null ? now.is : 'archived'
+        // One that they hid is in the list of all tasks once it needs them for something new.
+        const hidden = hiddenAt && !options.hidden ? 'hidden' : ''
+        const left = archivedAt === null ? [hidden, now.left].filter(Boolean).join(' · ') : atTime(archivedAt)
+        return { name: taskName(workspace), is, who: account ? `${account.family} ${account.label}` : '', left }
+      })
+      const width = (of: 'name' | 'is' | 'who') => Math.max(...rows.map((row) => row[of].length))
+      const [names, states, accountsWide] = [width('name'), width('is'), width('who')]
+      for (const { name, is, who, left } of rows)
+        console.log(
+          `  ${name.padEnd(names)}  ${is.padEnd(states)}  ${dim(left ? `${who.padEnd(accountsWide)}  ${left}` : who)}`,
+        )
     }
-    if (chats.some((chat) => chat.lastTurn?.status === 'interrupted')) {
+    if (options.archived)
+      return console.log(dim('\nRead one: vecdo watch <task>. The app restores it: Hidden and archived.'))
+    if (options.hidden) console.log(dim('\nA message shows one again: vecdo say <task> "..."'))
+    const listed = workspaces.flatMap((workspace) => {
+      const chat = chatOf(workspace)
+      return chat ? [{ workspace, chat }] : []
+    })
+    const shown = listed.map(({ chat }) => chat)
+    const soon = shown.filter(({ lined }) => lined).length
+    if (soon > 0)
+      console.log(
+        dim(
+          `\n${soon} ${soon === 1 ? 'goes' : 'go'} on by ${soon === 1 ? 'itself' : 'themselves'}, one after the other.`,
+        ),
+      )
+    if (cutOffTasks(listed).cutOff.length > 0) {
       console.log(dim('\nGo on with what was interrupted: vecdo continue'))
     }
-    if (chats.some((chat) => chat.status === 'paused')) console.log(dim('\nGo on with what is paused: vecdo resume'))
+    if (shown.some((chat) => chat.status === 'paused')) {
+      // After "vecdo pause" all of it goes on at once, and what was paused by its name goes on by that.
+      const { all } = await client.request('pause.get', {})
+      console.log(dim(`\nGo on with what is paused: vecdo resume${all === null ? ' <task>' : ''}`))
+    }
+    if (shown.some((chat) => chat.goOn)) console.log(dim(`\n${STOPPED_ASKS}`))
+    if (options.hidden) return
+    const away = hidden.filter(isAway).length
+    if (away > 0) console.log(dim(`\n${away} more that you hid: vecdo tasks --hidden`))
+    if (archived.length > 0) console.log(dim(`\n${archived.length} archived: vecdo tasks --archived`))
   },
+}
+
+/** What is set aside for the user, and what was left out with full permission, the newest first. */
+const listAside = async (client: EngineClient) => {
+  const { board } = await client.request('bot.get', {})
+  return { aside: board?.aside ?? [], leftOut: board?.leftOut ?? [] }
+}
+
+/**
+ * Full permission for every project, or with --project for one alone, as the owner decided on 2026-12-25. The risk is
+ * told before it takes effect: by the app, which has to say yes to it, and here where the terminal stands in for the app.
+ */
+async function askFull(client: EngineClient, value: string | undefined): Promise<void> {
+  const project = options.project ? await projectAt(client, options.project) : null
+  // As the others, only for one project: This computer is never as the others, only its own word counts there.
+  const says = value === 'on' ? true : value === 'off' ? false : value === 'settings' && project ? null : undefined
+  if (says === undefined || (says === null && project?.computer))
+    throw new Error(
+      project?.computer
+        ? 'Say "vecdo ask full on" or "vecdo ask full off". This computer is never as in the settings.'
+        : 'Say "vecdo ask full on" or "vecdo ask full off". For one project alone: vecdo ask full on, off or settings --project <path>.',
+    )
+  const settings = await client.request('settings.get', {})
+  const before = project ? hasFullPermission(settings, project) : settings.fullPermission === true
+  const after = project ? hasFullPermission(settings, { ...project, fullPermission: says }) : says === true
+  const projects = project ? [project] : await client.request('project.list', {})
+  if (after && !before && client.standsIn && !options.anyway) {
+    for (const line of [...describeRisk(settings, projects), AT_ONCE]) console.log(line)
+    const where = options.project ? ` --project ${options.project}` : ''
+    return console.log(dim(`Nothing has changed yet. Turn it on: vecdo ask full ${value}${where} --anyway`))
+  }
+  if (!project) {
+    const now = await client.request('settings.set', after ? turningOn(settings) : { fullPermission: false })
+    return console.log(describeAsking(now, projects))
+  }
+  await client.request('project.fullPermission', { project: project.id, on: says })
+  const as = says === null ? ', as in the settings' : ''
+  console.log(`${FULL_PERMISSION} is ${after ? 'on' : 'off'} in ${project.name}${as}.`)
+  if (after) console.log(dim('What its agents did without asking: vecdo log --project <path>'))
 }
 
 /** A repository by its name, or by its folder when two have the same name. */
@@ -1095,7 +1401,7 @@ async function addServer(client: EngineClient, name = '', command: string[]): Pr
 async function showAccounts(client: EngineClient): Promise<void> {
   const accounts = await client.request('account.list', {})
   if (accounts.length === 0) {
-    console.log('No accounts yet. Add the login you already use in the terminal:\n')
+    console.log('No accounts yet. Add the one you already use in the terminal:\n')
     console.log('  vecdo accounts add claude "Main" --default\n  vecdo accounts add codex "Main" --default')
     return
   }
@@ -1124,6 +1430,15 @@ async function useProgram(client: EngineClient, agent = '', program = ''): Promi
   await client.request('settings.set', { cliPaths: chosen })
   const found = (await client.request('agent.list', {})).filter((a) => a.family === family.data)
   for (const line of describeAgents(found, chosen)) console.log(line)
+}
+
+/** Whether Claude Code sends Anthropic its usage metrics and error reports, for every account. */
+async function setTelemetry(client: EngineClient, value = ''): Promise<void> {
+  if (value !== 'on' && value !== 'off')
+    throw new Error('Say "vecdo agents telemetry off", or "on". It is only about Claude Code.')
+  const { claudeTelemetry } = await client.request('settings.set', { claudeTelemetry: value === 'on' })
+  const agents = await client.request('agent.list', { programsOnly: true })
+  for (const line of describeTelemetry(claudeTelemetry, agents)) console.log(line)
 }
 
 async function addAccount(client: EngineClient, [agent, label]: string[]): Promise<void> {
@@ -1155,12 +1470,14 @@ async function addKey(client: EngineClient, family: Family, label: string): Prom
   const account = await client.request('account.add', { id: randomUUID(), family, label, key: { secret, budget } })
   console.log(`Added ${family} ${label}. ${describeBudget(account).text}.`)
   console.log(dim('The key is in the keychain of this computer. Vecdo only uses it for tasks where you choose it.'))
+  console.log(dim('As far as its budget nobody is asked for money. At the end of it its tasks stop at a safe point.'))
   console.log(dim('What was spent is an estimate, so set a spend limit in the console of the provider as well.'))
 }
 
 function readBudget(text = ''): number {
   const budget = Number(text.replace(/^\$/, ''))
-  if (!(budget > 0)) throw new Error('Say how many US dollars may be spent with the key in a month, like: --budget 20')
+  if (!(budget > 0))
+    throw new Error('Say how many US dollars may be spent with the API key in a month, like: --budget 20')
   return budget
 }
 
@@ -1195,8 +1512,9 @@ function pickAccount(accounts: Account[], wanted = ''): Account {
   throw new Error(`There is no account "${wanted}". You have: ${names || 'none yet'}`)
 }
 
-/** The account and the model of the last message, or those of the options. */
-async function sameAgain(client: EngineClient, accounts: Account[], { lastTurn }: Chat) {
+/** The account and the model that were chosen for the chat since, or of its last message, or those of the options. */
+async function sameAgain(client: EngineClient, accounts: Account[], { lastTurn: turn, next }: Chat) {
+  const lastTurn = next ?? turn
   const account = options.account
     ? pickAccount(accounts, options.account)
     : (accounts.find((a) => a.id === lastTurn?.accountId) ?? (await accountWithMostLeft(client, accounts)))
@@ -1226,9 +1544,23 @@ async function run(
 ): Promise<void> {
   detachOnInterrupt(workspace)
   const { lastSeq } = chat
-  await client.request('turn.start', { id: randomUUID(), chatId: chat.id, ...turn })
-  if (!(await follow(client, chat.id, lastSeq, accounts, taskName(workspace)))) process.exitCode = 1
+  const message = { id: randomUUID(), chatId: chat.id, ...turn }
+  // What the user wrote counts as theirs, where the terminal stands in for an app, and never what Vecdo wrote for them.
+  await (turn.text === CONTINUE ? client.request('turn.start', message) : client.write(message))
+  if (await follow(client, chat.id, lastSeq, accounts, taskName(workspace))) await printOffered(client, chat, workspace)
+  else process.exitCode = 1
   printPlace(workspace)
+}
+
+/** The one question about documents, under the answer after which the engine asks it. */
+async function printOffered(client: EngineClient, chat: Chat, workspace: Workspace): Promise<void> {
+  const offer = await offeredDocs(client, chat)
+  if (offer) printOffer(offer, taskName(workspace))
+}
+
+function printOffer(offer: DocsOffer, task: string): void {
+  const [question = '', ...rest] = describeOffer(offer, `vecdo docs ${task}`)
+  console.log(`\n${bold(question)}\n${rest.map(dim).join('\n')}`)
 }
 
 /** Control-C leaves the task running. */
@@ -1270,15 +1602,20 @@ async function takeOver(client: EngineClient): Promise<void> {
 }
 
 async function main([name, ...args]: string[]): Promise<void> {
-  const isInteractive = process.stdin.isTTY && process.stdout.isTTY
   if (options.help || (name === undefined && !isInteractive)) return console.log(HELP)
   if (name === 'quit') {
-    return console.log((await stopEngine()) ? 'The engine is stopped.' : 'The engine was not running.')
+    const isStopped = await stopEngine(undefined, undefined, { forGood: true })
+    return console.log(isStopped ? 'The engine is stopped.' : 'The engine was not running.')
   }
   const command = name && Object.hasOwn(commands, name) ? commands[name] : undefined
   if (name && !command) throw new Error(`Unknown command "${name}". See: vecdo --help`)
   const client = await openEngine()
   await takeOver(client)
+  // Who says something about it now needs nobody to say it first.
+  if (!(name === 'ask' && args[0] === 'full')) {
+    const told = await beginPermission(client, isInteractive)
+    if (told) console.error(told)
+  }
   // What says what agents may do waits for a yes in the app, where an app of the user is known.
   if (command) client.onConfirming(() => console.error(dim(CONFIRM_IN_APP)))
   try {

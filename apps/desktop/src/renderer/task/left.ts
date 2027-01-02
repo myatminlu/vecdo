@@ -1,4 +1,4 @@
-import type { LeftItem, LeftOption, McpServer, StatusSection } from '@vecdo/protocol'
+import type { LeftItem, LeftOption, McpServer, StatusSection, TaskPull } from '@vecdo/protocol'
 import { bareUrl } from './markdown.ts'
 
 // What the card of what is left to the user does, without React, so that tests can check it. The owner asked on
@@ -36,8 +36,14 @@ export interface CardLeft {
 /** Who left the things to the user: the Decider, or the agent in its status, whose points are optional. */
 export type CardSource = 'decider' | 'agent'
 
-/** What happens next with the points of the agent: they are optional. */
-export const AGENT_NEXT = 'Optional: answer what you want and skip the rest.'
+/**
+ * Sends the answers of a card as one message, with its id. The user gave each of them, so the app signs it as words of
+ * theirs (`EngineClient.write`), whoever wrote what they answer: the engine tells that apart.
+ */
+export type SendsAnswers = (words: string, id: string) => Promise<void>
+
+/** What happens with the answers to the points of the agent, on the button that sends them. */
+export const AGENT_NEXT = 'The agent goes on with your answers.'
 
 /** What closes a bracket or ends a part of a sentence in other writings, which `bareUrl` leaves to the address. */
 const ENDS = /[”’»）］】」』》〉。、，；：！？…]+$/
@@ -156,7 +162,7 @@ export function signInProblem(server: McpServer, accountId: string | null): stri
   if (server.status === 'direct') {
     const login = server.logins.find((one) => one.accountId === accountId)
     if (login?.state === 'signedIn') return null
-    return login?.error ? `${name}: ${login.error}` : `The login of this task did not sign in to ${name}. ${later}`
+    return login?.error ? `${name}: ${login.error}` : `The account of this task did not sign in to ${name}. ${later}`
   }
   if (server.status === 'login' || server.status === 'failed') {
     return server.error ? `${name}: ${server.error}` : `Vecdo is not signed in to ${name}. ${later}`
@@ -239,11 +245,17 @@ export function quietWords(
   count: number,
   answered: number,
   question: string | null,
-  { skipped = 0, dropped = false, again = false }: { skipped?: number; dropped?: boolean; again?: boolean } = {},
+  {
+    skipped = 0,
+    dropped = false,
+    again = false,
+    ended = false,
+  }: { skipped?: number; dropped?: boolean; again?: boolean; ended?: boolean } = {},
 ): string {
   if (question !== null) return `Answered: ${question}`
   if (dropped) return 'No longer asked: its turn ended'
   if (again) return count === 1 ? 'Asked again below' : `${count} things · asked again below`
+  if (ended && answered + skipped === 0) return 'No longer asked: you ended the work here'
   if (answered + skipped === 0)
     return count === 1 ? 'You replied in the chat' : `${count} things · you replied in the chat`
   if (answered === 0) return count === 1 ? 'Skipped' : `All ${count} skipped`
@@ -387,7 +399,7 @@ export function asksAll(earlier: CardLeft, later: CardLeft): boolean {
 export function carriedAnswers(
   left: CardLeft,
   carry: Carried[],
-  keptOf: (id: string) => { answers: Answers; drafts?: string[]; sent: boolean } | null,
+  keptOf: (id: string) => { answers: Answers; drafts?: (string | undefined)[]; sent: boolean } | null,
 ): { answers: Answers; drafts: string[] } | null {
   // The newest last, as the cards come in the chat.
   const sources = carry.flatMap((card) => {
@@ -430,12 +442,6 @@ export function carriedAnswers(
   return found ? { answers, drafts } : null
 }
 
-/** Under the things: what happens next, and that the answers go together. */
-export const footOf = (left: CardLeft) =>
-  left.items.length > 1
-    ? `${left.next} Your answers go together with Send, once all ${left.items.length} are answered${left.next === AGENT_NEXT ? ' or skipped' : ''}.`
-    : left.next
-
 /** The most dots in a row; past them, a window of them around the one shown, with how many more there are. */
 export const MOST_DOTS = 12
 
@@ -461,6 +467,29 @@ export function cardState(answers: Answers, count: number, sent: boolean): CardS
 }
 
 /**
+ * Whether the user picked an answer to all that a card asks and none of it went, because its chat went on before they
+ * pressed Send. The card says so then and keeps its Send: left out, they would think that the agent has their answers, and
+ * sent along, a click by mistake would go too.
+ */
+export function isUnsent(
+  { open, again = false, left, replyId = null }: UnsentCard,
+  kept: { answers: Answers; message: string | null; sent: boolean } | null,
+): boolean {
+  if (open || again || !left || left.decisionId !== null || !kept || kept.sent) return false
+  // The message that closed it was its own, also when the app did not hear back.
+  if (replyId !== null && kept.message === replyId) return false
+  const count = left.items.length
+  return answeredCount(kept.answers, count) > 0 && cardState(kept.answers, count, false) === 'ready'
+}
+
+interface UnsentCard {
+  open: boolean
+  again?: boolean | undefined
+  left: CardLeft | null
+  replyId?: string | null | undefined
+}
+
+/**
  * The id of the message that takes some answers: the one they were sent with before when the words are the same, so that
  * the engine keeps them once, else a new one, since other words are another message.
  */
@@ -470,4 +499,41 @@ export function messageIdOf(
   fresh: () => string,
 ): string {
   return kept?.message && kept.words === words ? kept.message : fresh()
+}
+
+const isDigit = (sign: string | undefined): boolean => sign !== undefined && sign >= '0' && sign <= '9'
+/** Whether a sign goes on with a name, like that of a repository before "#12". */
+const isOfName = (sign: string | undefined): boolean =>
+  sign !== undefined && (isDigit(sign) || sign.toLowerCase() !== sign.toUpperCase() || '/.-_'.includes(sign))
+
+/** Whether words have a name that ends with a number, whole: "#12" is none of "#128", and none of "shop-api#12". */
+function hasName(words: string, name: string): boolean {
+  for (let at = words.indexOf(name); at >= 0; at = words.indexOf(name, at + 1)) {
+    if (!isOfName(words[at - 1]) && !isDigit(words[at + name.length])) return true
+  }
+  return false
+}
+
+/** A pull request with its repository before its number, like "me/shop-api#12", and without the owner. */
+function longNames({ url, number }: TaskPull): string[] {
+  const [repo, owner] = url.split('/').slice(0, -2).toReversed()
+  return [`${owner}/${repo}#${number}`, `${repo}#${number}`]
+}
+
+/**
+ * The pull requests of the task that the words of a thing name, each as they call it: by its address, or by its number.
+ * Not where another repository stands before that, or where two of the task have the same one: nobody can tell which is
+ * meant then. Only what GitHub says of them is shown by that, and never whether a question is over.
+ */
+export function pullsIn(
+  { what, point, url }: Pick<CardItem, 'what' | 'point' | 'url'>,
+  pulls: readonly TaskPull[],
+): { pull: TaskPull; name: string }[] {
+  const words = `${what} ${point ?? ''}`
+  return pulls.flatMap((pull) => {
+    const number = `#${pull.number}`
+    const isOne = pulls.every((other) => other === pull || other.number !== pull.number)
+    const name = [...longNames(pull), ...(isOne ? [number] : [])].find((one) => hasName(words, one))
+    return name ? [{ pull, name }] : url === pull.url || hasName(words, pull.url) ? [{ pull, name: number }] : []
+  })
 }

@@ -182,7 +182,7 @@ test('with Full access, where no guard is, a secret of another task is asked too
   const echoes = await task('Shows')
   for (const path of [own, other]) {
     const { said, stored } = await echoes.say(tool('show_file', { path }))
-    expect(said).toContain('it holds passwords, keys or logins, which agents never read and the chat never keeps')
+    expect(said).toContain('it holds passwords, keys or sign-ins, which agents never read and the chat never keeps')
     expect(stored.some(({ type }) => type === 'file.shown')).toBe(false)
   }
 })
@@ -303,7 +303,7 @@ test('Vecdo Bot gets no secret, keeps none, reads names of its tasks and writes 
   expect((await client().request('chat.list', {})).map(({ title }) => title)).not.toContain('Two')
   const said = JSON.stringify([await log(), await client().request('bot.get', {})])
   for (const value of [PASSWORD, token]) expect(said).not.toContain(value)
-}, 120_000)
+})
 
 test('every row of the database about a chat has the name of a secret where an agent, the Decider or a bot wrote its value', () => {
   const file = join(temporaryFolder(), 'data.db')

@@ -2,6 +2,7 @@ import { contextBridge, type IpcRendererEvent, ipcRenderer, webUtils } from 'ele
 import type { Bridge } from '../shared/bridge.ts'
 import type { BrowserState, PressedKey } from '../shared/browser.ts'
 import type { NoteResponse } from '../shared/notes.ts'
+import { homeOf } from '../shared/paths.ts'
 import type { UpdateStatus } from '../shared/updates.ts'
 
 // The only things the window gets from the app. It has no Node.js and no Electron of its own.
@@ -42,17 +43,32 @@ const bridge: Bridge = {
     return () => ipcRenderer.off('vecdo:front', heard)
   },
   lidAwake: (on) => ipcRenderer.invoke('vecdo:lid-awake', on),
+  startAtLogin: (on) => ipcRenderer.invoke('vecdo:start-at-login', on),
   theme: (choice) => ipcRenderer.send('vecdo:theme', choice),
   keepKeyboard: (on) => ipcRenderer.send('vecdo:keep-keyboard', on),
+  idea: {
+    key: (key) => ipcRenderer.invoke('vecdo:idea-key', key),
+    hide: () => ipcRenderer.send('vecdo:idea-hide'),
+    onOpen: (listener) => {
+      ipcRenderer.on('vecdo:idea-open', listener)
+      return () => ipcRenderer.off('vecdo:idea-open', listener)
+    },
+    onClose: (listener) => {
+      ipcRenderer.on('vecdo:idea-close', listener)
+      return () => ipcRenderer.off('vecdo:idea-close', listener)
+    },
+  },
   browser: {
     go: (tab, url) => ipcRenderer.send('vecdo:browser-go', tab, url),
     act: (tab, action) => ipcRenderer.send('vecdo:browser-act', tab, action),
+    focus: (tab) => ipcRenderer.send('vecdo:browser-focus', tab),
     place: (tab, bounds) => ipcRenderer.send('vecdo:browser-place', tab, bounds),
     state: (tab) => ipcRenderer.invoke('vecdo:browser-state', tab),
     still: (tab) => ipcRenderer.invoke('vecdo:browser-still', tab),
     openOutside: (tab) => ipcRenderer.send('vecdo:browser-outside', tab),
     close: (tab) => ipcRenderer.send('vecdo:browser-close', tab),
     keep: (tabs) => ipcRenderer.send('vecdo:browser-keep', tabs),
+    atWork: (tabs) => ipcRenderer.send('vecdo:browser-work', tabs),
     clear: () => ipcRenderer.invoke('vecdo:browser-clear'),
     run: (tab, command) => ipcRenderer.invoke('vecdo:browser-run', tab, command),
     imports: {
@@ -68,6 +84,16 @@ const bridge: Bridge = {
       ipcRenderer.on('vecdo:browser-state', heard)
       return () => ipcRenderer.off('vecdo:browser-state', heard)
     },
+    onOpened: (listener) => {
+      const heard = (_: IpcRendererEvent, opener: string, tab: string, front: boolean) => listener(opener, tab, front)
+      ipcRenderer.on('vecdo:browser-opened', heard)
+      return () => ipcRenderer.off('vecdo:browser-opened', heard)
+    },
+    onClosed: (listener) => {
+      const heard = (_: IpcRendererEvent, tab: string) => listener(tab)
+      ipcRenderer.on('vecdo:browser-closed', heard)
+      return () => ipcRenderer.off('vecdo:browser-closed', heard)
+    },
     onKey: (listener) => {
       const heard = (_: IpcRendererEvent, press: PressedKey) => listener(press)
       ipcRenderer.on('vecdo:browser-key', heard)
@@ -75,6 +101,19 @@ const bridge: Bridge = {
     },
     focusWindow: () => ipcRenderer.send('vecdo:focus-window'),
     pageEscape: (token) => ipcRenderer.send('vecdo:page-escape', token),
+  },
+  voice: {
+    key: () => ipcRenderer.invoke('vecdo:voice-key'),
+    setKey: (key) => ipcRenderer.invoke('vecdo:voice-set-key', key),
+    lendKey: () => ipcRenderer.invoke('vecdo:voice-lend-key'),
+    microphone: () => ipcRenderer.invoke('vecdo:voice-microphone'),
+    microphoneSettings: () => ipcRenderer.send('vecdo:voice-microphone-settings'),
+    onAway: (listener) => {
+      const heard = () => listener()
+      ipcRenderer.on('vecdo:voice-away', heard)
+      return () => ipcRenderer.off('vecdo:voice-away', heard)
+    },
+    spelling: (on) => ipcRenderer.send('vecdo:spelling', on),
   },
   updates: {
     status: () => ipcRenderer.invoke('vecdo:update-status'),
@@ -89,7 +128,7 @@ const bridge: Bridge = {
     closeNote: () => ipcRenderer.send('vecdo:update-close-note'),
   },
   platform: process.platform,
-  home: process.env.HOME ?? null,
+  home: homeOf(process.platform, process.env),
 }
 
 contextBridge.exposeInMainWorld('vecdo', bridge)

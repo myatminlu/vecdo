@@ -1,16 +1,27 @@
-import type { Account, Chat, Settings } from '@vecdo/protocol'
+import {
+  type Account,
+  type Chat,
+  dollars,
+  limitsProblemWords,
+  type Settings,
+  saidAt,
+  wholeCents,
+} from '@vecdo/protocol'
 import { type RefObject, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Tile } from '../parts/parts.tsx'
+import { AccountTile, KeyMark, Tile } from '../parts/parts.tsx'
 import { usePlacement } from '../parts/placement.ts'
+import { beganAt, MEANT_MS } from '../voice/presses.ts'
 import { leftLabel } from './choice.ts'
 import styles from './LimitsMenu.module.css'
-import { budgetRow, contextRow, limitRow, otherLogins, planOf, type Row, thenOf } from './limits.ts'
+import { budgetRow, contextRow, endsWith, limitRow, NOT_SURE, otherLogins, planOf, type Row, thenOf } from './limits.ts'
+import { composing } from './MessageEditor.tsx'
 
 /**
- * Menu / Limits: what is left of the conversation's context and of the account in use, and where the task goes when the
- * account is used up. `usedUp` is the look that opens by itself when Send was pressed at 0%: then it offers the other
- * logins of the same agent to send the message with, the one with the most left first. Never an API key.
+ * Menu / Limits: what is left of the conversation's context and of the account in use, what the task has spent with a
+ * key, and where it goes when the account is used up. `usedUp` is the look that opens by itself when Send was pressed at
+ * 0%: then it offers the other logins of the same agent to send the message with, the one with the most left first.
+ * Never an API key.
  */
 export function LimitsMenu({
   anchor,
@@ -20,6 +31,7 @@ export function LimitsMenu({
   accounts,
   settings,
   usedUp,
+  spent,
   onSendWith,
   onClose,
 }: {
@@ -30,31 +42,62 @@ export function LimitsMenu({
   accounts: Account[]
   settings: Pick<Settings, 'autoSwitch'>
   usedUp: boolean
+  /** What the task has spent with keys in this month, which is asked once the menu is there. `null`: nobody knows. */
+  spent?: (() => Promise<number | null>) | undefined
   onSendWith: (account: Account) => void
   onClose: () => void
 }) {
   const menu = useRef<HTMLDivElement>(null)
   const others = usedUp ? otherLogins(accounts, account, model) : []
   const [highlighted, setHighlighted] = useState(0)
+  const [byTask, setByTask] = useState<number | null>(null)
 
-  const placement = usePlacement(anchor, menu, { align: 'right', content: usedUp ? 'used up' : '' })
+  const placement = usePlacement(anchor, menu, {
+    align: 'right',
+    content: `${usedUp ? 'used up' : ''}${byTask === null ? '' : ' with the task'}`,
+  })
+
+  // Again when more of the key is spent while the menu is open.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: what asks for it is another one each time the task is drawn
+  useEffect(() => {
+    if (account.kind !== 'key' || !spent) return
+    let gone = false
+    void spent().then((usd) => !gone && setByTask(usd))
+    return () => {
+      gone = true
+    }
+  }, [account.id, account.kind, account.spent])
+
+  /** Since when it offers what it does now. */
+  const since = useRef(0)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: what it offers is what counts
+  useEffect(() => {
+    since.current = performance.now()
+  }, [usedUp])
 
   useEffect(() => {
     const outside = (event: MouseEvent) => {
       const target = event.target as Node
       if (!menu.current?.contains(target) && !anchor.current?.contains(target)) onClose()
     }
-    // Enter sends with the account that is suggested, Escape closes.
+    /** The message box around its button has the keys, or nothing. Search or the Terminal keep theirs. */
+    const isHere = ({ target }: KeyboardEvent) =>
+      target === document.body ||
+      [menu.current, anchor.current?.closest('section')].some((part) => part?.contains(target as Node))
+    // Enter sends with the account that is suggested, Escape closes. The message box hears none of these: Escape would
+    // take away what the message replies to as well.
     const keys = (event: KeyboardEvent) => {
+      if (composing(event) || !isHere(event)) return
+      const other = usedUp ? others[highlighted] : undefined
       if (event.key === 'Escape') onClose()
-      else if (event.key === 'Enter' && usedUp && others[highlighted]) {
-        event.preventDefault()
-        const other = others[highlighted]
-        if (other) onSendWith(other)
-      } else if (usedUp && others.length > 0 && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
-        event.preventDefault()
+      else if (event.key === 'Enter' && other) {
+        // Held down since it was pressed to send, or pressed once more before anybody saw this, it was for the box.
+        if (!event.repeat && beganAt(event) - since.current >= MEANT_MS) onSendWith(other)
+      } else if (other && (event.key === 'ArrowDown' || event.key === 'ArrowUp'))
         setHighlighted((highlighted + (event.key === 'ArrowDown' ? 1 : -1) + others.length) % others.length)
-      }
+      else return
+      event.preventDefault()
+      event.stopPropagation()
     }
     document.addEventListener('mousedown', outside)
     document.addEventListener('keydown', keys, true)
@@ -70,7 +113,9 @@ export function LimitsMenu({
       ? [budgetRow(account)]
       : (account.info?.limits ?? [])
           .filter((window) => window.model === null || model.toLowerCase().includes(window.model.toLowerCase()))
-          .map((window) => limitRow(window, Date.now(), account.info?.limitsAt ?? null))
+          .map((window) => limitRow(window, Date.now(), saidAt(window, account.info?.limitsAt)))
+  // Only where it matters: an agent that works may have heard how full they are since.
+  const problem = rows.length === 0 || rows.some(({ left }) => left === NOT_SURE) ? limitsProblemWords(account) : null
   const then = usedUp ? null : thenOf(accounts, account, model, settings)
 
   return createPortal(
@@ -84,17 +129,26 @@ export function LimitsMenu({
       )}
       <div className={styles.heading}>
         <span className={styles.name}>
-          <Tile name={account.label} family={account.kind === 'key' ? 'echo' : account.family} />
-          <span className={styles.accountName}>
-            {account.kind === 'key' ? `API key ${account.label}` : account.label}
-          </span>
+          <AccountTile account={account} />
+          <span className={styles.accountName}>{account.label}</span>
+          {account.kind === 'key' && <KeyMark />}
         </span>
         <span className={styles.quiet}>{planOf(account)}</span>
       </div>
       {rows.map((row) => (
         <LimitRow key={row.name} row={row} />
       ))}
-      {rows.length === 0 && <p className={styles.quiet}>The agent could not say its limits yet.</p>}
+      {problem && <p className={styles.reason}>{problem}</p>}
+      {rows.length === 0 && !problem && <p className={styles.quiet}>The agent could not say its limits yet.</p>}
+      {byTask !== null && (
+        <div className={styles.top}>
+          <span className={styles.rowName}>This task, this month</span>
+          <span className={styles.number}>
+            <span className={styles.value}>{dollars(wholeCents(byTask))}</span>
+            <span className={styles.quiet}>spent</span>
+          </span>
+        </div>
+      )}
       <Divider />
       {usedUp ? (
         <>
@@ -126,7 +180,7 @@ export function LimitsMenu({
           <span className={styles.soft}>{leftLabel(then, model).text}</span>
         </div>
       ) : (
-        <p className={styles.quietUi}>Then Vecdo asks you</p>
+        <p className={styles.quietUi}>{endsWith(account)}</p>
       )}
     </div>,
     document.body,

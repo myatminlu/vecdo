@@ -1,0 +1,5 @@
+# Looks for WORDS on the board, in the field that the system opens in the bar.
+appId: dev.vecdo.phone
+---
+- tapOn: Search.*
+- inputText: ${WORDS}

@@ -1,0 +1,21 @@
+/* Over the selected words, like a small menu, and under the real ones. */
+.reply {
+  composes: meta main from "../type.module.css";
+  position: fixed;
+  z-index: 9;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--line-card);
+  border-radius: 8px;
+  background: var(--bg-raised);
+  box-shadow: 0 6px 16px rgb(0 0 0 / calc(0.4 * var(--shadow)));
+  white-space: nowrap;
+  transform: translateX(-50%);
+}
+
+.reply:hover {
+  background: var(--bg-control);
+}

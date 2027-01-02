@@ -55,6 +55,15 @@
   z-index: 3;
 }
 
+/* Closed it is out of sight, also when it waits there until it comes back. */
+.slide[aria-hidden="true"] .inside {
+  visibility: hidden;
+  transition:
+    opacity var(--motion) var(--ease-out),
+    transform var(--motion) var(--ease-out),
+    visibility 0s linear var(--motion);
+}
+
 /* The inside takes the whole height, like the panel it holds. */
 .inside > * {
   flex: 1;

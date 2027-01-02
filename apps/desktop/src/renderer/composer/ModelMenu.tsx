@@ -5,11 +5,12 @@ import {
   FAMILY_NAMES,
   type Family,
   isPaused,
+  isUsedUp,
   type Settings,
 } from '@vecdo/protocol'
-import { createContext, type KeyboardEvent, type RefObject, useContext, useEffect, useRef, useState } from 'react'
+import { createContext, type KeyboardEvent, type RefObject, useContext, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { resetOf } from '../accounts/plan.ts'
+import { resetOf, usedUpWords } from '../accounts/plan.ts'
 import iconCheck from '../assets/icon-check-16.svg'
 import iconDrag from '../assets/icon-drag.svg'
 import iconKey from '../assets/icon-key.svg'
@@ -18,9 +19,10 @@ import iconSearch from '../assets/icon-search-14.svg'
 import modelAntigravity from '../assets/model-antigravity.svg'
 import modelClaude from '../assets/model-claude.svg'
 import modelCodex from '../assets/model-codex.svg'
-import { Icon, logoColour, PauseMark, Tile } from '../parts/parts.tsx'
-import { MARGIN, usePlacement, useSidePlacement } from '../parts/placement.ts'
+import { AccountTile, Icon, KeyMark, logoColour, PauseMark, WarnMark } from '../parts/parts.tsx'
+import { usePlacement } from '../parts/placement.ts'
 import { useSortable } from '../parts/sortable.ts'
+import { onMac } from '../where.ts'
 import {
   accountGroups,
   type Choice,
@@ -31,13 +33,17 @@ import {
   leftLabel,
   type ModelChoice,
   menuOf,
-  modelChoices,
+  modelsFor,
   modelsOfAccount,
   pickModel,
+  reordered,
   shortcutOf,
 } from './choice.ts'
+import { useKeysBack } from './cursor.ts'
 import { rememberEffort, rememberedEffort } from './efforts.ts'
+import { composing } from './MessageEditor.tsx'
 import styles from './ModelMenu.module.css'
+import { EffortList, ModelList, Side, useOutside, useSide } from './SideMenus.tsx'
 
 /** The logos of the providers, for the models and the headings of the menu. */
 export const MODEL_LOGOS: Partial<Record<Family, string>> = {
@@ -49,13 +55,9 @@ export const MODEL_LOGOS: Partial<Record<Family, string>> = {
 /** Opens Settings › Default models, from every model menu. `null` where there are no settings. */
 export const EditModels = createContext<(() => void) | null>(null)
 
-/** The menu of models next to the main one is at most this tall, and scrolls. */
-const MOST_SIDE_HEIGHT = 420
 /** The rows below the models, in this order: who runs it, which model, and how much it thinks. */
 const SIDES = ['account', 'model', 'effort'] as const
 type SideName = (typeof SIDES)[number]
-/** How long the pointer rests on a row before its menu opens, so that passing over it on the way opens nothing. */
-const HOVER_MS = 120
 /** The menu of accounts, wide enough for what is left of each and when it resets. */
 const ACCOUNTS_WIDTH = 340
 
@@ -81,10 +83,11 @@ export function ModelMenu({
   choice: Choice | null
   onChoose: (choice: Choice) => void
   /** `chosen`: the order of the models the user chose for the menu, else of all models. */
-  onOrder: (order: string[], chosen: boolean) => void
-  onAddAccount: () => void
+  onOrder?: ((order: string[], chosen: boolean) => void) | undefined
+  onAddAccount?: (() => void) | undefined
   onClose: () => void
 }) {
+  useKeysBack()
   const menu = useRef<HTMLDivElement>(null)
   const openers = {
     account: useRef<HTMLButtonElement>(null),
@@ -95,27 +98,10 @@ export function ModelMenu({
   const editModels = useContext(EditModels)
   const [words, setWords] = useState('')
   const [highlighted, setHighlighted] = useState(-1)
-  const [side, setSide] = useState<SideName | null>(null)
-  /** Whether the menu next to it was opened with a click or a key, so that the keys go to it. */
-  const [sideFocus, setSideFocus] = useState(false)
-  const hover = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  /** The menu next to it after the pointer has rested a moment, `null` to close it. */
-  const rest = (which: SideName | null) => {
-    clearTimeout(hover.current)
-    hover.current = setTimeout(() => {
-      setSide(which)
-      setSideFocus(false)
-    }, HOVER_MS)
-  }
-  // A click opens it also when the pointer has just opened it by resting on the row, and does not close it again.
-  const open = (which: SideName | null) => {
-    clearTimeout(hover.current)
-    setSide(which)
-    setSideFocus(true)
-  }
-  useEffect(() => () => clearTimeout(hover.current), [])
+  const { side, focus: sideFocus, rest, open } = useSide<SideName>()
+  useOutside(anchor, onClose)
 
-  const models = modelChoices(accounts, settings.modelOrder)
+  const models = modelsFor(accounts, settings.modelOrder)
   const current = models.find((m) => choice && m.family === choice.account.family && m.model.id === choice.model)
   const { main } = menuOf(models, settings.menuModels, current)
   const ofAccount = choice ? modelsOfAccount(choice.account, models) : models
@@ -123,8 +109,17 @@ export function ModelMenu({
   const sortable = useSortable({
     axis: 'y',
     keys: main.map(({ key }) => key),
+    // Those of an account that is signed out for now are not among them, and keep their places.
     onMove: (order) =>
-      onOrder(chosenMenu ? order.filter((key) => settings.menuModels.includes(key)) : order, chosenMenu),
+      onOrder?.(
+        chosenMenu
+          ? reordered(
+              settings.menuModels,
+              order.filter((key) => settings.menuModels.includes(key)),
+            )
+          : reordered(settings.modelOrder, order),
+        chosenMenu,
+      ),
   })
   const wanted = words.trim().toLowerCase()
   const foundModels = wanted ? models.filter((m) => findsModel(m, wanted, FAMILY_NAMES[m.family])) : models
@@ -132,32 +127,23 @@ export function ModelMenu({
     ? accounts.filter((a) => a.removedAt === null && a.label.toLowerCase().includes(wanted))
     : []
 
-  useEffect(() => {
-    const outside = (event: MouseEvent) => {
-      const target = event.target as Node
-      const inMenus = [...document.querySelectorAll('[data-model-menu]')].some((node) => node.contains(target))
-      if (!inMenus && !anchor.current?.contains(target)) onClose()
-    }
-    document.addEventListener('mousedown', outside)
-    return () => document.removeEventListener('mousedown', outside)
-  }, [anchor, onClose])
-
   const chooseModel = (model: ModelChoice) => {
     const next = pickModel(choice, accounts, model, rememberedEffort(model.key))
-    if (!next) return setSide('account') // only keys can run it: the user picks one
+    if (!next) return open('account') // only keys can run it: the user picks one
     onChoose(next)
     onClose()
   }
 
   // Any account, also of another agent: its model is the one it was last used with.
+  const choiceWith = (account: Account) =>
+    choiceForAccount(account, models, current, choice, settings, rememberedEffort)
   const chooseAccount = (account: Account) => {
-    const next = choiceForAccount(account, models, current, choice, settings, rememberedEffort)
+    const next = choiceWith(account)
     if (!next) return
     onChoose(next)
     onClose()
   }
-  const canChooseAccount = (account: Account) =>
-    choiceForAccount(account, models, current, choice, settings, rememberedEffort) !== null
+  const canChooseAccount = (account: Account) => choiceWith(account) !== null
 
   const pickEffort = (effort: Effort) => {
     if (!current || !choice) return
@@ -167,17 +153,19 @@ export function ModelMenu({
   }
 
   const listed = wanted ? foundModels : main
-  const keys = (event: KeyboardEvent) => {
+  const keys = (event: KeyboardEvent<HTMLElement>) => {
+    // Enter then ends the word that is being written in the search, and picks nothing.
+    if (composing(event)) return
     const rows = listed.length + (wanted ? 0 : SIDES.length)
     if (event.key === 'Escape') {
       event.preventDefault()
-      if (side) setSide(null)
+      if (side) open(null)
       else onClose()
     } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault()
       const step = event.key === 'ArrowDown' ? 1 : -1
       setHighlighted(highlighted === -1 ? (step === 1 ? 0 : rows - 1) : (highlighted + step + rows) % rows)
-      setSide(null)
+      open(null)
     } else if (event.key === 'ArrowRight' && !wanted && highlighted >= listed.length) {
       event.preventDefault()
       open(sideAt(highlighted))
@@ -191,14 +179,14 @@ export function ModelMenu({
   /** The menu that the row at this place below the models opens. */
   const sideAt = (index: number) => SIDES[index - listed.length] ?? null
   const closeSide = () => {
-    setSide(null)
+    open(null)
     menu.current?.querySelector('input')?.focus()
   }
 
   const modelRow = (model: ModelChoice, index: number, handle: boolean) => {
     const selected = model === current
     const effort = selected ? choice?.effort : effortFor(model.model, rememberedEffort(model.key))
-    const shortcut = main.includes(model) ? shortcutOf(main.indexOf(model)) : null
+    const shortcut = main.includes(model) ? shortcutOf(main.indexOf(model), onMac) : null
     const dragged = handle && sortable.isDragged(model.key)
     return (
       <button
@@ -249,7 +237,7 @@ export function ModelMenu({
             onChange={(event) => {
               setWords(event.target.value)
               setHighlighted(event.target.value.trim() ? 0 : -1)
-              setSide(null)
+              open(null)
             }}
           />
         </label>
@@ -270,8 +258,9 @@ export function ModelMenu({
                     disabled={!canChooseAccount(account)}
                     onClick={() => chooseAccount(account)}
                   >
-                    <Tile name={account.label} family={account.family} />
+                    <AccountTile account={account} />
                     <span className={styles.name}>{account.label}</span>
+                    {account.kind === 'key' && <KeyMark />}
                     {isPaused(account) && <PauseMark />}
                     {lastModelOf(account, settings) && (
                       <span className={styles.quiet}>{lastModelOf(account, settings)}</span>
@@ -287,7 +276,9 @@ export function ModelMenu({
               )}
             </>
           ) : (
-            <div className={styles.models}>{ordered.map((model, index) => modelRow(model, index, true))}</div>
+            <div className={styles.models}>
+              {ordered.map((model, index) => modelRow(model, index, onOrder !== undefined))}
+            </div>
           )}
           {!wanted && (
             <>
@@ -374,34 +365,26 @@ export function ModelMenu({
               selected={choice?.account.id ?? null}
               canChoose={canChooseAccount}
               onPick={chooseAccount}
-              onAdd={() => {
-                onClose()
-                onAddAccount()
-              }}
+              onAdd={
+                onAddAccount &&
+                (() => {
+                  onClose()
+                  onAddAccount()
+                })
+              }
             />
           </div>
         </Side>
       )}
       {side === 'effort' && current && choice && (
         <Side beside={menu} row={openers.effort} width={256}>
-          <p className={styles.explanation}>More effort gives better answers, but uses up the plan faster.</p>
-          {current.model.efforts
-            .filter((effort) => effort !== 'ultracode')
-            .map((effort) => (
-              <EffortRow key={effort} effort={effort} chosen={choice.effort === effort} onPick={pickEffort} />
-            ))}
-          {current.model.efforts.includes('ultracode') && (
-            <>
-              <div className={styles.divider}>
-                <div className={styles.line} />
-              </div>
-              <EffortRow effort="ultracode" chosen={choice.effort === 'ultracode'} onPick={pickEffort} />
-              <p className={styles.explanation}>
-                The model plans the task, and many agents work on its parts together. For big tasks: it uses up the plan
-                much faster.
-              </p>
-            </>
-          )}
+          <EffortList
+            efforts={current.model.efforts}
+            chosen={choice.effort}
+            focus={sideFocus}
+            onPick={pickEffort}
+            onBack={closeSide}
+          />
         </Side>
       )}
     </>,
@@ -409,142 +392,8 @@ export function ModelMenu({
   )
 }
 
-/** A menu next to the main one, with its bottom where the row that opened it ends, like in the design. */
-function Side({
-  beside,
-  row,
-  width,
-  tall = false,
-  children,
-}: {
-  beside: RefObject<HTMLElement | null>
-  row: RefObject<HTMLElement | null>
-  width: number
-  /** It can have many rows: it is at most `MOST_SIDE_HEIGHT` tall, and they scroll. */
-  tall?: boolean
-  children: React.ReactNode
-}) {
-  const side = useRef<HTMLDivElement>(null)
-  const place = useSidePlacement(beside, row, side, 'last')
-  const maxHeight = Math.min(tall ? MOST_SIDE_HEIGHT : Number.POSITIVE_INFINITY, window.innerHeight - 2 * MARGIN)
-  return (
-    <div
-      ref={side}
-      data-model-menu
-      className={`${styles.side} ${tall ? styles.tall : ''}`}
-      {...place}
-      style={{ ...place.style, width, maxHeight }}
-      role="menu"
-    >
-      {children}
-    </div>
-  )
-}
-
 /** The names of the rows below the models. */
 const SIDE_NAMES: Record<SideName, string> = { account: 'Account', model: 'Model', effort: 'Effort' }
-
-/** Menu / Effort: one level, with a check when it is the chosen one. */
-function EffortRow({ effort, chosen, onPick }: { effort: Effort; chosen: boolean; onPick: (effort: Effort) => void }) {
-  return (
-    <button type="button" role="menuitem" className={styles.choice} onClick={() => onPick(effort)}>
-      <span className={styles.name}>{EFFORT_NAMES[effort]}</span>
-      {chosen && <Icon src={iconCheck} />}
-    </button>
-  )
-}
-
-/**
- * Menu / Model: the models of the chosen account, those its CLI counts among the older ones after a heading, with a
- * search on top. Arrow keys move through them while the search has the keys.
- */
-function ModelList({
-  models,
-  current,
-  focus,
-  onPick,
-  onBack,
-}: {
-  models: ModelChoice[]
-  current: ModelChoice | null
-  /** Whether the search takes the keys at once, when it was opened with a click or a key. */
-  focus: boolean
-  onPick: (model: ModelChoice) => void
-  onBack: () => void
-}) {
-  const [words, setWords] = useState('')
-  const [highlighted, setHighlighted] = useState(-1)
-  const list = useRef<HTMLDivElement>(null)
-  const field = useRef<HTMLInputElement>(null)
-  // Opened by the pointer resting on its row, and then clicked: the keys go to it now.
-  useEffect(() => {
-    if (focus) field.current?.focus()
-  }, [focus])
-  const wanted = words.trim().toLowerCase()
-  const found = wanted ? models.filter((m) => findsModel(m, wanted, FAMILY_NAMES[m.family])) : models
-  const firstOlder = found.findIndex(({ model }) => model.older)
-  useEffect(() => {
-    list.current?.querySelector(`[data-index="${highlighted}"]`)?.scrollIntoView({ block: 'nearest' })
-  }, [highlighted])
-  const keys = (event: KeyboardEvent) => {
-    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-      event.preventDefault()
-      if (found.length === 0) return
-      const step = event.key === 'ArrowDown' ? 1 : -1
-      setHighlighted((highlighted + step + found.length) % found.length)
-    } else if (event.key === 'Enter') {
-      event.preventDefault()
-      const model = found[highlighted === -1 ? 0 : highlighted]
-      if (model) onPick(model)
-    } else if (event.key === 'Escape' || (event.key === 'ArrowLeft' && !words)) {
-      event.preventDefault()
-      event.stopPropagation()
-      onBack()
-    }
-  }
-  return (
-    <>
-      <label className={`${styles.search} ${wanted ? styles.typed : ''}`}>
-        <Icon src={iconSearch} size={14} />
-        <input
-          ref={field}
-          className={styles.searchInput}
-          placeholder="Search models"
-          aria-label="Search the models of the account"
-          value={words}
-          // biome-ignore lint/a11y/noAutofocus: opened with a click or a key, the keys go to it
-          autoFocus={focus}
-          onKeyDown={keys}
-          onChange={(event) => {
-            setWords(event.target.value)
-            setHighlighted(event.target.value.trim() ? 0 : -1)
-          }}
-        />
-      </label>
-      <div ref={list} className={styles.sideRows}>
-        {found.map((model, index) => (
-          <div key={model.key}>
-            {index === firstOlder && (
-              <p className={`${styles.heading} ${index > 0 ? styles.later : ''}`}>Older models</p>
-            )}
-            <button
-              type="button"
-              role="menuitem"
-              data-index={index}
-              className={`${styles.choice} ${index === highlighted ? styles.highlighted : ''}`}
-              onMouseEnter={() => setHighlighted(index)}
-              onClick={() => onPick(model)}
-            >
-              <span className={styles.name}>{model.model.name}</span>
-              {model === current && <Icon src={iconCheck} />}
-            </button>
-          </div>
-        ))}
-        {found.length === 0 && <p className={styles.note}>No model is called like that</p>}
-      </div>
-    </>
-  )
-}
 
 /**
  * Menu / Accounts: every account, the logins of each agent under its logo and then the API keys, each with what is left
@@ -564,11 +413,12 @@ function AccountList({
   selected: string | null
   canChoose: (account: Account) => boolean
   onPick: (account: Account) => void
-  onAdd: () => void
+  onAdd: (() => void) | undefined
 }) {
   const row = (account: Account) => {
     const left = leftLabel(account, model)
-    const resets = resetOf(account, model)
+    const resets = left.old?.age ?? resetOf(account, model)
+    const key = account.kind === 'key'
     return (
       <button
         key={account.id}
@@ -578,13 +428,20 @@ function AccountList({
         disabled={!canChoose(account)}
         onClick={() => onPick(account)}
       >
-        <Tile name={account.label} family={account.kind === 'key' ? 'echo' : account.family} />
+        <AccountTile account={account} />
         <span className={styles.name}>{account.label}</span>
         {isPaused(account) && <PauseMark />}
         <span className={styles.space} />
-        <span className={left.low ? styles.low : styles.soft}>{left.text}</span>
-        {resets !== null && (
-          <span className={styles.resets} title={resets === '—' ? undefined : `Resets ${resets}`}>
+        {isUsedUp(account) && <WarnMark words={usedUpWords()} />}
+        {/* The amounts of a key need the room, and every key starts again on the same day. */}
+        <span
+          className={left.low ? styles.low : styles.soft}
+          title={key && resets !== '—' ? `Starts again on ${resets}` : undefined}
+        >
+          {left.old?.left ?? left.text}
+        </span>
+        {!key && resets !== null && (
+          <span className={styles.resets} title={left.old || resets === '—' ? undefined : `Resets ${resets}`}>
             {resets}
           </span>
         )}
@@ -609,12 +466,16 @@ function AccountList({
           {group.map(row)}
         </div>
       ))}
-      <div className={styles.divider}>
-        <div className={styles.line} />
-      </div>
-      <button type="button" className={styles.choice} onClick={onAdd}>
-        <span className={styles.name}>Add account</span>
-      </button>
+      {onAdd && (
+        <>
+          <div className={styles.divider}>
+            <div className={styles.line} />
+          </div>
+          <button type="button" className={styles.choice} onClick={onAdd}>
+            <span className={styles.name}>Add account</span>
+          </button>
+        </>
+      )}
     </>
   )
 }

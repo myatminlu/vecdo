@@ -56,6 +56,23 @@
   background: var(--line-card);
 }
 
+/* To whom these words go, while the chat of another task is on the screen too. */
+.writesTo {
+  composes: meta quiet from "../type.module.css";
+  flex: none;
+  display: block;
+  max-width: 100%;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.writesToName {
+  color: var(--text-main);
+  font-weight: 500;
+}
+
 .toNumber {
   composes: code soft from "../type.module.css";
   display: grid;
@@ -92,9 +109,11 @@
   font-size: var(--chat-size);
   line-height: var(--chat-line);
   width: 100%;
-  min-height: var(--chat-line);
+  /* Burmese letters reach below the line, which a box that scrolls cuts at its edge: the edge is a little further out. */
+  min-height: calc(var(--chat-line) + 6px);
   max-height: 40vh;
-  padding: 0;
+  margin-block: -3px;
+  padding: 3px 0;
   overflow-y: auto;
   border: none;
   outline: none;
@@ -104,19 +123,54 @@
   cursor: text;
 }
 
-/* The words of the placeholder in an empty box, where the cursor is. */
+/* The words of the placeholder in an empty box, where the cursor is. What a narrow one has no room for ends with "…". */
 .message[data-empty]::before {
   content: attr(aria-placeholder);
   position: absolute;
+  inset-inline: 0;
+  overflow: hidden;
   color: var(--text-quiet);
+  white-space: nowrap;
+  text-overflow: ellipsis;
   pointer-events: none;
 }
 
+/* What stands in it goes by its width, like the name of a chip that only its icon says where there is little room. */
 .controls {
+  container-type: inline-size;
+  min-width: 0;
+}
+
+/* An API key says there what is left of its budget, which takes more room than the percent of a login. */
+.paid {
+  container-name: paid;
+}
+
+.row {
   display: flex;
   align-items: center;
   gap: 6px;
   min-width: 0;
+}
+
+/* Beside a wide panel the money gets a line of its own, so that nobody has to guess which key spends it. */
+@container paid (width < 560px) {
+  .row {
+    flex-wrap: wrap;
+  }
+
+  .row > .account {
+    max-width: calc(100% - 70px);
+  }
+
+  .row > .space {
+    flex: 1 0 100%;
+    margin-top: -6px;
+  }
+
+  .row > .space + * {
+    margin-left: auto;
+  }
 }
 
 /* Composer / Add */
@@ -150,10 +204,13 @@
   background: var(--bg-control);
 }
 
-/* Burmese letters reach above and below the line, which what is cut at its sides must not cut. */
+/*
+ * Burmese letters reach above and below the line, which what is cut at its sides must not cut. Where there is little
+ * room the name is cut before the model is, because its tile and the title of the button say it too.
+ */
 .accountName {
   composes: uiMedium main from "../type.module.css";
-  flex: 0 1 auto;
+  flex: 0 10000 auto;
   min-width: 0;
   margin-block: -5px;
   padding-block: 5px;
@@ -210,8 +267,47 @@
   white-space: nowrap;
 }
 
+/* An old figure: quieter than what is left now, with its age behind it. */
+.old {
+  flex: none;
+  display: flex;
+  color: var(--text-quiet);
+}
+
+.percentOld {
+  composes: ui quiet from "../type.module.css";
+  white-space: nowrap;
+}
+
+.age {
+  composes: ui quiet from "../type.module.css";
+  white-space: nowrap;
+}
+
 .low .percent {
   color: var(--status-waiting);
+}
+
+/* Beside another chat there is room for a letter or two of a name, which says nothing: the tile says whose account it is, as
+   the title of the button does. Who hears the screen still hears the name. */
+@container (width < 400px) {
+  .controls:not(.paid) .accountName[title] {
+    flex: 0 0 0;
+    margin-left: -8px;
+  }
+}
+
+/* In the smallest window all stand closer, and the ring says alone what is left, so that there is room for the model. A
+   screen reader still hears the percent. Money has a line of its own there. */
+@container (width < 340px) {
+  .controls:not(.paid) .ring + .percent,
+  .controls:not(.paid) .age {
+    display: none;
+  }
+
+  .controls:not(.paid) .row {
+    gap: 2px;
+  }
 }
 
 /* At 0% Send does not send: the usage jumps up 6 px, falls back, jumps 3 px and settles, like a spring. */
@@ -333,14 +429,46 @@
   text-align: left;
 }
 
-.suggestionOn {
-  background: var(--bg-control);
+.suggestionGroup {
+  composes: meta quiet from "../type.module.css";
+  flex: none;
+  padding: 4px 10px;
+}
+
+.suggestion + .suggestionGroup {
+  margin-top: 6px;
 }
 
 .suggestionName {
   composes: ui main cut from "../type.module.css";
   flex: none;
   max-width: 60%;
+}
+
+.own {
+  composes: meta quiet from "../type.module.css";
+  flex: none;
+}
+
+/* Beside another chat there is not enough room for it and the model, and the model is what the user chooses by. The title of
+   the button says for whom it is, and who hears the screen still hears it. */
+@container (width < 440px) {
+  .own {
+    flex: 0 0 0;
+    min-width: 0;
+    margin-right: -8px;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+}
+
+/* A login that nothing new starts on now: it can still be named, and its detail says why. */
+.suggestionClosed .suggestionName {
+  color: var(--text-quiet);
+}
+
+.suggestionOn {
+  background: var(--bg-control);
 }
 
 .suggestionDetail {

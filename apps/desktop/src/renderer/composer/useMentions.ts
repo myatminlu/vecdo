@@ -1,11 +1,21 @@
 import type { EngineClient } from '@vecdo/client'
-import type { Skill } from '@vecdo/protocol'
+import type { Reference, Skill } from '@vecdo/protocol'
 import { useMemo, useRef } from 'react'
+import type { Chip } from './chips.ts'
 import { atRows, type Suggestion, slashRows, type Typed } from './mentions.ts'
 
 /** What the composer asks for the rows of "/" and "@". */
 export interface Mentions {
   rows: (typed: Typed) => Promise<Suggestion[]>
+  /** The same at once, when nothing has to be asked for. */
+  now?: (typed: Typed) => Suggestion[]
+  /** The names after "@" can have spaces. */
+  spaces?: boolean
+  /**
+   * What was picked goes along by its id, see `Reference`: its chip as it is called now, or `null` when it is gone.
+   * Without it such a chip, pasted from the chat of Vecdo Bot, becomes its words.
+   */
+  find?: (ref: Reference) => Extract<Chip, { k: 'ref' }> | null
 }
 
 /** How long the skills and MCP servers are kept before they are asked for again. */

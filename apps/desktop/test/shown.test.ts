@@ -5,8 +5,17 @@ import { beforeEach, expect, test } from 'vitest'
 import type { Member } from '../src/renderer/shell/lead.ts'
 import { DecisionCard } from '../src/renderer/task/DecisionCard.tsx'
 import { familyLines, withFamily } from '../src/renderer/task/family.ts'
-import { keptLetters, pictureOf, ShownFiles } from '../src/renderer/task/ShownFiles.tsx'
-import { alsoShown, choicePictures, pickedPicture, type Shown, shownFor } from '../src/renderer/task/shown.ts'
+import { keptBytes, ShownFiles, takePicture } from '../src/renderer/task/ShownFiles.tsx'
+import {
+  alsoShown,
+  choicePictures,
+  PagesShown,
+  pageOfQuestion,
+  pickedPicture,
+  type Shown,
+  shownFor,
+} from '../src/renderer/task/shown.ts'
+import { good } from './pictures.ts'
 
 // What agents showed comes where the user decides, as the owner chose on 2026-12-10 (1a 2a 3a 4a): in the main chat with
 // the lines of its tasks, in the card of a question, on the choices that have a picture, and in the Decision Box.
@@ -106,6 +115,38 @@ test('a question shows only what belongs to it: the newest page, not pictures of
     )
   expect(shownFor([...before, ...steps(3), ask(30)], asked).page?.name).toBe('a-21')
   expect(names(shownFor([start, event(2, 200, 't1', fileShown(sheet)), ...steps(9), ask(30)], asked).files)).toEqual([])
+})
+
+test('the page of a question is with it, and one shown shortly before is a click away, never an old one', () => {
+  const mock = (seq: number, turnId: string, name = 'login') =>
+    event(seq, seq * 10, turnId, { type: 'artifact', name, title: `${name} — 3 designs`, kind: 'html' })
+  const start = (seq: number, turnId: string) => event(seq, seq * 10, turnId, { type: 'turn.started', text: 'Go' })
+  const ask = (seq: number, turnId: string) =>
+    event(seq, 1_000, turnId, { type: 'decision.asked', decisionId: 'd', title: 'Which?' })
+  const beside = (turnId: string, events: ChatEvent[]) => pageOfQuestion(events, decision({ id: 'd', turnId }))
+  const step = (seq: number, turnId: string) =>
+    event(seq, seq * 10, turnId, { type: 'tool.started', id: `s${seq}`, kind: 'edit', title: 'Edit form.tsx' })
+  const login = { name: 'login', title: 'login — 3 designs', kind: 'html' }
+
+  expect(beside('t1', [start(1, 't1'), mock(2, 't1'), ask(3, 't1')])).toEqual({ page: login, forThis: true })
+  // The newest page counts, and one that comes after the question does not.
+  expect(
+    beside('t1', [start(1, 't1'), mock(2, 't1', 'old'), mock(3, 't1'), ask(4, 't1'), mock(5, 't1', 'late')]),
+  ).toEqual({ page: login, forThis: true })
+  // The user said something since, or the agent worked on: it may be about something else now.
+  const said = event(3, 30, 't1', { type: 'message.added', id: 'm', text: 'Go on' })
+  expect(beside('t1', [start(1, 't1'), mock(2, 't1'), said, ask(4, 't1')])).toEqual({ page: login, forThis: false })
+  const long = Array.from({ length: 9 }, (_, n) => step(10 + n, 't1'))
+  expect(beside('t1', [start(1, 't1'), mock(2, 't1'), ...long, ask(30, 't1')])).toEqual({ page: login, forThis: false })
+  // Asked again in the next turn, without showing it again: still a click away. Two turns later no more.
+  const next = [start(1, 't1'), mock(2, 't1'), start(3, 't2')]
+  expect(beside('t2', [...next, ask(4, 't2')])).toEqual({ page: login, forThis: false })
+  expect(beside('t3', [...next, start(4, 't3'), ask(5, 't3')])).toBeNull()
+  expect(beside('t1', [start(1, 't1'), ask(2, 't1')])).toBeNull()
+  // The same object each time, so that the memo of a card holds.
+  const pages = [new PagesShown(), new PagesShown()]
+  for (const one of pages) for (const each of next) one.add(each)
+  expect(pages[0]?.now).toBe(pages[1]?.now)
 })
 
 test('in the main chat, what a task showed in a turn is one line, with its workspace for Show in Finder', () => {
@@ -274,22 +315,55 @@ test('pictures and files of a task show as a row and as cards, each opening the 
 
 test('pictures are kept up to a size, not a number, and the one used least recently goes first', async () => {
   const reads: string[] = []
+  // 30 bytes each, so two fit in 75.
   const read = async (id: string) => {
     reads.push(id)
-    return { mediaType: 'image/png', data: 'x'.repeat(40) }
+    return { mediaType: 'image/png', data: btoa('x'.repeat(30)) }
   }
-  // 62 letters each with "data:image/png;base64,", so two fit in 150.
   const [a, b, c] = ['a', 'b', 'c'].map((name) => `${name}-${crypto.randomUUID()}`) as [string, string, string]
-  await pictureOf(a, read, 150)
-  await pictureOf(b, read, 150)
-  expect(keptLetters()).toBe(124)
-  await pictureOf(a, read, 150) // used again: b is now the one used least recently
-  await pictureOf(c, read, 150)
-  expect(keptLetters()).toBe(124)
+  const take = (id: string) => takePicture(id, read, 'shot.png', 75)
+  /** A place that shows a picture, and is gone. */
+  const looksAt = async (id: string) => {
+    const picture = await take(id)
+    picture.drop()
+    return picture.address
+  }
+  const addressOfA = await looksAt(a)
+  const addressOfB = await looksAt(b)
+  expect(keptBytes()).toBe(60)
+  expect(await looksAt(a)).toBe(addressOfA) // used again: b is now the one used least recently
+  await looksAt(c)
+  expect(keptBytes()).toBe(60)
+  expect([good.has(addressOfA), good.has(addressOfB)]).toEqual([true, false])
   expect(reads).toEqual([a, b, c])
-  await pictureOf(a, read, 150)
-  await pictureOf(b, read, 150) // gone, so read again
+  await looksAt(a)
+  expect(await looksAt(b)).not.toBe(addressOfB) // gone, so read again
   expect(reads).toEqual([a, b, c, b])
+})
+
+test('a picture that is shown somewhere stays, however many others come, until its last place is gone', async () => {
+  const reads: string[] = []
+  const read = async (id: string) => {
+    reads.push(id)
+    return { mediaType: 'image/png', data: btoa('x'.repeat(30)) }
+  }
+  const ids = ['a', 'b', 'c', 'd'].map((name) => `${name}-${crypto.randomUUID()}`)
+  const take = (id: string | undefined) => takePicture(id ?? '', read, 'shot.png', 40)
+  const before = keptBytes()
+  // The same one in the chat and in the card of a question is read once.
+  const [inChat, inCard] = [await take(ids[0]), await take(ids[0])]
+  expect([inCard.address, reads]).toEqual([inChat.address, [ids[0]]])
+  const others = await Promise.all([take(ids[1]), take(ids[2]), take(ids[3])])
+  const shown = [inChat, ...others].map(({ address }) => good.has(address))
+  expect(shown).toEqual([true, true, true, true])
+  inChat.drop()
+  expect(good.has(inChat.address)).toBe(true)
+  inCard.drop()
+  expect(good.has(inChat.address)).toBe(false)
+  // What is left of the others is as much as may be kept.
+  for (const other of others) other.drop()
+  expect(others.map(({ address }) => good.has(address))).toEqual([false, false, true])
+  expect(keptBytes()).toBeLessThanOrEqual(Math.max(before, 40))
 })
 
 test('pictures are read two at a time, in the order they were asked for, also when one cannot be read', async () => {
@@ -304,14 +378,14 @@ test('pictures are read two at a time, in the order they were asked for, also wh
     return new Promise<{ mediaType: string; data: string }>((done, fail) =>
       ends.set(id, (ok) => {
         reading--
-        if (ok) done({ mediaType: 'image/png', data: 'x' })
+        if (ok) done({ mediaType: 'image/png', data: btoa('x') })
         else fail(new Error('The connection to the engine was closed'))
       }),
     )
   }
   const settle = () => new Promise((done) => setTimeout(done, 0))
   const ids = ['a', 'b', 'c', 'd', 'e'].map((name) => `${name}-${crypto.randomUUID()}`)
-  const all = Promise.allSettled(ids.map((id) => pictureOf(id, read)))
+  const all = Promise.allSettled(ids.map((id) => takePicture(id, read)))
   await settle()
   expect(asked).toEqual(ids.slice(0, 2))
   ends.get(ids[0] as string)?.(false) // a read that fails gives its place to the next one too
@@ -333,8 +407,8 @@ test('pictures are read two at a time, in the order they were asked for, also wh
   expect(most).toBe(2)
   // The places are free again.
   const later = `f-${crypto.randomUUID()}`
-  const picture = pictureOf(later, read)
+  const picture = takePicture(later, read)
   await settle()
   ends.get(later)?.(true)
-  expect(await picture).toBe('data:image/png;base64,x')
+  expect(good.get((await picture).address)).toBe('image/png')
 })

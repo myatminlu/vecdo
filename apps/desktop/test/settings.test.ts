@@ -7,6 +7,8 @@ import {
   type McpServer,
   type Settings,
   type Skill,
+  WITHOUT_METRICS,
+  WITHOUT_TELEMETRY,
 } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import {
@@ -36,7 +38,9 @@ import {
   skillGroups,
   skillSource,
   splitCommand,
+  startsHere,
   statusOf,
+  telemetryRow,
   toolName,
   toolsNote,
   withoutDefault,
@@ -101,6 +105,20 @@ test('an account says if it is connected, and its email or the end of its key', 
   expect(secondLine(account({ ...antigravity, home: null }))).toBe('Sign in again to use it')
 })
 
+test('new tasks can start on every login that is signed in, never on a key, and an older engine offers it for none', () => {
+  const [work, other] = [account({}), account({})]
+  const set = settings({ startsOn: work.id })
+  expect([work, other].map((each) => startsHere(set, each))).toEqual([true, false])
+  expect(startsHere(settings({ startsOn: null }), work)).toBe(false)
+  const signedOut = { ...INFO, signedIn: false }
+  expect(startsHere(set, account({ info: signedOut }))).toBeNull()
+  // One that is set can be taken back, also while it is signed out.
+  expect(startsHere(set, { ...work, info: signedOut })).toBe(true)
+  expect(startsHere(set, account({ kind: 'key', budget: 50 }))).toBeNull()
+  expect(startsHere(settings(), work)).toBeNull()
+  expect(startsHere(null, work)).toBeNull()
+})
+
 test('the details of an account: how it signs in, its folder, its models and its tasks', () => {
   const work = account({ home: '/Users/me/vecdo/accounts/claude-work' })
   const chat = (title: string, status: Chat['status']) =>
@@ -111,19 +129,30 @@ test('the details of an account: how it signs in, its folder, its models and its
     chat('Old', 'finished'),
   ]
   expect(workingOn(work, chats)).toBe('Upgrade Next.js and Coupon codes at checkout')
-  expect(workingOn(account({}), chats)).toBe('Nothing now')
+  expect(workingOn(account({}), chats)).toBe('None')
   expect(detailsOf(work, chats, { macOS: true, home: '/Users/me' })).toEqual([
     { label: 'Signs in with', value: 'Claude Code, in your browser' },
     { label: 'Its own folder', value: '~/vecdo/accounts/claude-work', code: true },
     { label: 'Models', value: '1 with this plan' },
-    { label: 'Working on', value: 'Upgrade Next.js and Coupon codes at checkout' },
+    { label: 'Tasks now', value: 'Upgrade Next.js and Coupon codes at checkout' },
   ])
-  const key = account({ kind: 'key', budget: 50 })
-  expect(detailsOf(key, [], { macOS: true, home: null }).map(({ value }) => value)).toEqual([
-    'Claude Code',
-    'The Keychain on this Mac',
-    '$50, then the task stops and asks you',
-    'Nothing now',
+  const key = account({ kind: 'key', budget: 50, spent: 12.346 })
+  const now = new Date(2026, 11, 30, 10, 0).getTime()
+  expect(detailsOf(key, [], { macOS: true, home: null }, now)).toEqual([
+    { label: 'Runs with', value: 'Claude Code' },
+    { label: 'Kept in', value: 'The Keychain on this Mac' },
+    { label: 'Spent this month', value: '$12.35 of $50. It starts again on 1 January' },
+    { label: 'Monthly budget', value: '$50', budget: true },
+    { label: 'Tasks now', value: 'None' },
+  ])
+  // One that an older version of Vecdo saved without a budget: it asks as before.
+  const none = detailsOf({ ...key, budget: null }, [], { macOS: true, home: null }, now)
+  expect(none.map(({ label, value }) => `${label}: ${value}`)).toEqual([
+    'Runs with: Claude Code',
+    'Kept in: The Keychain on this Mac',
+    'Spent this month: $12.35',
+    'Monthly budget: None: each task asks before it spends',
+    'Tasks now: None',
   ])
   expect(shortPath('/Users/me/.local/bin/claude', '/Users/me/')).toBe('~/.local/bin/claude')
   expect(shortPath('/Users/meg/x', '/Users/me')).toBe('/Users/meg/x')
@@ -149,6 +178,40 @@ test('"Model for new tasks" shows what is chosen, or that the CLI chooses', () =
   expect(effortLabel(chosen, 'claude')).toBe('High')
   expect(effortLabel(chosen, 'codex')).toBe('Model default')
   expect(withoutDefault(chosen, 'claude')).toEqual({ codex: { model: 'gpt', effort: null } })
+})
+
+test('the switch for the telemetry of Claude Code says what goes with it, and never that what is off already is sent', () => {
+  // An older engine turns nothing off, so there is no switch that would do nothing.
+  expect(telemetryRow(settings(), null)).toBeNull()
+
+  const on = settings({ claudeTelemetry: true })
+  const off = settings({ claudeTelemetry: false })
+  const plain = telemetryRow(on, null)
+  expect(plain).toMatchObject({ on: true, fixed: false })
+  expect(plain?.detail).toMatch(/^Claude Code sends them to Anthropic by itself\. Off, it also loses older models/)
+  // It does not read as if nothing went to Anthropic any more, and says from when a change counts.
+  expect(plain?.detail).toContain('Your messages and the code that it reads go to Anthropic either way.')
+  expect(plain?.detail).toContain('from its next turn')
+  const without = telemetryRow(off, null)
+  expect(without).toMatchObject({ on: false, fixed: false })
+  expect(without?.detail).toMatch(/^Claude Code sends none of them to Anthropic\. Off, it also loses older models/)
+  expect(without?.detail).toContain('Your messages and the code that it reads go to Anthropic either way.')
+
+  const started = (metrics: string | null, errors: string | null) => ({ telemetryOff: { metrics, errors } })
+  const both = started('DO_NOT_TRACK', 'DISABLE_ERROR_REPORTING')
+  for (const set of [on, off]) expect(telemetryRow(set, both)).toMatchObject({ on: false, fixed: true })
+  expect(telemetryRow(on, both)?.detail).toContain('Vecdo was started with DO_NOT_TRACK and DISABLE_ERROR_REPORTING')
+  // One of them alone: the switch still turns off the other.
+  const some = telemetryRow(on, started('DISABLE_TELEMETRY', null))
+  expect(some).toMatchObject({ on: true, fixed: false })
+  expect(some?.detail).toMatch(/^Now only error reports, because Vecdo was started with DISABLE_TELEMETRY\. So it /)
+  // What goes with the metrics is gone already, so it does not say that the switch takes it.
+  expect(some?.detail).toContain(WITHOUT_METRICS)
+  const metrics = telemetryRow(on, started(null, 'DISABLE_ERROR_REPORTING'))
+  expect(metrics?.detail).toMatch(/^Now only usage metrics, /)
+  expect(metrics?.detail).toContain(WITHOUT_TELEMETRY)
+  // Off, nothing is sent, so it does not say that a part of it still is.
+  expect(telemetryRow(off, started('DISABLE_TELEMETRY', null))?.detail).toBe(without?.detail)
 })
 
 test('"Who reviews" shows the agent that did the work, or an account and its model; only logins can review', () => {
@@ -196,10 +259,15 @@ test('a server says if it is connected, and how many tools it has and how many a
   expect(serverStatus(server({}))).toEqual({ text: 'Connected', tone: 'done' })
   expect(serverStatus(server({ status: 'login' })).text).toBe('Sign in needed')
   expect(serverStatus(server({ status: 'failed' })).text).toBe('Not connected')
+  // Nobody connects to one that waits until an agent needs it, so it never says that it is being connected.
+  const waiting = { text: 'Connects when an agent needs it', tone: 'off' }
+  expect(serverStatus(server({ status: 'waiting' }))).toEqual(waiting)
   expect(serverStatus(server({ status: 'direct' }))).toEqual({ text: 'Through Claude Code and Codex', tone: 'off' })
   expect(toolsNote(server({ tools }))).toBe('2 tools, 1 ask first')
   expect(toolsNote(server({ tools: tools.map((tool) => ({ ...tool, asks: true })) }))).toBe('2 tools, all ask first')
   expect(toolsNote(server({ tools: tools.slice(0, 1) }))).toBe('1 tool')
+  // With full permission none asks, so it says what they may do.
+  expect(toolsNote(server({ tools }), true)).toBe('2 tools, 1 may change something')
   expect(toolName(server({}), 'notes__read_notes')).toBe('read_notes')
   expect(toolName(server({}), 'other')).toBe('other')
   // A sign-in again only for a server elsewhere: the Figma app's has none, unless it asks for one.
@@ -222,9 +290,9 @@ test('a server like Figma says how many logins are signed in, as their CLIs say,
     login('c', 'unknown'),
     login('d', 'unsupported'),
   ]
-  expect(directStatus(some)).toEqual({ text: '1 of 3 logins', tone: 'waiting' })
+  expect(directStatus(some)).toEqual({ text: '1 of 3 accounts', tone: 'waiting' })
   expect(directStatus(some.map((each) => ({ ...each, state: 'signedIn' as const })))).toEqual({
-    text: '4 of 4 logins',
+    text: '4 of 4 accounts',
     tone: 'done',
   })
   expect(directStatus([login('a', 'unknown'), login('b', 'unknown')])).toEqual({ text: 'Not checked yet', tone: 'off' })

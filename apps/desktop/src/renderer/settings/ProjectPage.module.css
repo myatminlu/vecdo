@@ -9,3 +9,11 @@
   flex: 1;
   min-width: 0;
 }
+
+/* Two buttons of one setting, like Change how long… and Take back. In a narrow window they stand under each other. */
+.buttons {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+}

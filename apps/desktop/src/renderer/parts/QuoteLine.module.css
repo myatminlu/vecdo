@@ -1,0 +1,60 @@
+/* The message that another one replies to: the ember bar of the design at its left, and at most two lines of it. */
+.quote {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 5px 8px 5px 9px;
+  border: none;
+  border-left: 3px solid var(--brand-ember);
+  border-radius: 4px 8px 8px 4px;
+  background: color-mix(in srgb, var(--text-main) 5%, transparent);
+  text-align: left;
+}
+
+.opens {
+  cursor: pointer;
+}
+
+.opens:hover {
+  background: color-mix(in srgb, var(--text-main) 9%, transparent);
+}
+
+.words {
+  flex: 1;
+  min-width: 0;
+}
+
+.who {
+  composes: meta main cut from "../type.module.css";
+  display: block;
+  font-weight: 500;
+}
+
+/* Burmese needs more room between the lines than Latin letters. */
+.text {
+  composes: meta soft from "../type.module.css";
+  display: -webkit-box;
+  overflow: hidden;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.remove {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+}
+
+.remove:hover {
+  background: var(--bg-control);
+}

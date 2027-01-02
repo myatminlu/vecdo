@@ -23,9 +23,11 @@ import { drizzle } from 'drizzle-orm/better-sqlite3'
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
+import { Backups } from '../src/backups.ts'
 import { startEngine } from '../src/engine.ts'
 import { findPrograms } from '../src/platform.ts'
 import { Store } from '../src/store.ts'
+import { START_FETCH_MS, Workspaces } from '../src/workspaces.ts'
 import {
   addAccount,
   collect,
@@ -601,6 +603,18 @@ test('a task brings in the newest of main when the user asks, and leaves to the 
   expect(after.behind).toEqual({ branch: 'main', commits: 0 })
   expect(after.files.map(({ path }) => path)).toEqual(['checkout.ts'])
 
+  // With work of its own the task gets a merge, with the words of git itself.
+  writeFileSync(join(task.path, 'own.ts'), 'export const own = 1\n')
+  git(task.path, 'add', 'own.ts')
+  commitAt(task.path, '2026-12-09T08:30:00Z', 'Own work')
+  merge('prices.ts', 'export const prices = 1\n', 'Prices (#4)')
+  expect(await update()).toEqual({ state: 'updated', branch: 'main', commits: 1, files: [] })
+  expect(git(task.path, 'log', '-1', '--format=%s')).toBe(
+    `Merge remote-tracking branch 'origin/main' into ${task.branch}`,
+  )
+  expect(git(task.path, 'log', '-1', '--format=%p').split(' ')).toHaveLength(2)
+  expect(git(task.path, 'status', '--porcelain')).toBe('?? checkout.ts')
+
   // Main changes a file that the task has not committed: nothing is touched, and the agent should do it.
   merge('checkout.ts', 'export const checkout = 2\n', 'Checkout on main (#3)')
   const head = git(task.path, 'rev-parse', 'HEAD')
@@ -613,6 +627,145 @@ test('a task brings in the newest of main when the user asks, and leaves to the 
   expect(await update()).toEqual({ state: 'agent', branch: 'main', commits: 1, files: ['checkout.ts'] })
   expect(git(task.path, 'status', '--porcelain')).toBe('')
 })
+
+/** The engine runs this git until the test ends: the real one, after what `lines` of a shell do for some commands. */
+function pretendGit(lines: string): void {
+  const real = execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim()
+  const bin = temporaryFolder()
+  writeFileSync(join(bin, 'git'), `#!/bin/sh\nreal="${real}"\n${lines}\nexec "$real" "$@"\n`)
+  chmodSync(join(bin, 'git'), 0o755)
+  onTestFinished(() => {
+    vi.unstubAllEnvs()
+    findPrograms()
+  })
+  vi.stubEnv('PATH', `${bin}${delimiter}${process.env.PATH}`)
+  findPrograms()
+}
+
+/** A task with a commit of its own, whose origin has a newer main. */
+async function behindMain() {
+  const { repository, create, client } = await setup()
+  const origin = join(temporaryFolder(), 'origin.git')
+  execFileSync('git', ['clone', '--quiet', '--bare', repository, origin])
+  git(repository, 'remote', 'add', 'origin', origin)
+  git(repository, 'fetch', '--quiet', 'origin')
+  git(repository, 'remote', 'set-head', 'origin', 'main')
+  const task = await create('Checkout')
+  const commit = (folder: string, file: string, ...more: string[]) => {
+    writeFileSync(join(folder, file), `${file}\n`)
+    git(folder, 'add', '-A')
+    git(folder, '-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit', '--quiet', '-m', file, ...more)
+    return git(folder, 'rev-parse', 'HEAD')
+  }
+  commit(task.path, 'own.ts')
+  const other = join(temporaryFolder(), 'other')
+  execFileSync('git', ['clone', '--quiet', origin, other])
+  const push = (file: string, ...more: string[]) => {
+    const made = commit(other, file, ...more)
+    git(other, 'push', '--quiet', 'origin', 'main')
+    return made
+  }
+  const update = () => client.request('workspace.update', { id: task.id })
+  return { repository, other, task, client, commit, push, update }
+}
+
+test.skipIf(process.platform === 'win32')(
+  'main that moves while it is merged into a task comes in as it was, and takes nothing back',
+  async () => {
+    const { repository, other, task, commit, push, update } = await behindMain()
+    const first = push('first.ts')
+    // The next commit is known here, and becomes main while the engine looks at what is not committed.
+    const next = commit(other, 'next.ts')
+    git(other, 'push', '--quiet', 'origin', 'HEAD:next')
+    git(repository, 'fetch', '--quiet', 'origin')
+    pretendGit(
+      `case "$*" in *" status "*) "$real" -C "${repository}" update-ref refs/remotes/origin/main ${next};; esac`,
+    )
+    expect(await update()).toEqual({ state: 'updated', branch: 'main', commits: 1, files: [] })
+    expect(git(repository, 'rev-parse', 'origin/main')).toBe(next)
+    expect(git(task.path, 'rev-parse', 'HEAD^2')).toBe(first)
+    expect(git(task.path, 'diff', '--name-status', first, 'HEAD')).toBe('A\town.ts')
+    // What came in between is still new to the task, and nothing of it is taken back.
+    git(repository, 'push', '--quiet', 'origin', `${next}:refs/heads/main`)
+    expect(await update()).toMatchObject({ state: 'updated', commits: 1 })
+    expect(git(task.path, 'diff', '--name-status', next, 'HEAD')).toBe('A\town.ts')
+  },
+)
+
+test('a file that main changes too is for the agent, also as the first one that is only changed, and by its old name', async () => {
+  const { other, task, client, commit, push, update } = await behindMain()
+  push('b.ts')
+  expect(await update()).toMatchObject({ state: 'updated' })
+  // The first line of the status, which begins with a space.
+  writeFileSync(join(task.path, 'b.ts'), 'mine\n')
+  expect(git(task.path, 'status', '--porcelain')).toBe('M b.ts')
+  writeFileSync(join(other, 'b.ts'), 'theirs\n')
+  push('c.ts')
+  expect(await update()).toMatchObject({ state: 'agent', files: ['b.ts'] })
+  git(task.path, 'checkout', '--quiet', 'b.ts')
+  expect(await update()).toMatchObject({ state: 'updated' })
+  // Main gives it another name.
+  writeFileSync(join(task.path, 'b.ts'), 'mine\n')
+  git(other, 'mv', 'b.ts', 'd.ts')
+  push('e.ts')
+  expect(await update()).toMatchObject({ state: 'agent', files: ['b.ts'] })
+  expect(readFileSync(join(task.path, 'b.ts'), 'utf8')).toBe('mine\n')
+  expect((await client.request('workspace.changes', { id: task.id })).behind).toMatchObject({ commits: 1 })
+  // Lines that both changed, in a file whose name the user can read.
+  git(task.path, 'checkout', '--quiet', 'b.ts')
+  commit(task.path, 'ဈေး.md')
+  writeFileSync(join(other, 'ဈေး.md'), 'theirs\n')
+  push('f.ts')
+  expect(await update()).toMatchObject({ state: 'agent', files: ['ဈေး.md'] })
+})
+
+test.skipIf(process.platform === 'win32')(
+  'a git that cannot work out a merge still brings a task forward that has no commit of its own',
+  async () => {
+    const { task, push, update } = await behindMain()
+    pretendGit('case "$*" in *" merge-tree "*) echo "usage: git merge-tree" >&2; exit 129;; esac')
+    push('first.ts')
+    const head = git(task.path, 'rev-parse', 'HEAD')
+    await expect(update()).rejects.toThrow('Git could not work out the merge: this needs git 2.38 or newer.')
+    expect(git(task.path, 'rev-parse', 'HEAD')).toBe(head)
+    git(task.path, 'reset', '--quiet', '--hard', 'HEAD^')
+    expect(await update()).toMatchObject({ state: 'updated', commits: 1 })
+  },
+)
+
+test.skipIf(process.platform === 'win32')(
+  'who wants a signature on what is merged gets it asked of main, and not of the merge of Vecdo',
+  async () => {
+    const { repository, task, push, update } = await behindMain()
+    const key = join(temporaryFolder(), 'key')
+    execFileSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-C', 't@example.com', '-f', key])
+    const signers = join(temporaryFolder(), 'signers')
+    writeFileSync(signers, `t@example.com ${readFileSync(`${key}.pub`, 'utf8')}`)
+    const signed = ['-c', 'gpg.format=ssh', '-c', `user.signingKey=${key}`]
+    for (const [name, value] of [
+      ['merge.verifySignatures', 'true'],
+      ['gpg.format', 'ssh'],
+      ['gpg.ssh.allowedSignersFile', signers],
+    ] as const)
+      git(repository, 'config', name, value)
+    push('unsigned.ts')
+    const head = git(task.path, 'rev-parse', 'HEAD')
+    await expect(update()).rejects.toThrow('the newest commit of main has no signature that git trusts')
+    expect(git(task.path, 'rev-parse', 'HEAD')).toBe(head)
+    // Signed by who may, while the user signs nothing themselves.
+    const other = join(temporaryFolder(), 'signer')
+    execFileSync('git', ['clone', '--quiet', git(repository, 'remote', 'get-url', 'origin'), other])
+    const who = ['-c', 'user.name=T', '-c', 'user.email=t@example.com']
+    git(other, ...who, ...signed, 'commit', '--quiet', '--allow-empty', '-S', '-m', 'Signed')
+    git(other, 'push', '--quiet', 'origin', 'main')
+    // By a key that they trust less than they ask for. Those of ssh are trusted fully.
+    git(repository, 'config', 'gpg.minTrustLevel', 'ultimate')
+    await expect(update()).rejects.toThrow('has no signature that git trusts')
+    git(repository, 'config', 'gpg.minTrustLevel', 'fully')
+    expect(await update()).toMatchObject({ state: 'updated', commits: 2 })
+    expect(git(task.path, 'log', '-1', '--format=%P').split(' ')).toHaveLength(2)
+  },
+)
 
 test('the Changes say what came to main: along main, a merged pull request by its title, at most 10', async () => {
   const { repository, create, client } = await setup()
@@ -1174,6 +1327,17 @@ test('a repository is cloned from its address into a new folder, and becomes a p
   expect(git(path, 'log', '--oneline').split('\n')).toHaveLength(1)
   expect((await client.request('project.clone', { id, url: `file://${repository}`, path })).id).toBe(id) // again
 
+  // The same twice at once, like of a window that connects again meanwhile, is one clone, also where the folder that it
+  // goes into is still to be made.
+  const twice = { id: randomUUID(), url: `file://${repository}`, path: join(place, 'Projects', 'shop') }
+  await expect(client.request('project.clone', { ...twice, id: randomUUID() })).rejects.toThrow(/No folder/)
+  expect(existsSync(join(place, 'Projects'))).toBe(false)
+  const both = [1, 2].map(() => client.request('project.clone', { ...twice, create: true }))
+  expect((await Promise.all(both)).map((made) => [made.id, made.path])).toEqual([
+    [twice.id, twice.path],
+    [twice.id, twice.path],
+  ])
+
   const refused = (url: string, where: string) =>
     client.request('project.clone', { id: randomUUID(), url, path: where })
   await expect(refused('--upload-pack=touch /tmp/x', join(place, 'a'))).rejects.toThrow(
@@ -1188,12 +1352,15 @@ test('a repository is cloned as another repository of a project, like its backen
   const { client, repository, project } = await setup()
   const place = temporaryFolder()
   const path = join(place, 'backend')
-  const clone = () =>
-    client.request('project.clone', { id: randomUUID(), url: `file://${repository}`, path, repositoryOf: project.id })
+  const clone = (to = path) =>
+    client.request('project.clone', {
+      ...{ id: randomUUID(), url: `file://${repository}`, path: to, repositoryOf: project.id },
+    })
   const owner = await clone()
   expect(owner).toMatchObject({ id: project.id, repositories: [path] })
   expect(git(path, 'log', '--oneline').split('\n')).toHaveLength(1)
   expect((await clone()).repositories).toEqual([path]) // again: nothing more
+  if (process.platform === 'win32') expect((await clone(path.toUpperCase())).repositories).toEqual([path])
   expect((await client.request('project.list', {})).map(({ id }) => id)).toEqual([project.id])
 })
 
@@ -1251,6 +1418,43 @@ test('a task may change other repositories of its project too, each in a folder 
   const asProject = await client.request('project.add', { id: randomUUID(), path: backend })
   const branches = await client.request('project.branches', { projectId: asProject.id })
   expect(branches.find(({ name }) => name === 'vecdo/payments-2')).toMatchObject({ workspaceId: id })
+})
+
+test('a commit is all that a task did only while its folders have nothing more, also those of other repositories', async () => {
+  const data = temporaryFolder()
+  const store = new Store(join(data, 'vecdo.db'))
+  onTestFinished(() => store.close())
+  const folders = [join(data, 'workspaces'), join(data, 'folders'), data] as const
+  const workspaces = new Workspaces(store, new Backups(join(data, 'backups')), ...folders)
+  const backend = temporaryRepository()
+  const project = await workspaces.addProject({ id: randomUUID(), path: temporaryRepository(), create: false })
+  await workspaces.setRepositories(project.id, [backend])
+  const more = { name: 'Payments', repositories: [backend] }
+  const { id, path, repositories } = await workspaces.create({ id: randomUUID(), projectId: project.id, ...more })
+  const other = repositories[0]?.path ?? ''
+  const commit = (folder: string) => {
+    git(folder, 'add', '--all')
+    git(folder, 'commit', '--quiet', '-m', 'Work')
+    return git(folder, 'rev-parse', 'HEAD')
+  }
+  writeFileSync(join(path, 'pay.txt'), 'one')
+  const pushed = commit(path)
+  expect(await workspaces.isAllIn(id, pushed)).toBe(true)
+  // Not committed, also where git was told to look away, and a new file.
+  writeFileSync(join(path, 'pay.txt'), 'two')
+  git(path, 'update-index', '--assume-unchanged', 'pay.txt')
+  expect(git(path, 'status', '--porcelain')).toBe('')
+  expect(await workspaces.isAllIn(id, pushed)).toBe(false)
+  writeFileSync(join(path, 'pay.txt'), 'one')
+  writeFileSync(join(path, 'new.txt'), 'new')
+  expect(await workspaces.isAllIn(id, pushed)).toBe(false)
+  // Committed and not pushed.
+  const next = commit(path)
+  expect([await workspaces.isAllIn(id, pushed), await workspaces.isAllIn(id, next)]).toEqual([false, true])
+  writeFileSync(join(other, 'api.txt'), 'new endpoint')
+  expect(await workspaces.isAllIn(id, next)).toBe(false)
+  commit(other)
+  expect(await workspaces.isAllIn(id, next)).toBe(false)
 })
 
 test('a task changes only other repositories of its project that have git and a commit, checked before it starts', async () => {
@@ -1326,33 +1530,50 @@ test('workspace.create fetches outside the project lock so local branch checkout
   const { repository, client, project } = await setup()
   git(repository, 'branch', 'local-only')
 
-  const fetchStarted = Promise.withResolvers<void>()
-  const releaseFetch = Promise.withResolvers<void>()
+  // A server that hears of each fetch, and answers none before it may.
+  let heard = Promise.withResolvers<void>()
+  let release = Promise.withResolvers<void>()
   const server = createServer((_request, response) => {
-    fetchStarted.resolve()
-    void releaseFetch.promise.then(() => {
+    heard.resolve()
+    void release.promise.then(() => {
       response.writeHead(404).end('Not found')
     })
   })
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
   onTestFinished(() => {
-    releaseFetch.resolve()
+    release.resolve()
     server.closeAllConnections()
     server.close()
   })
   const { port } = server.address() as AddressInfo
   git(repository, 'remote', 'add', 'origin', `http://127.0.0.1:${port}/shop.git`)
 
-  const slow = client.request('workspace.create', {
-    id: randomUUID(),
-    projectId: project.id,
-    name: 'Slow fetch task',
-  })
+  // A task that waits for the server right now. Vecdo gives up a fetch after a while, which counts from the start of git:
+  // on a slow runner of CI git was once so late that the server heard of it only then. Such a task waits for nothing any
+  // more and says nothing here, so there is another one.
+  const waiting = async () => {
+    for (;;) {
+      const asked = Date.now()
+      const slow = client.request('workspace.create', {
+        id: randomUUID(),
+        projectId: project.id,
+        name: 'Slow fetch task',
+      })
+      const waits = await Promise.race([
+        heard.promise.then(() => Date.now() - asked < START_FETCH_MS - 2_000),
+        slow.then(() => false),
+      ])
+      if (waits) return { slow }
+      release.resolve()
+      await slow
+      heard = Promise.withResolvers()
+      release = Promise.withResolvers()
+    }
+  }
+  const { slow } = await waiting()
 
-  await fetchStarted.promise
-  // While `slow` is waiting on the remote fetch, creating a task on an existing local branch does not wait for `slow`.
-  // On a slow runner of CI it may take longer than `slow` waits for the server before it gives up, so what counts is
-  // which is done first: one that waited for `slow` could only end after it.
+  // Creating a task on an existing local branch does not wait for `slow` meanwhile. It may itself take longer than `slow`
+  // waits for the server, so what counts is which is done first: one that waited for `slow` could only end after it.
   const making = client.request('workspace.create', {
     id: randomUUID(),
     projectId: project.id,
@@ -1370,7 +1591,7 @@ test('workspace.create fetches outside the project lock so local branch checkout
   const fast = await making
   expect(fast.branch).toBe('local-only')
 
-  releaseFetch.resolve()
+  release.resolve()
   const finishedSlow = await slow
   expect(finishedSlow.base).toBe(git(repository, 'rev-parse', 'HEAD'))
 })

@@ -1,6 +1,7 @@
 import type { EngineClient } from '@vecdo/client'
 import type { Agent, Family, Settings } from '@vecdo/protocol'
 import { useEffect, useRef, useState } from 'react'
+import type { State } from '../parts/parts.tsx'
 
 export type CliAction = 'install' | 'update'
 type CliFamily = Exclude<Family, 'echo'>
@@ -72,14 +73,17 @@ export function useCliPrograms(client: EngineClient, paths: Settings['cliPaths']
 
   /**
    * Installs or updates. An update whose CLI works now is not refused: the engine lets it wait until the agents of that
-   * CLI have finished their turn, and the row says what it waits for (`updateNote`).
+   * CLI have finished their turn, and the row says what it waits for (`updateNote`). One that was cancelled did not fail.
    */
   const maintain = async (family: CliFamily, action: CliAction) => {
     setMaintenance((now) => ({ ...now, [family]: action }))
     setCliProblems((now) => ({ ...now, [family]: undefined }))
     try {
-      const { ok, output, help } = await client.request('agent.install', { what: family, update: action === 'update' })
-      if (!ok) {
+      const { ok, cancelled, output, help } = await client.request('agent.install', {
+        what: family,
+        ...(action === 'update' && { update: true }),
+      })
+      if (!ok && !cancelled) {
         const reason = [output.split('\n').filter(Boolean).at(-1), help].filter(Boolean).join(' ')
         throw new Error(reason || 'The installer stopped before finishing.')
       }
@@ -91,10 +95,11 @@ export function useCliPrograms(client: EngineClient, paths: Settings['cliPaths']
       setReload((now) => now + 1)
     }
   }
-  /** Takes back an update that waits. */
+  /** Ends an installation or an update that runs, or takes back one that waits. Done once the row knows how it ended. */
   const cancel = async (family: CliFamily) => {
     try {
       await client.request('agent.cancelUpdate', { what: family })
+      setAgents(await client.request('agent.list', { programsOnly: true }))
     } catch (error) {
       setCliProblems((now) => ({ ...now, [family]: messageOf(error) }))
     } finally {
@@ -105,29 +110,30 @@ export function useCliPrograms(client: EngineClient, paths: Settings['cliPaths']
 }
 
 /**
- * What the row of a CLI says about an update of it, as the owner chose on 2026-12-19 (E1), in the place of where it is:
- * that it waits and what for, that it runs, and how it ended. Never "failed" for an update that only waits, and a real
- * failure with what the installer said last. `problem`: what the page itself was told when the button was pressed.
- * `null`: nothing to say.
+ * What the row of a CLI says about an update of it, as the owner chose on 2026-12-19 (E1), or about its installation, in
+ * the place of where it is: that it waits and what for, that it runs, and how it ended. Never "failed" for an update that
+ * only waits, and a real failure with what the installer said last. `more` is only for who points at its mark or hears the
+ * screen. `problem`: what the page itself was told when the button was pressed. `null`: nothing to say.
  */
 export function updateNote(
   agent: Agent | null,
   maintenance: CliAction | undefined,
   problem: string | undefined,
   now = Date.now(),
-): { text: string; failed: boolean } | null {
+): { is: State; text: string; more?: string } | null {
   const doing = maintenance ?? agent?.maintenance
   const version = agent?.version ? `Version ${agent.version}. ` : ''
   if (doing === 'update') {
     const text = `${version}Updating… New turns wait for it and start on the new version. No restart is needed.`
-    return { text, failed: false }
+    return { is: 'works', text }
   }
-  if (doing === 'install') return null
-  if (problem) return { text: problem, failed: true }
+  if (doing === 'install')
+    return { is: 'works', text: 'Installing…', more: 'It can take a few minutes, and nothing waits for it.' }
+  if (problem) return { is: 'failed', text: problem }
   const update = agent?.update
   if (!update) return null
   if (update.state === 'failed') {
-    return { text: `Update failed. ${update.said ?? 'The installer stopped before finishing.'}`, failed: true }
+    return { is: 'failed', text: `Update failed. ${update.said ?? 'The installer stopped before finishing.'}` }
   }
   if (update.state === 'waiting') {
     const agents =
@@ -136,11 +142,11 @@ export function updateNote(
     const soon = update.other ? 'in a moment, when a check, a review or a sign-in has ended' : 'in a moment'
     const when = update.turns > 0 ? `when ${agents}` : soon
     return {
+      is: 'waits',
       text: `${version}Updates ${when}. New turns then start on the new version. No restart is needed.`,
-      failed: false,
     }
   }
   if (now - update.at > UPDATED_SHOWN_MS) return null
   const text = `${version}Up to date. New turns use this version, and what still runs keeps its own until it ends. No restart is needed.`
-  return { text, failed: false }
+  return { is: 'done', text }
 }

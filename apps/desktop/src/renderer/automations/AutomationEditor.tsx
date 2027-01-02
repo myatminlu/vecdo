@@ -6,7 +6,7 @@ import {
   scheduleWords,
   timeWords,
 } from '@vecdo/protocol'
-import { useEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useRef, useState } from 'react'
 import { isLow } from '../accounts/plan.ts'
 import iconArrowUp from '../assets/icon-arrow-up.svg'
 import iconBranch from '../assets/icon-branch.svg'
@@ -20,15 +20,19 @@ import iconTrash from '../assets/icon-trash.svg'
 import { Composer } from '../composer/Composer.tsx'
 import { activeChoice, pickedOf, startChoice } from '../composer/choice.ts'
 import { bridge } from '../engine.ts'
-import { modelName, relativeDay, usageLeft } from '../new-conversation/plan.ts'
+import { modelName, relativeDay, usageAge, usageLeft } from '../new-conversation/plan.ts'
 import { Confirm } from '../parts/Confirm.tsx'
 import { Menu, type MenuSection } from '../parts/Menu.tsx'
 import { Button, Icon, projectIcon, Toggle } from '../parts/parts.tsx'
 import { TaskMark } from '../parts/TaskMark.tsx'
+import { toneOfMark } from '../parts/task-marks.ts'
 import { useRowMenu } from '../parts/useRowMenu.tsx'
+import { PermissionChip } from '../permission/FullPermission.tsx'
+import { onComputerWords } from '../permission/plan.ts'
 import { shortPath } from '../settings/plan.ts'
 import { recentProjects } from '../shell/plan.ts'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
+import { VoiceContext } from '../voice/context.ts'
 import styles from './AutomationEditor.module.css'
 import { AutomationNotes } from './AutomationNotes.tsx'
 import {
@@ -45,6 +49,7 @@ import {
   RECIPES,
   runState,
   runsByDay,
+  runsWith,
   runTime,
   SERVICES,
   sameForm,
@@ -97,6 +102,8 @@ export function AutomationEditor({
   const [edited, setForm] = useState<AutomationForm | null>(null)
   const form = edited ?? formOf(existing, example, data.projects, data.servers)
   const newId = useRef(crypto.randomUUID())
+  const voice = useContext(VoiceContext)
+  const fields = useRef<HTMLDivElement>(null)
   const [saving, setSaving] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
   const [menu, setMenu] = useState<'folders' | 'branches' | 'source' | 'event' | 'server' | { time: number } | null>(
@@ -119,6 +126,8 @@ export function AutomationEditor({
   const git = !form.computer && (project?.git ?? false)
   // A folder without git has no branch for code.
   const mode = git || form.mode !== 'code' ? form.mode : 'ask'
+  // One that asks first does so also with full permission, and one that only reports changes nothing.
+  const asks = mode !== 'code'
   // Only logins run automations, never an API key (6A).
   const logins = data.accounts.filter(({ kind }) => kind === 'login')
   const choice = activeChoice(form.picked, logins, () => startChoice(logins, data.settings))
@@ -126,7 +135,7 @@ export function AutomationEditor({
   const changed = !saved || (edited !== null && !sameForm(edited, saved))
 
   // Its runs are read again whenever one of them changes, which its last run says.
-  const lastRun = existing?.lastRun ? `${existing.lastRun.id}:${existing.lastRun.status}` : ''
+  const lastRun = JSON.stringify(existing?.lastRun ?? null)
   // biome-ignore lint/correctness/useExhaustiveDependencies: `lastRun` is what makes them be read again
   useEffect(() => {
     if (!id) return setRuns([])
@@ -141,7 +150,7 @@ export function AutomationEditor({
   }, [client, id, lastRun])
 
   const save = async () => {
-    if (saving) return
+    if (saving || voice?.control.finishIn(fields.current)) return
     const name = form.name.trim()
     const prompt = form.prompt.trim()
     if (!name) return setProblem('Give it a name.')
@@ -151,7 +160,7 @@ export function AutomationEditor({
       const { name: service } = serviceOf(form.trigger.event)
       return setProblem(`Add ${service} in Settings › MCP and skills first, then choose it here.`)
     }
-    if (!choice) return setProblem('Choose an available login and model. Automations cannot use an API key.')
+    if (!choice) return setProblem('Choose an available account and model. Automations cannot use an API key.')
     setSaving(true)
     setProblem(null)
     try {
@@ -380,7 +389,7 @@ export function AutomationEditor({
 
   return (
     <div className={styles.page}>
-      <div className={styles.content}>
+      <div ref={fields} className={styles.content}>
         <div className={styles.top}>
           <h1 className={styles.title}>{existing ? existing.name : 'New automation'}</h1>
           <span className={styles.space} />
@@ -437,7 +446,7 @@ export function AutomationEditor({
           {existing
             ? existing.stopped
               ? `Turned off: ${existing.stopped}`
-              : `${nextWords(existing)}${runs.length > 0 ? ` · ${runs.length} ${runs.length === 1 ? 'run' : 'runs'}` : ''}`
+              : `${nextWords(existing, Date.now(), runsWith(existing, data))}${runs.length > 0 ? ` · ${runs.length} ${runs.length === 1 ? 'run' : 'runs'}` : ''}`
             : 'Vecdo starts this task by itself, at the times you choose or when something happens. Each run is a new task.'}
         </p>
 
@@ -703,9 +712,11 @@ export function AutomationEditor({
             model={choice ? modelName(choice.account, choice.model) : null}
             effort={choice?.effort ? EFFORT_NAMES[choice.effort] : null}
             left={choice ? usageLeft(choice.account, choice.model) : null}
+            age={choice ? usageAge(choice.account, choice.model) : null}
             low={choice ? isLow(choice.account, choice.model) : false}
             onSend={() => void save()}
             sendless
+            permission={!asks && <PermissionChip project={form.computer ? computer : project} />}
             picker={
               data.settings
                 ? {
@@ -750,9 +761,7 @@ export function AutomationEditor({
               </button>
             )}
             {(form.computer || project?.computer) && (
-              <span className={styles.noGit}>
-                No folder, no git · it reads this computer, and asks before it changes it
-              </span>
+              <span className={styles.noGit}>{onComputerWords(data.settings, asks ? null : computer)}</span>
             )}
             {project && !project.computer && !form.computer && !git && (
               <span className={styles.noGit}>No git · each run works in a copy</span>
@@ -797,15 +806,13 @@ export function AutomationEditor({
                     {how === 'skipped' ? (
                       <span className={styles.skipped} />
                     ) : (
-                      <TaskMark status={how} colour="var(--status-running)" />
+                      <TaskMark is={how} colour="var(--status-running)" done="var(--status-done)" />
                     )}
                     <span className={run.nothing ? styles.whatQuiet : styles.what}>
                       {runTime(run)}
                       {run.news.length > 0 && <span className={styles.newsWords}> · {newsWords(run.news)}</span>}
                     </span>
-                    <span
-                      className={how === 'waiting' ? styles.waiting : how === 'failed' ? styles.failed : styles.quiet}
-                    >
+                    <span className={(how === 'skipped' ? undefined : styles[toneOfMark(how)]) ?? styles.quiet}>
                       {words}
                     </span>
                     {/* The branch of a run that found nothing new went with it. */}

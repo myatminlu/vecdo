@@ -1,15 +1,29 @@
-import type { Account, AccountInfo, AgentEvent, Decision, Effort } from '@vecdo/protocol'
+import type {
+  Account,
+  AccountInfo,
+  Agent,
+  AgentEvent,
+  Decision,
+  DeviceCode,
+  Effort,
+  LimitWindow,
+  SignInState,
+} from '@vecdo/protocol'
 import { fullAccessGuard, type Guard, throughProxy, withDocker, withReadable } from './guard.ts'
 import type { Dialect } from './shell.ts'
 import type { SkillFolders } from './skills.ts'
+import { givesTemporary } from './temporaries.ts'
 
 export type Question = Pick<Decision, 'title' | 'detail' | 'options' | 'multiple'>
 /**
  * Whether a command may run. `told`: what the chat says once it has run well, like data of a database on this computer
  * that it deletes without a question, as the review of #167 asked: never before, so that a command that fails, or that
- * the data guard blocks, claims nothing.
+ * the data guard blocks, claims nothing. `instead`: nobody was asked, so what does not run did not fail either.
  */
-export type Permission = { allowed: true; told?: string[] } | { allowed: false; message: string }
+export type Permission =
+  /** `used`: what stood on the list of the user and is done with this now, whose end is written there (`Aside.ended`). */
+  | { allowed: true; told?: string[]; used?: string[] }
+  | { allowed: false; message: string; instead?: 'aside' | 'left' | 'way' }
 
 /** The notice for a conversation that the CLI no longer has. */
 export const CONVERSATION_LOST =
@@ -63,6 +77,11 @@ export interface TurnInput {
    */
   onlyHub?: boolean
   /**
+   * It answers this once and nobody goes on with it, like who reads a command line: its CLI keeps nothing of it, where it
+   * can do so, because there would be a file for each.
+   */
+  once?: boolean
+  /**
    * The project has Full access, as the user chose: the agent runs without the data guard. Never for one that may only
    * look, like a reviewer or the Decider.
    */
@@ -72,6 +91,8 @@ export interface TurnInput {
    * one, so that what the bot starts cannot reach what Vecdo keeps to itself.
    */
   led?: boolean
+  /** What it has in its environment so that Vecdo knows what its task started, also once it has ended (program-marks.ts). */
+  marks?: Record<string, string>
   /** The folders with skills. Each adapter shows them to its CLI in its own way. */
   skills: SkillFolders
   /**
@@ -100,18 +121,51 @@ export interface TurnInput {
   signedIn?(server: string, signedIn: boolean): void
   /** The conversation to continue, and the account that used it last. */
   session: { id: string; account: Account } | null
-  /** Asks the user and waits for the answer. Fails when the turn is stopped, like `permit`. */
-  ask(question: Question): Promise<string>
   /**
-   * To be called before every command the agent runs. Asks the user only when it matters. `about`: what the agent says
+   * Asks the user and waits for the answer. Fails when the turn is stopped, like `permit`. `inWords`: the CLI takes any
+   * words as an answer, so that it says who gave it when that was not the user. Else it is only the answer.
+   */
+  ask(question: Question, inWords?: boolean): Promise<string>
+  /**
+   * To be called before every command the agent runs. Asks the user only when it matters. It may take long until it
+   * answers, also where nobody is asked: a command that uses much of this computer waits here for its turn
+   * (command-places.ts), so no time limit of the CLI may have begun by then. `folder`: where it runs,
+   * `undefined` for the folder of the task, and `null` when the CLI does not say where, like after a `cd` that its shell
+   * keeps: never the folder of the task then, because what ran there counts (tried.ts). `about`: what the agent says
    * the command does, in its own words, which the user reads first. `shell`: the language of the command, sh unless the
    * agent wrote PowerShell or cmd, as on Windows. `tool`: the id of the tool that will run it, when the CLI gives one
-   * with its request, so that what is told goes with exactly that tool.
+   * with its request, so that what is told goes with exactly that tool. Without it nothing says when the command ends, so
+   * that it waits for no turn.
    */
-  permit(command: string, folder?: string, about?: string | null, shell?: Dialect, tool?: string): Promise<Permission>
+  permit(
+    command: string,
+    folder?: string | null,
+    about?: string | null,
+    shell?: Dialect,
+    tool?: string,
+  ): Promise<Permission>
+  /**
+   * A command of the agent goes on in the background, by the id that `permit` had, as the job with this id in the list of
+   * `jobs`: the agent left it there, or its CLI moved it there because it took long. Its end is that this list has it no
+   * more, and not that its tool has ended.
+   */
+  goesOn?(tool: string, job: string): void
+  /**
+   * How a command of the agent ended, with what it printed, as the CLI gave it to the agent, by the id that `permit` had:
+   * before the event that says so. Also one of an agent that the CLI started itself, which shows nowhere else.
+   */
+  ended?(tool: string, ok: boolean, printed: string): void
+  /**
+   * How full the limits of every model are now, as the provider said with an answer to this agent: it costs no question
+   * of its own. Only limits that count everything, never one of a model alone.
+   */
+  limitsSaid?(limits: SaidLimit[]): void
   /** Keeps what the CLI said, word for word, for finding mistakes in an adapter. */
   log(line: string): void
 }
+
+/** One limit of a login as the provider says it beside an answer. */
+export type SaidLimit = Pick<LimitWindow, 'period' | 'usedPercent' | 'resetsAt'>
 
 export interface AgentRun {
   /** Ends after `turn.finished` or `turn.failed`. */
@@ -119,10 +173,16 @@ export interface AgentRun {
   /** Asks the agent to stop. `events` must end soon after. */
   stop(): void
   /**
+   * Whether its program has ended or never began, so that nothing of it changes a file any more, also when `events` has
+   * not ended (`Runner.stop`). A run that does not say it may still work.
+   */
+  gone?(): boolean
+  /**
    * Gives the agent a message of the user while it works, which it takes in at its next step. `events` reports
    * `message.read` then, and does not end before. `false` when it cannot take one now: the engine gives it after the run.
+   * `attachments`: its files, for an agent that can open none itself and sees only the pictures among them.
    */
-  say?(message: { id: string; text: string }): boolean
+  say?(message: { id: string; text: string; attachments?: TurnInput['attachments'] }): boolean
   /**
    * The CLI connects again to a server in `direct`, like after the login has signed in to it while the agent works, so
    * that its tools are there in this same run. Whether they are now.
@@ -178,6 +238,12 @@ export interface AgentAdapter {
    * installs in its own way.
    */
   installScript?(): { address: string; hosts: string[]; interpreter?: 'sh' | 'bash' } | null
+  /**
+   * Takes away the half of a program that this installer left when it was cut off, where the installer itself would take
+   * it for an installed one and do nothing. Only what does not start, and nothing else there. Without it, the installer
+   * puts a whole one in the place of a half one by itself.
+   */
+  removeHalf?(): Promise<void>
   /** Whether the native installer owns this particular binary. Custom and package-manager paths are left alone. */
   canUpdateCli?(path: string): boolean
   /** The native updater when it is a CLI command. Otherwise use the native installation script again. */
@@ -190,6 +256,18 @@ export interface AgentAdapter {
   updatesBesideRunning?(): boolean
   /** Uses this program as the CLI from now on. `null` looks for it again. */
   useCli?(path: string | null): void
+  /**
+   * Whether the CLI may tell its maker how it is used and what went wrong in it. Every program of it that starts from now
+   * on goes by it, and one that runs already as it began.
+   */
+  useTelemetry?(on: boolean): void
+  /**
+   * What every program of the CLI gets, whoever starts it: also its installer and its updater, which the engine runs itself
+   * (install.ts), and what asks it for its version.
+   */
+  ownEnv?(): Record<string, string>
+  /** Which variables of the engine itself turn its telemetry off already, `null` when none does (`Agent.telemetryOff`). */
+  telemetryOff?(): NonNullable<Agent['telemetryOff']> | null
   /**
    * What in the CLI's own folder of the user, that of its first login, would start programs or give it instructions later,
    * outside the guard, like its settings with their hooks and servers. Nothing in a turn of any account may make or change
@@ -228,10 +306,23 @@ export interface AgentAdapter {
    * Runs when the engine starts, before any turn, and never fails.
    */
   tidy?(): Promise<void>
+  /**
+   * The two models of a login that read what a command line runs before anybody is asked about it (line-judge.ts), by
+   * their ids: only those of which it was measured on real lines that together they overlook nothing. Without it nobody
+   * reads for the agents of this CLI, and all is asked as the policy says, but what Vecdo itself knows without a model
+   * (lines-read.ts).
+   */
+  readers?(account: Account): readonly [string, string] | null
   /** The chats the CLI keeps for a login, as far as it shows them. Only reads. */
   chats?(account: Account): Promise<CliChat[]>
   /** Gets a chat of the CLI ready to be continued by a turn in `cwd`. The chat itself stays where it is. */
   adopt?(chat: CliChat, cwd: string): void
+  /**
+   * Gets a conversation of Vecdo ready to go on in another folder, when its task goes to another project. Whether the CLI
+   * can go on with it there: else the next turn begins a new one, from the notes of the task. Not there: the CLI finds a
+   * conversation by its id, wherever it works.
+   */
+  followTask?(sessionId: string, from: string, to: string): boolean
   /** Brings the conversations an account had in its old folder to its new one, when the CLI keeps them there. */
   moveSessions?(from: Account, to: Account, sessionIds: string[]): void
   /**
@@ -283,13 +374,40 @@ export interface AgentAdapter {
    */
   userSecrets?(): string[]
   run(input: TurnInput): AgentRun
-  /** Asks the CLI about the login. Must not use anything of the plan. */
-  check(account: Account, keyCommand: string | null): Promise<AccountInfo>
+  /**
+   * Asks the CLI about the login. Must not use anything of the plan. `limits`: `false` while the provider wants to be left
+   * alone with the question how much is left (`LimitsProblem.retryAt`), which is then not asked.
+   */
+  check(account: Account, keyCommand: string | null, options?: { limits?: boolean }): Promise<AccountInfo>
   /**
    * Runs the sign-in of the CLI, which opens the browser. Ends when the user is done, or when `signal` stops it, like
    * when the engine ends: then nothing of it may keep running.
    */
   login(account: Account, signal?: AbortSignal): Promise<void>
+  /**
+   * The CLI forgets the login of this account, whose folder is one of Vecdo's own: after a sign-in that was stopped, but
+   * that the CLI had finished in that moment. Never for a login that the CLI shares with the user's terminal.
+   */
+  signOut?(account: Account): Promise<void>
+  /** Shows the page of the sign-in that waits once more, where Vecdo opens it itself. */
+  showSignIn?(account: Account): void
+  /** How the sign-in that waits gets its answer, where a code can be another way to it. `null` when none waits. */
+  signInState?(account: Account): SignInState | null
+  /** Goes on with a code instead, for a browser that does not come back. */
+  signInByCode?(account: Account): void | Promise<void>
+  /**
+   * The code that the user pasted, only for the CLI: it is kept nowhere. It fails when the sign-in goes on waiting for
+   * another one, and whether it was right says `login`.
+   */
+  giveSignInCode?(account: Account, pasted: string): void | Promise<void>
+  /** The code that the user enters on a page of the agent's maker, while the sign-in waits for that. */
+  deviceCode?(account: Account): DeviceCode | null
+  /** Opens that page. */
+  openDevicePage?(account: Account): Promise<void>
+  /** Goes on with the browser that comes back by itself, after `signInByCode`. */
+  signInByBrowser?(account: Account): void
+  /** Two sign-ins of the CLI at once get in each other's way, like at the port that the browser comes back to. */
+  signsInOneAtATime?: boolean
   /**
    * Why a turn of this account that the CLI says is not signed in ends at once, where renewing the login outside the
    * guard cannot help, because the CLI keeps it in the account's own folder, which its turns may write: what the user
@@ -318,19 +436,30 @@ export function guardFor(
   if (input.readOnly) {
     const mac = process.platform === 'darwin'
     const looks = mac ? guard : withDocker(throughProxy(guard, input.network), input.docker)
-    // On macOS with the folder that it looks at, in whose git folder it makes nothing, like the lock of a `git status`,
-    // which it could not take away again. Without a folder to read, and every other argument as it is, also those that
-    // the guard gets later.
+    // With the folder that it looks at: on macOS it makes nothing in its git folder, like the lock of a `git status`,
+    // which it could not take away again, and on Windows git takes it for the user's own (`safeTasks`). Without a folder
+    // to read, and every other argument as it is, also those that the guard gets later.
     return (command, writable, closed = [], logins = [], looked = [], docker = null, _readable = [], ...later) =>
       (looks as (command: string[], ...rest: unknown[]) => string[])(
         mac ? ['/usr/bin/env', ...lookingEnv(), ...asProgram(command), ...command] : command,
-        ...[writable, closed, logins, mac ? [...looked, input.cwd] : looked, docker, [], ...(later as unknown[])],
+        ...[writable, closed, logins, [...looked, input.cwd], docker, [], ...(later as unknown[])],
       )
   }
   const open = input.unguarded
     ? fullAccessGuard(input.led === true)
-    : withDocker(throughProxy(guard, input.network), input.docker)
+    : withDocker(throughProxy(guard, input.network, input.cwd), input.docker)
   return withReadable(open, input.readable)
+}
+
+/** How the CLI of a turn is started in its guard (`guardFor`), of which the policy learns its temporary folder. */
+export function inGuard(
+  guard: Guard,
+  input: Parameters<typeof guardFor>[1],
+  ...given: Parameters<Guard>
+): ReturnType<Guard> {
+  const command = guardFor(guard, input)(...given)
+  if (!input.readOnly) givesTemporary(input.cwd, command)
+  return command
 }
 
 /**

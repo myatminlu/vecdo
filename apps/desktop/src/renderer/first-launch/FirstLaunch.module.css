@@ -1,205 +1,719 @@
-/* Screen "9 First launch" of the design. */
+/* The setup: one question on each screen, with what it is about in the middle and the way on at the end of the window. */
 .setUp {
+  flex: 1 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  width: min(680px, calc(100% - 24px));
+  width: min(600px, calc(100% - 32px));
+  margin: 0 auto;
   container-type: inline-size;
-  margin: auto;
-  /* Centred in the panel, which is 30 px above and below in the design. When the window is lower, it scrolls. */
-  padding: 24px 0;
 }
 
-/* The mark of the brand over the title, on the same left edge. */
+/* The mark of the brand, and beside it the three questions, each with its answer once it has one. */
+.header {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding-top: 12px;
+}
+
 .mark {
+  flex: none;
   display: block;
-  width: 36px;
-  height: 36px;
-  margin-bottom: 14px;
+  width: 24px;
+  height: 24px;
+}
+
+.steps {
+  flex: 1;
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.step {
+  composes: meta quiet from "../type.module.css";
+  flex: 1;
+  min-width: 0;
+  padding-top: 7px;
+  border-top: 2px solid var(--line-card);
+}
+
+.step[data-is="now"] {
+  border-color: var(--text-main);
+  color: var(--text-main);
+  font-weight: 600;
+}
+
+.step[data-is="done"] {
+  border-color: var(--status-done);
+}
+
+/* It has no answer yet, like an account that is still being connected, and the user went on meanwhile. */
+.step[data-is="late"] {
+  border-color: var(--status-waiting);
+}
+
+/* It cannot be opened yet, like the folder that was chosen before Vecdo was closed half way. */
+.stepWords {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.stepButton {
+  composes: meta soft from "../type.module.css";
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 0;
+  border: none;
+  background: none;
+  text-align: left;
+}
+
+.stepButton:hover {
+  color: var(--text-main);
+}
+
+.stepButton:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}
+
+.answer {
+  composes: quiet cut from "../type.module.css";
+}
+
+/* ---- A screen ---- */
+
+.screen {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  animation: setup-comes var(--motion) var(--ease-out);
+}
+
+@keyframes setup-comes {
+  from {
+    opacity: 0;
+  }
+}
+
+:root[data-motion="less"] .screen {
+  animation: none;
+}
+
+.middle {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: clamp(14px, 4cqi, 26px) 0 2px;
 }
 
 .title {
   composes: pageTitle main from "../type.module.css";
+  margin: 0;
+  outline: none;
+  overflow-wrap: anywhere;
 }
 
-.intro {
+.text {
   composes: reading quiet from "../type.module.css";
+  margin: -6px 0 6px;
 }
 
-/* "Set up / Heading": the name of a list, more about it, and a note at the right. */
-.heading {
+/* The answer to the last question with what it means, which stays above the buttons when it is brought into sight. */
+.howMuch {
   display: flex;
-  align-items: center;
-  gap: 8px;
-  padding-top: 18px;
-  white-space: nowrap;
+  flex-direction: column;
+  gap: 10px;
+  scroll-margin: 14px 0 74px;
 }
 
-.headingLeft {
-  flex: 1;
+/* The way on is always in sight, also in a low window, whatever stands above it. */
+.foot {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: auto;
+  padding: 10px 0 14px;
+  background: var(--bg-panel);
+}
+
+.footRow {
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
+  min-height: 38px;
 }
 
-.headingTitle {
-  composes: uiMedium main from "../type.module.css";
-  flex: none;
-}
-
-.headingDetail,
-.headingNote {
-  composes: meta quiet from "../type.module.css";
-}
-
-.headingDetail {
-  composes: cut from "../type.module.css";
+.space {
   flex: 1;
 }
 
-.headingNote {
-  flex: none;
+/* The one main button of a screen, larger than any other. */
+.main {
+  flex: 0 1 auto;
+  display: flex;
+  min-width: 0;
 }
+
+.main > button {
+  height: 38px;
+  padding: 0 18px;
+  border-radius: 10px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+/* While it cannot be pressed it says what it waits for, like "Choose one of the two", so its words stay readable. */
+.main > button:disabled {
+  background: var(--bg-control);
+  color: var(--text-soft);
+  opacity: 1;
+}
+
+/* Only while it is looked at what is here: it comes late, so that a fast computer shows nothing of it. */
+.looking {
+  composes: ui quiet from "../type.module.css";
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  animation: setup-late 0.6s linear;
+}
+
+@keyframes setup-late {
+  0%,
+  70% {
+    opacity: 0;
+  }
+}
+
+/* ---- What stands on a screen ---- */
+
+.note {
+  composes: meta quiet from "../type.module.css";
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.problem {
+  composes: ui from "../type.module.css";
+  margin: 0;
+  color: var(--status-danger);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.good {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.or {
+  composes: meta quiet from "../type.module.css";
+  margin: 6px 2px -4px;
+}
+
+/* A button that is a word in a line. */
+.link {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--text-soft);
+  font: inherit;
+  text-decoration: underline;
+  text-decoration-color: var(--line-focus);
+  text-underline-offset: 3px;
+}
+
+.link:hover {
+  color: var(--text-main);
+}
+
+.link:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}
+
+/* An account that one can continue with: the whole card is the button. */
+.card {
+  composes: main from "../type.module.css";
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  min-height: 62px;
+  padding: 9px 16px;
+  border: 1px solid var(--line-card);
+  border-radius: 12px;
+  background: var(--bg-raised);
+  text-align: left;
+  transition: border-color var(--motion-fast) var(--ease-out);
+}
+
+.card:hover {
+  border-color: var(--line-focus);
+}
+
+.card:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}
+
+/* As wide as the mark of an account, so that the words of all cards begin at the same place. */
+.lead {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 26px;
+}
+
+.words {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.name {
+  composes: reading main from "../type.module.css";
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.small {
+  composes: meta quiet from "../type.module.css";
+  overflow-wrap: anywhere;
+}
+
+.tag {
+  composes: meta soft from "../type.module.css";
+  flex: none;
+  padding: 1px 8px;
+  border-radius: 7px;
+  background: var(--bg-control);
+}
+
+/* What goes on, or what went wrong, with what one can do about it. */
+.box {
+  composes: ui soft from "../type.module.css";
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--line-card);
+  border-radius: 12px;
+  background: var(--bg-raised);
+}
+
+.box > :first-child {
+  flex: none;
+  margin-top: 4px;
+}
+
+.box[data-look="warn"] {
+  border-color: var(--line-waiting);
+}
+
+.boxWords {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.box[data-look="warn"] .boxWords {
+  user-select: text;
+}
+
+.box b {
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.boxWords .buttons {
+  margin-top: 10px;
+}
+
+/* An icon before the words of a button. */
+.withIcon {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* What still goes on while the user is at another question, a line for each. */
+.lines {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 14px;
+}
+
+.lines:empty {
+  display: none;
+}
+
+/* A new version of Vecdo is ready: the card of the sidebar. */
+.update {
+  margin-top: 14px;
+}
+
+.update:empty {
+  display: none;
+}
+
+/* ---- Lists ---- */
 
 .list {
   display: flex;
   flex-direction: column;
+  margin: 0;
+  padding: 0;
   border: 1px solid var(--line-card);
   border-radius: 12px;
   overflow: hidden;
 }
 
-.line {
+.list > * + * {
+  border-top: 1px solid var(--line-soft);
+}
+
+/* While nothing is found there is no box for it. */
+.list:empty {
+  display: none;
+}
+
+/* So many repositories that the way on would be far below them. */
+.scrolls {
+  composes: list;
+  max-height: 340px;
+  overflow: auto;
+}
+
+/* One of a list, chosen as a whole, or pressed. */
+.row {
+  composes: ui main from "../type.module.css";
+  position: relative;
   flex: none;
-  height: 1px;
-  background: var(--line-soft);
-}
-
-/* "Set up / Agent". */
-.agent {
-  display: flex;
-  flex-direction: column;
-  height: 50px;
-}
-
-.agentContent {
-  flex: 1;
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 0 12px 0 16px;
-  min-height: 0;
+  width: 100%;
+  min-height: 38px;
+  padding: 4px 14px;
+  border: none;
+  background: none;
+  text-align: left;
 }
 
-/* A row with what went wrong with it below, like an install that the antivirus stopped. */
-.withProblem {
-  height: auto;
+.row:hover {
+  background: var(--bg-raised);
 }
 
-.withProblem .agentContent {
+.row:focus-visible,
+.row:has(input:focus-visible) {
+  outline: 2px solid var(--line-focus);
+  outline-offset: -2px;
+}
+
+/* The one that is chosen. Of those that are ticked nearly all are, so a colour would say nothing. */
+.row:has(.radio:checked) {
+  background: var(--bg-control);
+}
+
+.high {
+  composes: row;
+  min-height: 52px;
+}
+
+.radio {
+  appearance: none;
   flex: none;
-  height: 50px;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  border: 1px solid var(--line-focus);
+  border-radius: 50%;
 }
 
-.rowProblem {
-  composes: meta main from "../type.module.css";
-  padding: 0 12px 12px 16px;
-  overflow-wrap: anywhere;
+.radio:checked {
+  border: 5px solid var(--action-fill);
 }
 
-.agentText {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
+.radio:focus-visible {
+  outline: none;
 }
 
-.agentName {
-  composes: uiStrong main cut from "../type.module.css";
+.rowName {
+  composes: uiMedium main cut from "../type.module.css";
+  flex: 0 1 auto;
 }
 
-.agentDetail {
-  composes: meta quiet cut from "../type.module.css";
+.softName {
+  composes: ui soft cut from "../type.module.css";
 }
 
-.nameLabel {
+.mid {
+  composes: meta soft from "../type.module.css";
+  flex: none;
+}
+
+.end {
   composes: meta quiet from "../type.module.css";
   flex: none;
+  margin-left: auto;
 }
 
-.accountName {
-  flex: none;
+/* What belongs to the row above it, like the name of the new folder. */
+.under {
+  composes: ui soft from "../type.module.css";
   display: flex;
-  align-items: center;
+  flex-direction: column;
   gap: 8px;
-  width: 130px;
-  height: 30px;
-  padding: 0 10px 0 6px;
-  border: 1px solid var(--line-card);
-  border-radius: 8px;
-  background: var(--bg-code);
+  padding: 2px 14px 12px 42px;
+  background: var(--bg-control);
 }
 
-.accountName:focus-within {
+.list > .under {
+  border-top: none;
+}
+
+/* ---- A folder, or git? ---- */
+
+.two {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin-top: 4px;
+}
+
+.pick {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid var(--line-card);
+  border-radius: 14px;
+  background: var(--bg-raised);
+  text-align: left;
+  transition: border-color var(--motion-fast) var(--ease-out);
+}
+
+.pick:hover {
   border-color: var(--line-focus);
 }
 
-.accountNameInput {
-  composes: ui main from "../type.module.css";
+.pick:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}
+
+.pickIcon {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  margin-bottom: 6px;
+  border-radius: 11px;
+  background: var(--bg-control);
+}
+
+.pickName {
+  composes: main from "../type.module.css";
+  font: 600 16px / 22px var(--font-ui);
+}
+
+.pickText {
+  composes: ui soft from "../type.module.css";
+  flex: 1;
+}
+
+/* It is known a moment later, and moves nothing then. */
+.pickNote {
+  composes: meta quiet from "../type.module.css";
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 18px;
+}
+
+.pickGo {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 38px;
+  margin-top: 8px;
+  padding: 4px 14px;
+  border-radius: 10px;
+  background: var(--bg-control);
+  color: var(--text-main);
+  font: 600 14px / 20px var(--font-ui);
+}
+
+.pick:hover .pickGo {
+  background: var(--line-card);
+}
+
+.pick[data-main] .pickGo {
+  background: var(--brand-ember);
+  color: var(--on-ember);
+}
+
+.pick[data-main]:hover .pickGo {
+  background: var(--brand-ember-hover);
+}
+
+/* ---- What is chosen ---- */
+
+.chosen {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--text-main);
+  border-radius: 12px;
+  background: var(--bg-raised);
+}
+
+.chosenHead {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 14px;
+}
+
+.tick {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 9px;
+  background: var(--action-fill);
+}
+
+.chosenBody {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 14px 13px 44px;
+}
+
+.fieldRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+
+.field {
+  composes: uiMedium main from "../type.module.css";
+  width: 240px;
+  max-width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--line-card);
+  border-radius: var(--radius-small);
+  outline: none;
+  background: var(--bg-window);
+}
+
+.field:focus {
+  border-color: var(--line-focus);
+}
+
+.field[aria-invalid="true"] {
+  border-color: var(--status-danger);
+}
+
+/* The search over the repositories. */
+.search {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 40px;
+  padding: 0 14px;
+  border: 1px solid var(--line-card);
+  border-radius: 12px;
+  background: var(--bg-raised);
+}
+
+.search:focus-within {
+  border-color: var(--line-focus);
+}
+
+.searchField {
+  composes: reading main from "../type.module.css";
   flex: 1;
   min-width: 0;
   padding: 0;
   border: none;
   outline: none;
-  background: transparent;
+  background: none;
 }
 
-/* "Add another account" and "More projects": a row that is a button. */
-.rowButton {
-  composes: ui soft from "../type.module.css";
+/* A folder that is dragged over the screen may be let go anywhere on it. */
+.drop {
+  composes: list;
+}
+
+.screen[data-drop] .drop {
+  border-color: var(--text-main);
+}
+
+/* ---- How much it may do ---- */
+
+.askList {
+  composes: list;
+  padding: 6px 0;
+}
+
+.askRow {
   display: flex;
-  align-items: center;
-  gap: 12px;
-  border: none;
-  background: transparent;
-  text-align: left;
+  padding: 0 16px;
 }
 
-.addAccount {
-  composes: rowButton;
-  flex: none;
-  height: 40px;
-  padding: 0 12px 0 16px;
-  border-top: 1px solid var(--line-soft);
+.askList > .askRow + .askRow {
+  border-top: none;
 }
 
-.rowButton:focus-visible {
-  outline: 2px solid var(--line-focus);
-  outline-offset: -2px;
-}
-
-/* "Set up / Project". */
-.project {
-  display: flex;
-  flex-direction: column;
-  height: 38px;
-}
-
-.projectContent {
+.ask {
   flex: 1;
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 0 16px;
-  min-height: 0;
+  min-height: 34px;
+  min-width: 0;
 }
 
-.projectName {
-  composes: uiMedium main cut from "../type.module.css";
-  flex: none;
-  width: 96px;
+.askText {
+  composes: ui main from "../type.module.css";
 }
+
+.alwaysOn {
+  composes: meta quiet from "../type.module.css";
+  white-space: nowrap;
+}
+
+/* ---- Projects that were found ---- */
 
 .folder {
   composes: meta quiet cut from "../type.module.css";
@@ -215,14 +729,11 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  width: 40px;
-  height: 16px;
 }
 
 .chats {
   composes: meta soft from "../type.module.css";
   flex: none;
-  width: 56px;
   text-align: right;
 }
 
@@ -233,122 +744,26 @@
   text-align: right;
 }
 
-/* A row with a message instead of agents or projects, while they are looked for or when there are none. */
-.projectsNote {
-  composes: ui quiet from "../type.module.css";
-  display: flex;
-  align-items: center;
-  height: 38px;
-  padding: 0 16px;
-}
-
-.more {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  height: 42px;
-  padding: 0 4px 0 17px;
-  border-top: 1px solid var(--line-soft);
-}
-
-.showMore {
-  composes: rowButton;
-  flex: 1;
-  min-width: 0;
-  align-self: stretch;
-  padding: 0;
-}
-
-.chevronUp {
+.turned {
   transform: rotate(180deg);
 }
 
-/* "Ask me before an agent": two "Check box / Label" in a row. */
-.askList {
-  composes: list;
-  padding: 6px 0;
-}
-
-.askRow {
-  display: flex;
-  padding: 0 16px;
-}
-
-.ask {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  height: 34px;
-  min-width: 0;
-}
-
-.askText {
-  composes: ui main from "../type.module.css";
-  white-space: nowrap;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.alwaysOn {
-  composes: meta quiet from "../type.module.css";
-  white-space: nowrap;
-}
-
-/* What agents do without asking, in short, under the questions. */
-.askNote {
-  composes: meta quiet from "../type.module.css";
-  margin: 0;
-  padding: 8px 4px 0;
-}
-
-.footer {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding-top: 18px;
-}
-
-.footerNote {
-  composes: meta quiet from "../type.module.css";
-  flex: 1;
-}
-
-.problem {
-  composes: meta main from "../type.module.css";
-  flex: 1;
-}
-
-@container (max-width: 460px) {
-  .agentContent {
-    gap: 8px;
-    padding-inline: 10px;
+@container (max-width: 520px) {
+  .two {
+    grid-template-columns: 1fr;
   }
 
-  .withProblem .agentContent {
-    flex-wrap: wrap;
-    height: auto;
-    min-height: 50px;
-    padding-block: 8px;
-  }
-
-  .nameLabel {
+  .answer,
+  .end,
+  .chats {
     display: none;
   }
 
-  .accountName {
-    width: min(110px, 32cqi);
-  }
-
-  .askRow,
-  .footer {
+  .askRow {
     flex-direction: column;
-    align-items: stretch;
   }
 
-  .ask {
-    flex: none;
+  .footRow {
+    flex-wrap: wrap;
   }
 }

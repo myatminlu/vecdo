@@ -1,10 +1,19 @@
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { Client, type Transport } from '@modelcontextprotocol/client'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { aboutSignIns, figmaAppSays } from '../src/instructions.ts'
-import { asks, type FigmaApp, isFigmaApp, McpServers, onlyReading } from '../src/mcp-servers.ts'
+import {
+  asks,
+  connectWithin,
+  type FigmaApp,
+  isFigmaApp,
+  McpServers,
+  onlyReading,
+  ToolFailed,
+} from '../src/mcp-servers.ts'
 import { Store } from '../src/store.ts'
 import { memorySecrets, notOnWindowsYet, temporaryFolder } from './helpers.ts'
 import { lateNotes } from './notes-server.ts'
@@ -63,6 +72,35 @@ test('agents get the tools at once, while a list older than a minute is read aga
   expect(ms).toBeLessThan(1_000)
 })
 
+test('a server that npx downloads first is waited for as long as Vecdo says, also longer than a minute', async () => {
+  vi.useFakeTimers()
+  onTestFinished(() => void vi.useRealTimers())
+  /** A server whose first answer takes `ms`, or never comes. */
+  const connecting = (ms: number | null) => {
+    const transport: Transport = {
+      start: async () => {},
+      close: async () => transport.onclose?.(),
+      send: async (message) => {
+        if (ms === null || !('method' in message) || !('id' in message)) return
+        const serverInfo = { name: 'slow', version: '1.0.0' }
+        const result = { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo }
+        setTimeout(() => transport.onmessage?.({ jsonrpc: '2.0', id: message.id, result }), ms)
+      },
+    }
+    return connectWithin(new Client({ name: 'Vecdo', version: '0.0.0' }), transport, 120_000).then(
+      () => 'connected',
+      (error: Error) => error.message,
+    )
+  }
+  // As on a busy Windows of GitHub, where the first answer took longer than a minute (2026-12-27).
+  const slow = connecting(90_000)
+  const never = connecting(null)
+  await vi.advanceTimersByTimeAsync(90_000)
+  expect(await slow).toBe('connected')
+  await vi.advanceTimersByTimeAsync(30_000)
+  expect(await never).toBe('No answer within 120 seconds')
+})
+
 notOnWindowsYet('a server that failed is tried again in the background, without agents waiting for it', async () => {
   const { mcp, guard } = servers()
   // A program that takes a while and then ends, like one that cannot start.
@@ -89,6 +127,29 @@ test('after a start, agents wait a moment for servers that have not listed their
   // The engine started again with the same data: it knows nothing of the server yet but its settings.
   const { mcp } = servers(folder, secrets)
   expect((await timed(mcp)).names).toEqual(NOTE_TOOLS)
+})
+
+test('a tool failed for sure when it was never called or its server says so, and else nobody knows what it did', async () => {
+  const { mcp } = servers()
+  const env = { NOTES_COUNTS: '1' }
+  await mcp.add({ id: randomUUID(), name: 'notes', command: NOTES, env })
+  await mcp.add({ id: randomUUID(), name: 'broken', command: [process.execPath, '-e', 'process.exit(1)'] })
+  const ends = (server: string, name: string, text = '') =>
+    mcp.call(server, name, { text }).then(
+      ({ isError }) => (isError ? 'says no' : 'well'),
+      (error: Error) => [error instanceof ToolFailed ? 'failed' : 'open', error.message],
+    )
+  expect(await ends('notes', 'add_note', 'Tea')).toBe('well')
+  expect(await ends('notes', 'add_note', 'says no')).toBe('says no')
+  expect(await ends('notes', 'add_note', 'answers with an error')).toEqual([
+    'failed',
+    expect.stringContaining('The notes are locked'),
+  ])
+  expect(await ends('gone', 'add_note')).toEqual(['failed', 'There is no server gone any more'])
+  expect(await ends('broken', 'add_note')).toEqual(['failed', expect.any(String)])
+  // It did its work, and only its answer is not what it promised.
+  expect(await ends('notes', 'count_notes')).toEqual(['open', expect.stringContaining('output schema')])
+  expect(await ends('notes', 'add_note', 'is gone')).toEqual(['open', expect.any(String)])
 })
 
 test('a server on this computer that did not answer is tried again at once, like the Figma app after the user opened it', async () => {
@@ -131,7 +192,9 @@ test('what agents are told about Figma: where the user signs in, and the Figma a
   expect(aboutSignIns({ ...turn, figmaApp: app(true) })).toBe('')
   // A login that has not signed in: it asks the user from the chat, and reads with the Figma app first.
   const signedOut = aboutSignIns({ ...turn, signedOut: ['figma'], figmaApp: app(true) })
-  expect(signedOut).toMatch(/^\n\n# Sign-ins\nThe login of this task, Work, has not signed in to figma yet/)
+  expect(signedOut).toMatch(
+    /^\n\n# Sign-ins\nThe account of this task, Work \(Claude Code\), has not signed in to figma yet/,
+  )
   expect(signedOut).toContain('call sign_in of vecdo with its name')
   expect(signedOut).toContain('To only read a design, try the tools of figma-desktop first')
   expect(aboutSignIns({ ...turn, signedOut: ['figma'], figmaApp: app(false) })).not.toContain('figma-desktop')

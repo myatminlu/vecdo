@@ -1,5 +1,13 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { addressOf, type Bounds, type BrowserState, COVERS, overlaps, shownAddress } from '../../shared/browser.ts'
+import { useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import {
+  addressOf,
+  type Bounds,
+  type BrowserAction,
+  type BrowserState,
+  COVERS,
+  overlaps,
+  shownAddress,
+} from '../../shared/browser.ts'
 import iconBack from '../assets/icon-arrow-left.svg'
 import iconForward from '../assets/icon-arrow-right.svg'
 import iconBrowser from '../assets/icon-browser-14.svg'
@@ -11,11 +19,14 @@ import { bridge } from '../engine.ts'
 import { Confirm } from '../parts/Confirm.tsx'
 import { Menu } from '../parts/Menu.tsx'
 import { Button, Icon } from '../parts/parts.tsx'
+import { pictureFrom, showPicture } from '../parts/picture.ts'
 import { ViewTab } from '../parts/ViewTab.tsx'
+import { Under } from '../shell/under.ts'
 import styles from './BrowserTool.module.css'
 import type { Browsed } from './browsed.ts'
 import { answerImportOffer, keepAddress, lastAddress, offersImport } from './browser.ts'
 import { ImportDialog, ImportedDialog } from './ImportDialog.tsx'
+import { isFree, placePage, putPageAway } from './placing.ts'
 
 const boxOf = (element: Element): Bounds => {
   const { left, top, width, height } = element.getBoundingClientRect()
@@ -48,9 +59,23 @@ function inside(box: Bounds, room: Bounds): Bounds {
  * and sign-ins, kept when Vecdo quits. The page is drawn by the app over the window, so a picture of it stands in while a
  * menu or a dialog of the window covers it.
  */
-export function BrowserTool({ task, pages, unread }: { task: string; pages: Browsed; unread: boolean }) {
+export function BrowserTool({
+  task,
+  pages,
+  unread,
+  focus,
+}: {
+  task: string
+  pages: Browsed
+  unread: boolean
+  /** Its empty address takes the keys: when the user opens it, not when it comes with another task. */
+  focus: boolean
+}) {
   const { extra, selected } = useSyncExternalStore(pages.subscribe, () => pages.pages(task))
   const active = selected ?? task
+  /** The page that shows, and whether the user picked it: each other one after the first. */
+  const shown = useRef({ tab: active, picked: focus })
+  if (shown.current.tab !== active) shown.current = { tab: active, picked: true }
   const [labels, setLabels] = useState<Record<string, string>>({})
   const strip = useRef<HTMLDivElement>(null)
 
@@ -118,12 +143,12 @@ export function BrowserTool({ task, pages, unread }: { task: string; pages: Brow
           <Icon src={iconPlus} size={14} />
         </button>
       </div>
-      <BrowserPage key={active} tab={active} primary={active === task} />
+      <BrowserPage key={active} tab={active} primary={active === task} focus={shown.current.picked} />
     </>
   )
 }
 
-function BrowserPage({ tab, primary }: { tab: string; primary: boolean }) {
+function BrowserPage({ tab, primary, focus }: { tab: string; primary: boolean; focus: boolean }) {
   const browser = bridge?.browser ?? null
   const [state, setState] = useState<BrowserState | null>(null)
   /** What the user types into the address field, `null` while they do not. */
@@ -141,6 +166,9 @@ function BrowserPage({ tab, primary }: { tab: string; primary: boolean }) {
   const area = useRef<HTMLDivElement>(null)
   const address = useRef<HTMLInputElement>(null)
   const more = useRef<HTMLButtonElement>(null)
+  const focusOnStart = useRef(focus)
+  /** The user opened something in the page, which gets the keys once it shows. */
+  const opened = useRef(false)
 
   // What the page shows, and the page of the task as it was when the app was quit.
   useEffect(() => {
@@ -153,7 +181,7 @@ function BrowserPage({ tab, primary }: { tab: string; primary: boolean }) {
       if (known) return setState(known)
       const last = primary ? lastAddress(tab) : null
       if (last) browser.go(tab, last)
-      else address.current?.focus()
+      else if (focusOnStart.current) address.current?.focus()
     })
     const stop = browser.onState((which, next) => {
       if (which !== tab) return
@@ -208,29 +236,28 @@ function BrowserPage({ tab, primary }: { tab: string; primary: boolean }) {
   // A picture of the page first, then the page hides, so that the menu over it is seen at once.
   useEffect(() => {
     if (!browser || !covered) return setFrozen(null)
-    let gone = false
-    browser.still(tab).then(
-      (picture) => !gone && setFrozen({ picture }),
-      () => !gone && setFrozen({ picture: null }),
-    )
-    return () => {
-      gone = true
-    }
+    const still = browser.still(tab).then((bytes) => bytes && pictureFrom(bytes, 'image/jpeg'))
+    return showPicture(still, (picture) => setFrozen({ picture }))
   }, [browser, tab, covered])
 
   const blank = state === null || state.url === '' || state.url === 'about:blank'
-  const showPage = !blank && state?.problem === null && frozen === null
+  /** The chat of this browser lies under another one. */
+  const under = useContext(Under)
+  const shows = !under && !blank && state?.problem === null
+  const showPage = shows && frozen === null
   /** Under a menu or a dialog, with its picture in its place: the user still looks at it, so it keeps its size. */
-  const coveredPage = !blank && state?.problem === null && frozen !== null
+  const coveredPage = shows && frozen !== null
+  /** This tool, for whose page is over the window. */
+  const [me] = useState(() => ({}))
 
   // The page follows its place in the window, also while the panel slides or the window changes its size.
   useEffect(() => {
     if (!browser) return
     if (coveredPage) {
-      browser.place(tab, null)
-      return () => browser.place(null, null)
+      placePage(me, tab, null)
+      return () => putPageAway(me)
     }
-    if (!showPage) return browser.place(null, null)
+    if (!showPage) return putPageAway(me)
     let last = ''
     let frame = 0
     const follow = () => {
@@ -241,29 +268,41 @@ function BrowserPage({ tab, primary }: { tab: string; primary: boolean }) {
         const room = slide && !slide.hasAttribute('data-whole') ? boxOf(slide) : boxOf(page)
         const bounds = inside(roomOf(page), room)
         const key = `${bounds.x},${bounds.y},${bounds.width},${bounds.height}`
-        if (key !== last) {
+        if (key !== last || isFree()) {
           last = key
-          browser.place(tab, bounds)
+          placePage(me, tab, bounds)
         }
+        // Not when they went on elsewhere meanwhile, like to a message, whose next letters would go into the page.
+        if (opened.current && document.activeElement === document.body) browser.focus(tab)
+        opened.current = false
       } else if (last !== 'hidden') {
         last = 'hidden'
-        browser.place(null, null)
+        putPageAway(me)
       }
       frame = requestAnimationFrame(follow)
     }
     follow()
     return () => {
       cancelAnimationFrame(frame)
-      browser.place(null, null)
+      putPageAway(me)
     }
-  }, [browser, tab, showPage, coveredPage])
+  }, [browser, tab, showPage, coveredPage, me])
 
+  /** The keys go on to the page, from the field or the button with which the user opened something in it. */
+  const goesOn = () => {
+    opened.current = true
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+  }
   const go = (text: string) => {
     const url = addressOf(text)
     if (!browser || url === null) return
     browser.go(tab, url)
     setTyped(null)
-    address.current?.blur()
+    goesOn()
+  }
+  const turn = (action: BrowserAction) => {
+    browser?.act(tab, action)
+    if (action !== 'stop') goesOn()
   }
 
   if (!browser) {
@@ -284,7 +323,7 @@ function BrowserPage({ tab, primary }: { tab: string; primary: boolean }) {
           className={styles.button}
           aria-label="Back"
           disabled={!state?.canGoBack}
-          onClick={() => browser.act(tab, 'back')}
+          onClick={() => turn('back')}
         >
           <Icon src={iconBack} />
         </button>
@@ -293,7 +332,7 @@ function BrowserPage({ tab, primary }: { tab: string; primary: boolean }) {
           className={styles.button}
           aria-label="Forward"
           disabled={!state?.canGoForward}
-          onClick={() => browser.act(tab, 'forward')}
+          onClick={() => turn('forward')}
         >
           <Icon src={iconForward} />
         </button>
@@ -302,7 +341,7 @@ function BrowserPage({ tab, primary }: { tab: string; primary: boolean }) {
           className={styles.button}
           aria-label={loading ? 'Stop loading' : 'Reload'}
           disabled={blank && !loading}
-          onClick={() => browser.act(tab, loading ? 'stop' : 'reload')}
+          onClick={() => turn(loading ? 'stop' : 'reload')}
         >
           <Icon src={loading ? iconStop : iconReload} />
         </button>
@@ -365,7 +404,7 @@ function BrowserPage({ tab, primary }: { tab: string; primary: boolean }) {
         {!blank && state?.problem && (
           <div className={styles.empty}>
             <p className={styles.title}>{state.problem}</p>
-            <button type="button" className={styles.again} onClick={() => browser.act(tab, 'reload')}>
+            <button type="button" className={styles.again} onClick={() => turn('reload')}>
               Try again
             </button>
           </div>

@@ -1,0 +1,103 @@
+/* What the user answered to a permission: one line for what it does, one for its command, and all of it on a click. */
+.answer {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+}
+
+.toggle {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  text-align: left;
+}
+
+.top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.allowed,
+.refused {
+  composes: uiMedium from "../type.module.css";
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  max-width: 60%;
+}
+
+.allowed {
+  color: var(--status-done);
+}
+
+.refused {
+  color: var(--text-quiet);
+}
+
+.what {
+  composes: ui main cut from "../type.module.css";
+  flex: 1;
+}
+
+.toggle[aria-expanded="true"] .top {
+  align-items: flex-start;
+}
+
+.toggle[aria-expanded="true"] .what {
+  overflow: visible;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.chevron,
+.chevronOpen {
+  display: grid;
+  place-items: center;
+  flex: none;
+  height: 1lh;
+  transition: transform var(--motion-fast) var(--ease-out);
+}
+
+.chevronOpen {
+  transform: rotate(90deg);
+}
+
+.line {
+  composes: code soft cut from "../type.module.css";
+}
+
+.whole {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 4px;
+}
+
+.title {
+  composes: meta quiet from "../type.module.css";
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* A long command scrolls inside, so that the chat stays in view. */
+.command {
+  composes: code soft from "../type.module.css";
+  max-height: 40vh;
+  margin: 4px 0 0;
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: var(--bg-code);
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}

@@ -6,14 +6,18 @@ import {
   type McpServer,
   type Skill,
 } from '@vecdo/protocol'
-import { useEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useRef, useState } from 'react'
+import { isSamePath } from '../../shared/paths.ts'
 import iconChevronDown from '../assets/icon-chevron-down-14.svg'
 import iconNext from '../assets/icon-next.svg'
 import { bridge } from '../engine.ts'
-import { Button, CheckBox, Dot, Icon, Toggle } from '../parts/parts.tsx'
+import { BeginOrCancel } from '../parts/BeginOrCancel.tsx'
+import { Button, CheckBox, Dot, Icon, StateMark, Toggle } from '../parts/parts.tsx'
+import { PermissionHere } from '../permission/FullPermission.tsx'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
+import { theKeychain } from '../where.ts'
 import { DirectLogins } from './DirectLogins.tsx'
-import { AddGoogle, RemovedAtGoogle, WaitingForBrowser } from './GoogleServers.tsx'
+import { AddGoogle, RemovedAtGoogle, WaitingForGoogle } from './GoogleServers.tsx'
 import page from './page.module.css'
 import { foundDetail, hasSignIn, headerOf, serverStatus, shortPath, splitCommand, toolName, toolsNote } from './plan.ts'
 import { FixedValue, SettingsHeading, SettingsList, SettingsRow } from './rows.tsx'
@@ -44,31 +48,19 @@ export function SkillsPage({
   const [opened, setOpened] = useState<string | null>(null)
   const [adding, setAdding] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
-  /** The server whose sign-in is open in the browser now. */
-  const [signingIn, setSigningIn] = useState<McpServer | null>(null)
-  const cancelled = useRef(false)
 
-  /** Signs in to each, one after the other, since each opens a page in the browser. One that fails ends it. */
+  /** Signs in to each, one after the other, since each opens a page in the browser. One that does not work ends it. */
   const signIn = async (servers: McpServer[]) => {
     setProblem(null)
-    cancelled.current = false
     try {
-      for (const server of servers) {
-        setSigningIn(server)
-        await client.request('mcp.login', { id: server.id })
-        if (cancelled.current) break
+      for (const { id } of servers) {
+        const server = await client.request('mcp.login', { id })
+        // Cancelled, here or in another window.
+        if (server.status !== 'connected') return
       }
     } catch (error) {
-      if (!cancelled.current) setProblem(messageOf(error))
-    } finally {
-      setSigningIn(null)
+      setProblem(messageOf(error))
     }
-  }
-  const cancelSignIn = (server: McpServer) => {
-    cancelled.current = true
-    client
-      .request('mcp.stopLogin', { id: server.id, all: true })
-      .catch((error: unknown) => setProblem(messageOf(error)))
   }
 
   // The skills in .agents/skills of each project, besides those for every project, also after one was added.
@@ -102,7 +94,7 @@ export function SkillsPage({
           title="MCP servers"
           note={`${data.servers.length}`}
           action={
-            <Button look="secondary" onClick={() => setAdding(true)} disabled={adding || signingIn !== null}>
+            <Button look="secondary" onClick={() => setAdding(true)} disabled={adding}>
               Add server
             </Button>
           }
@@ -119,7 +111,9 @@ export function SkillsPage({
               }}
             />
           )}
-          {signingIn && <WaitingForBrowser server={signingIn} onCancel={() => cancelSignIn(signingIn)} />}
+          {data.servers.map((server) => (
+            <WaitingForGoogle key={server.id} state={state} server={server} onProblem={setProblem} />
+          ))}
           {!adding && data.servers.length === 0 && (
             <p className={styles.empty}>
               No MCP servers yet. Those of your other agents come in by themselves, and every agent on every account
@@ -135,8 +129,6 @@ export function SkillsPage({
               open={opened === server.id}
               onToggle={() => setOpened(opened === server.id ? null : server.id)}
               onProblem={setProblem}
-              signingIn={signingIn}
-              onSignIn={() => void signIn([server])}
             />
           ))}
         </SettingsList>
@@ -261,8 +253,6 @@ function ServerRow({
   open,
   onToggle,
   onProblem,
-  signingIn,
-  onSignIn,
 }: {
   state: EngineState
   server: McpServer
@@ -270,15 +260,15 @@ function ServerRow({
   open: boolean
   onToggle: () => void
   onProblem: (problem: string | null) => void
-  /** The server whose sign-in is open in the browser now, this one or another. */
-  signingIn: McpServer | null
-  onSignIn: () => void
 }) {
   const { client } = state
   const [busy, setBusy] = useState<string | null>(null)
   const [sure, setSure] = useState(false)
-  const waits = signingIn?.id === server.id
-  const status = waits ? { text: 'Waiting…', tone: 'off' as const } : serverStatus(server)
+  const status = serverStatus(server)
+  /** Its page is open in the browser, whoever began that, like another window. */
+  const signingIn = server.signingIn || busy === 'login'
+  // With full permission none of them asks: what a tool may do says more then.
+  const full = useContext(PermissionHere)?.settings?.fullPermission === true
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: closing it forgets a half-done remove
   useEffect(() => setSure(false), [open])
@@ -326,12 +316,12 @@ function ServerRow({
           )}
           <span className={styles.statusText}>{status.text}</span>
         </span>
-        <span className={styles.tools}>{server.status === 'connected' ? toolsNote(server) : ''}</span>
+        <span className={styles.tools}>{server.status === 'connected' ? toolsNote(server, full) : ''}</span>
         <Icon src={open ? iconChevronDown : iconNext} size={14} />
       </button>
       {open && (
         <div className={styles.details}>
-          {server.error && <p className={styles.error}>{server.error}</p>}
+          {server.error && !signingIn && <p className={styles.error}>{server.error}</p>}
           {server.status === 'direct' && (
             <DirectLogins state={state} server={server} accounts={accounts} onProblem={onProblem}>
               {removeButton}
@@ -341,7 +331,9 @@ function ServerRow({
             <span className={styles.settingText}>
               <span className={styles.settingName}>Believe what it says about its tools</span>
               <span className={styles.settingDetail}>
-                Tools it marks as only reading run without asking. When off, every tool asks first.
+                {full
+                  ? 'Where full permission is off, tools it marks as only reading run without asking. When this is off, every tool asks first there.'
+                  : 'Tools it marks as only reading run without asking. When off, every tool asks first.'}
               </span>
             </span>
             <Toggle
@@ -378,7 +370,7 @@ function ServerRow({
                   disabled={busy !== null}
                   onClick={async () => {
                     const folder = await bridge?.pickFolder()
-                    if (folder && !server.folders.includes(folder))
+                    if (folder && !server.folders.some((path) => isSamePath(path, folder)))
                       void act('folders', () =>
                         client.request('mcp.folders', { id: server.id, folders: [...server.folders, folder] }),
                       )
@@ -417,16 +409,27 @@ function ServerRow({
               <span className={styles.toolDetail} title={tool.description}>
                 {tool.description}
               </span>
-              {tool.asks && <span className={styles.asks}>Asks first</span>}
+              {tool.asks && <span className={styles.asks}>{full ? 'May change something' : 'Asks first'}</span>}
             </div>
           ))}
           {server.status !== 'direct' && (
             <div className={styles.buttons}>
               {hasSignIn(server) && (
-                <Button look="secondary" disabled={busy !== null || signingIn !== null} onClick={onSignIn}>
-                  {waits ? 'Waiting for the browser…' : server.status === 'login' ? 'Sign in' : 'Sign in again'}
-                </Button>
+                <BeginOrCancel
+                  runs={signingIn}
+                  begin={server.status === 'login' ? 'Sign in' : 'Sign in again'}
+                  disabled={busy !== null}
+                  onBegin={() => void act('login', () => client.request('mcp.login', { id: server.id }))}
+                  onCancel={() =>
+                    client.request('mcp.stopLogin', { id: server.id, all: true }).then(
+                      () => {},
+                      (error: unknown) => onProblem(messageOf(error)),
+                    )
+                  }
+                />
               )}
+              {/* It is there before it says something, so that who hears the screen hears what comes into it. */}
+              <span role="status">{signingIn && <StateMark is="asks" label="Waiting for the browser…" />}</span>
               <span className={styles.space}>
                 {sure && googleServerAt(server.url, GOOGLE_SERVERS) && <RemovedAtGoogle />}
               </span>
@@ -558,7 +561,7 @@ function AddServer({
             <input
               className={styles.inputCode}
               type="password"
-              placeholder="Authorization: Bearer … (kept in the keychain)"
+              placeholder={`Authorization: Bearer … (kept in ${theKeychain()})`}
               value={header}
               onChange={(event) => setHeader(event.target.value)}
             />

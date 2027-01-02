@@ -11,6 +11,7 @@ import {
   branchSections,
   defaultProject,
   FROM_CURRENT,
+  isEmpty,
   isPicked,
   mergedLabel,
   modelLabel,
@@ -21,9 +22,11 @@ import {
   relativeDay,
   repositoriesLabel,
   toggleAlso,
+  usageAge,
   usageLeft,
 } from '../src/renderer/new-conversation/plan.ts'
-import { stateOf, tasksByDay } from '../src/renderer/project/plan.ts'
+import { markOf } from '../src/renderer/parts/task-marks.ts'
+import { tasksByDay } from '../src/renderer/project/plan.ts'
 import { branchRows, since, syncLine } from '../src/renderer/shell/branches.ts'
 import { decisionBoxOf } from '../src/renderer/shell/lead.ts'
 import {
@@ -301,12 +304,34 @@ test('days, models and what is left read like the design', () => {
   // The fullest period decides.
   expect(usageLeft(work, 'opus')).toBeCloseTo(7.4)
   expect(usageLeft(account({ info: null }), 'opus')).toBeNull()
-  // Nobody could ask for hours, like without the internet: the composer shows no number, like Accounts.
+  // Nobody could ask for hours, like without the internet: what it was, never nothing, and that it is old.
   const asked = (limitsAt: number) => account({ info: work.info && { ...work.info, limitsAt } })
   expect(usageLeft(asked(Date.now() - 5 * MINUTE), 'opus')).toBeCloseTo(7.4)
-  expect(usageLeft(asked(Date.now() - 3 * 60 * MINUTE), 'opus')).toBeNull()
+  expect(usageAge(asked(Date.now() - 5 * MINUTE), 'opus')).toBeNull()
+  const old = asked(Date.now() - 3 * 60 * MINUTE)
+  expect(usageLeft(old, 'opus')).toBeCloseTo(7.4)
+  expect(usageAge(old, 'opus')).toEqual({ at: old.info?.limitsAt, why: null })
+  const busy = { why: 'busy' as const, since: Date.now(), retryAt: null }
+  expect(usageAge(account({ info: old.info && { ...old.info, limitsProblem: busy } }), 'opus')?.why).toContain(
+    'asked too often',
+  )
+  // Never said at all, which is not the same as an account that has no limits.
+  const empty = (limitsAt: number | null) => account({ info: work.info && { ...work.info, limits: [], limitsAt } })
+  expect(usageAge(empty(null), 'opus')).toEqual({ at: null, why: null })
+  expect(usageAge(empty(Date.now()), 'opus')).toBeNull()
+  expect(usageAge(account({ info: null }), 'opus')).toBeNull()
   const key = account({ kind: 'key', budget: 20, spent: 15, info: null })
   expect(usageLeft(key, 'opus')).toBe(25)
+  expect(usageAge(key, 'opus')).toBeNull()
+  // Only what is known now holds a message up, not that nothing was left hours ago.
+  const gone = (limitsAt: number) => {
+    const limits = work.info?.limits.map((window) => ({ ...window, usedPercent: 100 })) ?? []
+    return account({ info: work.info && { ...work.info, limits, limitsAt } })
+  }
+  expect(isEmpty(gone(Date.now()), 'opus')).toBe(true)
+  expect(isEmpty(gone(Date.now() - 3 * 60 * MINUTE), 'opus')).toBe(false)
+  expect(isEmpty({ ...key, spent: 30 }, 'opus')).toBe(true)
+  expect(isEmpty(account({ info: null }), 'opus')).toBe(false)
   expect(usageLeft({ ...key, spent: 30 }, 'opus')).toBe(0)
 })
 
@@ -453,7 +478,10 @@ test('the page of a project has its tasks by the day they last did something, an
     ['Yesterday', ['Yesterday']],
     ['Dec 6', ['Older']],
   ])
-  expect(tasks.map((one) => stateOf(one).text)).toEqual(['', 'Waits for you', 'Stopped by a problem', 'Working'])
+  expect(tasks.map((one) => markOf(one.chat))).toEqual(['done', 'needs', 'problem', 'works'])
+  const [, , failed] = tasks
+  const lined = { since: now, before: 2, waitsFor: 'turn' as const }
+  expect(failed && markOf({ ...failed.chat, lined })).toBe('next')
 })
 
 test('the projects of the sidebar go by the one used last, when they were made, by name, or as dragged, either way', () => {
@@ -501,22 +529,23 @@ test('This computer is ordered and dragged like a folder, used last by its newes
 test('the sidebar keeps how it was set up, also the order of before, and a project that is gone filters nothing', () => {
   expect(keptView({ sort: 'name', manual: ['a', 1] })).toEqual({ ...DEFAULT_VIEW, sort: 'name', manual: ['a'] })
   expect(keptView('nonsense')).toEqual(DEFAULT_VIEW)
-  expect(keptView({ group: 'cards', sort: 'size', reversed: 'yes', project: 3 })).toEqual(DEFAULT_VIEW)
-  const kept = keptView({ group: 'date', sort: 'created', reversed: true, manual: [], project: 'gone' })
+  expect(keptView({ group: 'cards', sort: 'size', reversed: 'yes', projects: 3 })).toEqual(DEFAULT_VIEW)
+  const kept = keptView({ group: 'date', sort: 'created', reversed: true, manual: [], projects: ['gone'] })
   expect(kept).toEqual({
     group: 'date',
     sort: 'created',
     reversed: true,
     manual: [],
-    project: 'gone',
-    account: null,
-    model: null,
+    projects: ['gone'],
+    accounts: [],
+    models: [],
+    visibility: [],
     unreadOnly: false,
   })
   expect(keptView({ unreadOnly: true })).toEqual({ ...DEFAULT_VIEW, unreadOnly: true })
   const shop = project('shop', 1)
-  expect(viewOf(kept, [shop]).project).toBeNull()
-  expect(viewOf({ ...kept, project: shop.id }, [shop]).project).toBe(shop.id)
+  expect(viewOf(kept, [shop]).projects).toEqual([])
+  expect(viewOf({ ...kept, projects: ['gone', shop.id] }, [shop]).projects).toEqual([shop.id])
   // Reset to defaults keeps the own order of the projects.
   expect(isDefaultView(DEFAULT_VIEW)).toBe(true)
   expect(isDefaultView({ ...DEFAULT_VIEW, manual: [shop.id] })).toBe(true)
@@ -571,25 +600,29 @@ test('unread completed chats are detected, counted per project including sub-tas
 
   const all = [doneUnread, failedUnread, running, waiting, fresh, doneRead, lead, subUnread]
   expect(unreadTasksOf(all).map(({ chat: c }) => c.title)).toEqual(['Failed unread', 'Sub unread', 'Done unread'])
-  expect(unreadTasksOf(all, failedUnread.chat.id).map(({ chat: c }) => c.title)).toEqual(['Sub unread', 'Done unread'])
-  expect(unreadTasksOf(all, null, shop.id).map(({ chat: c }) => c.title)).toEqual(['Sub unread', 'Done unread'])
-  expect(unreadTasksOf(all, null, null, { sort: 'name', reversed: false }).map(({ chat: c }) => c.title)).toEqual([
+  expect(unreadTasksOf(all, [failedUnread.chat.id]).map(({ chat: c }) => c.title)).toEqual([
+    'Sub unread',
+    'Done unread',
+  ])
+  expect(unreadTasksOf(all, [], [shop.id]).map(({ chat: c }) => c.title)).toEqual(['Sub unread', 'Done unread'])
+  expect(unreadTasksOf(all, [], [docs.id, shop.id])).toEqual(unreadTasksOf(all))
+  expect(unreadTasksOf(all, [], [], { sort: 'name', reversed: false }).map(({ chat: c }) => c.title)).toEqual([
     'Done unread',
     'Failed unread',
     'Sub unread',
   ])
-  expect(unreadTasksOf(all, null, null, { sort: 'name', reversed: true }).map(({ chat: c }) => c.title)).toEqual([
+  expect(unreadTasksOf(all, [], [], { sort: 'name', reversed: true }).map(({ chat: c }) => c.title)).toEqual([
     'Sub unread',
     'Failed unread',
     'Done unread',
   ])
-  expect(unreadTasksOf(all, null, null, { sort: 'created', reversed: false }).map(({ chat: c }) => c.title)).toEqual([
+  expect(unreadTasksOf(all, [], [], { sort: 'created', reversed: false }).map(({ chat: c }) => c.title)).toEqual([
     'Done unread',
     'Sub unread',
     'Failed unread',
   ])
   // `manual` project order falls back to newest-first activity without reversing.
-  expect(unreadTasksOf(all, null, null, { sort: 'manual', reversed: true }).map(({ chat: c }) => c.title)).toEqual([
+  expect(unreadTasksOf(all, [], [], { sort: 'manual', reversed: true }).map(({ chat: c }) => c.title)).toEqual([
     'Failed unread',
     'Sub unread',
     'Done unread',
@@ -600,7 +633,7 @@ test('unread completed chats are detected, counted per project including sub-tas
     all,
     DEFAULT_VIEW,
     all.map((t) => t.chat),
-    doneUnread.chat.id,
+    [doneUnread.chat.id],
   )
   expect(counts.map(({ project: p, unread }) => [p.name, unread])).toEqual([
     ['shop', 1], // subUnread counts; doneUnread is excluded because it is being seen
@@ -608,7 +641,7 @@ test('unread completed chats are detected, counted per project including sub-tas
   ])
 })
 
-test('the tasks of the sidebar can go by day, by what they do, or in one list, of one project or of all', () => {
+test('the tasks of the sidebar can go by day, by what they do, or in one list, of some projects or of all', () => {
   const now = new Date(2026, 11, 8, 12).getTime()
   const day = (date: number, hour: number) => new Date(2026, 11, date, hour).getTime()
   const [shop, docs] = [project('shop', 2), project('docs', 1)]
@@ -646,11 +679,18 @@ test('the tasks of the sidebar can go by day, by what they do, or in one list, o
     ['Dec 6', ['Archive']],
     ['Dec 1', ['Coupons']],
   ])
+  // What went wrong is first: it is the one that nobody goes on with. What was stopped is work that is left.
   expect(shown({ group: 'status' })).toEqual([
-    ['Working', ['Coupons']],
     ['Stopped by a problem', ['Login']],
+    ['Working', ['Coupons']],
+    ['On hold', ['Archive']],
     ['Done', ['Translate']],
-    ['Stopped', ['Archive']],
+  ])
+  // Whatever stopped them, those that wait for their turn to go on by themselves are together.
+  const soon = { since: now, before: 0, waitsFor: 'computer' as const }
+  const going = tasks.map((one) => (one.chat.title === 'Login' ? { ...one, chat: { ...one.chat, lined: soon } } : one))
+  expect(taskGroups(going, { ...DEFAULT_VIEW, group: 'status' }, now).map(({ name }) => name)).toEqual([
+    ...['Working', 'Goes on soon', 'On hold', 'Done'],
   ])
   expect(shown({ group: 'none', sort: 'name' })).toEqual([[null, ['Archive', 'Coupons', 'Login', 'Translate']]])
   expect(shown({ group: 'none', sort: 'name', reversed: true })).toEqual([
@@ -660,9 +700,10 @@ test('the tasks of the sidebar can go by day, by what they do, or in one list, o
   expect(shown({ group: 'none', sort: 'manual', reversed: true })).toEqual([
     [null, ['Coupons', 'Translate', 'Login', 'Archive']],
   ])
-  expect(shown({ group: 'none', project: docs.id })).toEqual([[null, ['Translate']]])
-  expect(shown({ group: 'status', project: 'nothing' })).toEqual([])
-  // Under their projects, a filter leaves only its project, with all its tasks counted.
-  const filtered = sidebarProjects([shop, docs], tasks, { ...DEFAULT_VIEW, project: docs.id })
+  expect(shown({ group: 'none', projects: [docs.id] })).toEqual([[null, ['Translate']]])
+  expect(shown({ group: 'none', projects: [docs.id, shop.id] })).toEqual(shown({ group: 'none' }))
+  expect(shown({ group: 'status', projects: ['nothing'] })).toEqual([])
+  // Under their projects, a filter leaves only its projects, with all their tasks counted.
+  const filtered = sidebarProjects([shop, docs], tasks, { ...DEFAULT_VIEW, projects: [docs.id] })
   expect(filtered.map(({ project: of, count }) => [of.name, count])).toEqual([['docs', 2]])
 })

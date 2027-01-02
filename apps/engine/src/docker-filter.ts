@@ -103,6 +103,11 @@ interface Opened {
 /** How a request is answered here, not by Docker. */
 type Reply = (status: number, said: string) => void
 
+/** Hears that a task started a container, by the name or the id that it gave. `again`: one that may have been running. */
+type Started = (task: DockerTask, container: string, again: boolean) => void
+/** A name of Docker has only these letters, so that nothing in it has to be read in another way first. */
+const STARTS = /^(?:\/v[\d.]+)?\/containers\/([\w.-]+)\/(re)?start(?:\?|$)/
+
 /**
  * The sockets of the filter, one for each task, in `folder`, which should have a short path. `upstream` finds the socket
  * of Docker each time, since Docker can start after the engine, or the user can change to another one.
@@ -115,6 +120,7 @@ export class DockerFilter {
   readonly #opened = new Map<string, Opened>()
   /** The tasks that this engine already noted as using Docker (`#note`). */
   readonly #noted = new Set<string>()
+  #started: Started = () => {}
 
   constructor(options: {
     folder: string
@@ -197,7 +203,8 @@ export class DockerFilter {
   /**
    * When a task is archived or deleted: its socket goes, and the containers that it left running in its folders stop
    * before the folders go, so that none goes on with them. Only stopped: a container and its data stay, and one that
-   * sees no folder of the task, like a database, goes on, because other tasks of the project may use it. Never throws.
+   * sees no folder of the task, like a database, goes on for as long as other tasks of the project may use it
+   * (left-containers.ts). Never throws.
    * Docker is asked only about a task that asked it something (`#note`): every other one, which is most of them, goes
    * at once, also when Docker is slow or does not answer, and also each task of a project that is removed.
    */
@@ -223,6 +230,23 @@ export class DockerFilter {
       rmSync(used, { force: true })
       this.#noted.delete(workspaceId)
     }
+  }
+
+  /** Who hears which containers the tasks start, once Docker has said that they run (left-containers.ts). */
+  onStarted(listener: Started): void {
+    this.#started = listener
+  }
+
+  /** Asks Docker itself something for the engine. Throws when there is none, or when it does not answer. */
+  ask(method: 'GET' | 'POST', path: string, timeoutMs?: number): ReturnType<typeof askDocker> {
+    const upstream = this.#upstream()
+    if (!upstream) return Promise.reject(new Error(NOT_RUNNING))
+    return askDocker(upstream, method, path, undefined, timeoutMs)
+  }
+
+  /** Whether a task asked Docker something, now or earlier. */
+  isUsedBy(workspaceId: string): boolean {
+    return existsSync(this.#usedPath(workspaceId))
   }
 
   /**
@@ -286,10 +310,7 @@ export class DockerFilter {
       network: (id) => look(`/networks/${named(id)}`),
       image: (name) => look(`/images/${name.split('/').map(named).join('/')}/json`),
       version: async () => ((await look('/version')) as { ApiVersion?: string } | null)?.ApiVersion ?? '0.0',
-      openPort: async () => {
-        const open = await Promise.all(this.#ports().map(async (port) => ((await isDocker(port)) ? port : null)))
-        return open.find((port) => port !== null) ?? null
-      },
+      openPort: () => openDockerPort(this.#ports()),
       folderVolume: (folder, task) => folderVolume(upstream, folder, task),
       makeFolder: async (path, folder) => {
         // As Docker makes them, but never through a link that came since.
@@ -317,6 +338,8 @@ export class DockerFilter {
       outgoing.flushHeaders()
       answer.pipe(outgoing)
       answer.on('error', () => outgoing.destroy())
+      const [, container, again] = (method === 'POST' && answer.statusCode === 204 && STARTS.exec(sent.path)) || []
+      if (container) this.#started(opened.task, container, again !== undefined)
     })
     forward.on('error', (error) => reply(502, notRunning(error)))
     // While Docker starts, or when it hangs, it takes a request and says nothing. One that takes long, like a build, goes
@@ -502,10 +525,10 @@ function headersBack(answer: IncomingMessage): OutgoingHttpHeaders {
 }
 
 const NOT_RUNNING =
-  'Docker does not run on this computer. Ask the user to start it, like Docker Desktop, and then try again.'
+  'Docker does not run on this computer. Call open_docker of vecdo, with which Vecdo opens it and starts the containers of this project, and then try again.'
 
 const SILENT =
-  'it takes requests and says nothing, like while it starts. Try again in a minute, then ask the user to look'
+  'it takes requests and says nothing, like while it starts. Try again in a minute, or call open_docker of vecdo, which waits for it, then ask the user to look'
 
 /** What an agent hears when Docker does not answer, like while it starts or after it was quit. */
 const notRunning = (error: Error) =>
@@ -545,6 +568,12 @@ function askDocker(
     asking.on('error', fail)
     asking.end(sent)
   })
+}
+
+/** The first of `ports` of this computer on which a Docker answers to everyone, `null` for none. */
+export async function openDockerPort(ports: number[] = containerEngines().ports): Promise<number | null> {
+  const open = await Promise.all(ports.map(async (port) => ((await isDocker(port)) ? port : null)))
+  return open.find((port) => port !== null) ?? null
 }
 
 /** Whether a Docker answers on a port of this computer to everyone, without the keys that TLS would ask for. */

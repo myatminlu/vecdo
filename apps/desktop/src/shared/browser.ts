@@ -99,7 +99,7 @@ export function isAppKey(press: PressedKey, mac: boolean): boolean {
   const letter = /^Key([A-Z])$/.exec(press.code)?.[1]?.toLowerCase() ?? press.key.toLowerCase()
   if (press.shift)
     return (
-      ['d', 'f', 'b'].includes(letter) ||
+      ['d', 'f', 'b', 'm', 'l'].includes(letter) ||
       ['BracketLeft', 'BracketRight', 'Enter', 'NumpadEnter'].includes(press.code) ||
       press.key === 'Enter'
     )
@@ -132,14 +132,40 @@ export function pageKey(press: PressedKey, mac: boolean): BrowserAction | null {
 }
 
 /**
- * The user agent of Chromium without the names of Electron and of the app, like `Electron/45.6.1` and `Vecdo/1.0.0`,
- * which some sites refuse or treat as a bot.
+ * What the browser says that it is, made from what Electron says: Chromium with the name of Vecdo at the end, as Edge
+ * and Opera do it, like `Chrome/156.0.0.0 Safari/537.36 Vecdo/0.1`. Never only Chrome: Google lets nobody sign in to a
+ * browser that says so and is not ("This browser or app may not be secure"), and takes this one (tried on 2027-01-01).
+ * Without Electron, which some sites refuse, and of the versions only what Chrome itself tells, and ours to the second
+ * number, so that a site learns little.
  */
-export function plainUserAgent(agent: string, appToken: string): string {
-  return agent
+export function browserUserAgent(agent: string, version: string): string {
+  const parts = agent
     .split(' ')
-    .filter((part) => part !== appToken && !/^Electron\//.test(part))
-    .join(' ')
+    .filter((part) => !part.includes('/') || /^(Mozilla|AppleWebKit|Chrome|Safari)\//.test(part))
+  const own = `Vecdo/${version.split('.').slice(0, 2).join('.')}`
+  return [...parts, own].join(' ').replace(/\bChrome\/(\d+)[\d.]*/, 'Chrome/$1.0.0.0')
+}
+
+/** How long after a press in a page what it opens counts as opened by that press, as in Chrome. */
+export const PRESS_MS = 5_000
+
+/** The last press in a page: when it was, and whether an agent made it. */
+export interface PagePress {
+  at: number
+  byAgent: boolean
+}
+
+/**
+ * What becomes of a page that a page opens, like the window of "Sign in with Google" or a link for a new tab. After a
+ * press of the user it gets a `tab` of its own, which the site can talk to, so that it hears of the sign-in. What an
+ * agent pressed stays in its `same` tab, the only one that it sees. Without a press, like for an advertisement, nothing
+ * opens: Electron has no blocker of popups of its own.
+ */
+export function opensIn(url: string, press: PagePress | undefined, now: number): 'tab' | 'same' | null {
+  // `window.open()` without an address: the site sends it to one a moment later.
+  if (url !== '' && !opensInBrowser(url)) return null
+  if (!press || now - press.at > PRESS_MS) return null
+  return press.byAgent ? 'same' : 'tab'
 }
 
 /**

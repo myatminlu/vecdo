@@ -3,6 +3,7 @@ import {
   type Account,
   type Family,
   type LimitWindow,
+  leftAgainAt,
   leftNow,
   loginsByLeft,
   newTaskModel,
@@ -35,6 +36,17 @@ test('a limit for one model only counts for that model', () => {
 test('a limit that was reset does not count any more', () => {
   expect(percentLeft([limit(100, { resetsAt: 999 })], 'opus', now)).toBe(100)
   expect(percentLeft([limit(100, { resetsAt: null })], 'opus', now)).toBe(0)
+})
+
+test('something is left again once the last of the full limits has reset, when all of them say when', () => {
+  const [session, week] = [limit(100, { period: 'session', resetsAt: 1_500 }), limit(100, { resetsAt: 9_000 })]
+  expect(leftAgainAt([session, week], 'opus', now)).toBe(9_000)
+  expect(leftAgainAt([session, limit(99, { resetsAt: 9_000 })], 'opus', now)).toBe(1_500)
+  // Neither one of another model counts nor one that has reset.
+  expect(leftAgainAt([session, limit(100, { model: 'Fable', resetsAt: 9_000 })], 'opus', now)).toBe(1_500)
+  expect(leftAgainAt([limit(100, { resetsAt: 999 })], 'opus', now)).toBeNull()
+  expect(leftAgainAt([session, limit(100, { resetsAt: null })], 'opus', now)).toBeNull()
+  expect(leftAgainAt([limit(50)], 'opus', now)).toBeNull()
 })
 
 test('a period runs out at the speed of its use so far, or lasts until it resets', () => {
@@ -110,13 +122,19 @@ test('what is left is only sure while the CLI has said it lately and no limit ha
     if (account.info) Object.assign(account.info, { limitsAt, limits: [limit(66, { resetsAt })] })
     return account
   }
-  expect(leftNow(of(10 * minute, 500 * minute), 'opus', 20 * minute)).toEqual({ left: 34, sure: true, at: 10 * minute })
+  expect(leftNow(of(10 * minute, 500 * minute), 'opus', 20 * minute)).toEqual({
+    ...{ left: 34, careful: 34 },
+    ...{ sure: true, at: 10 * minute },
+  })
   // Asked long ago, like while the computer had no internet.
   expect(leftNow(of(10 * minute, 500 * minute), 'opus', 90 * minute)).toMatchObject({ left: 34, sure: false })
   // It has reset, but nobody asked since: what it was, never 100%. Asked after it, the reset counts.
   expect(leftNow(of(10 * minute, 15 * minute), 'opus', 20 * minute)).toMatchObject({ left: 34, sure: false })
   expect(leftNow(of(16 * minute, 15 * minute), 'opus', 20 * minute)).toMatchObject({ left: 100, sure: true })
-  expect(leftNow(of(null, 500 * minute), 'opus', 20 * minute)).toEqual({ left: null, sure: false, at: null })
+  expect(leftNow(of(null, 500 * minute), 'opus', 20 * minute)).toEqual({
+    ...{ left: null, careful: null },
+    ...{ sure: false, at: null },
+  })
   // Nobody knows about it, so a task goes to one that surely has something left, however little.
   const unknown = { ...of(null, 500 * minute), label: 'Unknown' }
   const little = { ...login('Little', 5), label: 'Little' }

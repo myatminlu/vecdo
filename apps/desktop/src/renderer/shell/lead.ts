@@ -1,4 +1,7 @@
-import type { Chat, Decision } from '@vecdo/protocol'
+import { type Chat, type Decision, latestOf, needsForPull, stateOf } from '@vecdo/protocol'
+import { holdsUp, leftLine } from '../parts/task-marks.ts'
+import type { SidebarData } from '../state/same.ts'
+import { isAway } from './hiding.ts'
 import type { Task } from './plan.ts'
 
 // A main chat and the tasks it split off, which the user manages from it: they sit under it in the sidebar, numbered in
@@ -61,26 +64,48 @@ export function familyQuestions(
     .toSorted((a, b) => a.decision.createdAt - b.decision.createdAt)
 }
 
-/** An entry of the Decision Box: a task that waits, or a main chat once for all that waits in it and in its tasks. */
+/** An entry of the Decision Box: a task that needs the user, or a main chat once for all that waits in it and in its tasks. */
 export interface BoxEntry {
   task: Task
-  /** What waits: the question when there is one, else how many. */
+  /** What it needs: the question when there is one, else how many. */
   need: string
-  /** When something of it last changed, for the order of the Decision Box. */
+  /** The one question of a task of a main chat with the name of that task, for the Board, which does not number them. */
+  named?: string
+  /** When something last happened in it, as in every list (`latestOf`). The newest is first. */
   updatedAt: number
+  /**
+   * How many things it asks where no agent waits for them, like at the end of an answer, so that it comes after those that
+   * hold one up. Missing for those.
+   */
+  left?: number
+}
+
+/** How its pull request needs the user: to merge it, or to go on with a draft that nobody goes on with. `null`: it does not. */
+export function pullNeed({ chat }: Task): 'merge' | 'draft' | null {
+  if (!needsForPull(stateOf(chat))) return null
+  return chat.pulls?.[0]?.is === 'draft' ? 'draft' : 'merge'
 }
 
 /**
- * The Decision Box: every task that waits for the user, the newest first. A task of a main chat is not there by itself:
- * its main chat stands there once for all of them, so that they are answered there, in the order they were asked.
+ * The Decision Box: every task that needs the user, by what the engine says of it (`stateOf`), so that its number is how
+ * many there are, also while Vecdo Bot leads them and while everything is handed over to it. What holds an agent up is
+ * first, and then the newest of all else, as on the Board. It only shows: they are answered in the chat of the task, or all
+ * of them on the page of the Decision Box (decisions/NeedsYou.tsx). The column "Needs you" of the Board has this same list
+ * (board/plan.ts), so that the two never say something else.
+ *
+ * A task of a main chat that waits for an answer is not there by itself: its main chat stands there once for all of them,
+ * so that they are answered there, in the order they were asked. What else such a task needs its main chat cannot do for the
+ * user, so it stands there by itself, and what its main chat has read and passes on is no need of it any more. Nor is one
+ * answered in a main chat that was put away.
  */
 export function decisionBoxOf(tasks: Task[], chats: Chat[], waiting: Decision[]): BoxEntry[] {
   const byLead = new Map<string, Task[]>()
   const alone: Task[] = []
-  for (const task of tasks) {
+  const needing = tasks.filter(({ chat }) => stateOf(chat).is === 'needs')
+  for (const task of needing) {
     if (task.chat.status !== 'waiting') continue
     const lead = leadOf(task, chats)
-    const main = lead ? tasks.find(({ workspace }) => workspace.id === lead) : undefined
+    const main = lead && tasks.find(({ workspace }) => workspace.id === lead && workspace.archivedAt === null)
     if (!main) {
       alone.push(task)
       continue
@@ -89,7 +114,7 @@ export function decisionBoxOf(tasks: Task[], chats: Chat[], waiting: Decision[])
   }
   const entries: BoxEntry[] = alone
     .filter(({ workspace }) => !byLead.has(workspace.id))
-    .map((task) => ({ task, need: task.chat.waitingFor?.title ?? '', updatedAt: task.chat.updatedAt }))
+    .map((task) => ({ task, need: task.chat.waitingFor?.title ?? '', updatedAt: latestOf(task.chat) }))
   for (const [leadId, waits] of byLead) {
     const main = tasks.find(({ workspace }) => workspace.id === leadId)
     if (!main) continue
@@ -105,8 +130,54 @@ export function decisionBoxOf(tasks: Task[], chats: Chat[], waiting: Decision[])
         : questions.every(({ member }) => member)
           ? `${count} questions from its tasks`
           : `${count} questions`
-    const updatedAt = Math.max(main.chat.updatedAt, ...waits.map(({ chat }) => chat.updatedAt))
-    entries.push({ task: main, need, updatedAt })
+    const by = count === 1 ? first?.member : null
+    const named = by && first ? { named: `${by.task.chat.title}: ${first.decision.title}` } : {}
+    const updatedAt = Math.max(...[main, ...waits].map(({ chat }) => latestOf(chat)))
+    entries.push({ task: main, need, ...named, updatedAt })
   }
-  return entries.toSorted((a, b) => b.updatedAt - a.updatedAt)
+  const there = new Set(entries.map(({ task }) => task.workspace.id))
+  const left: BoxEntry[] = []
+  for (const task of needing) {
+    const { workspace, chat } = task
+    if (chat.status === 'waiting' || workspace.archivedAt !== null || there.has(workspace.id)) continue
+    const { asks } = stateOf(chat)
+    const updatedAt = latestOf(chat)
+    const { text: need = '', more = 0 } = leftLine(chat) ?? {}
+    if (holdsUp(chat)) entries.push({ task, need: more > 0 ? `${need} · ${more} more` : need, updatedAt })
+    else left.push({ task, need, updatedAt, left: asks?.count ?? 1 })
+  }
+  const newestFirst = (a: BoxEntry, b: BoxEntry) => b.updatedAt - a.updatedAt
+  return [...entries.toSorted(newestFirst), ...left.toSorted(newestFirst)]
+}
+
+/**
+ * The same from what the sidebar reads, for each place that shows it: without the chat of Vecdo Bot, which is no task, and
+ * without what the user hid while it needed them already. `withHidden`: with that too, for the Board while its filter
+ * shows the hidden tasks.
+ */
+export const boxOf = (
+  { chats, waiting, bot }: Pick<SidebarData, 'chats' | 'waiting' | 'bot'>,
+  tasks: Task[],
+  withHidden = false,
+) =>
+  decisionBoxOf(
+    tasks.filter((task) => task.workspace.projectId !== bot?.hides && (withHidden || !isAway(task))),
+    chats,
+    waiting,
+  )
+
+/**
+ * So long what holds no agent up stands open in the Decision Box. What is older is folded there, and still counted, but never
+ * what only waits to be merged: that is work which is over and that nobody has yet.
+ */
+const OPEN_MS = 7 * 24 * 60 * 60_000
+/** As many as the Decision Box shows without scrolling: with no more than these there is nothing to fold. */
+const FITS = 3
+
+/** The Decision Box as it is drawn: what is open, and the older ones, which the user opens. */
+export function foldedBox(box: BoxEntry[], now = Date.now()): { open: BoxEntry[]; older: BoxEntry[] } {
+  if (box.length <= FITS) return { open: box, older: [] }
+  const isOlder = ({ task, left, updatedAt }: BoxEntry) =>
+    left !== undefined && now - updatedAt > OPEN_MS && pullNeed(task) !== 'merge'
+  return { open: box.filter((entry) => !isOlder(entry)), older: box.filter(isOlder) }
 }

@@ -1,0 +1,1 @@
+ALTER TABLE `idea` ADD `additions` text DEFAULT '[]' NOT NULL;

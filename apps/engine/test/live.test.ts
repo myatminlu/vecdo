@@ -771,6 +771,58 @@ test.runIf(wanted.some(({ family }) => family === 'claude' || family === 'codex'
   900_000,
 )
 
+test.runIf(wanted.some(({ family }) => family === 'claude'))(
+  'commands in the background that end while Claude writes its answer wake it in the same turn, with its tools',
+  async () => {
+    const dataDir = mkdtempSync(join(homedir(), 'vecdo-live-'))
+    onTestFinished(() => {
+      forget(dataDir)
+      rmSync(dataDir, { recursive: true, force: true })
+    })
+    const guard = hostGuard()
+    const claude = new ClaudeAdapter({
+      ...{ guard, historyDir: join(dataDir, 'history'), linkDir: join(dataDir, 'links') },
+      checkDir: join(dataDir, 'cli'),
+      tmpDir: join(dataDir, 'claude-tmp'),
+      wakeMs: 5 * 60_000, // it must not be the end of this time that ends the turn
+    })
+    const others = { codex: new CodexAdapter({ guard }), antigravity: echoAdapter(), echo: echoAdapter() }
+    const engine = await startEngine(dataDir, { claude, ...others }, { guard })
+    onTestFinished(() => engine.close())
+    const client = await connect(engine)
+    await client.request('settings.set', { review: false })
+    const project = await client.request('project.add', { id: randomUUID(), path: temporaryRepository() })
+    const { home, model } = wanted.find(({ family }) => family === 'claude') ?? { home: null, model: 'haiku' }
+    const params = { id: randomUUID(), family: 'claude', label: 'claude', home } as const
+    const account = await client.request('account.add', params)
+    const place = { id: randomUUID(), projectId: project.id, name: 'watch' }
+    const workspace = await client.request('workspace.create', place)
+    const chat = await client.request('chat.create', { id: randomUUID(), workspaceId: workspace.id, title: 'watch' })
+    const events = await collect(client, chat.id)
+    const text =
+      'This is a test of your tools. 1. In one message, run three commands with Bash, each with run_in_background true: ' +
+      '`sleep 3; echo a`, `sleep 3; echo b` and `sleep 4; exit 3`. 2. Right after it, without any other tool, write a ' +
+      'story of about 600 words about a lighthouse as your answer. 3. When you are later told that they have ended, run ' +
+      '`echo heard > heard.txt` with Bash, once, and answer only OK.'
+    await client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId: account.id, model, text })
+    await ended(events)
+
+    const kinds = events.flatMap(({ at, event }) => {
+      const what = event.type === 'jobs' ? ` ${event.jobs.length} waiting ${event.waiting}` : ''
+      return event.type === 'text.delta' || event.type === 'thinking'
+        ? []
+        : [`${at - (events[0]?.at ?? 0)} ${event.type}${what}`]
+    })
+    console.log(kinds.join('\n'))
+    // The jobs were over when the answer ended, and it went on all the same.
+    expect(events.some(({ event }) => event.type === 'jobs' && event.waiting && event.jobs.length === 0)).toBe(true)
+    expect(readFileSync(join(workspace.path, 'heard.txt'), 'utf8')).toBe('heard\n')
+    expect(events.filter(({ event }) => event.type === 'turn.finished')).toHaveLength(1)
+    expect(events.at(-1)?.event.type).toBe('turn.finished')
+  },
+  300_000,
+)
+
 test.runIf(wanted.some(({ family }) => family === 'claude' || family === 'codex'))(
   'the council of the Decider questions a real answer that differs from what the agent recommends',
   async () => {

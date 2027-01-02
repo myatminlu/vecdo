@@ -65,20 +65,7 @@
 
 /* What came to main, beside the line that says how far behind it the task is. It appears like every popup, see `data-popup`. */
 .behindCard {
-  position: fixed;
-  z-index: 10;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  box-sizing: border-box;
-  width: 320px;
-  max-width: calc(100vw - 32px);
-  padding: 12px 14px;
-  overflow: hidden;
-  border: 1px solid var(--line-card);
-  border-radius: 12px;
-  background: var(--bg-raised);
-  filter: drop-shadow(0 16px 20px rgb(0 0 0 / calc(0.55 * var(--shadow))));
+  composes: card from "../parts/HoverCard.module.css";
 }
 
 .behindHeading {
@@ -199,9 +186,9 @@
   padding: 0 8px;
 }
 
-.noIcon {
-  flex: none;
-  width: 16px;
+/* As wide as the icon of a file. */
+.checkMark {
+  margin: 0 2px;
 }
 
 .checkName {
@@ -211,6 +198,12 @@
 .failed {
   composes: ui cut from "../type.module.css";
   color: var(--status-danger);
+}
+
+/* A check that lacked a service of the project: amber, because it says nothing of the change. */
+.lacks {
+  composes: ui cut from "../type.module.css";
+  color: var(--status-waiting);
 }
 
 .quiet {

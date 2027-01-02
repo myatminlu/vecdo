@@ -66,4 +66,4 @@ The gradient runs from the top of the grid to its bottom, the same for all five 
 
 All three are under the SIL Open Font License 1.1. In the logo, "vecdo" is in lower case in Michroma, 1 % of the size apart, turned into outlines, so no font is needed to show it. The mark is 1.12 times as tall as the word, centred on it, with 0.34 of the mark between them.
 
-The tagline is "Many agents. One direction."
+The tagline is "Let Them Do". It stands alone, with no other line under it.

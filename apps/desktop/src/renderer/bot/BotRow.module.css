@@ -1,13 +1,42 @@
-/* The state of Vecdo Bot at the right of its row. */
-.off {
-  composes: meta quiet from "../type.module.css";
+/* While it is off: its row, and over the right end of that what turns it on. */
+.row {
+  position: relative;
   flex: none;
 }
 
+.setUp {
+  composes: meta main from "../type.module.css";
+  position: absolute;
+  top: 4px;
+  right: 6px;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 7px;
+  font-weight: 500;
+}
+
+/* Two classes, because the sidebar takes the border and the ground from its buttons. */
+.row .setUp {
+  border: 1px solid var(--line-card);
+  background: var(--bg-raised);
+}
+
+.row .setUp:hover {
+  border-color: var(--line-focus);
+  background: var(--bg-control);
+}
+
+/* The state of Vecdo Bot at the right of its row. */
 .asks {
   composes: meta from "../type.module.css";
   flex: none;
   color: var(--status-waiting);
+  font-variant-numeric: tabular-nums;
+}
+
+.aside {
+  composes: meta quiet from "../type.module.css";
+  flex: none;
   font-variant-numeric: tabular-nums;
 }
 

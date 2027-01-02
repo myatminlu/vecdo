@@ -1,4 +1,4 @@
-import { type Chip, chipOf, nameOf, type Part, partsOf, SECRET_SAYS } from './chips.ts'
+import { type Chip, chipOf, lookOf, nameOf, type Part, partsOf, REF_SAYS, SECRET_SAYS } from './chips.ts'
 
 // The words of a composer with its chips, in a box that the user edits in place (`contenteditable`). Chromium keeps the
 // words in text nodes, with line breaks as "\n" because the box keeps its white space, and a chip is an element that
@@ -9,7 +9,11 @@ export interface ChipLook {
   chip: string
   file: string
   folder: string
+  /** A file that stays where it is. */
+  place: string
   secret: string
+  /** Something that was picked from a list; `data-ref` says what, for its icon. */
+  ref: string
   icon: string
   picture: string
   name: string
@@ -29,19 +33,30 @@ export interface ChipShown {
 /** What a chip is said to be, for its title and for screen readers. */
 function titleOf(chip: Chip, detail: string | null): string {
   if (chip.k === 'secret') return `${chip.name}\n${SECRET_SAYS}`
+  if (chip.k === 'ref') return `${chip.name}\n${detail ?? REF_SAYS[chip.ref.kind]}`
   const what = chip.k === 'file' ? chip.name : chip.path
   return detail ? `${what}\n${detail}` : what
+}
+
+/** Whether a name can be cut here, and not inside a letter, like in front of its vowel in Burmese or in an emoji. */
+const canCut = (name: string, at: number) =>
+  !/[\p{M}\udc00-\udfff]/u.test(name.charAt(at)) && name.charAt(at - 1) !== '\u1039'
+
+/** A name of at most `most` letters, with its middle left out, so that its end, like ".zip", still shows. */
+function withoutMiddle(name: string, most: number): string {
+  if (name.length <= most) return name
+  const half = Math.floor((most - 1) / 2)
+  let start = half
+  while (start > 0 && !canCut(name, start)) start--
+  let end = name.length - half
+  while (end < name.length && !canCut(name, end)) end++
+  return `${name.slice(0, start)}…${name.slice(end)}`
 }
 
 /** At most this many letters of a name show on a chip; its title has all of it. */
 const SHOWN_NAME = 48
 
-/** A long name with its middle left out, so that its end, like ".zip", still shows. */
-export function shortName(name: string): string {
-  if (name.length <= SHOWN_NAME) return name
-  const half = Math.floor((SHOWN_NAME - 1) / 2)
-  return `${name.slice(0, half)}…${name.slice(name.length - half)}`
-}
+export const shortName = (name: string): string => withoutMiddle(name, SHOWN_NAME)
 
 /** The names that macOS gives its screenshots, of which only the time tells one from another. */
 const SCREENSHOT = /^Screen ?shot \d{4}-\d{2}-\d{2} at (.+)\.[a-z0-9]+$/i
@@ -53,20 +68,17 @@ const SHOWN_PICTURE_NAME = 24
  * The name on the chip of a picture: the time of a screenshot, like "9.46.38 AM", since a row of them all starting with
  * "Screenshot 2026-12-17 at" says nothing; the start and end of any other. The whole name is in its large picture.
  */
-export function pictureName(name: string): string {
-  const short = SCREENSHOT.exec(name)?.[1] ?? name
-  if (short.length <= SHOWN_PICTURE_NAME) return short
-  const half = Math.floor((SHOWN_PICTURE_NAME - 1) / 2)
-  return `${short.slice(0, half)}…${short.slice(short.length - half)}`
-}
+export const pictureName = (name: string): string =>
+  withoutMiddle(SCREENSHOT.exec(name)?.[1] ?? name, SHOWN_PICTURE_NAME)
 
 /** The element of a chip: its icon or picture, its name, and ✕ to remove it under the pointer. */
 export function chipElement(chip: Chip, look: ChipLook, shown: ChipShown): HTMLElement {
   const element = document.createElement('span')
-  element.className = `${look.chip} ${look[chip.k]} ${look.removable}`
+  element.className = `${look.chip} ${look[lookOf(chip)]} ${look.removable}`
   element.contentEditable = 'false'
   element.draggable = true
   element.dataset.chip = JSON.stringify(chip)
+  if (chip.k === 'ref') element.dataset.ref = chip.ref.kind
   // A picture says its name with its large picture (`ChipPeek`), and a tooltip would lie over that.
   if (shown.picture) {
     element.classList.add(look.pictured)
@@ -255,8 +267,8 @@ export function pointAt(box: Node, place: number): { node: Node; offset: number 
   return visit(box)
 }
 
-/** Selects a range of the flat text of the box, or puts the cursor at one place of it. */
-export function select(box: HTMLElement, from: number, to = from): void {
+/** A range of the flat text of the box. */
+export function rangeOf(box: HTMLElement, from: number, to: number): Range {
   const range = document.createRange()
   const set = (place: number, end: boolean) => {
     const point = pointAt(box, place)
@@ -271,7 +283,13 @@ export function select(box: HTMLElement, from: number, to = from): void {
   }
   set(from, false)
   set(to, true)
+  return range
+}
+
+/** Selects a range of the flat text of the box, or puts the cursor at one place of it. */
+export function select(box: HTMLElement, from: number, to = from): void {
   const selection = getSelection()
+  const range = rangeOf(box, from, to)
   selection?.removeAllRanges()
   selection?.addRange(range)
 }

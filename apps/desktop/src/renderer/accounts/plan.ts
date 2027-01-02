@@ -2,13 +2,17 @@ import {
   type Account,
   ago,
   BEFORE_RESET_MS,
+  budgetLeft,
   type Chat,
+  dollars,
   type Family,
   isPaused,
+  isUsedUp,
   type LimitWindow,
   LOW_LEFT,
   leftIsKnown,
   leftNow,
+  limitsProblemWords,
   loginChanged,
   type McpServer,
   nextAccounts,
@@ -18,8 +22,10 @@ import {
   percentLeft,
   runsOutAt,
   weekResetsAt,
+  wholeCents,
 } from '@vecdo/protocol'
-import { budgetRow, clock, moment } from '../composer/limits.ts'
+import { budgetName, budgetRow, clock, keyLeft, moment, nextMonth } from '../composer/limits.ts'
+import { countMarks, type MarkCount } from '../parts/task-marks.ts'
 import { missingLogins } from '../settings/plan.ts'
 
 // What the Accounts page shows, without React, so that tests can check it.
@@ -67,7 +73,7 @@ const countsFor = (window: LimitWindow, model: string | null) =>
  */
 export function resetOf(account: Account, model: string | null, now = Date.now()): string | null {
   if (account.kind === 'key') {
-    if (account.spent <= 0) return '—'
+    if (account.spent <= 0 || account.budget === null) return '—'
     const next = new Date(now)
     next.setMonth(next.getMonth() + 1, 1)
     return next.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
@@ -95,11 +101,13 @@ export interface Line {
   resets: string
   /** Like "54%", or "–" when there is no weekly limit. */
   week: string
-  /** Like "2 tasks" or "None". */
-  working: string
+  /** How the tasks stand that it has now, by the marks of every list: one that only waits is not told as one that works. */
+  tasks: MarkCount[]
   signedIn: boolean
-  /** What is left is not known now: `left` says so, and `resets` what it was the last time, like "34% 2h ago". */
+  /** What is left now is not known: `left` is what it was the last time, and `resets` how long ago, like "2h ago". */
   unsure?: boolean
+  /** Why it is not known, in a sentence. */
+  why?: string | null
   /** The user has paused it, so Vecdo never chooses it by itself: "Paused", or from when, like "Pauses Sat 8:45 am". */
   pause?: { words: string; now: boolean }
 }
@@ -110,9 +118,13 @@ const modelOf = (account: Account) =>
 
 /**
  * What is left of the week of an account and when it starts again, for its row in Settings. `null` for a key and
- * while its CLI has not said. A week that has passed is whole again.
+ * while its CLI has not said. A week that has passed is whole again. `old`: how long ago it was said, like "2h ago", where
+ * that is too long to be what is left now.
  */
-export function weekOf(account: Account, now = Date.now()): { left: number; resets: string; low: boolean } | null {
+export function weekOf(
+  account: Account,
+  now = Date.now(),
+): { left: number; resets: string; low: boolean; old: string | null } | null {
   if (account.kind === 'key' || !account.info?.signedIn) return null
   const week = account.info.limits.find((window) => window.period === 'week' && window.model === null)
   if (!week) return null
@@ -121,24 +133,26 @@ export function weekOf(account: Account, now = Date.now()): { left: number; rese
   if (over && !leftIsKnown(account, null, now)) return null
   const left = over ? 100 : Math.round(Math.max(0, 100 - week.usedPercent))
   const resets = !over && week.resetsAt !== null ? `resets ${clock(week.resetsAt, now)}` : ''
-  return { left, resets, low: left <= LOW_LEFT }
+  const { sure, at } = leftNow(account, null, now)
+  const old = sure ? null : at === null ? 'not known since' : `${ago(at, now)} ago`
+  return { left, resets, low: old === null && left <= LOW_LEFT, old }
 }
 
-/** The last turns of the chats that run or wait for the user with this account. */
-const turnsOn = (account: Account, chats: Chat[]) =>
-  chats.flatMap(({ status, lastTurn }) =>
-    (status === 'running' || status === 'waiting') && lastTurn?.accountId === account.id ? [lastTurn] : [],
+/** The chats whose agent has this account now: also where it only waits, for the user or for a command of its own. */
+const chatsOn = (account: Account, chats: Chat[]) =>
+  chats.filter(
+    ({ status, lastTurn }) => (status === 'running' || status === 'waiting') && lastTurn?.accountId === account.id,
   )
 
-/** How many tasks an account works on. */
-export const workingOn = (account: Account, chats: Chat[]) => turnsOn(account, chats).length
+/** How many tasks have an account now. */
+export const workingOn = (account: Account, chats: Chat[]) => chatsOn(account, chats).length
 
 /**
  * Whether the tasks of an account go on with another one by themselves when it is paused: the user lets them, and there
  * is an account that can go on with the model of each, as it is now.
  */
 export function goOnWithout(account: Account, accounts: Account[], chats: Chat[], autoSwitch: boolean): boolean {
-  const working = turnsOn(account, chats).map(({ model }) => model)
+  const working = chatsOn(account, chats).flatMap(({ lastTurn }) => (lastTurn ? [lastTurn.model] : []))
   const models = working.length > 0 ? working : [modelOf(account) ?? '']
   return autoSwitch && models.every((model) => nextAccounts(accounts, account, model).length > 0)
 }
@@ -166,35 +180,36 @@ export function nextChange(accounts: Account[], now = Date.now()): number | null
 }
 
 export function lineOf(account: Account, chats: Chat[], now = Date.now()): Line {
-  const count = workingOn(account, chats)
-  const working = count === 0 ? 'None' : count === 1 ? '1 task' : `${count} tasks`
+  const tasks = countMarks(chatsOn(account, chats))
   if (account.kind === 'key') {
-    const budget = budgetRow(account, now)
-    const percent = account.budget ? (Math.max(0, account.budget - account.spent) / account.budget) * 100 : 0
+    const { left, low, when } = budgetRow(account, now)
+    const none = account.budget === null
     return {
-      plan: `Up to $${account.budget ?? 0} a month`,
+      plan: budgetName(account.budget),
       email: '',
-      bars: Math.ceil(percent / (100 / BARS)),
-      left: budget.left,
-      low: budget.low,
-      resets: budget.when.replace('Resets', 'resets'),
+      bars: none ? 0 : Math.ceil(((budgetLeft(account) ?? 0) / (account.budget ?? 1)) * BARS),
+      left: none ? 'Asks' : left,
+      low,
+      resets: none ? 'before it spends' : when.replace('Resets', 'resets'),
       week: '–',
-      working,
+      tasks,
       signedIn: true,
       ...pauseOf(account, now),
     }
   }
   if (!account.info?.signedIn) {
-    const signedOut = { plan: 'Not signed in', email: '', bars: 0, left: '', low: true, resets: '', week: '–' }
-    return { ...signedOut, working, signedIn: false, ...pauseOf(account, now) }
+    // One that nobody asked yet may be signed in or not, so it says only that, and can be signed in to all the same.
+    const plan = account.info || account.checkedAt !== null ? 'Not signed in' : 'Not checked yet'
+    const signedOut = { plan, email: '', bars: 0, left: '', low: true, resets: '', week: '–' }
+    return { ...signedOut, tasks, signedIn: false, ...pauseOf(account, now) }
   }
   const model = modelOf(account)
   const limits = account.info.limits
   const { left: known, sure, at } = leftNow(account, model, now)
   const left = known ?? 0
-  // The limit with the least left says when it resets.
+  // The limit that the percent is of says when it resets: of this model, not the fullest of any.
   const tightest = limits
-    .filter((w) => w.resetsAt !== null && w.resetsAt > now)
+    .filter((w) => countsFor(w, model) && w.resetsAt !== null && w.resetsAt > now)
     .toSorted((a, b) => b.usedPercent - a.usedPercent)[0]
   const week = limits.find((w) => w.period === 'week' && w.model === null)
   const who = {
@@ -204,12 +219,13 @@ export function lineOf(account: Account, chats: Chat[], now = Date.now()): Line 
   }
   // Never 100% only because the CLI could not say it, like without the internet, or because a limit reset since.
   if (!sure) {
-    const was = known === null ? 'Not checked yet' : `${Math.round(known)}%${at ? ` ${ago(at, now)} ago` : ''}`
     const weekKnown = week && (week.resetsAt === null || week.resetsAt > now)
     return {
       ...who,
-      ...{ bars: 0, left: 'Not sure', low: false, resets: was, unsure: true },
-      ...{ week: weekKnown ? `${Math.round(Math.max(0, 100 - week.usedPercent))}%` : '–', working, signedIn: true },
+      ...{ bars: 0, left: known === null ? '–' : `${Math.round(known)}%`, low: false, unsure: true },
+      resets: known === null ? 'Not known yet' : at ? `${ago(at, now)} ago` : '',
+      why: limitsProblemWords(account, now),
+      ...{ week: weekKnown ? `${Math.round(Math.max(0, 100 - week.usedPercent))}%` : '–', tasks, signedIn: true },
     }
   }
   return {
@@ -219,9 +235,78 @@ export function lineOf(account: Account, chats: Chat[], now = Date.now()): Line 
     low: isLow(account, model, now),
     resets: tightest?.resetsAt ? `resets ${clock(tightest.resetsAt, now)}` : '',
     week: week ? `${Math.round(Math.max(0, 100 - week.usedPercent))}%` : '–',
-    working,
+    tasks,
     signedIn: true,
   }
+}
+
+/**
+ * What is left of an API key, for a row to tick or pick it: always the amounts, also at the end of its budget. `why`:
+ * nothing starts on it by itself now.
+ */
+export function keyState(
+  account: Account,
+  now = Date.now(),
+): { text: string; low: boolean; closed: boolean; why: string | null } {
+  if (account.budget === null) return { text: 'No monthly budget', low: false, closed: true, why: null }
+  const why = isUsedUp(account) ? `Used up until ${nextMonth(now)}` : isPaused(account, now) ? 'Paused' : null
+  return { text: `${keyLeft(account)} this month`, low: budgetRow(account, now).low, closed: why !== null, why }
+}
+
+/** For the mark beside the amounts of a key: until when its budget is used up, and what became of its tasks. */
+export const usedUpWords = (now = Date.now()): string =>
+  `Used up until ${nextMonth(now)}. What worked with it stopped at a safe point, and nothing is lost.`
+
+/** What a key begins with, in US dollars a month, until the user types something else. */
+export const FIRST_BUDGET = 20
+/** The most that the engine takes. */
+const MOST_BUDGET = 100_000
+
+/**
+ * The budget that the user typed, in US dollars: also like "$20", "1,000", "7,50" or with Burmese digits. `null`: it says
+ * no amount that a budget can be.
+ */
+export function typedBudget(typed: string): number | null {
+  const plain = typed
+    .replace(/[၀-၉]/g, (digit) => String(digit.charCodeAt(0) - 0x1040))
+    .replace(/[\s$]/g, '')
+    .replace(/,(?=\d{3}(\D|$))/g, '')
+    .replace(',', '.')
+  if (!/^\d+(\.\d*)?$/.test(plain)) return null
+  const usd = Math.floor(Number(plain) * 100 + 1e-6) / 100
+  return usd > 0 && usd <= MOST_BUDGET ? usd : null
+}
+
+/** What a new budget means now, under the field of it. `null` while it says no amount. */
+export function budgetMeans({ spent }: Pick<Account, 'spent'>, budget: number | null): string | null {
+  if (budget === null) return null
+  const left = budgetLeft({ budget, spent })
+  return left
+    ? `${dollars(wholeCents(left))} is left for this month then, and nobody is asked for it.`
+    : `${dollars(wholeCents(spent))} is spent this month already, so its tasks stop at a safe point.`
+}
+
+/**
+ * The end of the budget of a key, under words that say already that it is used up: how much was spent and when the budget
+ * starts again. `more`, for the title: the new month begins with the whole budget, but what had stopped waits for the user
+ * then too, or goes on with a login.
+ */
+export const budgetEnded = (
+  { budget, spent }: Pick<Account, 'budget' | 'spent'>,
+  now = Date.now(),
+): { text: string; more: string } => ({
+  text: `${dollars(wholeCents(spent))} of ${dollars(budget ?? 0)} spent · starts again on ${nextMonth(now)}`,
+  more: 'It stopped at a safe point, and nothing is lost. It does not go on with this key by itself, also not in the new month.',
+})
+
+/**
+ * What the tasks of Vecdo Bot may cost at most in this month while they may take a ticked key by themselves: all that is
+ * left of the budgets of these. `null`: no ticked key has anything left.
+ */
+export function mostWith(keys: readonly Account[], ticked: readonly string[]): string | null {
+  const open = keys.filter((key) => ticked.includes(key.id) && !isUsedUp(key))
+  const left = open.reduce((sum, key) => sum + (budgetLeft(key) ?? 0), 0)
+  return wholeCents(left) > 0 ? dollars(wholeCents(left)) : null
 }
 
 /**
@@ -336,12 +421,15 @@ export function checkedText(accounts: Account[], now = Date.now()): string {
   const logins = accounts.filter((account) => account.kind === 'login' && account.info?.signedIn)
   if (logins.length === 0) return ''
   // Also one whose last check brought no limits, while those of before are still good enough to show.
-  const unsaid = ({ info, checkedAt }: Account) => (checkedAt ?? 0) - (info?.limitsAt ?? checkedAt ?? 0) > 5_000
+  const saidOf = (account: Account) => leftNow(account, modelOf(account), now).at ?? account.checkedAt ?? 0
+  const unsaid = (account: Account) => (account.checkedAt ?? 0) - saidOf(account) > 5_000
   const unsure = logins.filter((account) => unsaid(account) || !leftNow(account, modelOf(account), now).sure)
-  if (unsure.length > 0)
-    return unsure.length === 1
-      ? `${unsure[0]?.label} could not be checked`
-      : `${unsure.length} accounts could not be checked`
-  const oldest = Math.min(...logins.map(({ info, checkedAt }) => info?.limitsAt ?? checkedAt ?? 0))
+  if (unsure.length > 0) {
+    const who = unsure.length === 1 ? unsure[0]?.label : `${unsure.length} accounts`
+    const next = Math.min(...unsure.map(({ info }) => info?.limitsProblem?.retryAt ?? Number.POSITIVE_INFINITY))
+    // Pressing Refresh before that brings nothing new, so it says when something may.
+    return `${who} could not be checked${Number.isFinite(next) && next > now ? ` · again ${clock(next, now)}` : ''}`
+  }
+  const oldest = Math.min(...logins.map(saidOf))
   return now - oldest < 60_000 ? 'Checked just now' : `Checked ${ago(oldest, now)} ago`
 }

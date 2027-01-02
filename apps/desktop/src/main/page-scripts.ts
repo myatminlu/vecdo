@@ -26,6 +26,31 @@ const SHARED = `
         element.getAttribute('name') ||
         '',
     )
+  const ACTING = new Set(['link', 'button', 'select', 'textbox', 'password', 'checkbox', 'radio', 'slider', 'file',
+    'clickable', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'option', 'switch', 'combobox', 'searchbox',
+    'treeitem'])
+  const roleOf = (element) => {
+    const role = element.getAttribute('role')
+    if (role) return role
+    const tag = element.tagName
+    if (tag === 'A' && element.hasAttribute('href')) return 'link'
+    if (tag === 'BUTTON' || tag === 'SUMMARY') return 'button'
+    if (tag === 'SELECT') return 'select'
+    if (tag === 'TEXTAREA') return 'textbox'
+    if (tag === 'INPUT') {
+      const type = (element.getAttribute('type') || 'text').toLowerCase()
+      if (type === 'hidden') return 'hidden'
+      if (['button', 'submit', 'reset', 'image'].includes(type)) return 'button'
+      if (['checkbox', 'radio', 'file'].includes(type)) return type
+      if (type === 'range') return 'slider'
+      return type === 'password' ? 'password' : 'textbox'
+    }
+    if (element.isContentEditable && element.hasAttribute('contenteditable')) return 'textbox'
+    if (/^H[1-6]$/.test(tag)) return 'heading'
+    if (tag === 'IMG') return 'img'
+    if (element.hasAttribute('onclick') || (element.hasAttribute('tabindex') && element.tabIndex >= 0)) return 'clickable'
+    return null
+  }
 `
 
 /**
@@ -58,31 +83,6 @@ export function lookScript(): string {
       state.refs.set(id, new WeakRef(element))
     }
     return id
-  }
-  const ACTING = new Set(['link', 'button', 'select', 'textbox', 'password', 'checkbox', 'radio', 'slider', 'file',
-    'clickable', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'option', 'switch', 'combobox', 'searchbox',
-    'treeitem'])
-  const roleOf = (element) => {
-    const role = element.getAttribute('role')
-    if (role) return role
-    const tag = element.tagName
-    if (tag === 'A' && element.hasAttribute('href')) return 'link'
-    if (tag === 'BUTTON' || tag === 'SUMMARY') return 'button'
-    if (tag === 'SELECT') return 'select'
-    if (tag === 'TEXTAREA') return 'textbox'
-    if (tag === 'INPUT') {
-      const type = (element.getAttribute('type') || 'text').toLowerCase()
-      if (type === 'hidden') return 'hidden'
-      if (['button', 'submit', 'reset', 'image'].includes(type)) return 'button'
-      if (['checkbox', 'radio', 'file'].includes(type)) return type
-      if (type === 'range') return 'slider'
-      return type === 'password' ? 'password' : 'textbox'
-    }
-    if (element.isContentEditable && element.hasAttribute('contenteditable')) return 'textbox'
-    if (/^H[1-6]$/.test(tag)) return 'heading'
-    if (tag === 'IMG') return 'img'
-    if (element.hasAttribute('onclick') || (element.hasAttribute('tabindex') && element.tabIndex >= 0)) return 'clickable'
-    return null
   }
   const SKIPPED = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'HEAD', 'svg', 'SVG'])
   const walk = (node) => {
@@ -143,10 +143,101 @@ export function lookScript(): string {
 })()`
 }
 
-/** Where to click an element, after it was scrolled into view, and what covers it there. */
-export function pointScript(ref: string): string {
+/** How much of what an element says is judged. What says more is too much for one press. */
+const SAYS_LETTERS = 2_000
+const SAYS_PARTS = 40
+
+// What a click on an element does is told by all that it says, not only by its name: an icon in it may say what the text
+// does not, and a button around it gets the click as well. What a field has in it says nothing of it, but what is a field
+// is told by the element itself, not by the role that the page gives it: a button may say that it is a checkbox.
+const ABOUT = `
+  const HOLDS = new Set(['textbox', 'searchbox', 'password', 'select', 'combobox', 'checkbox', 'radio', 'slider', 'file'])
+  const PRESSED_INPUT = /^(?:button|submit|reset|image)$/
+  const isField = (element, role) => {
+    if (!HOLDS.has(role)) return false
+    if (element.tagName === 'INPUT') return !PRESSED_INPUT.test(element.type)
+    if (element.tagName === 'SELECT' || element.tagName === 'TEXTAREA') return true
+    const isWritten = role === 'textbox' || role === 'searchbox' || role === 'combobox'
+    return isWritten && element.hasAttribute('contenteditable') && element.isContentEditable === true
+  }
+  const about = (element) => {
+    const role = element.tagName === 'SELECT' ? 'select' : roleOf(element) || ''
+    const says = new Set()
+    let whole = true
+    const say = (text) => {
+      const words = clean(text)
+      if (words === '') return
+      if (words.length > ${SAYS_LETTERS} || says.size >= ${SAYS_PARTS}) whole = false
+      else says.add(words)
+    }
+    // Its names, the one that counts first: a label comes before the hint in a field.
+    const named = (one) => {
+      const ids = (one.getAttribute('aria-labelledby') || '').split(/\\s+/).filter(Boolean)
+      for (const id of ids) say(one.getRootNode().getElementById?.(id)?.textContent)
+      say(one.getAttribute('aria-label'))
+      for (const label of one.labels ?? []) say(label.innerText)
+      for (const name of ['placeholder', 'title', 'alt']) say(one.getAttribute(name))
+    }
+    const sayAll = (one) => {
+      named(one)
+      say(one.innerText)
+      if (one.tagName === 'INPUT' && PRESSED_INPUT.test(one.type)) say(one.value)
+      for (const part of one.querySelectorAll('[aria-label], [title], [alt], [aria-labelledby]')) named(part)
+      for (const title of one.querySelectorAll('svg title')) say(title.textContent)
+      for (const slot of one.querySelectorAll('slot'))
+        for (const node of slot.assignedNodes({ flatten: true })) say(node.textContent)
+      const method = one.dataset?.method || one.dataset?.turboMethod || ''
+      if (/^delete$/i.test(method)) say('Delete')
+    }
+    const around = outOf(element)?.closest('button, summary, a[href], [role="button"], [role="menuitem"], [role="link"]')
+    const field = !around && isField(element, role)
+    if (isField(element, role)) {
+      named(element)
+      if (says.size === 0) say(element.getAttribute('name'))
+    } else sayAll(element)
+    if (around) sayAll(around)
+    const link = element.closest('a[href]')
+    const leads = link && !link.getAttribute('href').startsWith('#') && /^https?:/.test(link.href)
+    return JSON.stringify({ role, field, says: [...says], to: leads ? link.href : null, whole })
+  }
+  // What is around an element as the page shows it, also out of the shadow of a component.
+  const outOf = (one) => one.assignedSlot ?? one.parentElement ?? one.getRootNode().host ?? null
+  // What else would get a click there, null for nothing: what covers the element, or something in it that acts by itself.
+  const taker = (element, x, y) => {
+    let top = document.elementFromPoint(x, y)
+    for (let deep = 0; top?.shadowRoot && deep < 20; deep++) {
+      const inner = top.shadowRoot.elementFromPoint(x, y)
+      if (!inner || inner === top) break
+      top = inner
+    }
+    let first = null
+    for (let one = top; one; one = outOf(one)) {
+      if (one === element) return first
+      if (first === null && (ACTING.has(roleOf(one)) || /^(?:I?FRAME|OBJECT|EMBED|LABEL)$/.test(one.tagName))) first = one
+    }
+    return top ?? document.documentElement
+  }
+`
+
+/** What an element is and all that it says, as the JSON of `PressedElement`, or that it is gone. */
+export function aboutScript(ref: string): string {
   return `((ref) => {
   ${SHARED}
+  ${ABOUT}
+  const element = find(ref)
+  return element ? { about: about(element) } : { missing: true }
+})(${JSON.stringify(ref)})`
+}
+
+/**
+ * Where to click an element, after it was scrolled into view, and what covers it there. `told`: what `aboutScript` gave,
+ * when nothing else may be clicked than what it was: then it also says when that changed, and what else would get the
+ * click.
+ */
+export function pointScript(ref: string, told: string | null = null): string {
+  return `((ref, told) => {
+  ${SHARED}
+  ${ABOUT}
   const element = find(ref)
   if (!element) return { missing: true }
   element.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' })
@@ -154,10 +245,15 @@ export function pointScript(ref: string): string {
   if (box.width === 0 || box.height === 0) return { invisible: true, name: cut(nameOf(element), 80) }
   const x = box.left + box.width / 2
   const y = box.top + box.height / 2
+  if (told !== null) {
+    if (about(element) !== told) return { changed: true }
+    const other = taker(element, x, y)
+    if (other) return { taken: cut(clean(nameOf(other) || other.innerText) || other.tagName.toLowerCase(), 80) }
+  }
   const top = document.elementFromPoint(x, y)
   const covered = top && top !== element && !element.contains(top) && !top.contains(element)
   return { x, y, name: cut(nameOf(element), 80), covered: covered ? cut(clean(top.innerText || top.tagName), 80) : null }
-})(${JSON.stringify(ref)})`
+})(${JSON.stringify(ref)}, ${JSON.stringify(told)})`
 }
 
 /**
@@ -347,6 +443,143 @@ export function escapeCheckScript(): string {
     const timer = setTimeout(finish, 150)
     s.waiters.push(finish)
   })
+})()`
+}
+
+/**
+ * What says of itself that somebody chooses with it, like in a list, a switch or a calendar that a page made itself, and
+ * what is drawn on, like a plan whose corners are set with clicks.
+ */
+const CHOICES = [
+  ...['option', 'listbox', 'combobox', 'radio', 'checkbox', 'switch', 'menuitemradio', 'menuitemcheckbox'],
+  ...['slider', 'spinbutton', 'gridcell'],
+]
+  .map((role) => `[role="${role}"]`)
+  .concat('[aria-pressed]', 'canvas')
+  .join(', ')
+/** What somebody writes or chooses in. */
+const FIELDS = 'input, select, textarea, [contenteditable]:not([contenteditable="false"])'
+
+/**
+ * Notes once something was typed, chosen or dropped in the page, by whoever, for `restScript`. That counts until the next
+ * page comes, also when the field is empty again or gone, like in a form of several steps: what was written there then
+ * stands in the page alone. An editor of its own says only `beforeinput` or `paste`, and what a script or a part of the
+ * page chose counts too, although no hand did it.
+ *
+ * It also compares what the fields say while a script of an agent runs (`filledScript`), which may fill them in without
+ * any event, press the button, and find them empty again. None of that leaves the page.
+ */
+export function typedWatchScript(): string {
+  return `(() => {
+  const sym = Symbol.for('vecdo.typed')
+  if (globalThis[sym]) return
+  const FIELDS = ${JSON.stringify(FIELDS)}
+  const isTicked = (field) => field.type === 'checkbox' || field.type === 'radio'
+  const says = (field) => {
+    if (isTicked(field)) return field.checked
+    return field.options ? [...field.options].map((option) => option.selected).join() : (field.value ?? field.innerHTML)
+  }
+  // One that came with the script says itself what was in it at first, but a list.
+  const first = (field) => {
+    if (isTicked(field)) return field.defaultChecked
+    return field.options ? says(field) : (field.defaultValue ?? '')
+  }
+  // Also in the parts that the page keeps apart.
+  const all = (root, found = []) => {
+    for (const one of root.querySelectorAll('*')) {
+      if (one.matches(FIELDS)) found.push(one)
+      if (one.shadowRoot) all(one.shadowRoot, found)
+    }
+    return found
+  }
+  const typed = (globalThis[sym] = {
+    any: false,
+    said: null,
+    keep: () => void (typed.said = new Map(all(document).map((field) => [field, says(field)]))),
+    compare: (fields = all(document)) => {
+      const isOther = (field) => says(field) !== (typed.said.get(field) ?? first(field))
+      typed.any ||= [...typed.said.keys(), ...fields].some(isOther)
+    },
+  })
+  const note = () => void (typed.any = true)
+  const chooses = (e) => void (e.composedPath().some((one) => one.matches?.(${JSON.stringify(CHOICES)})) && note())
+  const sends = (e) => {
+    if (!typed.said || typed.any) return
+    const roots = e.composedPath().filter((one) => one.querySelectorAll && !one.matches)
+    typed.compare(roots.flatMap((root) => [...root.querySelectorAll(FIELDS)]))
+  }
+  const hear = (names, heard) => names.forEach((name) => window.addEventListener(name, heard, { capture: true, passive: true }))
+  hear(['beforeinput', 'input', 'change', 'paste', 'cut', 'drop'], note)
+  hear(['click', 'keydown'], chooses)
+  hear(['pointerdown', 'mousedown', 'click', 'keydown', 'keypress', 'keyup', 'submit'], sends)
+})()`
+}
+
+/**
+ * Run before a script of an agent and `after` it, in the same page: what it filled in counts as typed. Of one that never
+ * ends nobody knows that, so then something may have been typed.
+ */
+export function filledScript(after: boolean): string {
+  return `((after) => {
+  const typed = globalThis[Symbol.for('vecdo.typed')]
+  if (!typed) return
+  if (!after) {
+    if (typed.said) typed.any = true
+    return typed.keep()
+  }
+  if (typed.said) typed.compare()
+  typed.said = null
+})(${after})`
+}
+
+/**
+ * What a page says before it rests (page-rest.ts): whether anybody pressed something in it, which Chromium knows also of
+ * its frames, whether something was typed or chosen in it, and where it is scrolled to. Where nobody watched what was
+ * typed, or a script of an agent still runs, something may have been.
+ */
+export function restScript(): string {
+  return `(() => {
+  const typed = globalThis[Symbol.for('vecdo.typed')]
+  return {
+    pressed: navigator.userActivation.hasBeenActive,
+    holds: !typed || typed.any || typed.said !== null,
+    x: window.scrollX,
+    y: window.scrollY,
+  }
+})()`
+}
+
+/**
+ * Whether a page says that something in it would be lost, as it says it to a browser that is about to leave it: like work
+ * that it did not save yet or an upload that still goes on. It is asked last, because a page may also end its work then
+ * or save a draft, as when it is left.
+ */
+export function leaveScript(): string {
+  return `(() => {
+  const leaving = document.createEvent('BeforeUnloadEvent')
+  leaving.initEvent('beforeunload', false, true)
+  window.dispatchEvent(leaving)
+  return leaving.defaultPrevented || Boolean(leaving.returnValue)
+})()`
+}
+
+/**
+ * Scrolls a page that loaded again to where it was, as it grows, like one that first fetches what it shows: for some
+ * seconds, and not once somebody, or the page itself, went elsewhere.
+ */
+export function scrollBackScript({ x, y }: { x: number; y: number }): string {
+  return `(() => {
+  const [left, top] = [${Number(x)}, ${Number(y)}]
+  const until = performance.now() + 3000
+  let at = { x: 0, y: 0 }
+  const scroll = () => {
+    if (window.scrollX !== at.x || window.scrollY !== at.y) return
+    window.scrollTo({ left, top, behavior: 'instant' })
+    at = { x: window.scrollX, y: window.scrollY }
+    const there = Math.abs(at.x - left) < 1 && Math.abs(at.y - top) < 1
+    if (!there && performance.now() < until) setTimeout(scroll, 50)
+  }
+  scroll()
 })()`
 }
 

@@ -169,6 +169,10 @@ export class HTMLElement extends FakeNode {
   setAttribute(name: string, value: unknown) {
     this.attributes.set(name.toLowerCase(), String(value))
   }
+  /** Nothing is drawn, so nothing has a place. */
+  getBoundingClientRect() {
+    return { left: 0, top: 0, width: 0, height: 0 }
+  }
   getAttribute(name: string) {
     return this.attributes.get(name.toLowerCase()) ?? null
   }

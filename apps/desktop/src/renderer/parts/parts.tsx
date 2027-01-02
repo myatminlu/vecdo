@@ -1,9 +1,16 @@
 import type { Account, Family, Project } from '@vecdo/protocol'
-import type { ButtonHTMLAttributes, ReactNode, Ref } from 'react'
+import { type ButtonHTMLAttributes, type ReactNode, type Ref, useId } from 'react'
+import iconArchive from '../assets/icon-archive-12.svg'
+import iconClock from '../assets/icon-clock-12.svg'
 import iconComputer from '../assets/icon-computer.svg'
+import iconDone from '../assets/icon-done-12.svg'
 import iconFolder from '../assets/icon-folder.svg'
+import iconHide from '../assets/icon-hide-12.svg'
+import iconKey from '../assets/icon-key.svg'
 import iconPause from '../assets/icon-pause-12.svg'
+import iconProblem from '../assets/icon-problem-12.svg'
 import iconRepository from '../assets/icon-repository.svg'
+import iconSync from '../assets/icon-sync-12.svg'
 import logoAntigravity from '../assets/logo-antigravity.svg'
 import logoClaude from '../assets/logo-claude.svg'
 import logoCodex from '../assets/logo-codex.svg'
@@ -60,12 +67,81 @@ export function PauseMark() {
   )
 }
 
+const STATES = {
+  /** It goes on by itself. */
+  works: { src: iconSync, colour: 'var(--status-running)' },
+  /** It begins by itself, once something else has ended. */
+  waits: { src: iconClock, colour: 'var(--status-running)' },
+  /** The user goes on with it, like in their browser. */
+  asks: { src: iconClock, colour: 'var(--status-waiting)' },
+  done: { src: iconDone, colour: 'var(--status-done)' },
+  failed: { src: iconProblem, colour: 'var(--status-danger)' },
+}
+export type State = keyof typeof STATES
+
+/**
+ * How something is that takes a while: an icon in its colour, because words for it take the room of what the user has to
+ * read, as the owner asked on 2026-12-30. `label` are these words, for the pointer and for who hears the screen. Without
+ * one the words beside it say it already.
+ */
+export function StateMark({ is, label }: { is: State; label?: string | undefined }) {
+  const said = label ? { role: 'img', 'aria-label': label, title: label } : { 'aria-hidden': true }
+  return (
+    <span className={is === 'works' ? styles.stateWorks : styles.state} {...said}>
+      <Icon {...STATES[is]} size={12} />
+    </span>
+  )
+}
+
+/** After the name of an API key where logins stand too: what works with it costs money. Its words are in the title. */
+export function KeyMark() {
+  const words = 'API key: it costs money, as far as its monthly budget'
+  return (
+    <span className={styles.pauseMark} role="img" aria-label={words} title={words}>
+      <Icon src={iconKey} size={12} colour={agentColour('echo')} />
+    </span>
+  )
+}
+
+/** Beside what is wrong with a row: a small amber icon, whose title says why, because a sentence would take its room. */
+export function WarnMark({ words }: { words: string }) {
+  return (
+    <span className={styles.pauseMark} role="img" aria-label={words} title={words}>
+      <Icon src={iconProblem} size={12} colour="var(--status-waiting)" />
+    </span>
+  )
+}
+
+/**
+ * Beside a task that the user hid, wherever it shows all the same: a small quiet eye that is crossed out. `words`: what it
+ * says, by `hiddenWords`, and `null` for a task that is not hidden, which has no mark.
+ */
+export function HiddenMark({ words }: { words: string | null }) {
+  if (words === null) return null
+  return (
+    <span className={styles.pauseMark} role="img" aria-label={words} title={words}>
+      <Icon src={iconHide} size={12} />
+    </span>
+  )
+}
+
+/** The same beside one that is archived, among tasks that are not, like in Search. */
+export function ArchivedMark() {
+  return (
+    <span className={styles.pauseMark} role="img" aria-label="Archived" title="Archived">
+      <Icon src={iconArchive} size={12} />
+    </span>
+  )
+}
+
 export function CheckBox({
   id,
   checked,
   mixed = false,
   disabled = false,
   label,
+  about,
+  title,
   onChange,
 }: {
   /** For a label around a row that names it. */
@@ -76,6 +152,10 @@ export function CheckBox({
   disabled?: boolean
   /** For screen readers, when no text next to it says it. */
   label?: string
+  /** The id of the text that says more of it, which a screen reader reads after its name. */
+  about?: string
+  /** Why it cannot be ticked now. */
+  title?: string
   onChange?: (checked: boolean) => void
 }) {
   return (
@@ -89,6 +169,8 @@ export function CheckBox({
       checked={checked}
       disabled={disabled}
       aria-label={label}
+      aria-describedby={about}
+      title={title}
       onChange={(event) => onChange?.(event.target.checked)}
     />
   )
@@ -135,20 +217,27 @@ export const logoColour = (family: Family) => (family === 'claude' ? null : 'var
 export function Toggle({
   on,
   label,
+  about,
   onChange,
   disabled = false,
+  ref,
 }: {
   on: boolean
   label: string
+  /** The id of the text that says what it does, which a screen reader reads after its name. */
+  about?: string
   onChange: (on: boolean) => void
   disabled?: boolean
+  ref?: Ref<HTMLButtonElement>
 }) {
   return (
     <button
+      ref={ref}
       type="button"
       role="switch"
       aria-checked={on}
       aria-label={label}
+      aria-describedby={about}
       className={styles.toggle}
       disabled={disabled}
       onClick={() => onChange(!on)}
@@ -163,23 +252,29 @@ export function Segmented<T extends string>({
   choices,
   value,
   label,
+  wraps = false,
   onChange,
 }: {
   choices: { value: T; label: string }[]
-  value: T
+  /** `null`: nothing is chosen yet. */
+  value: T | null
   /** For screen readers: what is chosen. */
   label: string
+  /** Where there may be less room than the choices need, like on a card beside the board: they go on in another line. */
+  wraps?: boolean
   onChange: (value: T) => void
 }) {
+  // Two that ask for the same, like on two cards of a chat, are two groups for the browser.
+  const group = useId()
   return (
-    <fieldset className={styles.segmented}>
+    <fieldset className={wraps ? styles.segmentedWraps : styles.segmented}>
       <legend className={styles.hidden}>{label}</legend>
       {choices.map((choice) => (
         <label key={choice.value} className={choice.value === value ? styles.segmentOn : styles.segment}>
           <input
             type="radio"
             className={styles.hidden}
-            name={label}
+            name={group}
             checked={choice.value === value}
             onChange={() => onChange(choice.value)}
           />
@@ -210,6 +305,15 @@ export function Tile({ name, family, size = 'small' }: { name: string; family: F
     </span>
   )
 }
+
+/** The letter tile of an account wherever a key can stand: in the colour of keys then, so that it never looks like a login. */
+export const AccountTile = ({
+  account,
+  size,
+}: {
+  account: Pick<Account, 'label' | 'family' | 'kind'>
+  size?: 'small' | 'medium'
+}) => <Tile name={account.label} family={account.kind === 'key' ? 'echo' : account.family} size={size} />
 
 /** The top of the window, which moves it. On macOS its own three buttons sit at the left. */
 export function WindowBar({ macOS }: { macOS: boolean }) {

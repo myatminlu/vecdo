@@ -1,8 +1,10 @@
-import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { once } from 'node:events'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { Account, AgentEvent } from '@vecdo/protocol'
-import { expect, onTestFinished, test } from 'vitest'
+import { expect, onTestFinished, test, vi } from 'vitest'
 import type { TurnInput } from '../src/adapter.ts'
 import { AntigravityAdapter, FILE_STORE, LOGIN_FILE } from '../src/adapters/antigravity.ts'
 import { keepPrivate, keepUnreadable, windowsGuard, windowsHasGuard } from '../src/guard.ts'
@@ -37,7 +39,15 @@ function logged(appData: string): string {
 const backOf = (page: string) => new URL(page).searchParams.get('redirect_uri') ?? ''
 
 /** `cancel`: whether the user comes back from Google's page without signing in, or never comes back. */
-function setup({ cancel = true, loginTimeoutMs }: { cancel?: boolean; loginTimeoutMs?: number } = {}) {
+function setup({
+  cancel = true,
+  loginTimeoutMs,
+  reachedWithinMs,
+}: {
+  cancel?: boolean
+  loginTimeoutMs?: number
+  reachedWithinMs?: number
+} = {}) {
   const folder = temporaryFolder()
   const accounts = join(folder, 'accounts')
   // As the engine does: the folders of all accounts are closed in the guard, but each one for its own agents, and marked
@@ -62,6 +72,7 @@ function setup({ cancel = true, loginTimeoutMs }: { cancel?: boolean; loginTimeo
   const adapter = new AntigravityAdapter({
     ...{ guard, rootDir: join(folder, 'antigravity'), command: [agy], platform: 'win32' },
     ...(loginTimeoutMs ? { loginTimeoutMs } : {}),
+    ...(reachedWithinMs === undefined ? {} : { reachedWithinMs }),
     // Google's page, from which the user comes back to agy without signing in.
     open: async (url) => {
       pages.push(url)
@@ -165,7 +176,7 @@ test.runIf(guarded && existsSync(agy))(
     expect(said).not.toContain('Failed to load stored token from keyring')
     // And the diagnostics say so too, without what is in the file.
     const diagnosed = adapter.diagnose(one).join('\n')
-    expect(diagnosed).toContain(`login file ${LOGIN_FILE} is there, ${STAND_IN.length} bytes`)
+    expect(diagnosed).toContain(`file of the sign-in ${LOGIN_FILE} is there, ${STAND_IN.length} bytes`)
     expect(diagnosed).toContain('failed to unmarshal token')
     expect(diagnosed).not.toContain(STAND_IN)
 
@@ -230,13 +241,102 @@ test.runIf(guarded && existsSync(agy))(
     // agy waits for the browser, until the engine ends.
     expect((await fetch(backOf(pages[0] ?? ''))).status).toBe(400)
     stop.abort()
-    await expect(stopped).rejects.toThrow('The sign-in of Antigravity ended, as Vecdo stopped')
+    await expect(stopped).rejects.toThrow('The sign-in of Antigravity was stopped')
     await expect(fetch(backOf(pages[0] ?? ''))).rejects.toThrow()
 
     await expect(adapter.login(one)).rejects.toThrow(/^The sign-in of Antigravity waited 1 minute for the browser/)
     expect(pages).toHaveLength(2)
     await expect(fetch(backOf(pages[1] ?? ''))).rejects.toThrow()
     expect(existsSync(join(one.home as string, 'agy', LOGIN_FILE))).toBe(false)
+  },
+  180_000,
+)
+
+/** What Edge shows of a page, as text, or the name of its error, like `ERR_CONNECTION_TIMED_OUT`. */
+async function inEdge(url: string): Promise<string> {
+  const edge = join(process.env['ProgramFiles(x86)'] ?? '', 'Microsoft', 'Edge', 'Application', 'msedge.exe')
+  const own = `--user-data-dir=${temporaryFolder()}`
+  const child = spawn(edge, ['--headless=new', '--disable-gpu', '--no-first-run', own, '--dump-dom', url])
+  let shown = ''
+  child.stdout.on('data', (chunk) => {
+    shown += chunk
+  })
+  await once(child, 'close')
+  return /ERR_[A-Z_]+/.exec(shown)?.[0] ?? shown.replace(/<[^>]*>/g, ' ').trim()
+}
+
+/** What is in the files below `folder` that were written since `time`, but for those that go away or cannot be read. */
+function writtenSince(time: number, folder: string): string[] {
+  // Another test may remove one meanwhile, and a program may share one with nobody.
+  const tried = <T>(read: () => T[]): T[] => {
+    try {
+      return read()
+    } catch {
+      return []
+    }
+  }
+  return tried(() => readdirSync(folder, { withFileTypes: true })).flatMap((entry) => {
+    const path = join(folder, entry.name)
+    if (entry.isDirectory()) return writtenSince(time, path)
+    if (!entry.isFile()) return []
+    return tried(() => (statSync(path).mtimeMs < time ? [] : [readFileSync(path, 'latin1')]))
+  })
+}
+
+// On 2026-12-26 the browser of a user came back from Google and got no answer: ERR_CONNECTION_TIMED_OUT. So the way back
+// is tried here from outside the guard, by both addresses of localhost and by a real browser, up to agy's own answer.
+test.runIf(guarded && existsSync(agy))(
+  'the browser, outside the guard, comes back to agy in it',
+  async () => {
+    const { account, adapter, pages } = setup({ cancel: false })
+    const one = account('back')
+    const ending = new AbortController()
+    const signingIn = adapter.login(one, ending.signal).catch((error: Error) => error)
+    await vi.waitFor(() => expect(pages).toHaveLength(1), { timeout: 120_000 })
+    expect(adapter.signInState(one)).toEqual({ by: 'browser', why: null })
+    const back = new URL(backOf(pages[0] ?? ''))
+    for (const host of ['localhost', '127.0.0.1', '[::1]']) {
+      const answer = await fetch(`http://${host}:${back.port}${back.pathname}?state=made-up&code=made-up`)
+      expect([host, answer.status]).toEqual([host, 400])
+    }
+    expect(await inEdge(`${back.href}?state=made-up&code=made-up`)).toContain('state')
+    ending.abort()
+    await signingIn
+    await expect(fetch(back)).rejects.toThrow()
+  },
+  180_000,
+)
+
+test.runIf(guarded && existsSync(agy))(
+  'where nobody outside reaches agy in the guard, the sign-in goes on with a code, which stays nowhere',
+  async () => {
+    // As on a Windows before the update of 22 September 2026: Vecdo gives the way back up at once.
+    const { folder, account, adapter, pages } = setup({ cancel: false, reachedWithinMs: 0 })
+    const one = account('code')
+    const started = Date.now()
+    const signingIn = adapter.login(one).catch((error: Error) => error)
+    await vi.waitFor(() => expect(pages).toHaveLength(1), { timeout: 120_000 })
+    expect(backOf(pages[0] ?? '')).toBe('https://antigravity.google/oauth-callback')
+    expect(adapter.signInState(one)).toEqual({ by: 'code', why: 'unreachable' })
+    // No code of anybody, and without a network in this guard agy cannot even ask Google about it.
+    adapter.giveSignInCode(one, 'made-up-code-of-the-test')
+    const failed = await signingIn
+    expect(String(failed)).toBe(
+      'RequestError: Antigravity could not reach its server. Check the internet connection, then try again.',
+    )
+    // That agy took the code and asked with it, in its own words, which are for the diagnostics alone.
+    expect(adapter.diagnose(one).join('\n')).toMatch(
+      /last sign-in through Vecdo: agy ended with \d+: .*token exchange failed/,
+    )
+    const appData = join(one.home ?? '', 'agy')
+    expect(existsSync(join(appData, LOGIN_FILE))).toBe(false)
+    // Nor in any other file that was written meanwhile where the guard lets agy write. The last of them is of this test, to
+    // show that they were looked at.
+    writeFileSync(join(folder, 'last'), 'the last file of this test')
+    const written = writtenSince(started, tmpdir())
+    expect(written).toContain('the last file of this test')
+    for (const text of [String(failed), adapter.diagnose(one).join('\n'), ...written])
+      expect(text).not.toContain('made-up-code-of-the-test')
   },
   180_000,
 )

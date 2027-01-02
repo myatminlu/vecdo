@@ -22,49 +22,40 @@ function minuteOf(time: string): number {
   return hours * 60 + minutes
 }
 
-/** The minutes after midnight of each time, the earliest first. */
-const minutesOf = (times: readonly string[]) => times.map(minuteOf).toSorted((a, b) => a - b)
-
 /** That day at a time of the day, in the time of this computer. A time that a change to summer time skips comes later. */
 function at(day: Date, minute: number): number {
   return new Date(day.getFullYear(), day.getMonth(), day.getDate(), Math.floor(minute / 60), minute % 60).getTime()
 }
 
-const dayAfter = (day: Date, days: number) => new Date(day.getFullYear(), day.getMonth(), day.getDate() + days)
+/**
+ * All times of a schedule on the days from `first` to `last`, counted from the day of `moment`, the earliest first: one
+ * that a change to summer time skips can come after the next one, also after one of the next day.
+ */
+function duesAround({ days, times }: ScheduleTimes, moment: number, first: number, last: number): number[] {
+  const from = new Date(moment)
+  const around = Array.from(
+    { length: last - first + 1 },
+    (_, n) => new Date(from.getFullYear(), from.getMonth(), from.getDate() + first + n),
+  )
+  return around
+    .filter((day) => days.includes(day.getDay()))
+    .flatMap((day) => times.map((time) => at(day, minuteOf(time))))
+    .toSorted((a, b) => a - b)
+}
 
 /** The first time of the schedule after `after`. `null` for a schedule without days or times. */
-export function nextDue({ days, times }: ScheduleTimes, after: number): number | null {
-  const minutes = minutesOf(times)
-  const start = new Date(after)
+export function nextDue(schedule: ScheduleTimes, after: number): number | null {
   // A week and a day: every day of the week comes once, and the first one may have no time after `after` left.
-  for (let ahead = 0; ahead <= 8; ahead++) {
-    const day = dayAfter(start, ahead)
-    if (!days.includes(day.getDay())) continue
-    for (const minute of minutes) {
-      const due = at(day, minute)
-      if (due > after) return due
-    }
-  }
-  return null
+  return duesAround(schedule, after, -1, 8).find((due) => due > after) ?? null
 }
 
 /**
  * The newest time of the schedule after `after` and not after `now`: the one to run now. Several times that passed while
  * the computer slept or the engine did not run are one, like macOS does with its own schedules. `null`: none is due.
  */
-export function latestDue({ days, times }: ScheduleTimes, after: number, now: number): number | null {
-  const minutes = minutesOf(times).toReversed()
-  const today = new Date(now)
-  for (let back = 0; back <= 7; back++) {
-    const day = dayAfter(today, -back)
-    if (!days.includes(day.getDay())) continue
-    for (const minute of minutes) {
-      const due = at(day, minute)
-      if (due > now) continue
-      return due > after ? due : null
-    }
-  }
-  return null
+export function latestDue(schedule: ScheduleTimes, after: number, now: number): number | null {
+  const last = duesAround(schedule, now, -8, 0).findLast((due) => due <= now)
+  return last !== undefined && last > after ? last : null
 }
 
 /** A time of the day as the app shows times, like "9:00 am" or "6:30 pm". */

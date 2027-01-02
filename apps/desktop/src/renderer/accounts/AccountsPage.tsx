@@ -1,4 +1,13 @@
-import { type Account, AGENT_NAMES, FAMILY_NAMES, isPaused, loginChanged, type Pause, pausesAt } from '@vecdo/protocol'
+import {
+  type Account,
+  AGENT_NAMES,
+  FAMILY_NAMES,
+  isPaused,
+  isUsedUp,
+  loginChanged,
+  type Pause,
+  pausesAt,
+} from '@vecdo/protocol'
 import { type RefObject, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import headingAntigravity from '../assets/heading-antigravity.svg'
@@ -13,14 +22,16 @@ import iconReload from '../assets/icon-reload.svg'
 import iconSwitch from '../assets/icon-switch.svg'
 import { moment } from '../composer/limits.ts'
 import { bridge } from '../engine.ts'
-import { Button, Icon, logoColour, Tile, Toggle } from '../parts/parts.tsx'
+import { AccountTile, Button, Icon, logoColour, Toggle, WarnMark } from '../parts/parts.tsx'
 import { usePlacement } from '../parts/placement.ts'
 import { RenameField } from '../parts/RenameField.tsx'
+import { MarkCounts } from '../parts/TaskMark.tsx'
 import { shortPath } from '../settings/plan.ts'
 import { SettingsHeading, SettingsList, SettingsRow } from '../settings/rows.tsx'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import styles from './AccountsPage.module.css'
 import { AddAccount } from './AddAccount.tsx'
+import { BudgetField } from './BudgetField.tsx'
 import { CliProgramAction, CliUpdateNote } from './CliProgramAction.tsx'
 import { updateNote, useCliPrograms } from './cli-programs.ts'
 import { KeepAccounts } from './KeepAccounts.tsx'
@@ -32,13 +43,25 @@ import {
   goOnWithout,
   groupsOf,
   isShared,
+  type Line,
   lineOf,
   nextChange,
   pauseTitle,
   planAndEmail,
   sharedLogins,
+  usedUpWords,
   workingOn,
 } from './plan.ts'
+import { SignInFailed, SigningIn } from './SigningIn.tsx'
+import {
+  cancelSignIn,
+  forgetFailed,
+  isOf,
+  type SignInMethod,
+  signInTo,
+  useFailedSignIns,
+  useSignIns,
+} from './sign-ins.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -47,6 +70,12 @@ const HEADING_LOGOS: Record<string, string> = {
   codex: headingCodex,
   antigravity: headingAntigravity,
 }
+
+/** What an old figure means, on hover and for a screen reader, which sees no hollow bars. */
+const oldWords = ({ left, resets, why }: Line) =>
+  [left === '–' ? `${resets}.` : `It had ${left} left ${resets}. What is left now is not known.`, why]
+    .filter(Boolean)
+    .join(' ')
 
 /** Screen "4 Accounts": every account, what each has left, and whether tasks go on with another at a limit. */
 export function AccountsPage({
@@ -82,7 +111,7 @@ export function AccountsPage({
       <div className={styles.content}>
         <div className={styles.header}>
           <div className={styles.text}>
-            <h1 className={styles.title}>Accounts</h1>
+            <h1 className={styles.title}>Connected accounts</h1>
             <p className={styles.subtitle}>Every account stays signed in. Any task can use any of them.</p>
           </div>
           {checked && (
@@ -102,7 +131,7 @@ export function AccountsPage({
           )}
           {sharedLogins(data.accounts).length > 1 && (
             <Button look="secondary" onClick={() => setKeeping(true)}>
-              Separate logins
+              Separate accounts
             </Button>
           )}
           <Button onClick={() => onAdding(true)}>Add account</Button>
@@ -159,7 +188,9 @@ export function AccountsPage({
                     agent={agent}
                     maintenance={programs.maintenance[family]}
                     onMaintain={(action) => family !== 'echo' && void programs.maintain(family, action)}
-                    onCancel={() => family !== 'echo' && void programs.cancel(family)}
+                    onCancel={async () => {
+                      if (family !== 'echo') await programs.cancel(family)
+                    }}
                   />
                 }
               />
@@ -217,7 +248,7 @@ function GroupRows({
             <span className={styles.narrow}>Week</span>
           </span>
           <span className={styles.workingColumn}>
-            <span className={styles.wide}>Working on</span>
+            <span className={styles.wide}>Tasks now</span>
             <span className={styles.narrow}>Tasks</span>
           </span>
           <span className={styles.moreColumn} />
@@ -253,10 +284,13 @@ function AccountLine({
 }) {
   const { client } = state
   const line = lineOf(account, data.chats, now)
+  const hasTasks = line.tasks.length > 0
   const [menu, setMenu] = useState(false)
   const [pausing, setPausing] = useState(false)
   const moreButton = useRef<HTMLButtonElement>(null)
+  const budgetButton = useRef<HTMLButtonElement>(null)
   const [renaming, setRenaming] = useState(false)
+  const [budgeting, setBudgeting] = useState(false)
   const [busy, setBusy] = useState<string | null>(null)
 
   const run = async (what: string, work: () => Promise<unknown>) => {
@@ -269,6 +303,14 @@ function AccountLine({
     } finally {
       setBusy(null)
     }
+  }
+
+  // Its sign-in, wherever in this window it began, like in the setup. It never makes the row wait: Cancel frees it at once.
+  const signIn = useSignIns(client).find(isOf(account.id))
+  const failed = useFailedSignIns([account]).find(isOf(account.id))
+  const begin = (method: SignInMethod) => {
+    setMenu(false)
+    signInTo(client, account, method).catch(() => {}) // the row says why
   }
 
   const pause = (pause: Pause | null) =>
@@ -284,10 +326,11 @@ function AccountLine({
     moreButton.current?.focus()
   }
   const changed = loginChanged(account)
+  const setsBudget = account.budget === null ? 'Set a budget' : 'Change the budget'
   return (
     <div className={styles.entry}>
       <div className={styles.line} data-paused={line.pause?.now || undefined}>
-        <Tile name={account.label} family={account.kind === 'key' ? 'echo' : account.family} size="medium" />
+        <AccountTile account={account} size="medium" />
         <div
           className={styles.names}
           data-pause={(!busy && !renaming && pauses) || undefined}
@@ -333,11 +376,29 @@ function AccountLine({
               )}
             </span>
           )}
-          <p className={line.signedIn ? styles.plan : styles.planOut}>{busy ?? planAndEmail(line)}</p>
+          {account.kind === 'key' && !busy ? (
+            <span className={styles.budget}>
+              <span className={styles.plan}>{planAndEmail(line)}</span>
+              <button
+                ref={budgetButton}
+                type="button"
+                className={styles.resume}
+                aria-expanded={budgeting}
+                aria-label={`${setsBudget} for ${account.label}`}
+                title="Nobody is asked for money as far as its budget"
+                onClick={() => setBudgeting(!budgeting)}
+              >
+                {account.budget === null ? 'Set a budget' : 'Change'}
+              </button>
+            </span>
+          ) : (
+            <p className={line.signedIn ? styles.plan : styles.planOut}>{busy ?? planAndEmail(line)}</p>
+          )}
         </div>
-        <div className={styles.now}>
+        <div className={styles.now} title={line.unsure ? oldWords(line) : undefined}>
           {line.signedIn ? (
             <>
+              {line.unsure && <span className={styles.forReaders}>{oldWords(line)}</span>}
               <span className={styles.level} aria-hidden>
                 {Array.from({ length: BARS }, (_, index) => (
                   <span
@@ -358,19 +419,22 @@ function AccountLine({
               <span className={line.unsure ? styles.leftUnsure : line.low ? styles.leftLow : styles.left}>
                 {line.left}
               </span>
+              {isUsedUp(account) && <WarnMark words={usedUpWords(now)} />}
               <span className={styles.resets}>{line.resets}</span>
             </>
           ) : (
-            <Button
-              look="secondary"
-              onClick={() => run('Signing in…', () => client.request('account.login', { id: account.id }))}
-            >
-              Sign in
-            </Button>
+            !signIn &&
+            !failed && (
+              <Button look="secondary" onClick={() => begin('account.login')}>
+                Sign in
+              </Button>
+            )
           )}
         </div>
-        <span className={styles.week}>{line.week}</span>
-        <span className={line.working === 'None' ? styles.notWorking : styles.working}>{line.working}</span>
+        <span className={line.unsure ? styles.weekOld : styles.week}>{line.week}</span>
+        <span className={hasTasks ? styles.working : styles.notWorking}>
+          {hasTasks ? <MarkCounts counts={line.tasks} /> : 'None'}
+        </span>
         <span className={styles.moreWrap}>
           <button
             ref={moreButton}
@@ -389,6 +453,7 @@ function AccountLine({
               onClose={() => setMenu(false)}
               items={[
                 { label: 'Rename', run: () => setRenaming(true) },
+                ...(account.kind === 'key' ? [{ label: `${setsBudget}…`, run: () => setBudgeting(true) }] : []),
                 ...(account.kind === 'login'
                   ? [
                       {
@@ -397,7 +462,8 @@ function AccountLine({
                       },
                       {
                         label: 'Sign in again',
-                        run: () => void run('Signing in…', () => client.request('account.login', { id: account.id })),
+                        disabled: signIn !== undefined,
+                        run: () => begin('account.login'),
                       },
                     ]
                   : []),
@@ -407,11 +473,8 @@ function AccountLine({
                       {
                         label: 'Give it a folder of its own',
                         title: `Its agents then never reach the settings of your own ${FAMILY_NAMES[account.family]}. You sign in once more, in the browser.`,
-                        disabled: line.working !== 'None',
-                        run: () =>
-                          void run('Signing in in its own folder…', () =>
-                            client.request('account.separate', { id: account.id }),
-                          ),
+                        disabled: hasTasks || signIn !== undefined,
+                        run: () => begin('account.separate'),
                       },
                     ]
                   : []),
@@ -429,10 +492,10 @@ function AccountLine({
                         { label: 'Do not pause it', run: resume },
                       ]),
                 {
-                  label: line.working === 'None' ? 'Remove' : 'Remove (it works on a task)',
+                  label: hasTasks ? 'Remove (it works on a task)' : 'Remove',
                   danger: true,
                   apart: true,
-                  disabled: line.working !== 'None',
+                  disabled: hasTasks,
                   run: () => void run('Removing…', () => client.request('account.remove', { id: account.id })),
                 },
               ]}
@@ -453,23 +516,57 @@ function AccountLine({
           }}
         />
       )}
-      {!changed && isShared(account) && (
+      {signIn && (
+        <div className={styles.signingIn}>
+          <SigningIn
+            client={client}
+            signIn={signIn}
+            family={account.family}
+            onAgain={() => begin(signIn.method)}
+            onCancel={() => cancelSignIn(client, account.id)}
+          />
+        </div>
+      )}
+      {budgeting && (
+        <div className={styles.budgeting}>
+          <BudgetField
+            client={client}
+            account={account}
+            onClose={() => {
+              setBudgeting(false)
+              budgetButton.current?.focus()
+            }}
+          />
+        </div>
+      )}
+      {!signIn && failed && (
+        <div className={styles.signingIn}>
+          <SignInFailed
+            failed={failed}
+            family={account.family}
+            onAgain={() => {
+              begin(failed.method)
+              moreButton.current?.focus()
+            }}
+            onClose={() => {
+              forgetFailed(account.id)
+              moreButton.current?.focus()
+            }}
+          />
+        </div>
+      )}
+      {!changed && !signIn && !failed && isShared(account) && (
         <div className={styles.shared}>
           <p className={styles.sharedText}>
-            This account shares your {AGENT_NAMES[account.family]} login with the terminal. Only separate it if you want
-            to use a different login there. Separating it opens a new sign-in.
+            This account shares your {AGENT_NAMES[account.family]} sign-in with the terminal. Only separate it if you
+            want to use a different account there. Separating it opens a new sign-in.
           </p>
-          <Button
-            look="secondary"
-            onClick={() =>
-              void run('Signing in in its own folder…', () => client.request('account.separate', { id: account.id }))
-            }
-          >
-            Separate login
+          <Button look="secondary" onClick={() => begin('account.separate')}>
+            Separate account
           </Button>
         </div>
       )}
-      {changed && (
+      {changed && !signIn && (
         <div className={styles.changed} role="alert">
           <p className={styles.changedText}>
             {account.home === null ? `Its ${FAMILY_NAMES[account.family]} is signed in as ` : 'It is signed in as '}
@@ -481,12 +578,8 @@ function AccountLine({
             {account.home === null && account.family !== 'antigravity' && (
               <Button
                 look="secondary"
-                title="You sign in as this account once more, in the browser, in a folder of its own. Your terminal keeps its own login."
-                onClick={() =>
-                  void run('Signing in in its own folder…', () =>
-                    client.request('account.separate', { id: account.id }),
-                  )
-                }
+                title="You sign in as this account once more, in the browser, in a folder of its own. Your terminal keeps its own sign-in."
+                onClick={() => begin('account.separate')}
               >
                 Keep {account.email}
               </Button>
@@ -495,7 +588,7 @@ function AccountLine({
               <Button
                 look="secondary"
                 title="Sign in as this account again, in the browser"
-                onClick={() => void run('Signing in…', () => client.request('account.login', { id: account.id }))}
+                onClick={() => begin('account.login')}
               >
                 Sign in as {account.email}
               </Button>

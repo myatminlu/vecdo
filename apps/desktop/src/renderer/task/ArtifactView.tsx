@@ -15,15 +15,24 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
 export function ArtifactView({
   state,
   projectId,
+  chatId,
   name,
   title,
   kind,
+  opened,
 }: {
   state: EngineState
   projectId: string
+  /** The chat that showed it, which may have brought it from another project. */
+  chatId?: string | undefined
   name: string
   title: string
   kind: ArtifactKind
+  /**
+   * What opened it, like its tab, another one each time it is opened: a page that is open already is read again then,
+   * because an agent shows a new version of it under the same name.
+   */
+  opened?: object
 }) {
   const [page, setPage] = useState<{ kind: ArtifactKind; text: string } | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
@@ -36,14 +45,14 @@ export function ArtifactView({
     let gone = false
     setProblem(null)
     setRaw(false)
-    state.client.request('artifact.read', { projectId, name }).then(
+    state.client.request('artifact.read', { projectId, name, ...(chatId ? { chatId } : {}) }).then(
       (found) => !gone && setPage(found),
       (error: unknown) => !gone && setProblem(messageOf(error)),
     )
     return () => {
       gone = true
     }
-  }, [state, projectId, name, kind, title])
+  }, [state, projectId, chatId, name, kind, title, opened])
 
   const copy = () => {
     if (!page) return

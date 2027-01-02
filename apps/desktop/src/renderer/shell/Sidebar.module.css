@@ -138,6 +138,8 @@
 
 /* Decision Box */
 .decisionBox {
+  /* How high a question is: its two lines, of 20 and 18, and 5 px above and below them. */
+  --question: calc(20px + 18px + 2 * 5px);
   flex: none;
   display: flex;
   flex-direction: column;
@@ -147,15 +149,29 @@
   background: var(--bg-raised);
 }
 
-/* Its questions scroll inside it when there are many, so that the projects keep room below it. */
+/*
+ * In a low window more than three questions give way before the tasks below them do, down to one and a half: 44 is the
+ * heading, the space around it and the gaps.
+ */
+.decisionBox:has(.boxList > :nth-child(4)) {
+  flex-shrink: 1000;
+  min-height: calc(44px + 1.5 * var(--question));
+}
+
+/*
+ * Up to three questions are all there. Of more, three show and the half of a fourth under the fade, so that one sees that
+ * the rest scrolls inside it, as the owner asked on 2026-12-23: the projects keep the room below it.
+ */
 .boxList {
   composes: scrollFade from "../fade.module.css";
   --fade-size: 24px;
   display: flex;
   flex-direction: column;
   gap: 2px;
-  max-height: min(34vh, 232px);
+  max-height: calc(3.5 * var(--question) + 3 * 2px);
   overflow-y: auto;
+  /* A question that the keyboard goes to comes out of the fade, not only to the edge. */
+  scroll-padding-block: var(--fade-size);
   scrollbar-width: none;
 }
 
@@ -175,6 +191,10 @@
 .boxCount {
   composes: ui quiet from "../type.module.css";
   flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .open {
@@ -215,6 +235,17 @@
   gap: 8px;
 }
 
+/* Burmese letters reach above and below the line, which what is cut at its sides must not cut. */
+.boxTask,
+.need,
+.leftNeed,
+.leftProject,
+.taskTitle,
+.taskProject {
+  margin-block: -4px;
+  padding-block: 4px;
+}
+
 .boxTask {
   composes: uiStrong main cut from "../type.module.css";
   flex: 1;
@@ -240,13 +271,94 @@
   color: var(--status-waiting);
 }
 
+/* A question and its box (selection/Selection.tsx), which stands where the mark does: level with its first line. */
+.boxRow {
+  --box-height: 30px;
+  position: relative;
+  flex: none;
+}
+
+/* What was asked more than a week ago is folded under what is newer: the number above counts it all the same. */
+.older {
+  composes: meta quiet from "../type.module.css";
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 3px 10px;
+  border-radius: 8px;
+}
+
+.olderArrow {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 8px;
+  transition: transform var(--motion-fast) var(--ease-out);
+}
+
+/* What is left of a task, in one line: no agent waits for it, so it is calmer than a question that holds one up. */
+.leftLine {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.leftNeed {
+  composes: meta quiet cut from "../type.module.css";
+  min-width: 0;
+}
+
+.leftMore {
+  composes: meta quiet from "../type.module.css";
+  flex: none;
+}
+
+/* What is left gives way before the project that it is in. */
+.leftProject {
+  composes: meta quiet cut from "../type.module.css";
+  flex: none;
+  max-width: 45%;
+}
+
+/* In the place of its time, while the row is pointed at or has the focus. */
+.aside {
+  position: absolute;
+  top: 5px;
+  right: 6px;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: var(--bg-control);
+  opacity: 0;
+  cursor: pointer;
+}
+
+.aside:focus-visible {
+  opacity: 1;
+  outline: 2px solid var(--line-focus);
+  outline-offset: 1px;
+}
+
 /* Projects: the heading stays, the list under it scrolls. */
 .projects {
-  flex: 1;
+  /* The room that the Decision Box leaves them in a low window: the heading, the name of a group and two tasks. */
+  flex: 1 1 160px;
   display: flex;
   flex-direction: column;
   gap: 8px;
   min-height: 0;
+}
+
+/* Folded away, they need only the heading. */
+.projects:has(.folded) {
+  flex-basis: auto;
 }
 
 .projectsHeader {
@@ -281,35 +393,8 @@
   background: var(--bg-control);
 }
 
-/* The project the sidebar is filtered to, after the heading; it shows all again. */
-.sidebar .filter {
-  flex: 0 1 auto;
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  min-width: 0;
-  height: 20px;
-  padding: 0 3px 0 7px;
-  border-radius: 6px;
-  background: var(--bg-control);
-}
-
-.sidebar .filter:hover {
-  background: var(--line-card);
-}
-
-.filterName {
-  composes: meta soft cut from "../type.module.css";
-  min-width: 0;
-}
-
-/* The account and the model the sidebar is filtered to, under the heading; each shows all again. */
+/* What the sidebar is filtered by (parts/Filter.tsx), under the heading. */
 .taskFilters {
-  flex: none;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  min-width: 0;
   padding: 0 8px 4px 10px;
 }
 
@@ -494,12 +579,26 @@
   min-width: 0;
 }
 
+.taskTop {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
 .taskTitle {
   composes: ui soft cut from "../type.module.css";
   min-width: 0;
 }
 
-/* Under a heading of all projects: the name of its project under its title, the dot and the time level with the title. */
+.taskTop > .taskTitle {
+  flex: 1;
+}
+
+/*
+ * Two lines: under its title what is left of it, or the name of its project under a heading of all projects, as wide as
+ * the row. Its mark is level with the title.
+ */
 .taskOfProject {
   align-items: flex-start;
   height: auto;
@@ -509,11 +608,7 @@
 }
 
 .taskOfProject > :first-child {
-  margin-top: 7px;
-}
-
-.taskOfProject > :last-child {
-  margin-top: 1px;
+  margin-top: 4px;
 }
 
 .taskProject {
@@ -542,6 +637,18 @@
 
 :root[data-motion="less"] .group {
   animation: none;
+}
+
+/* The way to what is hidden and archived, at the end of the list: its icon under those of the projects. */
+.putAway {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 32px;
+  padding: 0 10px 0 6px;
+  border-radius: 8px;
 }
 
 .selectedTask .taskTitle {
@@ -776,8 +883,16 @@
   background: var(--bg-control);
 }
 
-.taskLine {
+/* A task and its box (selection/Selection.tsx), which stands where the mark does. */
+.taskLine,
+.memberLine {
+  --box-line-radius: var(--radius-small);
   position: relative;
+}
+
+.memberLine {
+  --box-middle: 12px;
+  --box-height: 28px;
 }
 
 .sidebar .taskMore {
@@ -805,7 +920,18 @@
 }
 
 /* The time makes room for the ···. */
-.taskLine:hover .task > :last-child,
-.taskLineOpen .task > :last-child {
+.taskLine:hover .taskTop > :last-child,
+.taskLine:has(.taskMore:focus-visible) .taskTop > :last-child,
+.taskLineOpen .taskTop > :last-child {
+  visibility: hidden;
+}
+
+/* The × of what a task asks takes the place of its time while the row is pointed at, or the × has the focus. */
+.boxRow:hover .aside {
+  opacity: 1;
+}
+
+.boxRow:hover:has(.aside) .time,
+.boxRow:has(.aside:focus-visible) .time {
   visibility: hidden;
 }

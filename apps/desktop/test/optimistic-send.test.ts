@@ -137,6 +137,7 @@ function mockEngine(
     watchEngine: async (fn: (change: Change) => void) => {
       changeListener = fn
     },
+    write: (params: Record<string, unknown>): unknown => client.request('turn.start', params as never),
     request: async (method: string, params: Record<string, unknown>) => {
       requests.push({ method, params })
       if (method === 'settings.get') return settings
@@ -148,6 +149,7 @@ function mockEngine(
       if (
         method === 'decision.list' ||
         method === 'automation.list' ||
+        method === 'followup.list' ||
         method === 'idea.list' ||
         method === 'preference.list' ||
         method === 'skill.list' ||
@@ -587,6 +589,7 @@ test('NewConversation triggers project.prefetch on mount and window focus only f
     devices: [],
     confirmations: [],
     fromTerminal: [],
+    byBot: [],
     pause: { all: null, pausing: [], kept: 0 },
     backups: [],
   }

@@ -61,8 +61,8 @@ export function DirectLogins({
     <>
       <p className={styles.explain}>
         {capital(server.name)} lets only certain apps sign in, so Claude Code and Codex connect to it themselves, and
-        each login signs in to it by itself. Vecdo never sees those sign-ins. Its tools that may change a file ask you
-        first.
+        each account signs in to it by itself. Vecdo never sees those sign-ins. Its tools that may change a file ask you
+        first, but not where full permission is on.
       </p>
       {server.logins.map((login) => (
         <LoginRow
@@ -213,9 +213,9 @@ function SignInDialog({
           </span>
         </div>
         <p className={styles.text}>
-          Each login signs in to {capital(server.name)} by itself, so it asks once for each. Your browser opens it for
-          one login after the other: choose Allow access there. The next one starts by itself. Use the{' '}
-          {capital(server.name)} account that has your files.
+          Each account signs in to {capital(server.name)} by itself, so it asks once for each. Your browser opens it for
+          one account after the other: choose Allow access there. The next one starts by itself. In{' '}
+          {capital(server.name)}, use the account that has your files.
         </p>
         <div className={styles.steps}>
           {steps.map(({ account, login }, index) => {

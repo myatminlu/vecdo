@@ -1,5 +1,14 @@
-import { type Account, EFFORT_NAMES, type Effort, leftNow, type Project, type ProjectBranch } from '@vecdo/protocol'
-import { recentProjects } from '../shell/plan.ts'
+import {
+  type Account,
+  EFFORT_NAMES,
+  type Effort,
+  leftNow,
+  limitsProblemWords,
+  type Project,
+  type ProjectBranch,
+} from '@vecdo/protocol'
+import { below, folderOf, isSamePath, lastName } from '../../shared/paths.ts'
+import { recentProjects, repositoryName } from '../shell/plan.ts'
 
 // What the screen "New conversation" shows and starts, without React, so that tests can check it.
 
@@ -73,16 +82,21 @@ export function isPicked(place: Place, section: 'from' | 'on', branch: ProjectBr
 export const pick = (section: 'from' | 'on', branch: ProjectBranch): Place =>
   section === 'on' ? { kind: 'on', branch: branch.name } : { kind: 'from', branch: branch.current ? null : branch.name }
 
-/** The last part of a path, like the name of a repository. */
-const nameOf = (path: string) => path.split('/').filter(Boolean).at(-1) ?? path
+/** Where a repository of GitHub is cloned for a project: next to its folder. */
+export const cloneFolder = (project: Pick<Project, 'path'>, url: string): string =>
+  below(folderOf(project.path), repositoryName(url))
+
+/** Whether a folder is that of a project. */
+export const isProject = (folder: string, projects: readonly Pick<Project, 'path'>[]): boolean =>
+  projects.some(({ path }) => isSamePath(path, folder))
 
 /**
  * The label of the button of the repositories a new task changes: the main one, the folder of the project, and those of
  * the others that are chosen, like "Only app" or "app + backend". Those no longer of the project are left out.
  */
 export function repositoriesLabel(chosen: readonly string[], project: Project): string {
-  const main = nameOf(project.path)
-  const names = chosen.filter((path) => project.repositories.includes(path)).map(nameOf)
+  const main = lastName(project.path)
+  const names = chosen.filter((path) => project.repositories.includes(path)).map(lastName)
   if (names.length === 0) return `Only ${main}`
   if (names.length === 1) return `${main} + ${names[0]}`
   return `${main} + ${names.length} more`
@@ -126,7 +140,8 @@ export function modelLabel(account: Account, model: string, effort: Effort | nul
 
 /**
  * What is left, in percent: of the plan of a login for the model, or of the monthly budget of an API key. `null` when it
- * is not known, like for a login that is not signed in or that could not be asked for a while.
+ * was never said, like for a login that is not signed in. Of a login that could not be asked for a while it is what it had
+ * then, which `usageAge` says: a place that shows it says both.
  */
 export function usageLeft(account: Account, model: string | null, now = Date.now()): number | null {
   if (account.kind === 'key') {
@@ -134,6 +149,25 @@ export function usageLeft(account: Account, model: string | null, now = Date.now
     return Math.max(0, Math.min(100, ((account.budget - account.spent) / account.budget) * 100))
   }
   if (!account.info?.signedIn || account.info.limits.length === 0) return null
-  const { left, sure } = leftNow(account, model, now)
-  return sure ? left : null
+  return leftNow(account, model, now).left
 }
+
+/** That what is left of a login is an old figure, or none at all yet, and why. `at`: when it was said. */
+export interface UsageAge {
+  at: number | null
+  why: string | null
+}
+
+/** `null` while `usageLeft` is what is left now, and for what has no limits. */
+export function usageAge(account: Account, model: string | null, now = Date.now()): UsageAge | null {
+  const { info, kind } = account
+  if (kind === 'key' || !info?.signedIn) return null
+  if (info.limits.length === 0)
+    return info.limitsAt === null ? { at: null, why: limitsProblemWords(account, now) } : null
+  const { sure, at } = leftNow(account, model, now)
+  return sure ? null : { at, why: limitsProblemWords(account, now) }
+}
+
+/** Whether nothing is left now, so that a message would only stop at the limit. An old 0% is no reason to hold one up. */
+export const isEmpty = (account: Account, model: string | null, now = Date.now()): boolean =>
+  (usageLeft(account, model, now) ?? 1) <= 0 && usageAge(account, model, now) === null

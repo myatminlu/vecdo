@@ -1,11 +1,13 @@
-import type { Storage, StorageClean, TaskSecret } from '@vecdo/protocol'
+import { type Chat, type Storage, type StorageClean, stayedText, type TaskSecret } from '@vecdo/protocol'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import iconDisclosure from '../assets/icon-disclosure.svg'
 import { bridge } from '../engine.ts'
 import { relativeDay } from '../new-conversation/plan.ts'
-import { Button, Icon, projectIcon, Toggle } from '../parts/parts.tsx'
+import { Button, HiddenMark, Icon, projectIcon, Toggle } from '../parts/parts.tsx'
+import { useArchive } from '../shell/archiving.tsx'
 import { CleanUpTasks } from '../shell/CleanUpTasks.tsx'
-import { tasksOf } from '../shell/plan.ts'
+import { hiddenWords, isHidden } from '../shell/hiding.ts'
+import { type Task, tasksOf } from '../shell/plan.ts'
 import { type EngineState, useEngineData } from '../state/engine-state.ts'
 import { REVEAL_LABEL } from '../task/places.tsx'
 import { KeptForUndo } from './KeptForUndo.tsx'
@@ -13,9 +15,20 @@ import page from './page.module.css'
 import { shortPath } from './plan.ts'
 import { SettingsHeading, SettingsList, SettingsRow } from './rows.tsx'
 import own from './StoragePage.module.css'
-import { formatBytes, projectBytes, type StorageLine, storageLines, unusedTasks } from './storage.ts'
+import {
+  cleanedNote,
+  compactDetail,
+  formatBytes,
+  projectBytes,
+  type StorageLine,
+  storageLines,
+  unusedDetail,
+  unusedTasks,
+} from './storage.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+const isWorking = (status: Chat['status']) => status === 'running' || status === 'waiting'
 
 /** The list of the secrets is asked for again at most so often while the page is open. */
 const ASK_SECRETS_EVERY_MS = 1_000
@@ -27,9 +40,12 @@ const ASK_SECRETS_EVERY_MS = 1_000
  */
 export function StoragePage({
   state,
+  onHide,
   onTaskGone,
 }: {
   state: EngineState
+  /** Only takes tasks out of the lists, instead of their folders off the disk. */
+  onHide: (tasks: Task[]) => void
   /** A task was archived here. Its tab closes. */
   onTaskGone: (workspaceId: string) => void
 }) {
@@ -100,9 +116,9 @@ export function StoragePage({
     setProblem(null)
     setNote(null)
     client.request('storage.clean', { what, ...(workspaceIds ? { workspaceIds } : {}) }).then(
-      ({ freed }) => {
+      (cleaned) => {
         setCleaning(null)
-        setNote(freed > 0 ? `${formatBytes(freed)} freed.` : 'Nothing was left to free.')
+        setNote(cleanedNote(cleaned, projectNameOf, titleOf))
         measure()
       },
       (error: unknown) => {
@@ -113,16 +129,56 @@ export function StoragePage({
   }
 
   const tasks = tasksOf(data.workspaces, data.chats)
+  const taskOf = (workspaceId: string) => tasks.find(({ workspace }) => workspace.id === workspaceId)
   const titleOf = (workspaceId: string) =>
-    tasks.find(({ workspace }) => workspace.id === workspaceId)?.chat.title ??
-    data.workspaces.find(({ id }) => id === workspaceId)?.name ??
-    'A task'
+    taskOf(workspaceId)?.chat.title ?? data.workspaces.find(({ id }) => id === workspaceId)?.name ?? 'A task'
+  const projectNameOf = (projectId: string) => data.projects.find(({ id }) => id === projectId)?.name ?? 'A project'
+  const stayed = stayedText(
+    (storage?.stayed ?? []).map(({ workspaceId, why }) => ({ name: titleOf(workspaceId), why })),
+  )
   const all = storage?.projects.flatMap((project) => project.tasks) ?? []
-  const built = all.filter(({ busy, built: size }) => !busy && size > 0)
+  const archiving = useArchive({
+    client,
+    onArchived: ({ id }) => {
+      onTaskGone(id)
+      setNote(
+        `${formatBytes(all.find(({ workspaceId }) => workspaceId === id)?.bytes ?? 0)} cleaned up. The task is archived.`,
+      )
+      measure()
+    },
+    onHide: ({ id }) => onHide(tasks.filter(({ workspace }) => workspace.id === id)),
+    onProblem: (error) => setProblem(messageOf(error)),
+  })
+  const archive = (workspaceId: string) => {
+    setCleaning(`archive:${workspaceId}`)
+    setProblem(null)
+    setNote(null)
+    const task = taskOf(workspaceId)
+    void archiving
+      .archive({ id: workspaceId, title: titleOf(workspaceId), hidden: task !== undefined && isHidden(task) })
+      .then(() => setCleaning(null))
+  }
+  // By the chats as they are now, not as they were when it was measured: the folders of a task that works are left alone.
+  const inWork = new Set(chats.flatMap(({ workspaceId, status }) => (isWorking(status) ? [workspaceId] : [])))
+  const isBusy = (id: string) => inWork.has(id)
+  const built = all.filter(({ workspaceId, built: size }) => !isBusy(workspaceId) && size > 0)
   const builtBytes = built.reduce((sum, { built: size }) => sum + size, 0)
-  const unused = storage ? unusedTasks(storage, data.workspaces, data.chats) : []
-  const unusedBytes = unused.reduce((sum, { bytes }) => sum + bytes, 0)
+  // The chat of Vecdo Bot is no task, and the engine never archives it.
+  const workspaces = data.workspaces.filter(({ id }) => id !== data.bot?.workspaceId)
+  const unused = storage ? unusedTasks(storage, workspaces, data.chats) : { tasks: [], open: 0, hidden: 0 }
+  const unusedBytes = unused.tasks.reduce((sum, { bytes }) => sum + bytes, 0)
   const backups = storage?.projects.reduce((sum, project) => sum + project.backups + project.history, 0) ?? 0
+  // What the engine does not say of one project, it says of none.
+  const doubled = storage?.projects.reduce<number | undefined>(
+    (sum, project) => (project.doubled === undefined ? sum : (sum ?? 0) + project.doubled),
+    undefined,
+  )
+  const working = (storage?.projects ?? [])
+    .filter(
+      ({ doubled, projectId }) =>
+        doubled && data.workspaces.some((task) => task.projectId === projectId && inWork.has(task.id)),
+    )
+    .map(({ projectId }) => projectNameOf(projectId))
   const button = (key: string, label: string, what: StorageClean, enabled = true, workspaceIds?: string[]) => (
     <Button
       look="secondary"
@@ -180,7 +236,8 @@ export function StoragePage({
               />
               <SettingsRow
                 name="Clean up finished tasks by itself"
-                detail="Only those that nobody used for 3 days and that leave nothing behind. Restore brings them back."
+                detail={`Only those that nobody used for 3 days and that leave nothing behind. Restore brings them back.${stayed ? ` ${stayed}` : ''}`}
+                wrap={stayed !== null}
                 control={
                   <Toggle
                     label="Clean up finished tasks by itself"
@@ -204,17 +261,14 @@ export function StoragePage({
               />
               <SettingsRow
                 name={`Tasks nobody used for 30 days${unusedBytes > 0 ? ` · ${formatBytes(unusedBytes)}` : ''}`}
-                detail={
-                  unused.length > 0
-                    ? `${unused.length} ${unused.length === 1 ? 'task is' : 'tasks are'} archived: their folders go, their chats, branches and changes stay, and Restore brings them back.`
-                    : 'None. Archived tasks have no folders.'
-                }
+                detail={unusedDetail(unused)}
+                wrap={unused.open + unused.hidden > 0}
                 control={button(
                   'unused',
                   'Archive',
                   'unused',
-                  unused.length > 0,
-                  unused.map(({ workspaceId }) => workspaceId),
+                  unused.tasks.length > 0,
+                  unused.tasks.map(({ workspaceId }) => workspaceId),
                 )}
               />
               {storage.copies > 0 && (
@@ -232,8 +286,9 @@ export function StoragePage({
                 />
               )}
               <SettingsRow
-                name={`Backups · ${formatBytes(backups)}`}
-                detail="What deleted tasks left in them goes. Undo stays for the others."
+                name={`Backups and histories · ${formatBytes(backups)}`}
+                detail={compactDetail(doubled, working)}
+                wrap
                 control={button('backups', 'Compact', 'backups', backups > 0)}
               />
             </SettingsList>
@@ -244,7 +299,7 @@ export function StoragePage({
               measured={storage.kept}
               busy={cleaning !== null || measuring}
               onFreed={(freed) => {
-                setNote(freed > 0 ? `${formatBytes(freed)} freed.` : 'Nothing was left to free.')
+                setNote(freed > 0 ? `${formatBytes(freed)} cleaned up.` : 'Nothing was left to free.')
                 measure()
               }}
             />
@@ -280,34 +335,27 @@ export function StoragePage({
                         {measured.tasks.map((task) => (
                           <div key={task.workspaceId} className={own.task}>
                             <span className={own.taskText}>
-                              <span className={own.taskName}>{titleOf(task.workspaceId)}</span>
+                              <span className={own.taskTitle}>
+                                <span className={own.taskName}>{titleOf(task.workspaceId)}</span>
+                                <HiddenMark words={hiddenIn(taskOf(task.workspaceId))} />
+                              </span>
                               <span className={own.taskDetail}>
                                 {formatBytes(task.bytes)}
                                 {task.built > 0 ? `, of which ${formatBytes(task.built)} installed and built` : ''}
-                                {task.busy ? ' · works now' : ''}
+                                {isBusy(task.workspaceId) ? ' · in the middle of its work' : ''}
                               </span>
                             </span>
-                            {button(`built:${task.workspaceId}`, 'Clean', 'built', task.built > 0 && !task.busy, [
-                              task.workspaceId,
-                            ])}
+                            {button(
+                              `built:${task.workspaceId}`,
+                              'Clean',
+                              'built',
+                              task.built > 0 && !isBusy(task.workspaceId),
+                              [task.workspaceId],
+                            )}
                             <Button
                               look="ghost"
-                              disabled={task.busy || cleaning !== null || measuring}
-                              onClick={() => {
-                                setCleaning(`archive:${task.workspaceId}`)
-                                client.request('workspace.archive', { id: task.workspaceId }).then(
-                                  () => {
-                                    setCleaning(null)
-                                    onTaskGone(task.workspaceId)
-                                    setNote(`${formatBytes(task.bytes)} freed. The task is archived.`)
-                                    measure()
-                                  },
-                                  (error: unknown) => {
-                                    setCleaning(null)
-                                    setProblem(messageOf(error))
-                                  },
-                                )
-                              }}
+                              disabled={isBusy(task.workspaceId) || cleaning !== null || measuring}
+                              onClick={() => archive(task.workspaceId)}
                             >
                               {cleaning === `archive:${task.workspaceId}` ? 'Archiving…' : 'Archive'}
                             </Button>
@@ -362,6 +410,7 @@ export function StoragePage({
           client={client}
           data={data}
           projectId={null}
+          onHide={onHide}
           onTaskGone={onTaskGone}
           onClose={() => {
             setReviewing(false)
@@ -369,9 +418,12 @@ export function StoragePage({
           }}
         />
       )}
+      {archiving.dialog}
     </div>
   )
 }
+
+const hiddenIn = (task: Task | undefined) => (task ? hiddenWords(task) : null)
 
 /**
  * What takes the space, largest first: a name with what it is, its size, and a thin bar on one baseline in one neutral

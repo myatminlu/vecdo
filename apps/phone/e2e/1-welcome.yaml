@@ -1,0 +1,45 @@
+appId: dev.vecdo.phone
+name: The first page speaks both languages, and says what cannot be done yet
+---
+- launchApp:
+    clearState: true
+- runFlow:
+    file: parts/opened.yaml
+    env:
+      SHOWS: try
+- assertVisible: Connect my Mac
+- takeScreenshot: 1-welcome
+- tapOn:
+    id: language
+- extendedWaitUntil:
+    visible: မြန်မာ
+    timeout: 15000
+- takeScreenshot: 1-languages
+- tapOn: မြန်မာ
+- extendedWaitUntil:
+    visible: Mac နဲ့ ချိတ်မယ်
+    timeout: 15000
+- takeScreenshot: 1-welcome-my
+- tapOn:
+    id: language
+- tapOn: English
+- extendedWaitUntil:
+    visible: Connect my Mac
+    timeout: 15000
+- tapOn:
+    id: connect
+- extendedWaitUntil:
+    visible:
+      id: not-yet
+    timeout: 30000
+- takeScreenshot: 1-connect
+- tapOn:
+    id: try
+- extendedWaitUntil:
+    visible:
+      id: sentence
+    timeout: 30000
+# Nobody takes these tasks for their own.
+- assertVisible:
+    id: made-up
+- takeScreenshot: 1-home

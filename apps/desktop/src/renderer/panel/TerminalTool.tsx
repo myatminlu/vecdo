@@ -3,8 +3,10 @@ import { FitAddon } from '@xterm/addon-fit'
 import { type ITheme, Terminal } from '@xterm/xterm'
 import { useEffect, useRef, useState } from 'react'
 import { useTheme } from '../appearance/prefs.ts'
+import { bridge } from '../engine.ts'
 import type { EngineState } from '../state/engine-state.ts'
 import styles from './TerminalTool.module.css'
+import { clipboardKey } from './terminal-keys.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -98,6 +100,18 @@ export function TerminalTool({
       })
       const fit = new FitAddon()
       terminal.loadAddon(fit)
+      terminal.attachCustomKeyEventHandler((event) => {
+        const what = clipboardKey(event, terminal.hasSelection(), bridge?.platform ?? 'darwin')
+        if (!what) return true
+        // The browser itself pastes, which the terminal hears, unless the terminal takes the key.
+        if (what === 'copy' && event.type === 'keydown') {
+          event.preventDefault()
+          if (terminal.hasSelection()) void navigator.clipboard.writeText(terminal.getSelection())
+          // So that the next Ctrl+C stops the program.
+          terminal.clearSelection()
+        }
+        return false
+      })
       terminal.open(parent)
       shown.current = terminal
       stops.push(() => {
@@ -136,7 +150,6 @@ export function TerminalTool({
           ended = false
           opened = false
           state.terminalOf(workspaceId, true)
-          focusOnStart.current = true
           setShell((count) => count + 1)
         } else if (opened) client.request('terminal.write', { id, data }).catch(() => {})
       })
@@ -160,6 +173,8 @@ export function TerminalTool({
       .then(() => !gone && start())
     return () => {
       gone = true
+      // The one that comes in its place, like with a new connection, has the keys only when this one had them.
+      if (shown.current) focusOnStart.current = parent.contains(document.activeElement)
       for (const stop of stops.reverse()) stop()
     }
   }, [state, workspaceId, shell])

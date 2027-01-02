@@ -19,6 +19,47 @@
   margin: 0;
 }
 
+/* How many there are, and the button that sorts them, close to the list. */
+.sort {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: -6px;
+}
+
+.sortNote {
+  composes: meta quiet from "../type.module.css";
+  flex: 1;
+  min-width: 0;
+}
+
+.sortButton {
+  composes: uiMedium main from "../type.module.css";
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px 0 10px;
+  border: none;
+  border-radius: 8px;
+  background: var(--bg-control);
+  white-space: nowrap;
+}
+
+.sortButton:disabled {
+  opacity: 0.4;
+}
+
+.sortButton:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}
+
+.sortWord {
+  composes: ui quiet from "../type.module.css";
+}
+
 /* Only the list scrolls: what happens and the button stay in sight. */
 .list {
   display: flex;

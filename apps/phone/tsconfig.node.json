@@ -1,0 +1,15 @@
+{
+  // The tests, the script that looks at the app of Android, and what stands beside the flows. They run on a computer, so
+  // what they need beside the app comes from what the root installed.
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "module": "preserve",
+    "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+    "lib": ["ES2024", "DOM", "DOM.Iterable"],
+    "types": ["node"],
+    "typeRoots": ["../engine/node_modules/@types"],
+    "paths": { "@/*": ["./src/*"] }
+  },
+  "include": ["e2e", "scripts", "test", "vitest.config.mts"]
+}

@@ -117,6 +117,12 @@ export function noteStartFailure(said: string): void {
   }
 }
 
+/**
+ * Whether a CLI ended because Windows started nothing in the guard, as the helper says it (`guarded` in main.rs). It has
+ * tried for a moment by itself then, so what is in the way stays there until the user does something about it.
+ */
+export const isGuardFailure = (said: string): boolean => /^Could not start the program in the guard: /m.test(said)
+
 /** What `noteStartFailure` noted since the engine started, the newest last. */
 export const startFailures = (): string[] => [...failedStarts]
 
@@ -125,6 +131,13 @@ export const startFailures = (): string[] => [...failedStarts]
  * when it is stopped, and when the engine ends, because Node.js ends the processes it started.
  */
 export const inJob = (helper: string, command: string[]): string[] => [helper, 'run', '--', ...command]
+
+/** The program that a command starts in the end, also in a job of the helper and in its guard. */
+export function programIn(command: string[]): string {
+  const [file = '', verb] = command
+  const from = win32.basename(file).toLowerCase() === NAME && verb === 'run' ? command.indexOf('--') : -1
+  return from < 0 ? file : programIn(command.slice(from + 1))
+}
 
 /** A whole command line in a job of the helper, for cmd.exe, which reads its line in its own way. */
 export const lineInJob = (helper: string, line: string): string[] => [helper, 'run', '--line', line]

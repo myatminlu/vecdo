@@ -8,7 +8,14 @@ import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
-import { askedAbout, GIT_SHELL_IN_WINDOWS_GUARD, instructions, STYLE_EVERYWHERE } from '../src/instructions.ts'
+import {
+  askedAbout,
+  cutOff,
+  GIT_SHELL_IN_WINDOWS_GUARD,
+  instructions,
+  LINKS_IN_WINDOWS_GUARD,
+  STYLE_EVERYWHERE,
+} from '../src/instructions.ts'
 import { TOOLS } from '../src/task-tools.ts'
 import { addAccount, collect, connect, ended, temporaryFolder, temporaryRepository } from './helpers.ts'
 
@@ -171,7 +178,7 @@ test('the notes tell what was asked, done and decided', async () => {
   const { 'decisions.md': decisions, 'tasks.md': tasks } = await notes({ projectId: project.id })
   expect(decisions).toMatch(/Price: \*\*Which currency\?\*\* Kyat/)
   expect(decisions).not.toContain('Push') // permissions are not decisions about the project
-  expect(tasks).toMatch(/`vecdo\/price`, finished, .*: Show the price\n {2}Result: ok\n\n?- `vecdo\/tax`/)
+  expect(tasks).toMatch(/`vecdo\/price`, last turn finished, .*: Show the price\n {2}Result: ok\n\n?- `vecdo\/tax`/)
 })
 
 test('a password in a message reaches its agent, but the notes have it hidden, and what the agent writes is kept', async () => {
@@ -482,7 +489,10 @@ test('agents hear about the other repositories of the product, which they may re
   const backend = temporaryRepository()
   const web = await client.request('project.add', { id: randomUUID(), path: temporaryRepository() })
   const set = (paths: string[]) => client.request('project.repositories', { projectId: project.id, paths })
-  expect((await set([backend, web.path, backend])).repositories).toEqual([backend, web.path])
+  // Windows tells no capitals from small letters: the same folder comes in once, and stays as the project has it.
+  const again = (path: string) => (process.platform === 'win32' ? path.toUpperCase() : path)
+  expect((await set([backend, web.path, again(backend)])).repositories).toEqual([backend, web.path])
+  expect((await set([again(backend), web.path])).repositories).toEqual([backend, web.path])
   expect((await client.request('project.list', {})).find(({ id }) => id === project.id)?.repositories).toEqual([
     backend,
     web.path,
@@ -498,6 +508,7 @@ test('agents hear about the other repositories of the product, which they may re
   await expect(set(['backend'])).rejects.toMatchObject({ code: 'invalid', message: 'Give the whole path of backend' })
   await expect(set([join(backend, 'missing')])).rejects.toMatchObject({ code: 'not_found' })
   await expect(set([project.path])).rejects.toMatchObject({ code: 'invalid' })
+  await expect(set([again(project.path)])).rejects.toMatchObject({ code: 'invalid' })
   mkdirSync(join(project.path, 'inside'))
   await expect(set([join(project.path, 'inside')])).rejects.toMatchObject({ code: 'invalid' })
   expect((await set([])).repositories).toEqual([])
@@ -572,7 +583,7 @@ test('agents hear what Update from main is, and that a question about main is ab
   expect(Math.min(...reads)).toBeGreaterThan(-1)
   expect(unknown.indexOf('`git remote show origin` asks the server itself')).toBeGreaterThan(Math.max(...reads))
   expect(unknown).toContain(
-    'use it only when those two do not tell, and when it asks for a login, leave it and ask the user which branch it is',
+    'use it only when those two do not tell, and when it asks for a sign-in, leave it and ask the user which branch it is',
   )
   expect(unknown).toContain('Without one, it is a branch of the repository itself, which `git branch` lists.')
   expect(unknown).toContain(
@@ -594,6 +605,14 @@ test('in the guard of Windows an agent is told what to do when git cannot start 
   const onWindows = process.platform === 'win32'
   expect(instructions(null, none).includes(GIT_SHELL_IN_WINDOWS_GUARD)).toBe(onWindows)
   expect(instructions(null, none, [], null, [], 'full')).not.toContain(GIT_SHELL_IN_WINDOWS_GUARD)
+})
+
+// Windows lets nothing in a container link folders, so every install of pnpm and of the workspaces of npm fails there.
+test('in the guard of Windows an agent is told how to install what links folders', () => {
+  const none = { all: '', project: '', style: '' }
+  expect(LINKS_IN_WINDOWS_GUARD).toContain('Run exactly that command with run_outside_guard')
+  expect(instructions(null, none).includes(LINKS_IN_WINDOWS_GUARD)).toBe(process.platform === 'win32')
+  expect(instructions(null, none, [], null, [], 'full')).not.toContain(LINKS_IN_WINDOWS_GUARD)
 })
 
 test('in a repository without a server and without main or master, the agent is not told of a server', async () => {
@@ -638,6 +657,8 @@ test('every agent understands by itself when the user wants to see it first, and
     'Start it without a window or in the background, like the emulator with -no-window',
   )
   expect(input.instructions).toContain('do not type them: ask the user to do it themselves')
+  // No agent says that it is a person.
+  expect(input.instructions).toContain('like "Verify you are human": do not press it, and ask them')
   // It is the browser for every check, also where a skill or a habit says another, as the owner decided on 2026-12-10:
   // the screenshots go into the chat, and a password never does.
   expect(input.instructions).toContain('The browser of this task is the browser for every check that you do yourself')
@@ -769,4 +790,13 @@ test('the work goes on when the notes cannot be written', async () => {
   expect(events.at(-1)).toEqual({ type: 'turn.finished' })
   expect(noticesIn(events)[0]).toContain('could not be written')
   expect(input.instructions).not.toContain('brief.md')
+})
+
+test('an agent whose turn was stopped hears who stopped it, and never that the user did what another agent did', () => {
+  const turn = { status: 'stopped' } as Parameters<typeof cutOff>[1]
+  const command: TurnEvent = { type: 'tool.started', id: 'a', kind: 'command', title: 'npm run migrate' }
+  const said = (more: object = {}) => cutOff('Your', turn, [command, { type: 'turn.stopped', by: 'user', ...more }])
+  expect(said()).toContain('Your last turn was cut off by the user.')
+  expect(said({ byTask: true })).toContain('Your last turn was cut off by the agent of another task.')
+  expect(said({ byTask: true, byBot: true })).toContain('Your last turn was cut off by Vecdo Bot.')
 })

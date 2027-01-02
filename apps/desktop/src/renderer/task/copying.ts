@@ -1,5 +1,5 @@
-import { findStatus, type StatusSection } from '@vecdo/protocol'
-import { type Chip, CLIP_TYPE, chipOf, clipOf, type Part, plainOf } from '../composer/chips.ts'
+import { findStatus, type StatusSection, taskIdOf, withoutTaskLinks } from '@vecdo/protocol'
+import { type Chip, CLIP_TYPE, chipOf, clipOf, type Part, plainOf, wordOf } from '../composer/chips.ts'
 import { decodedUrl, readableUrl } from './markdown.ts'
 
 // What a copy from the chat puts on the clipboard, as the owner asked on 2026-12-10: words that are ready to paste into
@@ -75,6 +75,12 @@ const FOLLOWING = 4
 
 /** Elements whose words are not what they show, or nothing to copy. */
 const NEVER = new Set(['SCRIPT', 'STYLE', 'TEMPLATE', 'NOSCRIPT', 'SVG', 'CANVAS', 'IFRAME', 'TEXTAREA', 'SELECT'])
+/** Where a link leads. `null` for the name of a task, which opens only in Vecdo: a copy has its words alone. */
+function pageOf(link: Element): string | null {
+  const href = link.getAttribute('href')
+  return href && taskIdOf(href) ? null : href
+}
+
 const MARKS: Record<string, Mark> = {
   STRONG: 'strong',
   B: 'strong',
@@ -101,6 +107,12 @@ function blocksOfRange(range: Range): Block[] {
   const reader = new Reader(range)
   const root = reader.rootOf(range.commonAncestorContainer)
   return root ? reader.blocksOfRoot(root) : []
+}
+
+/** The words of a selection in an element, as a copy of them has them, for a reply to only these. */
+export function wordsIn(range: Range, element: Element): string {
+  if (!touches(range, element)) return ''
+  return plainOf(partsOf(blocksOfRange(partIn(range, element))), NONE.fromOf, NONE.home).trim()
 }
 
 /** The blocks of the whole of an element, like an answer for Copy at the end of its turn. */
@@ -424,9 +436,14 @@ class Reader {
   /** An element among words: a mark, a link, a chip, a picture, a tick box, or more words. */
   #inline(element: Element, words: Words): void {
     const tag = element.tagName
+    const href = tag === 'A' ? pageOf(element) : null
     const said = element.getAttribute('data-copy-text')
     if (said !== null) {
-      if (this.#hasSelectedWords(element)) words.text(said, 'pre')
+      if (!this.#hasSelectedWords(element)) return
+      // A link that shows less than was written, like the number of a pull request, stays one.
+      if (href) words.open({ kind: 'link', href, whole: true, children: [] })
+      words.text(said, 'pre')
+      if (href) words.close()
       return
     }
     const chip = element.getAttribute('data-chip')
@@ -451,7 +468,6 @@ class Reader {
     const block = this.#isBlock(element)
     if (block) words.break()
     const mark = MARKS[tag]
-    const href = tag === 'A' ? element.getAttribute('href') : null
     if (mark) words.open({ kind: 'mark', tag: mark, children: [] })
     else if (href) words.open({ kind: 'link', href, whole: this.#isWhole(element), children: [] })
     this.#inlineChildren(element, words)
@@ -707,7 +723,11 @@ function linesOf(words: Inline[]): Part[][] {
 function flat(words: Inline[]): string {
   return linesOf(words)
     .map((line) =>
-      line.map((part) => (typeof part === 'string' ? part : part.k === 'file' ? part.name : part.path)).join(''),
+      line
+        .map((part) =>
+          typeof part === 'string' ? part : part.k === 'file' ? part.name : part.k === 'ref' ? wordOf(part) : part.path,
+        )
+        .join(''),
     )
     .join(' ')
 }
@@ -878,9 +898,10 @@ export function statusBlocks(status: StatusSection[]): Block[] {
 
 /**
  * The Markdown of an answer as the agent wrote it, for Copy with ⌥, with where the task stands as points in Markdown
- * instead of the data of its block, which only Vecdo reads.
+ * instead of the data of its block, and tasks by their names alone: their ids only Vecdo reads.
  */
-export function markdownOf(text: string): string {
+export function markdownOf(written: string): string {
+  const text = withoutTaskLinks(written)
   const found = findStatus(text)
   if (!found || found.end === null || !found.status) return text
   const status = found.status

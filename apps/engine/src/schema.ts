@@ -2,7 +2,10 @@ import type {
   About,
   AccountInfo,
   Attachment,
+  AuthorityClass,
   AutomationTrigger,
+  BudgetTold,
+  CardWords,
   Check,
   CiCommand,
   DeciderCouncil,
@@ -10,7 +13,9 @@ import type {
   DeciderMerge,
   DeciderTrace,
   Decision,
+  DecisionCategory,
   DecisionOption,
+  DoneBy,
   FailureReason,
   FoundChat,
   News,
@@ -21,14 +26,37 @@ import type {
   TaskRepository,
   TextChip,
   TrashItem,
+  TriedInGuard,
   TurnEvent,
+  Workspace,
 } from '@vecdo/protocol'
 import { sql } from 'drizzle-orm'
+import type { Where } from './databases.ts'
+import type { DatabaseAt } from './databases-taken.ts'
+import type { IdeaAddition } from './idea-additions.ts'
 
 /**
  * What the watcher of an automation knows, kept between its looks: when it looked last, the keys of what it has seen,
  * the ETags of GitHub, which make a look that finds nothing new free, and what it found that waits for a run.
  */
+/** Text from outside that the agent of a chat has read (`Store.markOutside`). */
+export interface Outside {
+  /** The first time, and what. */
+  at: number
+  what: string
+  /** The same of the last time, where that was another one. */
+  last?: number
+  lastWhat?: string
+  /** Who read it from outside, each with when that was last: other chats by their ids, and "" for this one itself. */
+  from?: Record<string, number>
+}
+
+/** What came only with words of Vecdo Bot, which holds while the agent works on these (outside-mark.ts). */
+export interface OutsideByBot extends Outside {
+  /** The last event of the chat before the newest of them. */
+  after: number
+}
+
 export interface WatchState {
   checkedAt: number
   seen: string[]
@@ -53,6 +81,24 @@ const CATEGORIES = [
   'guard',
   'signIn',
 ] as const
+const PASSED_BY = [
+  'fullPermission',
+  'words',
+  'fullAccess',
+  'always',
+  'task',
+  'bypass',
+  'guard',
+  'settings',
+  'kept',
+  'here',
+  'green',
+  'budget',
+  'read',
+  'looks',
+  'own',
+  'left',
+] as const
 
 /** One row per setting that was changed. */
 export const settings = sqliteTable('setting', {
@@ -69,6 +115,8 @@ export const accounts = sqliteTable('account', {
     .notNull()
     .default('login'),
   budget: real(),
+  /** What was told of that budget last, see `Account.budgetTold`. */
+  budgetTold: text('budget_told', { mode: 'json' }).$type<BudgetTold>(),
   /** The last 4 letters of an API key. The key itself is in the keychain. */
   keyHint: text('key_hint'),
   createdAt: integer('created_at').notNull(),
@@ -108,8 +156,21 @@ export const projects = sqliteTable('project', {
   access: text({ enum: ['guarded', 'full'] })
     .notNull()
     .default('guarded'),
+  /**
+   * The user left it out of Full access for every project (`Settings.fullAccess`): they chose the guard for it, and that
+   * counts more, also after they turn that off and on again.
+   */
+  keptGuarded: integer('kept_guarded', { mode: 'boolean' }).notNull().default(false),
+  /** Full permission in this project alone, which counts only with the signature of an app. `null`: as in the settings. */
+  fullPermission: integer('full_permission', { mode: 'boolean' }),
   /** This computer, the place for chats about no folder, in a folder of Vecdo's own. At most one. */
   computer: integer({ mode: 'boolean' }).notNull().default(false),
+  /**
+   * Since when Vecdo Bot leads all its tasks for the user, and until when (`null`: until they take it back). Both count
+   * only with the signature of their app (`handedProjectSubject`).
+   */
+  handedAt: integer('handed_at'),
+  handedUntil: integer('handed_until'),
   /** Since when Vecdo has forgotten it, with its tasks. The row stays for what its tasks cost. */
   removedAt: integer('removed_at'),
 })
@@ -131,11 +192,25 @@ export const workspaces = sqliteTable(
     repositories: text({ mode: 'json' }).$type<TaskRepository[]>().notNull().default([]),
     /** The main chat that split this task off and manages it, `null` for a task of its own. */
     leadChatId: text('lead_chat_id'),
+    /**
+     * Since when Vecdo Bot leads it for the user, and until when (`null`: until they take it back). Both count only with
+     * the signature of their app (`handedSubject`).
+     */
+    handedAt: integer('handed_at'),
+    handedUntil: integer('handed_until'),
+    /** Since when the user keeps it for themselves although Vecdo Bot leads its project or its main chat. */
+    keptAt: integer('kept_at'),
+    /** Who was chosen to manage the tasks of this main chat while Vecdo Bot leads it (managing.ts), `null`: nobody chose. */
+    manager: text({ mode: 'json' }).$type<NonNullable<Workspace['manager']>>(),
     /** The automation that started this task as one of its runs. */
     automationId: text('automation_id'),
     createdAt: integer('created_at').notNull(),
     /** Since when it is archived: out of the sidebar, its folder removed, what it had kept in the backups. */
     archivedAt: integer('archived_at'),
+    /** Since when the lists leave it out, as the user asked. Nothing of it stops, moves or goes. */
+    hiddenAt: integer('hidden_at'),
+    /** Whether it needed the user then, or a problem had stopped it: they knew, so only what is newer comes up. */
+    hiddenNeeds: integer('hidden_needs', { mode: 'boolean' }).notNull().default(false),
     /** Since when it is deleted, with its chats. The rows stay for what its turns cost, their events go. */
     deletedAt: integer('deleted_at'),
   },
@@ -155,6 +230,24 @@ export const madeBranches = sqliteTable(
     /** The folder of the task in which it made it, its own or that of another repository. */
     path: text().notNull(),
     branch: text().notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.workspaceId, t.path, t.branch] })],
+)
+
+/**
+ * The branches of which the engine saw that a task made them itself and stood on them, so that a pull request from one
+ * can be the task's own (own-branches.ts). Unlike those above, they open nothing in a guard.
+ */
+export const ownBranches = sqliteTable(
+  'own_branch',
+  {
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspaces.id),
+    path: text().notNull(),
+    branch: text().notNull(),
+    /** When the turn began in which it was made: it was not there before. */
+    since: integer().notNull(),
   },
   (t) => [primaryKey({ columns: [t.workspaceId, t.path, t.branch] })],
 )
@@ -181,6 +274,10 @@ export const chats = sqliteTable(
     titledAt: integer('titled_at'),
     /** The newest event that the user has seen in an app, so that every app shows the same chats as new. */
     readSeq: integer('read_seq').notNull().default(0),
+    /** Since when what its agent asks for may be what a text from outside wanted, like a page of the web (authority.ts). */
+    outside: text({ mode: 'json' }).$type<Outside>(),
+    /** The same of what came only with words of Vecdo Bot, which holds while its agent works on these. */
+    outsideByBot: text('outside_by_bot', { mode: 'json' }).$type<OutsideByBot>(),
   },
   (t) => [index('chat_workspace').on(t.workspaceId)],
 )
@@ -226,7 +323,9 @@ export const turns = sqliteTable(
     byDecider: integer('by_decider', { mode: 'boolean' }).notNull().default(false),
   },
   (t) => [
-    index('turn_chat').on(t.chatId),
+    // With the time, so that the last turn of a chat is found without reading and sorting all of them: every list of
+    // chats asks for it, and timers ask for these lists.
+    index('turn_chat').on(t.chatId, t.createdAt),
     index('turn_created').on(t.createdAt),
     // Two turns at once would write to the same agent session.
     uniqueIndex('turn_one_running_per_chat').on(t.chatId).where(sql`${t.status} = 'running'`),
@@ -264,7 +363,7 @@ export const usages = sqliteTable(
       .notNull()
       .references(() => accounts.id),
     model: text().notNull(),
-    kind: text({ enum: ['turn', 'review', 'decider', 'title'] }).notNull(),
+    kind: text({ enum: ['turn', 'review', 'decider', 'title', 'check'] }).notNull(),
     at: integer().notNull(),
     input: integer().notNull(),
     cacheRead: integer('cache_read').notNull(),
@@ -361,8 +460,130 @@ export const decisions = sqliteTable(
     lasting: text({ mode: 'json' }).$type<Decision['lasting']>().notNull().default({}),
     /** What Vecdo Bot would answer, which it only suggests (vecdo-bot.ts). */
     suggestion: text({ mode: 'json' }).$type<Decision['suggestion']>(),
+    /** What Vecdo Bot may do about it, told from the command itself when it was asked (authority.ts). */
+    authority: text({ mode: 'json' }).$type<Decision['authority']>(),
+    /** Answered by Vecdo Bot, which is never an answer of the user. */
+    byBot: integer('by_bot', { mode: 'boolean' }).notNull().default(false),
+    /** What Vecdo Bot did with it. */
+    bot: text({ mode: 'json' }).$type<Decision['bot']>(),
+    /** What an answer of the user to it teaches (learned.ts). Only the engine reads it. */
+    teaches: text({ mode: 'json' }).$type<Teaches>(),
+    /** Set aside for the user while they are not asked, and how that stands (aside.ts). */
+    aside: text({ mode: 'json' }).$type<Decision['aside']>(),
+    /** With full permission: how Vecdo told the task to do it so that nobody has to be asked (full-permission.ts). */
+    way: text({ enum: ['plain', 'alone', 'own'] }),
+    /** What a phone of the user is told of it (phone-view.ts). Only the engine reads it. */
+    onPhone: text('on_phone', { mode: 'json' }).$type<OnPhone>(),
   },
   (t) => [index('decision_status').on(t.status), index('decision_chat').on(t.chatId)],
+)
+
+/**
+ * What went on without a question (`Passed`), whatever let it. A table of its own, beside the decisions, whose answers
+ * count for what Vecdo learns: this is nobody's answer. Each row is written in the same moment as its event in the chat,
+ * and goes with its task.
+ */
+export const passed = sqliteTable(
+  'passed',
+  {
+    id: text().primaryKey(),
+    at: integer().notNull(),
+    projectId: text('project_id').notNull(),
+    workspaceId: text('workspace_id').notNull(),
+    chatId: text('chat_id')
+      .notNull()
+      .references(() => chats.id),
+    turnId: text('turn_id').notNull(),
+    accountId: text('account_id').notNull(),
+    category: text({ enum: CATEGORIES }).notNull(),
+    title: text().notNull(),
+    detail: text(),
+    folder: text(),
+    by: text({ enum: PASSED_BY }).notNull(),
+    /** Vecdo could not read all of it first. */
+    unread: integer({ mode: 'boolean' }).notNull().default(false),
+    /** What Vecdo kept first, for Undo. */
+    backupId: text('backup_id'),
+    /** The words of the user that asked for it, and what of an agent these answer. */
+    words: text(),
+    wordsTo: text('words_to'),
+    /** How it ended, of what ran outside the guard: the engine ran it itself, and the chat does not say it. */
+    ended: text({ enum: ['well', 'failed'] }),
+  },
+  (t) => [
+    index('passed_at').on(t.at),
+    index('passed_chat').on(t.chatId, t.at),
+    index('passed_project').on(t.projectId, t.at),
+  ],
+)
+
+/**
+ * What an answer of the user to a question teaches: a refusal ends what was learned of each of its `parts`, and a yes
+ * counts for `rule` and `class`, which a question has only when it is about one thing that Vecdo Bot may learn. `folder`:
+ * where its command runs, from the folder of its task, `null` there. Questions from before 2026-12-24 do not say it.
+ * `exact`: a digest of what it brings that its words do not say, like the files of a skill, or the scripts of a line once
+ * somebody read them (lines-read.ts), and `cut`: its words are too long, so they do not say all of it. By both the engine
+ * tells what the user let its task do from their list (let-do.ts), and Vecdo Bot allows nothing that is cut. `tried`: how a
+ * command ended in the guard before it was asked to run outside of it (tried.ts), which teaches nothing and is told with
+ * the question. `dropped`: the step that the user took off their list and that this is too, in other words, by its id, as
+ * the engine found it (own-merges.ts). `doneBy`: what gets it done that is left out with full permission (left-steps.ts),
+ * which teaches nothing either. `scripts`:
+ * digests of the scripts that the line runs with all that these load, by which the engine tells that the user allowed
+ * exactly them once and may let them run for the rest of the task (script-for-task.ts).
+ */
+export interface Teaches {
+  parts: { category: DecisionCategory; title: string; covers: string }[]
+  learns: { rule: string; class: AuthorityClass } | null
+  folder?: string | null
+  exact?: string
+  cut?: true
+  tried?: TriedInGuard
+  dropped?: string
+  doneBy?: DoneBy
+  scripts?: string[]
+}
+
+/**
+ * What a phone of the user is told of a question: the `same` as the computer, when its words are those of an agent, or
+ * only these, when the engine wrote them and they name a login, a key, money or where something is on the computer.
+ * What is not here is not told. `rest`: what the computer says besides, like which login it is.
+ */
+export type OnPhone = 'same' | PhoneWords
+export interface PhoneWords {
+  title: string
+  detail?: string | null
+  about?: string | null
+  consequence?: string | null
+  rest?: string
+}
+
+/**
+ * What the user allowed again and again themselves, in an app, as the engine counts it (learned.ts): the only place from
+ * which Vecdo Bot learns what it may do. `counting`: not enough yet, which no client sees. `allowed`: the answers that
+ * count, each of which a device of the user signed. `by`: whether it widened by itself, because it can be undone, or
+ * the user handed it over, which their app signed. `again`: it was taken back once, so it never widens by itself.
+ */
+export const learned = sqliteTable(
+  'learned',
+  {
+    id: text().primaryKey(),
+    /** Empty: in every project. Not `null`, of which each is another to a unique index. */
+    projectId: text('project_id').notNull(),
+    category: text({ enum: CATEGORIES }).notNull(),
+    title: text().notNull(),
+    rule: text().notNull(),
+    covers: text().notNull(),
+    class: text({ enum: ['A', 'B', 'C', 'N'] }).notNull(),
+    status: text({ enum: ['counting', 'offered', 'kept', 'active'] }).notNull(),
+    by: text({ enum: ['itself', 'user'] }),
+    again: integer({ mode: 'boolean' }).notNull().default(false),
+    allowed: text({ mode: 'json' }).$type<{ decisionId: string; answer: string; at: number }[]>().notNull(),
+    since: integer(),
+    used: integer().notNull().default(0),
+    lastUsedAt: integer('last_used_at'),
+    changedAt: integer('changed_at').notNull(),
+  },
+  (t) => [uniqueIndex('learned_rule').on(t.projectId, t.category, t.title, t.rule, t.covers, t.class)],
 )
 
 const TOPICS = [
@@ -424,11 +645,11 @@ export const deciderRuns = sqliteTable(
 /**
  * The devices of the user that the engine knows (`devices.ts`): never a key, only its public half. An app is here with
  * how it came: `introduction`, the signature of the key of the terminal for one that came with it, or the request of an
- * accepted app that said it is the user's, in `granted`. A row without either is no device.
+ * accepted app that said it is the user's, in `granted`, as for a phone. A row without either is no device.
  */
 export const devices = sqliteTable('device', {
   id: text().primaryKey(),
-  kind: text({ enum: ['app', 'terminal'] }).notNull(),
+  kind: text({ enum: ['app', 'terminal', 'phone'] }).notNull(),
   name: text().notNull(),
   publicKey: text('public_key').notNull(),
   state: text({ enum: ['accepted', 'pending'] }).notNull(),
@@ -590,6 +811,8 @@ export const automations = sqliteTable(
     on: integer('enabled', { mode: 'boolean' }).notNull().default(true),
     /** Why Vecdo turned it off itself. */
     stopped: text(),
+    /** The marked task whose words Vecdo Bot had before it when it wrote those of this one. Its runs are marked too. */
+    outside: text(),
     /** Since when its times count: made, turned on or its times changed. */
     since: integer().notNull(),
     createdAt: integer('created_at').notNull(),
@@ -658,6 +881,8 @@ export const ideas = sqliteTable('idea', {
   createdAt: integer('created_at').notNull(),
   changedAt: integer('changed_at').notNull(),
   usedAt: integer('used_at'),
+  /** What was added at its end, so that each is added once and can be taken out again (idea-additions.ts). */
+  additions: text({ mode: 'json' }).$type<IdeaAddition[]>().notNull().default([]),
 })
 
 /** How the user likes to work, as agents noticed or the user wrote. */
@@ -694,7 +919,7 @@ export const keptBackups = sqliteTable(
     workspaceId: text('workspace_id'),
     chatId: text('chat_id'),
     decisionId: text('decision_id'),
-    kind: text({ enum: ['files', 'branches', 'stash', 'worktree', 'push'] }).notNull(),
+    kind: text({ enum: ['files', 'branches', 'stash', 'worktree', 'push', 'database'] }).notNull(),
     what: text().notNull(),
     detail: text().notNull(),
     command: text().notNull(),
@@ -710,6 +935,69 @@ export const keptBackups = sqliteTable(
   (t) => [index('backup_decision').on(t.decisionId)],
 )
 
+/** What the engine knows of a thing of the local setup besides what clients see (`local-setup.ts`). Never a password. */
+export interface LocalItems {
+  /** How a command or an env file names it, looked at again before each use. */
+  at?: DatabaseAt
+  /** The server that it is on, the same for the same server only, `null` when Vecdo could not get in. */
+  server?: string | null
+  /** The container that it is in, or that it is. */
+  container?: { id: string; name: string } | null
+  /** Who made that container and when, as its labels say: a workspace. */
+  containerBy?: string | null
+  containerAt?: number | null
+  /** What tells it from another one of its name that is made after it, `null` where its server has nothing like it. */
+  birth?: string | null
+  /** What its server counts of its sessions, and since when that is the same. */
+  activity?: string | null
+  quietSince?: number | null
+  /** An env file of the project names it. */
+  inEnv?: string | null
+  /** The port of this computer that leads to it. */
+  port?: number | null
+  /** An env file by its path in the folder of the repository. */
+  file?: string
+  /** Where the database is that it leads to, never its address, `null` when it names none. */
+  leads?: Where | null
+}
+
+/**
+ * What a project has on this computer for its work, as the engine saw it: databases, containers, ports, env files and
+ * where a test account is written (`local-setup.ts`). `key`: what makes it the same thing. `madeBy`: the workspace whose
+ * command made it, only when the engine saw that it was not there before the command and was after it. `uses`: when each
+ * task used it last. `backupId`: what was kept when it was removed.
+ */
+export const localThings = sqliteTable(
+  'local_thing',
+  {
+    id: text().primaryKey(),
+    projectId: text('project_id').notNull(),
+    kind: text({ enum: ['database', 'container', 'port', 'env', 'account'] }).notNull(),
+    key: text().notNull(),
+    name: text().notNull(),
+    what: text().notNull(),
+    where: text().notNull(),
+    bytes: integer(),
+    /** `gone`: it went without Vecdo, which no client sees, so that who made it is still known when it is made again. */
+    status: text({ enum: ['there', 'stopped', 'unknown', 'removed', 'gone'] }).notNull(),
+    madeBy: text('made_by'),
+    /** Its name when it made it, which stays when the task is deleted. */
+    madeByName: text('made_by_name'),
+    madeAt: integer('made_at'),
+    reason: text(),
+    copyOf: text('copy_of'),
+    uses: text({ mode: 'json' }).$type<Record<string, number>>().notNull(),
+    usedAt: integer('used_at'),
+    seenAt: integer('seen_at').notNull(),
+    lookedAt: integer('looked_at').notNull(),
+    items: text({ mode: 'json' }).$type<LocalItems>().notNull(),
+    backupId: text('backup_id'),
+    removedBy: text('removed_by', { enum: ['user', 'bot', 'task'] }),
+    removedAt: integer('removed_at'),
+  },
+  (t) => [uniqueIndex('local_thing_key').on(t.projectId, t.kind, t.key)],
+)
+
 /** What a row of the wake queue is about: the chat it happened in, its turn, and the question when it is one. */
 export interface WakeAbout {
   chatId: string
@@ -719,6 +1007,16 @@ export interface WakeAbout {
   away?: { from: number; to: number; why: 'slept' | 'off' }
   /** For Vecdo Bot: the pull request of the task, as GitHub said it. */
   pull?: { number: number; title: string; url: string }
+  /** For Vecdo Bot: the project that the user handed over (`bot.project`). */
+  projectId?: string
+  /** For Vecdo Bot: the card that the user pressed, after which it goes on with something (`bot.card`). */
+  cardId?: string
+  /** For Vecdo Bot: what is wrong after a merge or a release (`main.red`, `release.red`, bot-after.ts). */
+  trouble?: string
+  /** For Vecdo Bot: what it waited for and why, in its words (`bot.waited`, bot-waits.ts). */
+  waited?: { what: string; why: string }
+  /** For Vecdo Bot: the tasks that write to each other on and on (`task.round`, to-and-fro.ts). */
+  round?: { is: 'round' | 'oneWay'; times: number; chatIds: string[] }
 }
 
 /**
@@ -726,9 +1024,9 @@ export interface WakeAbout {
  * failed. A row is stored before anything is sent, so nothing is lost when the engine ends, and the chat is woken once
  * for all that wait (`wakes.ts`). `id`: what happened, the same each time it is heard, so that it is stored once. `kind`
  * is open text and `about` what it is about, so that more kinds can be told without another table: what is said of each
- * is read from the database again when the chat is woken. `held`: the chat was woken too often in an hour, so it waits
- * until the user writes there. `turnId`: the turn that told it, made before the turn, so that an end of the engine in
- * between does not tell it twice.
+ * is read from the database again when the chat is woken. `held`: only from an engine before 2026-12-23,
+ * which held it back when a chat was woken often; it waits again when this one starts. `turnId`: the turn that told it,
+ * made before the turn, so that an end of the engine in between does not tell it twice.
  */
 export const wakes = sqliteTable(
   'wake',
@@ -753,8 +1051,8 @@ export const wakes = sqliteTable(
 
 /**
  * What Vecdo Bot did by itself and what was done with it, written down before it happens (vecdo-bot.ts). The brakes
- * count from here, so that they hold when the engine restarts in the middle: how often it was woken, also when that
- * failed, how many tasks it started, and how often it started a task again.
+ * count from here, so that they hold when the engine restarts in the middle: how many tasks it started, and how often it
+ * took over the tasks of a main chat.
  */
 export const botLog = sqliteTable(
   'bot_log',
@@ -764,7 +1062,57 @@ export const botLog = sqliteTable(
     text: text().notNull(),
     /** The chat that it is about, without a reference, so that the count stays when a task is deleted. */
     chatId: text('chat_id'),
+    /** The question that it is about, without a reference for the same reason. */
+    decisionId: text('decision_id'),
     at: integer().notNull(),
   },
   (t) => [index('bot_log_at').on(t.at)],
+)
+
+/** How sure a mark is, the surest first, see `Authority.said`. */
+export const CARRIED_SURE = ['always', 'here', 'maybe'] as const
+
+/**
+ * The turns of Vecdo Bot that had words from outside before them, each with the marked task of which it had them
+ * (`Authority.spreads`). `sure`: that they are from there, only for this turn itself, or maybe. Written before the turn
+ * begins, so without references. No row is ever taken away, and none gets less sure.
+ */
+export const botCarried = sqliteTable('bot_carried', {
+  turnId: text('turn_id').primaryKey(),
+  chatId: text('chat_id').notNull(),
+  sure: text({ enum: CARRIED_SURE }).notNull().default('always'),
+})
+
+/**
+ * The cards that Vecdo Bot prepared for the user (`cards.ts`). `change`: what the kind of the card worked out then, which
+ * is exactly what its button does, and `words` all that the card says of it. `about`: what it is about within its kind.
+ * `chatId` and `turnId`: where it was prepared, without references, so that what the user pressed stays written down when
+ * that is deleted.
+ */
+export const botCards = sqliteTable(
+  'bot_card',
+  {
+    id: text().primaryKey(),
+    kind: text().notNull(),
+    chatId: text('chat_id').notNull(),
+    turnId: text('turn_id').notNull(),
+    about: text().notNull(),
+    change: text({ mode: 'json' }).$type<unknown>().notNull(),
+    words: text({ mode: 'json' }).$type<CardWords>().notNull(),
+    /** The task from which the bot had words of the outside before it when it prepared the card, see `CardAt.outside`. */
+    outside: text({ mode: 'json' }).$type<{ chatId: string; name: string; earlier?: true }>(),
+    state: text({ enum: ['open', 'doing', 'done', 'left', 'changed', 'failed', 'over'] }).notNull(),
+    /** What the user chose on it, as its kind read it. */
+    choice: text({ mode: 'json' }).$type<unknown>(),
+    said: text(),
+    result: text({ mode: 'json' }).$type<unknown>(),
+    /** What the bot is told after it, when it goes on with something then. */
+    tells: text(),
+    at: integer().notNull(),
+    until: integer().notNull(),
+    /** When its change began, written down before anything of it happens, so that it never happens twice. */
+    begunAt: integer('begun_at'),
+    endedAt: integer('ended_at'),
+  },
+  (t) => [index('bot_card_at').on(t.at)],
 )

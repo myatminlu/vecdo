@@ -62,7 +62,7 @@ test('the page groups the logins by agent, Claude first, and the API keys last',
   expect(groupsOf([])).toEqual([])
 })
 
-test('a line says what is left now and this week, when it resets, and how many tasks the account works on', () => {
+test('a line says what is left now and this week, when it resets, and how the tasks stand that it has', () => {
   // 88% of five hours used in 230 of 300 minutes, the reset in 70: it runs out before, so it is low at 12%.
   const work = login('Work', 'claude', [session(88), week(46)])
   const chats = [chat(work.id, 'running'), chat(work.id, 'waiting'), chat(work.id, 'finished')]
@@ -74,7 +74,10 @@ test('a line says what is left now and this week, when it resets, and how many t
     low: true,
     resets: 'resets 4:10 pm',
     week: '54%',
-    working: '2 tasks',
+    tasks: [
+      { is: 'works', of: 1 },
+      { is: 'needs', of: 1 },
+    ],
     signedIn: true,
   })
   const client = login('Client', 'claude', [])
@@ -84,12 +87,12 @@ test('a line says what is left now and this week, when it resets, and how many t
     low: false,
     resets: '',
     week: '–',
-    working: 'None',
+    tasks: [],
   })
   expect(lineOf(login('Out', 'claude', [], { info: null }), [chat('x', 'running')], now)).toMatchObject({
     plan: 'Not signed in',
     signedIn: false,
-    working: 'None',
+    tasks: [],
   })
   const key = login('Main', 'claude', [], { kind: 'key', budget: 50, spent: 19, info: null })
   expect(lineOf(key, [chat(key.id, 'running')], now)).toEqual({
@@ -100,7 +103,7 @@ test('a line says what is left now and this week, when it resets, and how many t
     low: false,
     resets: 'resets 1 January',
     week: '–',
-    working: '1 task',
+    tasks: [{ is: 'works', of: 1 }],
     signedIn: true,
   })
   expect(workingOn(work, chats)).toBe(2)
@@ -130,12 +133,14 @@ test('the logins that share the folder of the terminal are those Vecdo offers to
 
 test('a row in Settings says what is left of the week and when it starts again, also for a week that has passed', () => {
   expect(weekOf(login('Work', 'claude', [session(88), week(46)]), now)).toEqual({
-    ...{ left: 54, low: false },
+    ...{ left: 54, low: false, old: null },
     resets: 'resets Wed 3:00 pm',
   })
+  // Said hours ago, it is what was left then and no alarm.
+  expect(weekOf(said([week(95)], 120), now)).toMatchObject({ left: 5, low: false, old: '2h ago' })
   expect(weekOf(login('Busy', 'claude', [week(95)]), now)).toMatchObject({ left: 5, low: true })
   const passed: LimitWindow = { ...week(100), resetsAt: now - MINUTE }
-  expect(weekOf(login('New week', 'claude', [passed]), now)).toEqual({ left: 100, low: false, resets: '' })
+  expect(weekOf(login('New week', 'claude', [passed]), now)).toMatchObject({ left: 100, low: false, resets: '' })
   expect(weekOf(login('Only a session', 'claude', [session(10)]), now)).toBeNull()
   expect(weekOf(login('Key', 'claude', [], { kind: 'key', budget: 5, info: null }), now)).toBeNull()
 })
@@ -194,21 +199,58 @@ const said = (limits: LimitWindow[], minutes: number | null) => {
 
 test('what nobody knows is never 100%: the line says what it was and when', () => {
   expect(lineOf(said([], null), [], now)).toMatchObject({
-    left: 'Not sure',
-    resets: 'Not checked yet',
+    left: '–',
+    resets: 'Not known yet',
     bars: 0,
     unsure: true,
   })
   // Two hours without the internet.
-  expect(lineOf(said([week(66)], 120), [], now)).toMatchObject({ left: 'Not sure', resets: '34% 2h ago', week: '34%' })
+  expect(lineOf(said([week(66)], 120), [], now)).toMatchObject({
+    left: '34%',
+    resets: '2h ago',
+    unsure: true,
+    week: '34%',
+  })
   // It has reset a minute ago, and nobody has asked since.
   const passed = said([session(66, -1), week(20)], 5)
-  expect(lineOf(passed, [], now)).toMatchObject({ left: 'Not sure', resets: '34% 5m ago', week: '80%' })
+  expect(lineOf(passed, [], now)).toMatchObject({ left: '34%', resets: '5m ago', unsure: true, week: '80%' })
   expect(lineOf(said([week(66)], 5), [], now).unsure).toBeUndefined()
   expect(checkedText([said([week(66)], 0)], now)).toBe('Checked just now')
   expect(checkedText([said([week(66)], 0), said([], null)], now)).toBe('Saya could not be checked')
   expect(checkedText([said([week(66)], 3)], now)).toBe('Saya could not be checked')
   expect(checkedText([], now)).toBe('')
+  // The provider wants to be left alone until then: why, and when something new may come.
+  const busy = said([week(73)], 42)
+  if (busy.info) busy.info.limitsProblem = { why: 'busy', since: now, retryAt: now + 5 * MINUTE }
+  expect(lineOf(busy, [], now)).toMatchObject({ left: '27%', resets: '42m ago', low: false })
+  expect(lineOf(busy, [], now).why).toMatch(/^Anthropic was asked too often how much is left\. Vecdo asks again at /)
+  expect(checkedText([busy], now)).toMatch(/^Saya could not be checked · again \d/)
+  // An agent heard it a moment ago, though the check before could not.
+  const heard = said([{ ...week(76), at: now - MINUTE }], 42)
+  expect(lineOf(heard, [], now).unsure).toBeUndefined()
+  expect(checkedText([{ ...heard, checkedAt: now - 2 * MINUTE }], now)).toBe('Checked 1m ago')
+})
+
+test('an account that nobody has asked yet is not called signed out, and can be signed in to', () => {
+  const unasked = { ...login('New', 'claude', []), info: null, checkedAt: null }
+  expect(lineOf(unasked, [], now)).toMatchObject({ plan: 'Not checked yet', signedIn: false })
+  expect(lineOf({ ...unasked, checkedAt: now }, [], now)).toMatchObject({ plan: 'Not signed in', signedIn: false })
+})
+
+test('the percent of a line and the time of its reset are of the same limit', () => {
+  // The week of a model that the line is not about is nearly used up, and resets at another time.
+  const other: LimitWindow = { ...week(95), model: 'Nothing that it has', resetsAt: now + 50 * MINUTE }
+  const line = lineOf(said([week(40), other], 0), [], now)
+  expect(line).toMatchObject({ left: '60%', resets: lineOf(said([week(40)], 0), [], now).resets })
+})
+
+test('what an API key shows is the same, whatever became of the limits of the accounts', () => {
+  const key = login('Key', 'claude', [], { kind: 'key', budget: 200, spent: 3.97 })
+  const info = key.info && { ...key.info, limitsProblem: { why: 'busy' as const, since: now, retryAt: now + MINUTE } }
+  const line = lineOf(key, [], now)
+  expect(line).toMatchObject({ left: '$196.03' })
+  expect(line.unsure).toBeUndefined()
+  expect(lineOf({ ...key, info }, [], now)).toEqual(line)
 })
 
 test('a line says beside the name that its account is paused or from when, and still what is left', () => {

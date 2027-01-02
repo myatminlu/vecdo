@@ -40,6 +40,7 @@ import {
   shownToolOf,
   showTool,
   type Tool,
+  toolTabsOf,
   withBrowsed,
 } from './tools.ts'
 import { clashText, updateWords } from './update.ts'
@@ -76,6 +77,7 @@ export function ToolPanel({
   state,
   workspaceId,
   projectId,
+  chatId,
   folders,
   others,
   version,
@@ -94,13 +96,16 @@ export function ToolPanel({
   tasks,
   revealed = null,
   whole = false,
-  onWhole = () => {},
+  onWhole,
   news = null,
+  byUser = true,
 }: {
   state: EngineState
   workspaceId: string
   /** The project of the task, whose notes have the pages that agents showed. */
   projectId: string
+  /** The chat whose pages open here. */
+  chatId?: string | undefined
   /** The folders of the task: its own first, then those of other repositories it may change. */
   folders: TaskFolder[]
   /** The other repositories of the project that the task does not change yet. */
@@ -127,11 +132,14 @@ export function ToolPanel({
   revealed?: { repository: string | null; path: string; at: number } | null
   /** In a main chat: its tasks and its plans and designs, for the tab Tasks. Elsewhere there is no such tab. */
   tasks?: { count: number; view: ReactNode }
-  /** It lies over the whole window, the chat under it. */
-  whole?: boolean
-  onWhole?: (whole: boolean) => void
+  /** It lies over the whole window, the chat under it, or only over its own `chat`, where nothing fits beside that. */
+  whole?: boolean | 'chat'
+  /** Lays it there and back. None where it stands beside its chat and nothing may lie over the chat beside that. */
+  onWhole?: ((whole: boolean) => void) | undefined
   /** What the chat under it has that the user has not seen, like a new answer, on Back to the chat, and its words. */
   news?: { icon: ReactNode; label: string } | null
+  /** The user opened it as it came. Else it came with the page of its task, beside which it was open already. */
+  byUser?: boolean
 }) {
   /** The changes of each folder, by its repository, `''` for the task's own. */
   const [changes, setChanges] = useState<ReadonlyMap<string, Changes>>(new Map())
@@ -202,8 +210,8 @@ export function ToolPanel({
   const counted = groups.every(({ files }) => files !== null)
   const changed = counted ? groups.reduce((sum, { files }) => sum + (files?.length ?? 0), 0) : null
 
-  // The terminal takes the keys when the user opens it, not when it comes with another task.
-  const seen = useRef(workspaceId)
+  // The terminal and the browser take the keys when the user opens them, not when they come with a task.
+  const seen = useRef(byUser ? workspaceId : null)
   const switched = seen.current !== workspaceId
   useEffect(() => {
     seen.current = workspaceId
@@ -216,14 +224,12 @@ export function ToolPanel({
   }
   /** Whether an agent used the browser of this task while the user did not see it: its tab has a quiet dot. */
   const browsed = useBrowsed(state, workspaceId)
-  // Tasks only in a main chat; in another task the panel shows the tool before it instead.
-  const shownTool = shownToolOf(panel, tasks !== undefined)
-  const tools = withBrowsed(
-    panel.tools.filter((tool) => tool !== 'tasks' || tasks),
-    browsed,
-  )
   /** A page shown instead of the tool. */
   const page = pages.list.find(({ name }) => name === pages.shown) ?? null
+  // Tasks only in a main chat; in another task the panel shows the tool before it instead.
+  const hasTasks = tasks !== undefined
+  const shownTool = shownToolOf(panel, hasTasks)
+  const tools = withBrowsed(toolTabsOf(panel, { pageShown: page !== null, hasTasks }), browsed)
 
   /** Shows a tool, also in place of a page. */
   const show = (tool: Tool) => {
@@ -401,7 +407,7 @@ export function ToolPanel({
               lit={menu === toolKey(tool)}
               onSelect={() => show(tool)}
               onClose={() => (tool === 'terminal' ? void closeTerminal() : close(tool))}
-              onMenu={(event) => openMenu(toolKey(tool), event.currentTarget)}
+              onMenu={(anchor) => openMenu(toolKey(tool), anchor)}
             />
           ))}
           {pages.list.map(({ name, title }) => (
@@ -416,7 +422,7 @@ export function ToolPanel({
               lit={menu === pageKey(name)}
               onSelect={() => onPages((open) => showPage(open, name))}
               onClose={() => onPages((open) => closePage(open, name))}
-              onMenu={(event) => openMenu(pageKey(name), event.currentTarget)}
+              onMenu={(anchor) => openMenu(pageKey(name), anchor)}
             />
           ))}
         </div>
@@ -441,30 +447,38 @@ export function ToolPanel({
           </button>
         )}
         {/* One button both ways, so that the keys stay on it. */}
-        <button
-          type="button"
-          className={whole ? styles.back : styles.addTab}
-          data-whole-toggle
-          data-shortcut="⇧⌘↩"
-          aria-label={
-            whole
-              ? news
-                ? `Back to the chat, ${news.label.toLowerCase()}`
-                : 'Back to the chat'
-              : 'Over the whole window'
-          }
-          title={whole ? `Back to the chat (Esc, ${wholeKeys})` : `Over the whole window (${wholeKeys})`}
-          onClick={() => onWhole(!whole)}
-        >
-          <Icon src={whole ? iconCollapse : iconExpand} size={14} />
-          {whole && (
-            <>
-              <span>Back to the chat</span>
-              {news?.icon}
-              <kbd className={styles.key}>Esc</kbd>
-            </>
-          )}
-        </button>
+        {onWhole && (
+          <button
+            type="button"
+            className={whole ? styles.back : styles.addTab}
+            data-whole-toggle
+            data-shortcut={whole === 'chat' ? undefined : '⇧⌘↩'}
+            aria-label={
+              whole
+                ? news
+                  ? `Back to the chat, ${news.label.toLowerCase()}`
+                  : 'Back to the chat'
+                : 'Over the whole window'
+            }
+            title={
+              whole === 'chat'
+                ? 'Back to the chat (Esc)'
+                : whole
+                  ? `Back to the chat (Esc, ${wholeKeys})`
+                  : `Over the whole window (${wholeKeys})`
+            }
+            onClick={() => onWhole(!whole)}
+          >
+            <Icon src={whole ? iconCollapse : iconExpand} size={14} />
+            {whole && (
+              <>
+                <span>Back to the chat</span>
+                {news?.icon}
+                <kbd className={styles.key}>Esc</kbd>
+              </>
+            )}
+          </button>
+        )}
       </div>
       {menu !== null && order.includes(menu) && (
         <TabMenu
@@ -546,9 +560,11 @@ export function ToolPanel({
             <ArtifactView
               state={state}
               projectId={page.projectId ?? projectId}
+              chatId={page.projectId ? page.chatId : chatId}
               name={page.name}
               title={page.title}
               kind={page.kind}
+              opened={page}
             />
           )}
         </div>
@@ -571,7 +587,13 @@ export function ToolPanel({
             <TerminalTool key={workspaceId} state={state} workspaceId={workspaceId} focus={!switched} />
           )}
           {shownTool === 'browser' && (
-            <BrowserTool key={workspaceId} task={workspaceId} pages={state.browsed} unread={browsed} />
+            <BrowserTool
+              key={workspaceId}
+              task={workspaceId}
+              pages={state.browsed}
+              unread={browsed}
+              focus={!switched}
+            />
           )}
           {shownTool === 'network' && <NetworkTool key={workspaceId} state={state} workspaceId={workspaceId} />}
           {shownTool === 'new' && (

@@ -17,6 +17,47 @@
   padding-left: max(8px, var(--window-buttons-left));
 }
 
+/* To what was there before a chat of the panel got the whole page. */
+.back {
+  composes: uiMedium soft from "../type.module.css";
+  flex: 0 1 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 28px;
+  margin-right: 4px;
+  padding: 0 10px 0 8px;
+  border: 1px solid var(--line-card);
+  border-radius: 8px;
+  background: var(--bg-raised);
+  -webkit-app-region: no-drag;
+  transition: background-color var(--motion-fast) ease;
+}
+
+.back > :first-child {
+  flex: none;
+  transform: rotate(180deg);
+}
+
+.back:hover {
+  border-color: var(--line-focus);
+  background: var(--bg-control);
+  color: var(--text-main);
+}
+
+.back:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: -2px;
+}
+
+.backTitle {
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .parent {
   composes: ui quiet from "../type.module.css";
   flex: 0 1 auto;
@@ -71,6 +112,30 @@
 
 .branchButton:hover {
   background: var(--bg-control);
+}
+
+/* The user hid this task: what says so is the button that shows it again. */
+.hidden {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  margin: 0 -4px;
+  padding: 0;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  -webkit-app-region: no-drag;
+}
+
+.hidden:hover {
+  background: var(--bg-control);
+}
+
+.hidden:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: -2px;
 }
 
 /* The project of a task: a click opens its page, with its tasks by day. */

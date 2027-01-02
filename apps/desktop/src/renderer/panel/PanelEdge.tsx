@@ -6,34 +6,41 @@ import { PANEL_LEAST, PANEL_STEP } from './tools.ts'
  * The line between the chat and the tool panel, which the user drags to make the panel narrower or wider, like in the
  * app the owner showed on 2026-12-09. The pointer shows that it can be dragged, a thin line lights up under it and while
  * it is dragged, and the panel follows at once. A double click gives the panel its first width back, and ← and → move
- * the line too.
+ * the line too. The chat that comes in from the right has the same line.
  */
 export function PanelEdge({
   row,
   width,
   most,
+  least = PANEL_LEAST,
+  name = '--panel-width',
+  label = 'Width of the panel',
   onResizing,
   onWidth,
   onReset,
 }: {
-  /** The row of the chat and the panel, whose `--panel-width` the panel follows while the line is dragged. */
+  /** The row of the chat and the panel, whose `name` the panel follows while the line is dragged. */
   row: RefObject<HTMLElement | null>
   width: number
   most: number
+  least?: number
+  name?: `--${string}`
+  /** What the line is, for who hears the screen. */
+  label?: string
   /** While the line is dragged, so that the panel does not glide behind the pointer. */
   onResizing: (resizing: boolean) => void
   onWidth: (width: number) => void
   onReset: () => void
 }) {
   const [dragging, setDragging] = useState(false)
-  const clamp = (wanted: number) => Math.round(Math.max(PANEL_LEAST, Math.min(most, wanted)))
+  const clamp = (wanted: number) => Math.round(Math.max(least, Math.min(most, wanted)))
   return (
     <div className={styles.edge}>
       <hr
         aria-orientation="vertical"
-        aria-label="Width of the panel"
+        aria-label={label}
         aria-valuenow={width}
-        aria-valuemin={PANEL_LEAST}
+        aria-valuemin={least}
         aria-valuemax={most}
         tabIndex={0}
         title="Drag to make the panel narrower or wider. A double click gives it its first width."
@@ -54,7 +61,7 @@ export function PanelEdge({
           const move = (moving: PointerEvent) => {
             next = clamp(width + from - moving.clientX)
             // Straight to the styles, so that the panel follows every move without drawing the chat again.
-            row.current?.style.setProperty('--panel-width', `${next}px`)
+            row.current?.style.setProperty(name, `${next}px`)
           }
           const end = () => {
             handle.removeEventListener('pointermove', move)

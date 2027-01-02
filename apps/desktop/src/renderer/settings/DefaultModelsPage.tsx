@@ -2,13 +2,14 @@ import { EFFORT_NAMES, type Effort, FAMILY_NAMES, type Family, MENU_MODELS, type
 import { useRef, useState } from 'react'
 import iconCheck from '../assets/icon-check-16.svg'
 import iconRemove from '../assets/icon-close-12.svg'
-import { effortFor, type ModelChoice, modelChoices, shortcutOf } from '../composer/choice.ts'
+import { effortFor, listedModels, type ModelChoice, modelChoices, noAccount, shortcutOf } from '../composer/choice.ts'
 import { rememberedEffort } from '../composer/efforts.ts'
 import { MODEL_LOGOS } from '../composer/ModelMenu.tsx'
 import { Menu } from '../parts/Menu.tsx'
 import { Icon, logoColour } from '../parts/parts.tsx'
 import { useSortable } from '../parts/sortable.ts'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
+import { onMac } from '../where.ts'
 import styles from './DefaultModelsPage.module.css'
 import page from './page.module.css'
 import { Choice, SettingsHeading, SettingsList, SettingsRow } from './rows.tsx'
@@ -23,7 +24,11 @@ export function DefaultModelsPage({ state, data }: { state: EngineState; data: E
   const [problem, setProblem] = useState<string | null>(null)
   const settings = data.settings as Settings
   const models = modelChoices(data.accounts, settings.modelOrder)
-  const chosen = settings.menuModels.flatMap((key) => models.find((model) => model.key === key) ?? [])
+  // Also those of an account that is signed out for now: the menu leaves them out, and here they keep their places.
+  const listed = listedModels(data.accounts, settings.modelOrder)
+  const chosen = settings.menuModels.flatMap(
+    (key) => models.find((model) => model.key === key) ?? listed.find((model) => model.key === key) ?? [],
+  )
   const full = chosen.length >= MENU_MODELS
   const save = (menuModels: string[]) => {
     setProblem(null)
@@ -37,6 +42,11 @@ export function DefaultModelsPage({ state, data }: { state: EngineState; data: E
   const sortable = useSortable({ axis: 'x', keys: chosen.map(({ key }) => key), onMove: (order) => save(order) })
   const shown = sortable.order.flatMap((key) => chosen.find((model) => model.key === key) ?? [])
   const families = [...new Set(models.map(({ family }) => family))]
+  /** The shortcut of a place, as in the menu, where the next one has the place of one that is signed out. */
+  const shortcutAt = (index: number) => {
+    const out = shown.slice(0, index).filter((model) => !models.includes(model))
+    return shortcutOf(index - out.length, onMac)
+  }
 
   return (
     <div className={page.page}>
@@ -54,17 +64,18 @@ export function DefaultModelsPage({ state, data }: { state: EngineState; data: E
                 // biome-ignore lint/suspicious/noArrayIndexKey: an empty place is its number
                 <li key={index} className={styles.empty}>
                   <span className={styles.emptyText}>Empty</span>
-                  <span className={styles.shortcut}>{shortcutOf(index)}</span>
+                  <span className={styles.shortcut}>{shortcutAt(index)}</span>
                 </li>
               )
             }
             const effort = effortFor(model.model, rememberedEffort(model.key))
+            const works = models.includes(model)
             return (
               <li
                 key={model.key}
                 {...sortable.item(model.key)}
                 {...sortable.handle(model.key)}
-                className={`${styles.card} ${sortable.isDragged(model.key) ? styles.dragged : ''}`}
+                className={`${styles.card} ${works ? '' : styles.off} ${sortable.isDragged(model.key) ? styles.dragged : ''}`}
                 title="Drag to change the order"
               >
                 <div className={styles.cardTop}>
@@ -85,7 +96,9 @@ export function DefaultModelsPage({ state, data }: { state: EngineState; data: E
                 <div className={styles.cardText}>
                   <span className={styles.cardName}>{model.model.name}</span>
                   <span className={styles.cardDetail}>
-                    {effort ? EFFORT_NAMES[effort] : 'Automatic'} · {shortcutOf(index)}
+                    {works
+                      ? [effort ? EFFORT_NAMES[effort] : 'Automatic', shortcutAt(index)].filter(Boolean).join(' · ')
+                      : 'Account signed out'}
                   </span>
                 </div>
               </li>
@@ -98,7 +111,11 @@ export function DefaultModelsPage({ state, data }: { state: EngineState; data: E
           note={full ? 'The menu is full. Take one out to add another.' : 'Click one to put it in the menu.'}
         />
         {models.length === 0 ? (
-          <p className={page.intro}>The models come from the accounts. Add an account first.</p>
+          <p className={page.intro}>
+            {noAccount(data.accounts) === 'out'
+              ? 'The models come from the accounts, and none is signed in now. Sign in to one again first.'
+              : 'The models come from the accounts. Add an account first.'}
+          </p>
         ) : (
           <div className={styles.agents}>
             {families.map((family) => (

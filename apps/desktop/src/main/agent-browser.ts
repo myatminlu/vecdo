@@ -2,7 +2,17 @@ import type { BrowserCommand, BrowserReply } from '@vecdo/protocol'
 import type { WebContents } from 'electron'
 import { opensInBrowser } from '../shared/browser.ts'
 import { type Browsers, devtools } from './browser.ts'
-import { AGENT_WORLD, fieldScript, lookScript, pointScript, scrollScript, showsScript } from './page-scripts.ts'
+import {
+  AGENT_WORLD,
+  aboutScript,
+  fieldScript,
+  filledScript,
+  lookScript,
+  pointScript,
+  scrollScript,
+  showsScript,
+} from './page-scripts.ts'
+import { type Read, readByScript, readWorld, type Send } from './read-script.ts'
 
 // What an agent does in the page of its task, which the user sees in the panel. It acts through the DevTools protocol of
 // the page, like a user would with the mouse and the keys, so that it works also while the page is hidden and the window
@@ -64,6 +74,12 @@ async function settled(contents: WebContents): Promise<void> {
 const inWorld = (contents: WebContents, code: string) =>
   contents.executeJavaScriptInIsolatedWorld(AGENT_WORLD, [{ code }], true)
 
+/** What the page shows. To look is no press, for which Chromium would take a script with `true`, as above. */
+const lookAt = async (contents: WebContents): Promise<string> => {
+  const look = contents.executeJavaScriptInIsolatedWorld(AGENT_WORLD, [{ code: lookScript() }])
+  return String((await look.catch(() => '')) ?? '')
+}
+
 /** A picture of the page of a task, PNG, at most as wide as a screen, also while it is hidden. */
 async function picture(browsers: Browsers, tab: string): Promise<{ mediaType: string; data: string } | null> {
   let image = await browsers.picture(tab, Date.now() + PICTURE_MS)
@@ -72,15 +88,66 @@ async function picture(browsers: Browsers, tab: string): Promise<{ mediaType: st
   return { mediaType: 'image/png', data: image.toPNG().toString('base64') }
 }
 
+/** Where `pointScript` found an element, or why it cannot be clicked. */
+interface Point {
+  missing?: boolean
+  changed?: boolean
+  invisible?: boolean
+  taken?: string
+  x?: number
+  y?: number
+  name?: string
+  covered?: string | null
+}
+
 const failure = (error: string): BrowserReply => ({ ok: false, error })
 
 const GONE = 'There is no such element on the page now. Look at the page again with browser_look.'
+const CHANGED =
+  'Nothing was clicked: this element changed in that moment. Look at the page again with browser_look, and then click it.'
+const takenBy = (other: string) =>
+  `Nothing was clicked: "${other}" would get the click there, and not this element. Click that one, or close what is in the way first.`
+const AGAIN =
+  'Nothing was done in the page now. Nobody had used it for a long time, so it loaded again since you used it last: what was open in it, or changed by a script, is not any more, and its elements have other names.'
 const CLOSED = 'The user closed the browser of this task. Open the page again with browser_open when you need it.'
+
+/** What may press something in the page, and so open another one. */
+const PRESSES: ReadonlySet<BrowserCommand['action']> = new Set(['click', 'type', 'press', 'run'])
+/** What needs no page that is there: what the engine asks first, an address to open, and what the console said. */
+const WITHOUT_PAGE: ReadonlySet<BrowserCommand['action']> = new Set(['where', 'open', 'logs'])
+/** How long a command waits for a page that rested, which is less than the engine gives the shortest of them. */
+const BACK_MS = 8_000
+
+/**
+ * Brings back a page that rested since its agent used it last (page-rest.ts), and says so in the place of an answer, once
+ * it is there. Nothing else is done in it by that command: whether the agent may do it the engine judged by the page that
+ * was there before, and this one may have come back as another one, like the sign-in of its site elsewhere. `null` when it
+ * did not rest.
+ */
+async function backAgain(browsers: Browsers, tab: string): Promise<string | null> {
+  browsers.wake(tab)
+  const contents = browsers.existing(tab)
+  if (!contents || !browsers.cameBack(tab)) return null
+  const until = Date.now() + BACK_MS
+  while (browsers.cameBack(tab) === 'loads' && Date.now() < until) await wait(50)
+  await loaded(contents, Math.max(until - Date.now(), 0))
+  if (browsers.existing(tab) !== contents) return CLOSED
+  if (browsers.cameBack(tab) === 'loads') return `${AGAIN} It still loads. Try it again in a moment.`
+  browsers.heard(tab)
+  return `${AGAIN} ${browsers.problem(tab) ?? 'Look at it with browser_look first.'}`
+}
 
 /** Does what an agent asked in the page of `tab`, and answers with the page after it. */
 export async function runForAgent(browsers: Browsers, tab: string, command: BrowserCommand): Promise<BrowserReply> {
+  const again = WITHOUT_PAGE.has(command.action) ? null : await backAgain(browsers, tab)
+  if (again !== null) return failure(again)
+  const work = () => does(browsers, tab, command)
+  return PRESSES.has(command.action) ? browsers.pressedByAgent(tab, work) : work()
+}
+
+async function does(browsers: Browsers, tab: string, command: BrowserCommand): Promise<BrowserReply> {
   const reply = async (said: string, contents: WebContents, look = true): Promise<BrowserReply> => {
-    const page = look ? String((await inWorld(contents, lookScript()).catch(() => '')) ?? '') : ''
+    const page = look ? await lookAt(contents) : ''
     const text = [said, page].filter(Boolean).join('\n\n')
     return { ok: true, url: contents.getURL(), title: contents.getTitle(), text, picture: null }
   }
@@ -120,23 +187,29 @@ export async function runForAgent(browsers: Browsers, tab: string, command: Brow
       }
       return { ok: true, url: contents.getURL(), title: contents.getTitle(), text: '', picture: shot }
     }
+    case 'about': {
+      const { about } = (await inWorld(contents, aboutScript(command.ref))) as { about?: string }
+      return about === undefined ? failure(GONE) : reply(about, contents, false)
+    }
     case 'click': {
-      const point = (await inWorld(contents, pointScript(command.ref))) as {
-        missing?: boolean
-        invisible?: boolean
-        x?: number
-        y?: number
-        name?: string
-        covered?: string | null
+      const find = async () => (await inWorld(contents, pointScript(command.ref, command.about))) as Point
+      let point = await find()
+      const tools = await devtools(contents)
+      if (tools && command.about !== undefined && point.x !== undefined && point.y !== undefined) {
+        // What the mouse brings up there by itself, like a card over the button, comes before the click.
+        await tools.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y })
+        await wait(50)
+        point = await find()
       }
       if (point.missing) return failure(GONE)
+      if (point.changed) return failure(CHANGED)
+      if (point.taken !== undefined) return failure(takenBy(point.taken))
       if (point.invisible || point.x === undefined || point.y === undefined) {
         return failure(
           `${point.name ? `"${point.name}"` : 'This element'} cannot be seen on the page, so it cannot be clicked.`,
         )
       }
       const { x, y } = point
-      const tools = await devtools(contents)
       if (tools) {
         await tools.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y })
         for (const type of ['mousePressed', 'mouseReleased']) {
@@ -165,6 +238,8 @@ export async function runForAgent(browsers: Browsers, tab: string, command: Brow
         )
       }
       if (field.problem) return failure(field.problem)
+      // Before the keys, because Enter may bring the next page, which has nothing of it.
+      browsers.wrote(tab)
       if (field.ready) {
         const tools = await devtools(contents)
         if (command.text === '') await press(contents, tools, 'Backspace')
@@ -176,6 +251,7 @@ export async function runForAgent(browsers: Browsers, tab: string, command: Brow
       return reply(field.chosen ? `Chose "${command.text}".` : 'Typed it.', contents)
     }
     case 'press': {
+      browsers.wrote(tab)
       const done = await press(contents, await devtools(contents), command.key)
       if (!done)
         return failure(`There is no key ${command.key}. Use a name like Enter, Escape, Tab, ArrowDown or a letter.`)
@@ -208,6 +284,8 @@ export async function runForAgent(browsers: Browsers, tab: string, command: Brow
       return reply(said, contents, false)
     }
     case 'run': {
+      const filled = (after: boolean) => inWorld(contents, filledScript(after)).catch(() => {})
+      await filled(false)
       try {
         const result: unknown = await contents.executeJavaScript(command.script, true)
         const json = result === undefined ? 'undefined' : JSON.stringify(result, null, 2)
@@ -215,7 +293,14 @@ export async function runForAgent(browsers: Browsers, tab: string, command: Brow
         return reply(text, contents, false)
       } catch (error) {
         return failure(`The script failed: ${error instanceof Error ? error.message : String(error)}`)
+      } finally {
+        // Nobody waits for it: a script that went to another page took this one with it.
+        void filled(true)
       }
+    }
+    case 'read': {
+      const read = await readFor(contents, command.script)
+      return read.ok ? reply(read.text.slice(0, 20_000), contents, false) : failure(read.text)
     }
     case 'wait': {
       const until = Date.now() + command.seconds * 1000
@@ -231,6 +316,18 @@ export async function runForAgent(browsers: Browsers, tab: string, command: Brow
       }
       return failure(`The page did not show "${command.text}" within ${command.seconds} seconds.`)
     }
+  }
+}
+
+/** A script that only reads, on a site that the user did not allow themselves. */
+async function readFor(contents: WebContents, script: string): Promise<Read> {
+  const tools = await devtools(contents)
+  if (!tools) return { ok: false, text: 'No script can read the page now. Read it with browser_look.' }
+  const send: Send = (method, params) => tools.sendCommand(method, params)
+  try {
+    return await readByScript(send, script, await readWorld(send))
+  } catch (error) {
+    return { ok: false, text: `The script failed: ${error instanceof Error ? error.message : String(error)}` }
   }
 }
 

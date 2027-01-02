@@ -1,12 +1,14 @@
-import { ago, type FoundMessage, type Project, searchWords } from '@vecdo/protocol'
-import type { Task } from '../shell/plan.ts'
+import { ago, type FoundMessage, latestOf, type Project, searchWords } from '@vecdo/protocol'
+import { putAwayOf, putAwayWords } from '../archive/plan.ts'
+import { hiddenWords, isAway } from '../shell/hiding.ts'
+import { byLatest, type Task } from '../shell/plan.ts'
 
 // What Search finds, without React, so that tests can check it.
 
-/** A row of Search: a task, a project, or a message in a task. */
+/** A row of Search: a task, a project, a message in a task, or the page of all that is hidden and archived. */
 export interface SearchRow {
   key: string
-  kind: 'task' | 'project' | 'message'
+  kind: 'task' | 'project' | 'message' | 'putAway'
   /** The task it opens, or the project a new task starts in. */
   workspaceId: string | null
   projectId: string | null
@@ -16,6 +18,8 @@ export interface SearchRow {
   /** The words of a message, under its task. */
   line: string | null
   decided: boolean
+  /** Its task is in no list: what the mark of a hidden one says, or that it is archived. */
+  away?: { hidden: string } | 'archived'
 }
 
 export interface SearchSection {
@@ -31,24 +35,60 @@ export { searchWords }
 
 const hasAll = (text: string, words: string[]) => words.every((word) => text.toLowerCase().includes(word.toLowerCase()))
 
-const taskRow = ({ workspace, chat }: Task, projects: Project[]): SearchRow => ({
-  key: `task-${workspace.id}`,
-  kind: 'task',
-  workspaceId: workspace.id,
-  projectId: workspace.projectId,
-  name: chat.title,
-  detail: [projects.find((project) => project.id === workspace.projectId)?.name, ago(chat.updatedAt)]
-    .filter(Boolean)
-    .join(' · '),
-  line: null,
-  decided: false,
-})
+const awayOf = (task: Task): Pick<SearchRow, 'away'> => {
+  if (task.workspace.archivedAt !== null) return { away: 'archived' }
+  const hidden = hiddenWords(task)
+  return hidden ? { away: { hidden } } : {}
+}
+
+/** What someone types who looks for what they put away, and what may stand beside that, like in "archived tasks". */
+const PUT_AWAY = ['hidden', 'hide', 'archived', 'archive', 'restore']
+const BESIDE = ['and', 'tasks']
+
+/** Whether that is meant: every word begins one of these, and one of the first is long enough to begin little else. */
+const meansPutAway = (words: string[]): boolean => {
+  const begins = (all: string[], word: string) => all.some((one) => one.startsWith(word.toLowerCase()))
+  const said = words.filter((word) => word.length > 2 && begins(PUT_AWAY, word))
+  return said.length > 0 && words.every((word) => said.includes(word) || begins(BESIDE, word))
+}
+
+const taskRow = (task: Task, projects: Project[]): SearchRow => {
+  const { workspace, chat } = task
+  return {
+    key: `task-${workspace.id}`,
+    kind: 'task',
+    workspaceId: workspace.id,
+    projectId: workspace.projectId,
+    name: chat.title,
+    detail: [projects.find((project) => project.id === workspace.projectId)?.name, ago(latestOf(chat))]
+      .filter(Boolean)
+      .join(' · '),
+    line: null,
+    decided: false,
+    ...awayOf(task),
+  }
+}
 
 const WHAT: Record<FoundMessage['what'], string> = { asked: 'You asked', answered: 'Answered', decided: 'Decided' }
 
 /**
- * The sections of Search. Without words the recent tasks; with words the tasks and projects whose names have all of
- * them, and what was said or decided with them, which the engine finds.
+ * The tasks with all of these words in their names, and after them those that were called so when they were made, which
+ * say that: who read the name of then somewhere looks for that one.
+ */
+function namedTasks(tasks: Task[], projects: Project[], words: string[]): SearchRow[] {
+  const now = tasks.filter(({ chat }) => hasAll(chat.title, words))
+  const then = tasks.filter((task) => hasAll(task.workspace.formerName ?? '', words) && !now.includes(task))
+  const was = ({ workspace }: Task) => `It was called “${workspace.formerName}”`
+  return [
+    ...now.map((task) => taskRow(task, projects)),
+    ...then.map((task) => ({ ...taskRow(task, projects), line: was(task) })),
+  ]
+}
+
+/**
+ * The sections of Search. Without words the recent tasks, but for those that the user hid; with words the tasks and
+ * projects whose names have all of them, and what was said or decided with them, which the engine finds. One that is
+ * hidden or archived is found like any other, with a mark, and words like "archived" find the page of all of these.
  */
 export function searchSections(
   query: string,
@@ -57,18 +97,16 @@ export function searchSections(
   found: FoundMessage[] | null,
 ): SearchSection[] {
   const words = searchWords(query)
-  const newest = tasks.toSorted((a, b) => b.chat.updatedAt - a.chat.updatedAt)
+  const newest = tasks.toSorted(byLatest)
   if (words.length === 0) {
-    return [{ key: 'recent', heading: 'Recent', rows: newest.slice(0, RECENT).map((task) => taskRow(task, projects)) }]
+    const recent = newest.filter((task) => !isAway(task)).slice(0, RECENT)
+    return [{ key: 'recent', heading: 'Recent', rows: recent.map((task) => taskRow(task, projects)) }]
   }
   const sections: SearchSection[] = [
     {
       key: 'tasks',
       heading: 'Tasks',
-      rows: newest
-        .filter(({ chat }) => hasAll(chat.title, words))
-        .slice(0, MOST)
-        .map((task) => taskRow(task, projects)),
+      rows: namedTasks(newest, projects, words).slice(0, MOST),
     },
     {
       key: 'projects',
@@ -91,6 +129,18 @@ export function searchSections(
         }),
     },
     {
+      key: 'pages',
+      heading: 'Pages',
+      rows: meansPutAway(words)
+        ? [
+            {
+              ...{ key: 'put-away', kind: 'putAway' as const, workspaceId: null, projectId: null },
+              ...{ name: 'Hidden and archived', detail: putAwayWords(putAwayOf(tasks)), line: null, decided: false },
+            },
+          ]
+        : [],
+    },
+    {
       key: 'messages',
       heading: 'Messages',
       rows: (found ?? []).flatMap((message, index) => {
@@ -98,6 +148,7 @@ export function searchSections(
         if (!task) return [] // a task that is gone
         return [
           {
+            ...awayOf(task),
             key: `message-${index}-${message.chatId}-${message.at}`,
             kind: 'message' as const,
             workspaceId: task.workspace.id,

@@ -64,12 +64,17 @@ const ALLOWED = [/^systemProgram\(.+\)$/, /^program\('(git|gh|docker)'\)$/, /^gi
 const REVIEWED: Record<string, Record<string, string>> = {
   'adapters/antigravity.ts': { file: 'the CLI by the whole path that findCli found, or the fake of a test' },
   'adapters/codex.ts': { command: 'the CLI by the whole path that findCli found, or the fake of a test' },
+  'adapters/codex-sign-in.ts': { file: 'the same CLI, which adapters/codex.ts gives it' },
   'agent-process.ts': {
     file: 'what a guard starts, by its whole path, or the CLI by the whole path that findCli found',
     path: 'the CLI by the whole path that findCli found',
   },
   'as-agent.ts': { program: 'what a guard starts, by its whole path' },
   'checks.ts': { file: 'what a guard starts, or the shell of inShell, both by their whole paths' },
+  'database-servers.ts': {
+    file: "docker by program('docker'), or a tool of PostgreSQL by its whole path (FOLDERS in database-postgres.ts)",
+  },
+  'erase.ts': { file: 'git by gitProgram, on Windows in a job of the helper, which has its whole path too (jobbed)' },
   'github.ts': { cli: "gh by program('gh'), or the fake of a test" },
   'going-on.ts': {
     program: 'caffeinate by its whole path, systemd-inhibit or Windows PowerShell by systemProgram, or the helper',
@@ -82,10 +87,15 @@ const REVIEWED: Record<string, Record<string, string>> = {
     file: "run checks the whole path: winget from foundProgram, the maker's script with a system interpreter, a detected native CLI, or a test fixture",
   },
   'launch.ts': { node: 'process.execPath, or the Node.js of a test' },
+  'local-look.ts': {
+    file: 'docker by the whole path that program found, a program of the system by systemProgram, or Windows PowerShell of inPowerShell',
+  },
   'processes.ts': { program: 'what its caller gives, which this test looks at where that calls it' },
+  'registered-path.ts': { file: 'the shell of inShell, whose line has chcp.com and reg.exe of systemProgram' },
   'secrets.ts': { helper: 'the helper of Windows by its whole path' },
   'task-tools.ts': { shell: 'the shell of inShell or PowerShell of inPowerShell, maybe in a job of the helper' },
   'terminals.ts': { file: 'the shell of the user by its whole path (userShell)' },
+  'trash.ts': { helper: 'the helper of Windows by its whole path' },
   'watchers.ts': { cli: "gh by program('gh'), or the fake of a test" },
   'windows-helper.ts': { helper: 'the helper of Windows by its whole path' },
 }
@@ -107,14 +117,25 @@ const SHELL_LINES: Record<string, string> = {
 const PROGRAM_NAMES = new Set([
   ...['du', 'ps', 'tail', 'gio', 'launchctl', 'systemctl', 'systemd-inhibit', 'xdg-open', 'osascript', 'caffeinate'],
   ...['chflags', 'taskkill', 'taskkill.exe', 'rundll32', 'rundll32.exe', 'cmd.exe', 'powershell.exe', 'pwsh.exe'],
-  ...['pwsh', 'winget', 'gh'],
+  ...['pwsh', 'winget', 'gh', 'lsof', 'sysctl', 'vm_stat', 'notifyutil', 'pmset', 'ioreg', 'xcrun', 'ss', 'perl'],
 ])
 
 /**
- * The files that read the commands of agents, to ask about them or to show in Vecdo what one would open in another app
- * (`open-here.ts`), with the names of programs in them: they start none.
+ * The files that read the commands of agents, to ask about them, to say what becomes of them with full permission
+ * (`full-permission.ts`), to show in Vecdo what one would open in another app (`open-here.ts`), to tell whether one can
+ * be tried in the guard first (`tried.ts`) or whether it only asks for a list, which the engine then looks up with a
+ * program by its whole path (`lists-here.ts`), to tell what a script loads (`script-loads.ts`) and where a step goes
+ * (`step-names.ts`, `goes-where.ts` and `shell-values.ts`), and to tell what all of a line runs and whether it only looks,
+ * for those who read it (`lines-read.ts`), with the names of programs in them: they start none.
  */
-const READS_COMMANDS = new Set(['open-here.ts', 'policy.ts', 'shell.ts', 'databases.ts', 'secret-paths.ts'])
+const READS_COMMANDS = new Set([
+  ...['open-here.ts', 'policy.ts', 'shell.ts', 'databases.ts', 'secret-paths.ts', 'full-permission.ts'],
+  'heavy-commands.ts', // which of them wait for their turn, because they use much of the computer
+  ...['powershell.ts', 'tried.ts', 'step-names.ts', 'goes-where.ts', 'shell-values.ts'],
+  ...['lists-here.ts', 'over-there.ts', 'shell-sums.ts', 'script-loads.ts'],
+  ...['line-files.ts', 'line-gets.ts', 'line-names.ts', 'line-reader-words.ts', 'line-shown.ts', 'line-there.ts'],
+  ...['plain-lines.ts'],
+])
 
 test('the engine starts no program by its name, only by a whole path', () => {
   const problems: string[] = []
@@ -391,7 +412,8 @@ function enclosing(tokens: Token[], at: number): string {
 
 /**
  * Whether the token at `at` is somewhere in what is given to a function that finds a program by its whole path, like
- * `systemProgram(join('a', 'b'))`, or in the list of the programs found when the engine starts.
+ * `systemProgram(join('a', 'b'))`, or that is told that path, like `takeProgram`, or in the list of the programs found
+ * when the engine starts.
  */
 function foundByPath(tokens: Token[], at: number): boolean {
   let depth = 0
@@ -402,7 +424,7 @@ function foundByPath(tokens: Token[], at: number): boolean {
     else if ('([{'.includes(value) && depth-- === 0) {
       depth = 0
       const before = tokens[back - 1]?.value ?? ''
-      if (value === '(' && ['systemProgram', 'foundProgram', 'program'].includes(before)) return true
+      if (value === '(' && ['systemProgram', 'foundProgram', 'takeProgram', 'program'].includes(before)) return true
       if (value === '[' && before === '=' && tokens[back - 2]?.value === 'PROGRAMS') return true
     }
   }

@@ -5,13 +5,25 @@ import {
   type Effort,
   FAMILY_NAMES,
   type Family,
+  isUsedUp,
   type Settings,
 } from '@vecdo/protocol'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { AddAccount, type Kind } from '../accounts/AddAccount.tsx'
+import { BudgetField } from '../accounts/BudgetField.tsx'
 import { CliProgramAction, CliUpdateNote } from '../accounts/CliProgramAction.tsx'
 import { type CliAction, updateNote, useCliPrograms } from '../accounts/cli-programs.ts'
-import { isShared, lineOf, weekOf } from '../accounts/plan.ts'
+import { isShared, lineOf, usedUpWords, weekOf } from '../accounts/plan.ts'
+import { SignInFailed, SigningIn } from '../accounts/SigningIn.tsx'
+import {
+  cancelSignIn,
+  forgetFailed,
+  isOf,
+  type SignInMethod,
+  signInTo,
+  useFailedSignIns,
+  useSignIns,
+} from '../accounts/sign-ins.ts'
 import headingAntigravity from '../assets/heading-antigravity.svg'
 import headingClaude from '../assets/heading-claude.svg'
 import headingCodex from '../assets/heading-codex.svg'
@@ -23,7 +35,7 @@ import modelClaude from '../assets/model-claude.svg'
 import modelCodex from '../assets/model-codex.svg'
 import { bridge } from '../engine.ts'
 import { Menu, type MenuSection } from '../parts/Menu.tsx'
-import { Button, Dot, Icon, logoColour, Tile, Toggle } from '../parts/parts.tsx'
+import { AccountTile, Button, Dot, Icon, logoColour, StateMark, Toggle, WarnMark } from '../parts/parts.tsx'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import styles from './AgentsPage.module.css'
 import page from './page.module.css'
@@ -38,8 +50,10 @@ import {
   modelsOf,
   secondLine,
   shortPath,
+  startsHere,
   statusOf,
   tabName,
+  telemetryRow,
   withoutDefault,
 } from './plan.ts'
 import { Choice, FixedValue, SettingsHeading, SettingsList, SettingsRow } from './rows.tsx'
@@ -75,6 +89,9 @@ export function AgentsPage({ state, data }: { state: EngineState; data: EngineDa
   const accounts = accountsOf(data.accounts, tab)
   const programs = useCliPrograms(client, settings?.cliPaths)
   const { agents } = programs
+  // The page begins at one agent, and why a sign-in did not work stands at its account, which can be in another tab.
+  const failed = useFailedSignIns(data.accounts)
+  const hasFailed = (each: AgentTab) => accountsOf(data.accounts, each).some(({ id }) => failed.some(isOf(id)))
 
   const run = (work: Promise<unknown>) => {
     setProblem(null)
@@ -107,12 +124,13 @@ export function AgentsPage({ state, data }: { state: EngineState; data: EngineDa
                 colour={each === 'keys' ? undefined : logoColour(each)}
               />
               <span className={styles.tabName}>{tabName(each)}</span>
+              {hasFailed(each) && <StateMark is="failed" label="A sign-in did not work" />}
             </button>
           ))}
         </div>
 
         <SettingsHeading
-          title={tab === 'keys' ? 'Keys' : 'Accounts'}
+          title={tab === 'keys' ? 'API keys' : 'Connected accounts'}
           note={headingNote(accounts, tab)}
           action={
             <Button look="secondary" onClick={() => setAdding(true)}>
@@ -124,12 +142,12 @@ export function AgentsPage({ state, data }: { state: EngineState; data: EngineDa
           <SettingsList>
             <p className={styles.empty}>
               {tab === 'keys'
-                ? 'No API keys. A key costs money for every message, so Vecdo only uses one when you choose it.'
+                ? 'No API keys. A key costs money for every message, so Vecdo only uses one when you choose it, as far as the budget that you set.'
                 : `No accounts of ${AGENT_NAMES[tab]} yet.`}
             </p>
           </SettingsList>
         ) : (
-          <SettingsList label={tab === 'keys' ? 'Keys' : 'Accounts'}>
+          <SettingsList label={tab === 'keys' ? 'API keys' : 'Connected accounts'}>
             {accounts.map((account) => (
               <AccountRow
                 key={account.id}
@@ -137,6 +155,7 @@ export function AgentsPage({ state, data }: { state: EngineState; data: EngineDa
                 data={data}
                 account={account}
                 open={opened === account.id}
+                starts={startsHere(settings, account)}
                 onToggle={() => setOpened(opened === account.id ? null : account.id)}
                 onProblem={setProblem}
               />
@@ -155,7 +174,9 @@ export function AgentsPage({ state, data }: { state: EngineState; data: EngineDa
             maintenance={programs.maintenance[tab] ?? agent?.maintenance}
             cliProblem={programs.cliProblems[tab]}
             onMaintain={(action) => tab !== 'echo' && void programs.maintain(tab, action)}
-            onCancelUpdate={() => tab !== 'echo' && void programs.cancel(tab)}
+            onCancel={async () => {
+              if (tab !== 'echo') await programs.cancel(tab)
+            }}
             onChange={change}
             onProblem={setProblem}
           />
@@ -165,10 +186,25 @@ export function AgentsPage({ state, data }: { state: EngineState; data: EngineDa
             <SettingsHeading title="All API keys" />
             <SettingsList>
               <SettingsRow
-                name="Ask before a task uses a key"
-                detail="Keys cost money, so a task never moves to one by itself."
+                name="Only when you choose it"
+                detail="A task never moves to a key by itself. Vecdo Bot uses only those that you tick in Settings › Vecdo Bot."
+                wrap
                 control={<FixedValue>Always on</FixedValue>}
               />
+              <SettingsRow
+                name="Within its monthly budget"
+                detail="You hear of it at 80%, and at its end the tasks of the key stop at a safe point."
+                wrap
+                control={<FixedValue>Does not ask</FixedValue>}
+              />
+              {accounts.some(({ budget }) => budget === null) && (
+                <SettingsRow
+                  name="Without a budget"
+                  detail="Each task stops and asks before it spends, and again after each $5."
+                  wrap
+                  control={<FixedValue>Asks</FixedValue>}
+                />
+              )}
             </SettingsList>
           </>
         )}
@@ -190,6 +226,7 @@ function AccountRow({
   data,
   account,
   open,
+  starts,
   onToggle,
   onProblem,
 }: {
@@ -197,6 +234,8 @@ function AccountRow({
   data: EngineData
   account: Account
   open: boolean
+  /** Whether the user set it as the login that new tasks start on. `null`: they cannot. */
+  starts: boolean | null
   onToggle: () => void
   onProblem: (problem: string | null) => void
 }) {
@@ -204,17 +243,44 @@ function AccountRow({
   const [busy, setBusy] = useState<string | null>(null)
   const [sure, setSure] = useState(false)
   const [newKey, setNewKey] = useState<string | null>(null)
+  const [budgeting, setBudgeting] = useState(false)
+  const changeBudget = useRef<HTMLButtonElement>(null)
   const line = lineOf(account, data.chats)
   const week = weekOf(account)
   const status = statusOf(account)
   const key = account.kind === 'key'
   const macOS = (bridge?.platform ?? 'darwin') === 'darwin'
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: closing it forgets a half-done remove or key
+  // biome-ignore lint/correctness/useExhaustiveDependencies: closing it forgets a half-done remove, key or budget
   useEffect(() => {
     setSure(false)
     setNewKey(null)
+    setBudgeting(false)
   }, [open])
+
+  // Its sign-in, wherever in this window it began. The browser may never come back, so the user can always cancel it.
+  const signIn = useSignIns(client).find(isOf(account.id))
+  const failed = useFailedSignIns([account]).find(isOf(account.id))
+  const begin = (method: SignInMethod) => {
+    onProblem(null)
+    signInTo(client, account, method).catch(() => {}) // the row says why
+  }
+  const head = useRef<HTMLButtonElement>(null)
+  const whyNot = !signIn && failed && (
+    <SignInFailed
+      failed={failed}
+      family={account.family}
+      onAgain={() => {
+        begin(failed.method)
+        if (!open) onToggle() // the open row says how far it is
+        head.current?.focus()
+      }}
+      onClose={() => {
+        forgetFailed(account.id)
+        head.current?.focus()
+      }}
+    />
+  )
 
   const act = async (name: string, work: () => Promise<unknown>) => {
     setBusy(name)
@@ -230,29 +296,40 @@ function AccountRow({
 
   return (
     <div className={open ? styles.accountOpen : styles.account}>
-      <button type="button" className={styles.accountHead} aria-expanded={open} onClick={onToggle}>
-        <Tile name={account.label} family={key ? 'echo' : account.family} size="medium" />
+      <button ref={head} type="button" className={styles.accountHead} aria-expanded={open} onClick={onToggle}>
+        <AccountTile account={account} size="medium" />
         <span className={styles.accountText}>
           <span className={styles.accountName}>
-            {account.label}
+            <span className={styles.accountLabel}>{account.label}</span>
             {isShared(account) && (
-              <span className={styles.terminalBadge} title="It uses the login of your terminal, which can change it">
-                Terminal login
+              <span className={styles.badge} title="It uses the sign-in of your terminal, which can change it">
+                Terminal account
+              </span>
+            )}
+            {starts && (
+              <span className={styles.badge} title="While it has nothing left, Vecdo starts them on another one">
+                New tasks start here
               </span>
             )}
           </span>
           <span className={styles.accountDetail}>{secondLine(account)}</span>
         </span>
-        {week && <Week left={week.left} resets={week.resets} low={week.low} />}
+        {week && <Week left={week.left} resets={week.resets} low={week.low} old={week.old} />}
         <span className={styles.status}>
           {key ? (
             <>
               <span className={styles.bars} aria-hidden>
                 {[0, 1, 2, 3, 4].map((bar) => (
-                  <span key={bar} className={bar < line.bars ? styles.bar : styles.barGone} />
+                  <span
+                    key={bar}
+                    className={bar < line.bars ? (line.low ? styles.barLow : styles.bar) : styles.barGone}
+                  />
                 ))}
               </span>
-              <span className={styles.statusText}>{`${line.left} left`}</span>
+              <span className={line.low ? styles.statusLow : styles.statusText}>
+                {account.budget === null ? 'Asks first' : `${line.left} left`}
+              </span>
+              {isUsedUp(account) && <WarnMark words={usedUpWords()} />}
             </>
           ) : (
             <>
@@ -261,20 +338,48 @@ function AccountRow({
             </>
           )}
         </span>
-        <span className={styles.plan}>{key ? `${line.plan.replace('Up to ', '')}` : line.plan}</span>
+        <span className={styles.plan}>
+          {!key ? line.plan : account.budget === null ? 'No budget' : line.plan.replace('Up to ', '')}
+        </span>
         <Icon src={open ? iconChevronDown : iconNext} size={14} />
       </button>
 
+      {!open && whyNot && <div className={styles.failed}>{whyNot}</div>}
       {open && (
         <div className={styles.details}>
-          {detailsOf(account, data.chats, { macOS, home: bridge?.home ?? null }).map((detail) => (
-            <div key={detail.label} className={styles.detail}>
-              <span className={styles.detailLabel}>{detail.label}</span>
-              <span className={detail.code ? styles.detailCode : styles.detailValue} title={detail.value}>
-                {detail.value}
-              </span>
-            </div>
-          ))}
+          {detailsOf(account, data.chats, { macOS, home: bridge?.home ?? null }).map((detail) =>
+            detail.budget && budgeting ? (
+              <div key={detail.label} className={styles.detailOpen}>
+                <span className={styles.detailLabel}>{detail.label}</span>
+                <BudgetField
+                  client={client}
+                  account={account}
+                  onClose={() => {
+                    setBudgeting(false)
+                    // The button is back only after this: the focus stays where the user was.
+                    requestAnimationFrame(() => changeBudget.current?.focus())
+                  }}
+                />
+              </div>
+            ) : (
+              <div key={detail.label} className={styles.detail}>
+                <span className={styles.detailLabel}>{detail.label}</span>
+                <span className={detail.code ? styles.detailCode : styles.detailValue} title={detail.value}>
+                  {detail.value}
+                </span>
+                {detail.budget && (
+                  <Button
+                    ref={changeBudget}
+                    look="secondary"
+                    aria-label={`${account.budget === null ? 'Set a budget' : 'Change the budget'} for ${account.label}`}
+                    onClick={() => setBudgeting(true)}
+                  >
+                    {account.budget === null ? 'Set a budget' : 'Change'}
+                  </Button>
+                )}
+              </div>
+            ),
+          )}
           {newKey !== null && (
             <div className={styles.detail}>
               <span className={styles.detailLabel}>New key</span>
@@ -290,6 +395,18 @@ function AccountRow({
               />
             </div>
           )}
+          {signIn && (
+            <div className={styles.signingIn}>
+              <SigningIn
+                client={client}
+                signIn={signIn}
+                family={account.family}
+                onAgain={() => begin(signIn.method)}
+                onCancel={() => cancelSignIn(client, account.id)}
+              />
+            </div>
+          )}
+          {whyNot && <div className={styles.signingIn}>{whyNot}</div>}
           <div className={styles.buttons}>
             <Button
               look="secondary"
@@ -318,25 +435,38 @@ function AccountRow({
                 </Button>
               )
             ) : (
+              !signIn && (
+                <Button look="secondary" disabled={busy !== null} onClick={() => begin('account.login')}>
+                  Sign in again
+                </Button>
+              )
+            )}
+            {starts !== null && (
               <Button
                 look="secondary"
                 disabled={busy !== null}
-                onClick={() => void act('login', () => client.request('account.login', { id: account.id }))}
+                title={
+                  starts
+                    ? 'New tasks start on the account of your last message again'
+                    : 'New tasks start on it, also after a message on another one'
+                }
+                onClick={() =>
+                  void act('starts', () => client.request('settings.set', { startsOn: starts ? null : account.id }))
+                }
               >
-                {busy === 'login' ? 'Waiting for the browser…' : 'Sign in again'}
+                {starts ? 'Stop starting new tasks here' : 'Start new tasks here'}
               </Button>
             )}
-            {isShared(account) && (
+            {isShared(account) && !signIn && (
               <Button
                 look="secondary"
                 disabled={busy !== null}
                 title="Gives it a folder of its own, so that a sign-in in your terminal never changes it. You sign in once more."
-                onClick={() => void act('keep', () => client.request('account.separate', { id: account.id }))}
+                onClick={() => begin('account.separate')}
               >
-                {busy === 'keep' ? 'Waiting for the browser…' : 'Keep it as it is'}
+                Keep it as it is
               </Button>
             )}
-            <span className={styles.space} />
             <button
               type="button"
               className={styles.remove}
@@ -356,12 +486,15 @@ function AccountRow({
 }
 
 /** How much of the week an account has left, with a meter, and when it starts again. */
-function Week({ left, resets, low }: { left: number; resets: string; low: boolean }) {
+function Week({ left, resets, low, old }: { left: number; resets: string; low: boolean; old: string | null }) {
   const ticks = Math.round(left / 5)
   return (
-    <span className={styles.week} title={`${left}% of this week is left${resets ? `, it ${resets}` : ''}`}>
+    <span
+      className={styles.week}
+      title={`${left}% of this week ${old ? `was left ${old}` : 'is left'}${resets ? `, it ${resets}` : ''}`}
+    >
       <span className={styles.weekTop}>
-        <span>This week</span>
+        <span>{old ?? 'This week'}</span>
         <span className={low ? styles.weekLow : styles.weekLeft}>{left}%</span>
         <span>left</span>
         {resets && <span className={styles.weekResets}>{resets}</span>}
@@ -386,7 +519,7 @@ function AgentSettings({
   maintenance,
   cliProblem,
   onMaintain,
-  onCancelUpdate,
+  onCancel,
   onChange,
   onProblem,
 }: {
@@ -399,7 +532,7 @@ function AgentSettings({
   maintenance: Agent['maintenance']
   cliProblem: string | undefined
   onMaintain: (action: CliAction) => void
-  onCancelUpdate: () => void
+  onCancel: () => Promise<void>
   onChange: (changes: Partial<Settings>) => void
   onProblem: (problem: string | null) => void
 }) {
@@ -478,6 +611,8 @@ function AgentSettings({
   }
 
   const program = custom ?? agent?.path ?? null
+  const telemetry = family === 'claude' ? telemetryRow(settings, agent) : null
+  const aboutTelemetry = useId()
   // The same words as on the page of the accounts, in the place of where the program is.
   const updating = updateNote(agent, maintenance, cliProblem)
   return (
@@ -539,12 +674,7 @@ function AgentSettings({
           }
           control={
             <span className={styles.programButtons}>
-              <CliProgramAction
-                agent={agent}
-                maintenance={maintenance}
-                onMaintain={onMaintain}
-                onCancel={onCancelUpdate}
-              />
+              <CliProgramAction agent={agent} maintenance={maintenance} onMaintain={onMaintain} onCancel={onCancel} />
               {custom && (
                 <Button
                   look="ghost"
@@ -570,6 +700,22 @@ function AgentSettings({
                 on={settings.cliAutoUpdate !== false}
                 label="Automatic CLI updates"
                 onChange={(cliAutoUpdate) => onChange({ cliAutoUpdate })}
+              />
+            }
+          />
+        )}
+        {telemetry && (
+          <SettingsRow
+            name="Usage metrics and error reports"
+            detail={<span id={aboutTelemetry}>{telemetry.detail}</span>}
+            wrap
+            control={
+              <Toggle
+                on={telemetry.on}
+                label="Let Claude Code send usage metrics and error reports"
+                about={aboutTelemetry}
+                disabled={telemetry.fixed}
+                onChange={(claudeTelemetry) => onChange({ claudeTelemetry })}
               />
             }
           />

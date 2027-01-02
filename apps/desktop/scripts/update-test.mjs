@@ -97,11 +97,14 @@ async function testEngine() {
 /** A connection to the engine that the test app started, in the data folder of the test. */
 async function engineOfTestApp() {
   const { EngineClient } = await import('@vecdo/client')
+  const { terminalSigner } = await import(join(desktop, '..', 'engine', 'src', 'device-key.ts'))
   return until(
     'the engine of the test app',
     async () => {
       try {
-        return await EngineClient.connect(JSON.parse(readFileSync(join(home, 'engine.json'), 'utf8')))
+        const info = JSON.parse(readFileSync(join(home, 'engine.json'), 'utf8'))
+        // With the key of the terminal: the key of engine.json alone only reads.
+        return await EngineClient.connect({ ...info, device: terminalSigner(home) })
       } catch {
         return null // not yet, or the one before that just ended
       }
@@ -205,13 +208,17 @@ const before = engineOfUser()
 let app = null
 
 try {
-  step(`A data folder for the test apps in ${home}, with an account${options.busy ? ' and a task' : ''}`)
+  step(
+    `A data folder for the test apps in ${home}, past the setup, with an account${options.busy ? ' and a task' : ''}`,
+  )
   let accountId
   let chatId
   {
     const { openEngine, stopEngine } = await testEngine()
     const client = await openEngine({ node: process.execPath })
     accountId = (await client.request('account.add', { id: crypto.randomUUID(), family: 'echo', label: 'Test' })).id
+    // Who gets an update is past the setup. An account that nobody signed in to does not end it (needsSetup).
+    await client.request('settings.set', { cliSetupDone: true })
     if (options.busy) chatId = await taskIn(client)
     client.close()
     await stopEngine()

@@ -7,9 +7,20 @@ import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
+import { ENDS_THERE, notMerged } from '../src/enough-words.ts'
 import { GitHub, repositoryOf } from '../src/github.ts'
 import { DECIDER_INSTRUCTIONS, DECIDER_NEXT_INSTRUCTIONS, REVIEW_INSTRUCTIONS } from '../src/instructions.ts'
-import { addAccount, collect, connect, memorySecrets, temporaryFolder, temporaryRepository } from './helpers.ts'
+import { Workspaces } from '../src/workspaces.ts'
+import {
+  addAccount,
+  collect,
+  connect,
+  memorySecrets,
+  temporaryFolder,
+  temporaryRepository,
+  writeWhole,
+} from './helpers.ts'
+import { container, PretendDocker } from './pretend-docker.ts'
 
 // The Decider may merge the pull request of a task into the main branch when the user allowed it, as the owner decided
 // on 2026-12-10, and the engine merges it only when everything is green, which it verifies itself.
@@ -54,6 +65,9 @@ async function setup({
   review = 'VERDICT: OK',
   waitMs = 3_000,
   committed = true,
+  checkQueue,
+  check = 'true',
+  docker,
 }: {
   plan?: Partial<Plan>
   ci?: { name: string; command: string; container: boolean; image?: string | null }[] | null
@@ -62,6 +76,12 @@ async function setup({
   waitMs?: number
   /** The work of the task is committed before its first turn. Else the worker does it in its turns, with `work`. */
   committed?: boolean
+  /** When its checks wait for their turn. Never, without it. */
+  checkQueue?: { crowded: () => boolean; lookMs: number }
+  /** The command of its check. */
+  check?: string
+  /** A Docker that is made up, which has the database of the project. Without it nothing is opened or started. */
+  docker?: PretendDocker
 } = {}) {
   const told: TurnInput[] = []
   const answers = {
@@ -69,7 +89,7 @@ async function setup({
     question: null as unknown,
     review,
     /** What the worker says at the end of each of its turns, by number. */
-    say: (turn: number) => (turn === 0 ? MERGE_ASK : 'Done.'),
+    say: (turn: number): string => (turn === 0 ? MERGE_ASK : 'Done.'),
     /** A question the worker asks in its first turn, instead of asking at the end. */
     ask: null as Parameters<TurnInput['ask']>[0] | null,
     /** The answers of the reviews, one after the other; then `review`. */
@@ -107,6 +127,10 @@ async function setup({
   const repository = temporaryRepository()
   git(repository, 'remote', 'add', 'origin', 'https://127.0.0.1:9/me/shop.git')
   git(repository, 'update-ref', 'refs/remotes/origin/main', 'HEAD')
+  if (docker) {
+    for (const one of docker.containersNow) one.folder = repository
+    writeFileSync(join(repository, 'compose.yaml'), 'services:\n  postgres:\n    ports: ["55432:5432"]\n')
+  }
   const planFile = join(temporaryFolder(), 'plan.json')
   writeFileSync(planFile, JSON.stringify({ pr: null }))
   const engine = await startEngine(
@@ -116,6 +140,8 @@ async function setup({
       ...{ guard: (command: string[]) => command, secrets: memorySecrets() },
       githubCommand: [process.execPath, GH, planFile],
       merging: { pollMs: 20, waitMs, noChecksMs: 300 },
+      ...(checkQueue ? { checkQueue } : {}),
+      ...(docker ? { services: { hands: docker, now: () => docker.now, wait: docker.wait } } : {}),
     },
   )
   onTestFinished(() => engine.close())
@@ -124,7 +150,7 @@ async function setup({
   await client.request('settings.set', { decider: { mode: 'on', depth: 'quick', merge, dailyMax: 100 } })
   const accountId = await addAccount(client, 'claude', 'Worker', temporaryFolder())
   const project = await client.request('project.add', { id: randomUUID(), path: repository })
-  await client.request('checks.set', { projectId: project.id, checks: [{ name: 'test', command: 'true' }] })
+  await client.request('checks.set', { projectId: project.id, checks: [{ name: 'test', command: check }] })
   if (ci)
     await client.request('ci.set', { projectId: project.id, commands: ci.map((one) => ({ image: null, ...one })) })
   const workspace = await client.request('workspace.create', {
@@ -193,7 +219,7 @@ async function setup({
   const changePlan = (changes: Partial<Plan>) => {
     const now = JSON.parse(readFileSync(planFile, 'utf8')) as Plan
     const pr = changes.pr === undefined ? now.pr : changes.pr && now.pr ? { ...now.pr, ...changes.pr } : changes.pr
-    writeFileSync(planFile, JSON.stringify({ ...now, ...changes, pr }))
+    writeWhole(planFile, JSON.stringify({ ...now, ...changes, pr }))
   }
   const started = () => events.flatMap(({ event }) => (event.type === 'turn.started' ? [event] : []))
   return { client, answers, told, events, say, runs, thought, calls, merges, changePlan, started, sha, workspace }
@@ -207,7 +233,7 @@ const stepOf = (merge: DeciderMerge | null | undefined, kind: DeciderMerge['step
   merge?.steps.find((step) => step.kind === kind)
 
 test('when everything is green, the engine merges exactly the verified commit with a merge commit, and the agent hears it', async () => {
-  const { say, thought, events, merges, calls, started, told, sha, runs } = await setup()
+  const { client, say, thought, events, merges, calls, started, told, sha, runs } = await setup()
   await say('Build the login API')
   const run = await thought()
   expect(run).toMatchObject({ status: 'decided', topic: null })
@@ -226,6 +252,11 @@ test('when everything is green, the engine merges exactly the verified commit wi
       .flat()
       .filter((arg) => /--admin|--auto|--delete-branch|--force/.test(arg)),
   ).toEqual([])
+  // Nobody was asked right before, so the log of what was done has it, as the command that it is.
+  const detail = `gh pr merge 12 --repo 127.0.0.1/me/shop --merge --match-head-commit ${sha}`
+  expect((await client.request('passed.list', {})).passed).toMatchObject([
+    { category: 'push', title: 'Merge the pull request?', detail, by: 'green' },
+  ])
   // The card shows how it went, the first and the last state.
   expect(cards(events)[0]?.state).toBe('checking')
   expect(cards(events).at(-1)?.state).toBe('merged')
@@ -317,6 +348,39 @@ test('without the switch the Decider is not told it may merge, and the engine me
   expect(told.find(({ instructions }) => instructions === DECIDER_NEXT_INSTRUCTIONS)?.text).not.toContain(
     'allowed you to merge',
   )
+})
+
+test('what the user keeps for themselves the Decider leaves to them, however green and sure it is', async () => {
+  const { client, say, thought, merges, told, runs } = await setup()
+  await client.request('settings.set', { fullAccess: { merge: 'all' } })
+  await say('Build the login API')
+  const run = await thought()
+  expect(run.merge ?? null).toBeNull()
+  expect((await runs())[0]?.items?.[0]).toMatchObject({
+    ...{ topic: 'merge', leftToUser: 'You keep merging into the main branch for yourself, in every project.' },
+  })
+  expect(merges()).toEqual([])
+  expect(told.find(({ instructions }) => instructions === DECIDER_NEXT_INSTRUCTIONS)?.text).not.toContain(
+    'The user allowed you to merge the pull request of this task',
+  )
+})
+
+test('a merge that the user keeps for themselves while it waits for GitHub is not done', async () => {
+  const { client, say, thought, merges, changePlan, events } = await setup({
+    plan: { checkRuns: [{ id: 1, name: 'check', status: 'in_progress', app: { slug: 'github-actions' } }] },
+    waitMs: 20_000,
+  })
+  await say('Build the login API')
+  const isWaiting = () => stepOf(cards(events).at(-1), 'github')?.state === 'running'
+  await vi.waitFor(() => expect(isWaiting()).toBe(true), { timeout: THOUGHT_MS })
+  await client.request('settings.set', { fullAccess: { merge: 'all' } })
+  changePlan({
+    checkRuns: [{ id: 1, name: 'check', status: 'completed', conclusion: 'success', app: { slug: 'github-actions' } }],
+  })
+  expect((await thought()).merge).toMatchObject({
+    ...{ state: 'left', why: expect.stringContaining('You keep merging into the main branch for yourself') },
+  })
+  expect(merges()).toEqual([])
 })
 
 test('a check that ran and failed on GitHub is never merged: the user decides, with what GitHub said', async () => {
@@ -470,6 +534,246 @@ test('when GitHub could not run its CI, the CI on this computer stands in, on ex
   expect(
     second.events.some(({ event }) => event.type === 'check.finished' && event.name === 'ci (CI here)' && !event.ok),
   ).toBe(true)
+})
+
+test('it stands in for the next pull request of the task too, from a branch that Vecdo saw it make, and for no other', async () => {
+  const notRun = {
+    checkRuns: [
+      { id: 7, name: 'check', status: 'completed', conclusion: 'action_required', app: { slug: 'github-actions' } },
+    ],
+  }
+  for (const by of ['me', 'someone']) {
+    const ran = join(temporaryFolder(), 'ran')
+    const ci = [{ name: 'ci', command: `touch '${ran}'`, container: false }]
+    const { answers, say, thought, merges, changePlan } = await setup({ plan: notRun, ci })
+    answers.say = (turn) => (turn === 0 ? MERGE_ASK.replaceAll('#12', '#13') : 'Done.')
+    answers.next = { items: [mergeItem({ ask: 'Merge PR #13 into main' })] }
+    let head = ''
+    answers.work = (cwd, turn) => {
+      if (turn > 0) return
+      git(cwd, 'switch', '--quiet', '-c', 'next')
+      writeFileSync(join(cwd, 'logout.ts'), 'export const logout = () => true\n')
+      git(cwd, 'add', '-A')
+      git(cwd, 'commit', '--quiet', '-m', 'Logout')
+      head = git(cwd, 'rev-parse', 'HEAD')
+      const now = new Date(Date.now() + 1_000).toISOString()
+      changePlan({
+        pr: { number: 13, headRefName: 'next', headRefOid: head, createdAt: now },
+        repository: cwd,
+        made: { next: [{ timestamp: now, activity_type: 'branch_creation', actor: { login: by } }] },
+      })
+    }
+    await say('Build the logout too')
+    const run = await thought()
+    expect(existsSync(ran)).toBe(by === 'me')
+    if (by === 'me') {
+      expect(run.merge).toMatchObject({ state: 'merged', number: 13, head: 'next', sha: head })
+      expect(stepOf(run.merge, 'local')).toMatchObject({ state: 'ok', text: `ci passes on ${head.slice(0, 7)}` })
+      expect(merges()).toHaveLength(1)
+    } else {
+      expect(run.items?.[0]?.leftToUser).toContain('Vecdo cannot tell from GitHub that the task made the branch next')
+      expect(merges()).toEqual([])
+    }
+  }
+})
+
+/**
+ * A database in a Docker that is closed, and a command that cannot reach it before Vecdo has started its container. Then
+ * it looks for a cache, which another compose file describes.
+ */
+function withServices() {
+  const cache = { ports: [56_379], compose: { project: 'cache', service: 'redis' } }
+  const docker = new PretendDocker([container('shop-postgres', { ports: [55_432] }), container('shop-redis', cache)])
+  const folder = temporaryFolder()
+  const start = docker.start.bind(docker)
+  docker.start = async (id) => {
+    await start(id)
+    for (const port of docker.of(id).ports) writeFileSync(join(folder, String(port)), '')
+  }
+  const isUp = `require('fs').existsSync(${JSON.stringify(folder).replaceAll('"', "'")} + '/' + port)`
+  const says = `{ console.error('connect ECONNREFUSED 127.0.0.1:' + port); process.exitCode = 1; break }`
+  return { docker, command: `"${process.execPath}" -e "for (const port of [55432, 56379]) if (!${isUp}) ${says}"` }
+}
+
+test('a merge gets the database that its checks need, and without it nothing is merged and nobody fixes code', async () => {
+  const { docker, command } = withServices()
+  const first = await setup({ docker, check: command })
+  await first.say('Build the login API')
+  expect((await first.thought()).merge).toMatchObject({ state: 'merged' })
+  expect(docker.done).toEqual(['open', 'start shop-postgres', 'start shop-redis'])
+
+  const none = withServices()
+  none.docker.app = 'none'
+  const second = await setup({ docker: none.docker, check: none.command })
+  await second.say('Build the login API')
+  const left = await second.thought()
+  expect(left.merge).toMatchObject({ state: 'left' })
+  expect(left.merge?.why).toMatch(
+    /^Nothing shows that the code works: the check test needs a service of the project on port 55432, where nobody answers/,
+  )
+  expect(stepOf(left.merge, 'checks')).toMatchObject({ state: 'failed', text: 'a service that they need is not there' })
+  expect(second.merges()).toEqual([])
+  expect(second.told.map(({ text }) => text).join('\n')).not.toContain('The checks of the project failed')
+})
+
+test('what somebody changes while the checks of a merge wait for a service is not taken for what the checks wrote', async () => {
+  const { docker, command } = withServices()
+  const { say, thought, events, merges, started, workspace } = await setup({ docker, check: command })
+  // The user writes in the folder of the task while Docker opens, and is not done yet.
+  docker.after(5_000, () => writeFileSync(join(workspace.path, 'login.ts'), 'export const login = (\n'))
+  await say('Build the login API')
+  const left = await thought()
+  expect(left.merge).toMatchObject({ state: 'left' })
+  expect(left.merge?.why).toBe('The files of the task changed while its checks waited for a service.')
+  expect(stepOf(left.merge, 'checks')).toMatchObject({ state: 'failed', text: 'the files changed' })
+  // The checks do not run on what is not in the commit, and no agent is asked to commit it.
+  expect(events.filter(({ event }) => event.type === 'check.started')).toHaveLength(1)
+  expect(started()).toHaveLength(1)
+  expect(merges()).toEqual([])
+})
+
+/** GitHub could not run its CI, so that the one on this computer stands in. */
+const NO_RUNNER = {
+  checkRuns: [{ id: 7, name: 'check', status: 'completed', conclusion: 'failure', app: { slug: 'github-actions' } }],
+  jobs: { 7: { steps: [], runner_name: null } },
+  annotations: { 7: [{ annotation_level: 'failure', message: BILLING }] },
+}
+
+test('the CI on this computer gets Docker and the services that it needs too, and else says what is missing', async () => {
+  const plan = NO_RUNNER
+  const { docker, command } = withServices()
+  const first = await setup({ plan, docker, ci: [{ name: 'ci', command, container: false }] })
+  await first.say('Build the login API')
+  expect((await first.thought()).merge).toMatchObject({ state: 'merged' })
+  expect(docker.done).toEqual(['open', 'start shop-postgres', 'start shop-redis'])
+
+  const none = withServices()
+  none.docker.app = 'none'
+  const [one, two] = await Promise.all([
+    setup({ plan, docker: none.docker, ci: [{ name: 'ci', command: none.command, container: false }] }),
+    setup({ plan, docker: none.docker, ci: [{ name: 'ci', command: 'x', container: true, image: 'node:26' }] }),
+  ])
+  await one.say('Build the login API')
+  const lacks = await one.thought()
+  expect(lacks.merge?.why).toMatch(
+    /, and its CI on this computer says nothing of the code, because the check ci \(CI here\) needs a service of the project on port 55432, where nobody answers, and Docker is not installed\. Docker is not installed on this computer\. Only you install it\.$/,
+  )
+  await two.say('Build the login API')
+  const closed = await two.thought()
+  expect(closed.merge?.why).toMatch(
+    /, and Docker does not run, which its CI on this computer needs\. Docker is not installed on this computer\. Only you install it\.$/,
+  )
+  expect(two.events.some(({ event }) => event.type === 'check.started' && event.name === 'ci (CI here)')).toBe(false)
+  expect([...one.merges(), ...two.merges()]).toEqual([])
+})
+
+test('nor does that CI go on with files that somebody changed while it waited for a service', async () => {
+  const { docker, command } = withServices()
+  const ci = [{ name: 'ci', command, container: false }]
+  const { say, thought, events, merges, workspace } = await setup({ plan: NO_RUNNER, docker, ci })
+  docker.after(5_000, () => writeFileSync(join(workspace.path, 'login.ts'), 'export const login = (\n'))
+  await say('Build the login API')
+  const left = await thought()
+  expect(left.merge).toMatchObject({ state: 'left' })
+  expect(left.merge?.why).toMatch(/, and the files of the task changed meanwhile\.$/)
+  expect(stepOf(left.merge, 'local')).toMatchObject({ state: 'failed', text: 'the files changed' })
+  const ran = events.flatMap(({ event }) => (event.type === 'check.started' ? [event.name] : []))
+  expect(ran).toEqual(['test', 'ci (CI here)'])
+  expect(merges()).toEqual([])
+})
+
+test('nor does it run again for a merge that was stopped right before that', async () => {
+  const { docker, command } = withServices()
+  const ci = [{ name: 'ci', command, container: false }]
+  const { say, runs, events, merges } = await setup({ plan: NO_RUNNER, docker, ci })
+  // The database is there, and Vecdo looks whether the files are still the same. In that moment the user writes.
+  const { tree } = Workspaces.prototype
+  let wrote = false
+  const looks = vi.spyOn(Workspaces.prototype, 'tree').mockImplementation(async function (this: Workspaces, ...of) {
+    const files = await tree.apply(this, of)
+    if (!wrote && docker.done.includes('start shop-postgres')) {
+      wrote = true
+      await say('Wait, do not merge yet')
+    }
+    return files
+  })
+  onTestFinished(() => looks.mockRestore())
+  await say('Build the login API')
+  await vi.waitFor(async () => expect((await runs()).at(-1)?.merge?.state).toBe('left'), { timeout: THOUGHT_MS })
+  expect((await runs()).at(-1)?.merge?.why).toBe('You wrote in the chat meanwhile, so the merge is yours.')
+  expect(wrote).toBe(true)
+  const ran = events.flatMap(({ event }) => (event.type === 'check.started' ? [event.name] : []))
+  expect(ran).toEqual(['test', 'ci (CI here)'])
+  expect(merges()).toEqual([])
+})
+
+test('what the chat shows of the Docker for that CI has an end too, also when it cannot be had', async () => {
+  const { docker, command } = withServices()
+  docker.readyAfterMs = Number.POSITIVE_INFINITY
+  for (const ci of [
+    { name: 'ci', command, container: false },
+    { name: 'ci', command, container: true, image: 'node:26' },
+  ]) {
+    docker.closes()
+    const { say, thought, events, merges } = await setup({ plan: NO_RUNNER, docker, ci: [ci] })
+    await say('Build the login API')
+    expect((await thought()).merge?.why).toContain('Docker was not ready in Docker Desktop after 5 minutes.')
+    const shown = events.flatMap(({ event }) => (event.type === 'notice' && event.service ? [event.service] : []))
+    expect(shown).toEqual([
+      { state: 'runs', line: 'Vecdo opens Docker Desktop' },
+      { state: 'waits', line: 'Docker Desktop may wait for you' },
+      { state: 'lacks', line: 'Docker was not ready in Docker Desktop after 5 minutes' },
+    ])
+    expect(merges()).toEqual([])
+  }
+})
+
+test('files that change while the checks of a merge wait for their turn are never taken for what was checked', async () => {
+  const waits = (events: ChatEvent[], name: string) =>
+    vi.waitFor(
+      () => {
+        const waiting = events.flatMap(({ event }) => (event.type === 'check.waiting' ? [event] : [])).at(-1)
+        expect(waiting?.checks.map((check) => check.name)).toEqual([name])
+      },
+      { timeout: 60_000 },
+    )
+  const ran = (events: ChatEvent[]) =>
+    events.flatMap(({ event }) => (event.type === 'check.started' ? [event.name] : []))
+
+  // The checks of the task: they would pass, but on files that are not in the commit.
+  let busy = true
+  const first = await setup({ checkQueue: { crowded: () => busy, lookMs: 20 } })
+  await first.say('Build the login API')
+  await waits(first.events, 'test')
+  writeFileSync(join(first.workspace.path, 'login.ts'), 'export const login = () => false\n')
+  busy = false
+  const left = await first.thought()
+  expect(left.merge).toMatchObject({ state: 'left' })
+  expect(left.merge?.why).toBe('The files of the task changed while its checks waited for their turn.')
+  expect(ran(first.events)).toEqual([])
+  expect(first.merges()).toEqual([])
+
+  // The CI on this computer, which stands in for the one on GitHub: the computer gets busy after the checks passed.
+  const plan = {
+    checkRuns: [{ id: 7, name: 'check', status: 'completed', conclusion: 'failure', app: { slug: 'github-actions' } }],
+    jobs: { 7: { steps: [], runner_name: null } },
+    annotations: { 7: [{ annotation_level: 'failure', message: BILLING }] },
+  }
+  const seen: { events: ChatEvent[]; calm: boolean } = { events: [], calm: false }
+  const second = await setup({
+    ...{ plan, ci: [{ name: 'ci', command: 'true', container: false }] },
+    checkQueue: { crowded: () => !seen.calm && ran(seen.events).length > 0, lookMs: 20 },
+  })
+  seen.events = second.events
+  await second.say('Build the login API')
+  await waits(second.events, 'ci (CI here)')
+  writeFileSync(join(second.workspace.path, 'login.ts'), 'export const login = () => false\n')
+  seen.calm = true
+  const stays = await second.thought()
+  expect(stays.merge).toMatchObject({ state: 'left' })
+  expect(stepOf(stays.merge, 'local')).toMatchObject({ state: 'failed', text: 'the files changed' })
+  expect(ran(second.events)).toEqual(['test'])
+  expect(second.merges()).toEqual([])
 })
 
 test('the cases of the real CI of Vecdo: tests that ran and failed, and a workflow that could not start', async () => {
@@ -684,6 +988,36 @@ test('when the user writes in the chat while it waits for GitHub, the merge is t
   await vi.waitFor(async () => expect((await runs()).at(-1)?.merge?.state).toBe('left'), { timeout: 20_000 })
   const [run] = (await runs()).filter(({ merge }) => merge !== null)
   expect(run?.merge?.why).toBe('You wrote in the chat meanwhile, so the merge is yours.')
+  expect(merges()).toEqual([])
+})
+
+test.each([
+  ['end the work', undefined],
+  ['pause it', 'pause' as const],
+])('when they %s while it waits for GitHub, nothing is merged, also once all is green', async (_, how) => {
+  const { say, runs, merges, events, client, workspace, changePlan } = await setup({
+    waitMs: 60_000,
+    plan: { checkRuns: [{ id: 1, name: 'check (ubuntu-latest)', status: 'in_progress', conclusion: null }] },
+  })
+  await say('Build the login API')
+  await vi.waitFor(() => expect(stepOf(cards(events).at(-1), 'github')?.text).toBe('0 of 1 checks done'), {
+    timeout: 20_000,
+  })
+  const chat = (await client.request('chat.list', {})).find((one) => one.workspaceId === workspace.id)
+  const id = chat?.id ?? ''
+  // Its turn is over, so only this says that something ends with it.
+  const turnId = chat?.lastTurn?.id ?? ''
+  const asks = [{ id, ends: [ENDS_THERE.merges], turnId }]
+  if (how) await client.request('pause.start', { id: randomUUID(), chatIds: [id] })
+  else {
+    expect(await client.request('chat.done', { chatIds: [id] })).toEqual({ done: [], left: [], asks })
+    const ended = await client.request('chat.done', { chatIds: [id], ends: [turnId] })
+    expect(ended).toMatchObject({ done: [{ id }], asks: [] })
+  }
+  await vi.waitFor(async () => expect((await runs()).at(-1)?.merge?.state).toBe('left'), { timeout: 20_000 })
+  expect((await runs()).at(-1)?.merge?.why).toBe(notMerged({ how }))
+  changePlan({ checkRuns: [{ id: 1, name: 'check (ubuntu-latest)', status: 'completed', conclusion: 'success' }] })
+  await new Promise((resolve) => setTimeout(resolve, 400))
   expect(merges()).toEqual([])
 })
 

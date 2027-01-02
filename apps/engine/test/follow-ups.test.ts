@@ -5,7 +5,9 @@ import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
+import { isDue, WAITS_FOR_THEM } from '../src/enough-words.ts'
 import { timeOf } from '../src/follow-ups.ts'
+import { ASKED_INSTRUCTIONS } from '../src/vecdo-bot-words.ts'
 import {
   addAccount,
   collect,
@@ -29,15 +31,29 @@ async function setup() {
   const clock = { now: Date.now() }
   const inputs: TurnInput[] = []
   const limit = { next: false }
+  const broken = { next: false }
+  /** What the independent check finds in words of the user, once that is known. */
+  const check = { finds: null as Promise<string> | null }
   const echo = echoAdapter({ delayMs: 0 })
   const adapter: AgentAdapter = {
     ...echo,
     run(input) {
       inputs.push(input)
-      if (!limit.next) return echo.run(input)
-      limit.next = false
+      const { finds } = check
+      if (finds && input.instructions === ASKED_INSTRUCTIONS) {
+        const events = (async function* () {
+          yield { type: 'text.delta' as const, text: await finds }
+          yield { type: 'turn.finished' as const }
+        })()
+        return { events, stop() {} }
+      }
+      if (!limit.next && !broken.next) return echo.run(input)
+      const end = limit.next
+        ? { reason: 'limit' as const, message: 'At the limit' }
+        : { reason: 'invalid' as const, message: 'It broke' }
+      Object.assign(limit.next ? limit : broken, { next: false })
       const events = (async function* () {
-        yield { type: 'turn.failed' as const, reason: 'limit' as const, message: 'At the limit' }
+        yield { type: 'turn.failed' as const, ...end }
       })()
       return { events, stop() {} }
     },
@@ -48,7 +64,12 @@ async function setup() {
       data,
       { echo: adapter, claude: adapter, codex: adapter, antigravity: adapter },
       {
-        ...{ guard: (command: string[]) => command, secrets: memorySecrets(), goOnRetryMs: 50 },
+        ...{
+          guard: (command: string[]) => command,
+          secrets: memorySecrets(),
+          goOnRetryMs: 50,
+          startLine: { gapMs: 0 },
+        },
         automations: { tickMs: 40, now: () => clock.now },
       },
     )
@@ -76,7 +97,7 @@ async function setup() {
   const list = () => client.request('followup.list', {})
   const followUp = (task = 'cat README.md', changes = false) =>
     say(tool('follow_up', { when: local(clock.now + 6 * DAY), title: 'Check the logs', task, changes }))
-  return { client, clock, inputs, limit, accountId, workspace, chat, events, start, say, list, followUp }
+  return { client, clock, inputs, limit, broken, check, accountId, workspace, chat, events, start, say, list, followUp }
 }
 
 test('a follow-up that only reads is planned without a question, and goes on in its chat once, at its time', async () => {
@@ -140,6 +161,73 @@ test('one that may change something asks first, and nothing is planned without a
   expect(await list()).toMatchObject([{ chatId: chat.id, onlyReads: false, status: 'waiting' }])
 })
 
+test('one of a task that the user stopped starts nothing at its time: they are asked once, and only they let it go on', async () => {
+  const { client, clock, inputs, chat, events, list, followUp } = await setup()
+  await followUp()
+  await client.request('pause.start', { id: randomUUID(), chatIds: [chat.id] })
+  const stands = async () => {
+    const found = (await client.request('chat.list', {})).find(({ id }) => id === chat.id)
+    if (!found) throw new Error('The chat is gone')
+    return found
+  }
+  const looked = () => new Promise((resolve) => setTimeout(resolve, 200))
+  const [planned] = await list()
+  const before = inputs.length
+
+  clock.now += 6 * DAY + 60_000
+  await vi.waitFor(async () => expect((await stands()).goOn).toBeDefined(), PATIENTLY)
+  const { goOn } = await stands()
+  expect([goOn?.why, goOn?.followUp]).toEqual([isDue('Check the logs'), planned?.id])
+  expect(await list()).toMatchObject([{ status: 'waiting', reason: WAITS_FOR_THEM }])
+  // They leave it as it is: nobody asks them the same again, also days later.
+  await client.request('chat.enough', { id: chat.id, on: true, asked: goOn?.at ?? 0 })
+  clock.now += 3 * DAY
+  await looked()
+  expect((await stands()).goOn).toBeUndefined()
+  expect(inputs).toHaveLength(before)
+
+  // It waits for them all the same, and what they start themselves goes on, once.
+  await client.request('followup.start', { id: planned?.id ?? '' })
+  await vi.waitFor(async () => expect(await list()).toMatchObject([{ status: 'started' }]), PATIENTLY)
+  await ended(events, 2)
+  await looked()
+  expect(inputs).toHaveLength(before + 1)
+  expect(await stands()).toMatchObject({ status: 'finished' })
+  expect((await stands()).enough).toBeUndefined()
+})
+
+test('nor where they wrote something there since, and nobody could tell what they want before that failed', async () => {
+  const { client, clock, inputs, chat, broken, say, list, followUp } = await setup()
+  await followUp()
+  await client.request('pause.start', { id: randomUUID(), chatIds: [chat.id] })
+  broken.next = true
+  await say('And a footer')
+  const agents = () => inputs.filter(({ text }) => text.includes('cat README.md'))
+  const before = agents().length
+  clock.now += 6 * DAY + 60_000
+  await vi.waitFor(async () => expect((await list())[0]?.reason).toBe(WAITS_FOR_THEM), PATIENTLY)
+  expect(await list()).toMatchObject([{ status: 'waiting' }])
+  const found = (await client.request('chat.list', {})).find(({ id }) => id === chat.id)
+  expect(found?.goOn?.why).toBe(isDue('Check the logs'))
+  expect(agents()).toHaveLength(before)
+})
+
+test('it waits while what they wrote there last is still read, and starts by itself when that asks for work', async () => {
+  const { client, clock, chat, broken, check, say, list, followUp } = await setup()
+  await followUp()
+  await client.request('pause.start', { id: randomUUID(), chatIds: [chat.id] })
+  let found = (_: string) => {}
+  check.finds = new Promise((resolve) => (found = resolve))
+  broken.next = true
+  await say('And a footer')
+  clock.now += 6 * DAY + 60_000
+  await vi.waitFor(async () => expect((await list())[0]?.reason).toBe('It starts when its chat is done.'), PATIENTLY)
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  expect(await list()).toMatchObject([{ status: 'waiting', reason: 'It starts when its chat is done.' }])
+  found(JSON.stringify({ says: 'yes', words: 'And a footer', why: 'They ask for a footer.' }))
+  await vi.waitFor(async () => expect((await list())[0]?.status).toBe('started'), PATIENTLY)
+})
+
 test('it waits while its chat works, comes back from the archive, and can be changed, started now and cancelled', async () => {
   const { client, clock, events, start, list, followUp } = await setup()
   await followUp('Read the logs')
@@ -148,7 +236,7 @@ test('it waits while its chat works, comes back from the archive, and can be cha
   await client.request('followup.change', { id, prompt: 'Read the logs twice', dueAt: clock.now + DAY })
   await start('job 1500 the tests')
   clock.now += 2 * DAY
-  await vi.waitFor(async () => expect((await list())[0]?.reason).toBe('Its chat still works.'), PATIENTLY)
+  await vi.waitFor(async () => expect((await list())[0]?.reason).toBe('It starts when its chat is done.'), PATIENTLY)
   await ended(events, 3)
   expect(events.findLast(({ event }) => event.type === 'turn.started')?.event).toMatchObject({
     text: 'Read the logs twice',
@@ -173,6 +261,36 @@ test('it waits while its chat works, comes back from the archive, and can be cha
   expect(third.inputs).toHaveLength(2)
 })
 
+test('started now while its chat works, it is no problem: it is due, and starts once by itself when the chat is done', async () => {
+  const { client, clock, events, start, list, followUp } = await setup()
+  await followUp('Read the logs')
+  const id = (await list())[0]?.id ?? ''
+  await start('job 1500 the tests')
+  // Pressed twice, it is still one.
+  for (let n = 0; n < 2; n++) {
+    const queued = await client.request('followup.start', { id })
+    expect(queued).toMatchObject({ status: 'waiting', reason: 'It starts when its chat is done.', dueAt: clock.now })
+  }
+  await ended(events, 3)
+  expect(events.findLast(({ event }) => event.type === 'turn.started')?.event).toMatchObject({ text: 'Read the logs' })
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  expect((await list())[0]?.status).toBe('started')
+  expect(events.filter(({ event }) => event.type === 'turn.started')).toHaveLength(3)
+
+  // One that waits this way can still be cancelled, and then never starts.
+  const other = await setup()
+  await other.followUp()
+  const waits = (await other.list())[0]?.id ?? ''
+  await other.start('job 1000 the tests')
+  await other.client.request('followup.start', { id: waits })
+  await other.client.request('followup.change', { id: waits, cancelled: true })
+  await ended(other.events, 2)
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  expect((await other.list())[0]?.status).toBe('cancelled')
+  expect(other.inputs).toHaveLength(2)
+  await expect(other.client.request('followup.start', { id: waits })).rejects.toThrow('was cancelled')
+})
+
 test('a paused account gives way to nobody of another agent, and a chat waits for five at most', async () => {
   const { client, clock, accountId, list, followUp, say } = await setup()
   for (let n = 0; n < 5; n++) await followUp()
@@ -190,10 +308,30 @@ test('a paused account gives way to nobody of another agent, and a chat waits fo
   expect((await list()).every(({ status }) => status === 'waiting')).toBe(true)
 })
 
+test('one whose agent has no account left any more says so, and does not wait for good', async () => {
+  const { client, clock, accountId, list, followUp } = await setup()
+  await followUp()
+  await client.request('account.remove', { id: accountId })
+  clock.now += 7 * DAY
+  await vi.waitFor(async () => expect((await list())[0]?.status).toBe('failed'), PATIENTLY)
+  expect((await list())[0]?.reason).toMatch(
+    /^No account of .* is left that it may use\. Add one, and start it again\.$/,
+  )
+})
+
 test('times are those of this computer, and a day without an hour is nine in the morning', () => {
   expect(timeOf('2026-12-23')).toBe(new Date(2026, 11, 23, 9).getTime())
   expect(timeOf('2026-12-23 14:30')).toBe(new Date(2026, 11, 23, 14, 30).getTime())
   expect(timeOf('2026-12-23T09:00Z')).toBe(Date.UTC(2026, 11, 23, 9))
+  // As people say it, with the hours around noon and midnight, and with the space that a clock in English writes.
+  for (const [said, ...at] of [
+    ['2026-12-23 2:30 PM', 14, 30],
+    ['2026-12-23 12:05 AM', 0, 5],
+    ['2026-12-23 12:05\u202fPM', 12, 5],
+    ['2026-12-23T9 a.m.', 9, 0],
+  ] as const)
+    expect([said, timeOf(said)]).toEqual([said, new Date(2026, 11, 23, ...at).getTime()])
+  for (const said of ['2026-12-23 14:30 PM', '2026-12-23 0:30 AM', '2026-12-23 PM']) expect(timeOf(said)).toBeNull()
   expect(timeOf('next week')).toBeNull()
   expect(timeOf('2026-13-45')).toBeNull()
 })

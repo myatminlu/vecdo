@@ -14,6 +14,8 @@ const PRIMARY: Pages = { extra: [], selected: null }
 export class Browsed {
   // The workspace id is always the agent's page. Only the panel addresses the other pages.
   readonly #pages = new Map<string, Pages>()
+  /** The page that opened a page, like the site of a sign-in, which shows again when that one closes. */
+  readonly #openers = new Map<string, string>()
 
   pages(task: string): Pages {
     return this.#pages.get(task) ?? PRIMARY
@@ -25,6 +27,30 @@ export class Browsed {
     return tab
   }
 
+  /** A page opened another one, which comes right after it, and shows now when it is in `front`. */
+  opened(opener: string, tab: string, front: boolean): void {
+    const task = this.#taskOf(opener) ?? opener
+    const { extra, selected } = this.pages(task)
+    const at = extra.indexOf(opener) + 1
+    this.#openers.set(tab, opener)
+    this.#change(task, {
+      extra: [...extra.slice(0, at), tab, ...extra.slice(at)],
+      selected: front && (selected ?? task) === opener ? tab : selected,
+    })
+  }
+
+  /** A page closed itself. */
+  closed(tab: string): void {
+    const task = this.#taskOf(tab)
+    if (task !== null) this.close(task, tab)
+  }
+
+  /** The task that has `tab` as one of its other pages. */
+  #taskOf(tab: string): string | null {
+    for (const [task, { extra }] of this.#pages) if (extra.includes(tab)) return task
+    return null
+  }
+
   select(task: string, tab: string): void {
     const { extra } = this.pages(task)
     if (tab === task || extra.includes(tab)) this.#change(task, { extra, selected: tab === task ? null : tab })
@@ -34,14 +60,19 @@ export class Browsed {
     const { extra, selected } = this.pages(task)
     const at = extra.indexOf(tab)
     if (at === -1) return
+    const opener = this.#openers.get(tab)
+    this.#openers.delete(tab)
+    const beside = extra[at + 1] ?? extra[at - 1] ?? null
+    const next = opener === task ? null : opener !== undefined && extra.includes(opener) ? opener : beside
     this.#change(task, {
       extra: extra.filter((id) => id !== tab),
-      selected: tab === selected ? (extra[at + 1] ?? extra[at - 1] ?? null) : selected,
+      selected: tab === selected ? next : selected,
     })
   }
 
   closeExtras(task: string): readonly string[] {
     const { extra } = this.pages(task)
+    for (const tab of extra) this.#openers.delete(tab)
     if (extra.length) this.#change(task, PRIMARY)
     return extra
   }
@@ -87,7 +118,12 @@ export class Browsed {
     const kept = new Set(tabs)
     for (const tab of this.#tabs) if (!kept.has(tab)) this.#set(tab, false)
     for (const task of this.#pages.keys()) if (!kept.has(task)) this.closeExtras(task)
-    return tabs.flatMap((task) => [task, ...this.pages(task).extra])
+    return this.tabsOf(tabs)
+  }
+
+  /** All tabs of these tasks. */
+  tabsOf(tasks: readonly string[]): string[] {
+    return tasks.flatMap((task) => [task, ...this.pages(task).extra])
   }
 
   #set(tab: string, dot: boolean): void {

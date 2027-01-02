@@ -55,15 +55,19 @@ function inJob(command: string[], cwd: string, stdin: 'ignore' | 'pipe' = 'ignor
 
 /**
  * A repository in which a git holds the lock of the index, started as `run_outside_guard` starts a command: in
- * PowerShell, in a job of the helper. git holds the lock for as long as the filter of the file runs.
+ * PowerShell, in a job of the helper. git holds the lock for as long as the filter of the file runs, which says that its
+ * program has begun: a job that is asked to stop starts nothing any more, so a filter that has still to start something
+ * fails then, and git adds the file without it.
  */
 async function slowAdd(then = '') {
   const repo = temporaryRepository()
   writeFileSync(join(repo, '.gitattributes'), 'slow.txt filter=slow\n')
   writeFileSync(join(repo, 'slow.txt'), 'slow\n')
   const lock = join(repo, '.git', 'index.lock')
-  const job = inJob(inPowerShell(`git -c filter.slow.clean='sleep 60; cat' add slow.txt${then}`), repo)
-  await vi.waitFor(() => expect(existsSync(lock), job.said()).toBe(true), { timeout: 60_000, interval: 50 })
+  const filter = 'sleep 60 & echo yes > started; wait; cat'
+  const job = inJob(inPowerShell(`git -c filter.slow.clean='${filter}' add slow.txt${then}`), repo)
+  const isHeld = () => existsSync(lock) && existsSync(join(repo, 'started'))
+  await vi.waitFor(() => expect(isHeld(), job.said()).toBe(true), { timeout: 60_000, interval: 50 })
   return { repo, lock, ...job }
 }
 
@@ -124,11 +128,9 @@ async function underAnEngineWithoutConsole() {
     stdio: ['ignore', 'pipe', 'ignore'],
     windowsHide: true,
   })
-  onTestFinished(() => {
-    try {
-      execFileSync('taskkill.exe', ['/PID', String(parent.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
-    } catch {} // it has ended, as it should
-  })
+  // By the handle that Node.js has of it: it has ended, as it should, and its number may be the one of another program by
+  // now. What it started ends with it.
+  onTestFinished(() => void parent.kill())
   const line = await new Promise<string>((resolve) => createInterface({ input: parent.stdout }).once('line', resolve))
   const pid = Number(line)
   expect(pid).toBeGreaterThan(0)

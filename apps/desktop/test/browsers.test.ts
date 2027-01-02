@@ -6,6 +6,10 @@ import { beforeEach, expect, test, vi } from 'vitest'
 
 const fake = await vi.hoisted(async () => {
   const { EventEmitter } = await import('node:events')
+  /** Who has the keys of the window: its own page, where the user writes, or one of the browser, by its id. */
+  const keys = { inFront: true, at: 'the message box' as string | number }
+  /** The views in the window. */
+  const views = new Set<unknown>()
   /** The DevTools protocol of a page: what was sent, and how it answers. */
   class Debugger {
     attached = false
@@ -34,9 +38,30 @@ const fake = await vi.hoisted(async () => {
     readonly debugger = new Debugger()
     entries: string[] = []
     active = -1
+    readonly #focusOnNavigation: boolean
+    /** Whether its program has ended. */
+    #crashed = false
+    constructor({ focusOnNavigation = true }: { focusOnNavigation?: boolean } = {}) {
+      super()
+      this.#focusOnNavigation = focusOnNavigation
+      this.on('render-process-gone', () => (this.#crashed = true))
+    }
+    isCrashed() {
+      return this.#crashed
+    }
+    /**
+     * Something is loaded. A program that had ended begins anew with that, and Chromium gives the page the keys of the
+     * window in which it is, also of one behind others, whatever it was told of them (measured in 45.6.1).
+     */
+    #begins() {
+      if (this.#crashed && [...views].some((view) => (view as View).webContents === this)) keys.at = this.id
+      this.#crashed = false
+    }
     readonly navigationHistory = {
       canGoBack: () => this.active > 0,
       canGoForward: () => this.active < this.entries.length - 1,
+      goBack: () => this.#arrives(this.entries[--this.active] ?? ''),
+      goForward: () => this.#arrives(this.entries[++this.active] ?? ''),
       getActiveIndex: () => this.active,
       getEntryAtIndex: (index: number) => (this.entries[index] ? { url: this.entries[index], title: '' } : undefined),
       removeEntryAtIndex: (index: number) => {
@@ -60,12 +85,39 @@ const fake = await vi.hoisted(async () => {
     isDestroyed() {
       return this.destroyed
     }
-    setWindowOpenHandler() {}
-    async loadURL(url: string) {
+    /** What becomes of a page that this one opens. */
+    opens: (details: object) => {
+      action: string
+      createWindow?: (options: object) => unknown
+      overrideBrowserWindowOptions?: { webPreferences?: object }
+    } = () => ({ action: 'none' })
+    setWindowOpenHandler(handler: typeof this.opens) {
+      this.opens = handler
+    }
+    isFocused() {
+      return keys.inFront && keys.at === this.id
+    }
+    /**
+     * Another page has come. As Electron does it (`ReadyToCommitNavigation`, measured in 45.6.1), it takes the keys of a
+     * window that has them, also while nobody sees it, unless it was told not to.
+     */
+    #arrives(url: string) {
       this.url = url
+      if (keys.inFront && this.#focusOnNavigation) keys.at = this.id
+      this.emit('did-navigate', {}, url)
+    }
+    async loadURL(url: string) {
+      this.#begins()
       this.entries = [...this.entries.slice(0, this.active + 1), url]
       this.active = this.entries.length - 1
-      this.emit('did-navigate', {}, url)
+      this.#arrives(url)
+    }
+    reload() {
+      this.#begins()
+      this.#arrives(this.url)
+    }
+    focus() {
+      keys.at = this.id
     }
     close() {
       this.destroyed = true
@@ -76,9 +128,20 @@ const fake = await vi.hoisted(async () => {
     static made: View[] = []
     visible = true
     bounds = { x: 0, y: 0, width: 0, height: 0 }
-    readonly webContents = new Contents()
-    constructor() {
+    readonly #contents: Contents
+    constructor({
+      webPreferences,
+      webContents,
+    }: {
+      webPreferences?: { focusOnNavigation?: boolean }
+      webContents?: Contents
+    } = {}) {
+      this.#contents = webContents ?? new Contents(webPreferences)
       View.made.push(this)
+    }
+    /** Electron has none any more once the page is gone, whatever its types say (measured in 45.6.1). */
+    get webContents(): Contents {
+      return (this.#contents.destroyed ? undefined : this.#contents) as Contents
     }
     setBackgroundColor() {}
     setBorderRadius() {}
@@ -95,13 +158,26 @@ const fake = await vi.hoisted(async () => {
       return this.bounds
     }
   }
-  return { View }
+  return { View, Contents, keys, views }
 })
 
 /** Whether the app is ready, and what reached the storage of the browser: Electron throws for it before ready. */
-const electron = vi.hoisted(() => ({ ready: true, asked: 0, flushed: 0, cleared: 0 }))
+const electron = vi.hoisted(() => ({
+  ...{ ready: true, asked: 0, flushed: 0, cleared: 0 },
+  ...{ agent: 'Mozilla/5.0 (X) Vecdo/0.1.11 Chrome/156.0.8078.129 Electron/45.6.1 Safari/537.36', switches: [''] },
+}))
 vi.mock('electron', () => ({
-  app: { isReady: () => electron.ready },
+  app: {
+    isReady: () => electron.ready,
+    getVersion: () => '0.1.11',
+    get userAgentFallback() {
+      return electron.agent
+    },
+    set userAgentFallback(agent: string) {
+      electron.agent = agent
+    },
+    commandLine: { appendSwitch: (name: string, value: string) => void electron.switches.push(`${name}=${value}`) },
+  },
   WebContentsView: fake.View,
   clipboard: {},
   Menu: { buildFromTemplate: () => ({ popup() {} }) },
@@ -121,13 +197,25 @@ vi.mock('electron', () => ({
   shell: { openExternal() {} },
 }))
 
-const { Browsers, clearBrowsingData, keepBrowsingData } = await import('../src/main/browser.ts')
+const { Browsers, clearBrowsingData, keepBrowsingData, nameBrowser } = await import('../src/main/browser.ts')
 
+/** What the window of Vecdo was told. */
+const sent: unknown[][] = []
 const window = {
-  contentView: { addChildView() {}, removeChildView() {} },
-  webContents: { send() {}, getZoomFactor: () => 1, focus() {} },
+  contentView: {
+    addChildView: (view: unknown) => fake.views.add(view),
+    removeChildView: (view: unknown) => fake.views.delete(view),
+  },
+  webContents: {
+    send: (name: string, ...args: unknown[]) => void sent.push([name, ...args]),
+    getZoomFactor: () => 1,
+    focus() {
+      fake.keys.at = 'the message box'
+    },
+  },
   getContentSize: () => [1440, 900],
   isDestroyed: () => false,
+  isFocused: () => fake.keys.inFront,
 }
 const LAPTOP = { width: 1280, height: 800, deviceScaleFactor: 0, mobile: false }
 const PANEL = { x: 10, y: 10, width: 500, height: 400 }
@@ -138,6 +226,9 @@ const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 let browsers: InstanceType<typeof Browsers>
 beforeEach(() => {
   fake.View.made = []
+  fake.views.clear()
+  sent.length = 0
+  Object.assign(fake.keys, { inFront: true, at: 'the message box' })
   browsers = new Browsers(window as never, { devtoolsMs: 30, settleMs: SETTLE })
 })
 
@@ -477,4 +568,146 @@ test('a key of the app held down in a page acts once', () => {
   } finally {
     window.webContents.send = before
   }
+})
+
+test('a page of an agent takes no keys from the message box, whatever opens in it, seen or not', async () => {
+  // As the owner had it: the cursor was gone while they wrote, and what they typed went into a page that nobody saw.
+  await browsers.open('shop', 'http://localhost:3000/')
+  await browsers.open('shop', 'http://localhost:3000/cart')
+  const { contents } = pageOf('shop')
+  contents.navigationHistory.goBack()
+  contents.reload()
+  // A link that the agent pressed, or the page itself.
+  await contents.loadURL('http://localhost:3000/orders')
+  expect(fake.keys.at).toBe('the message box')
+  browsers.place('shop', PANEL)
+  await browsers.open('shop', 'http://localhost:3000/cart')
+  contents.reload()
+  expect(fake.keys.at).toBe('the message box')
+})
+
+test('nor does a page whose program stopped, when it loads again in a window in front or behind others', async () => {
+  await browsers.open('shop', 'http://localhost:3000/')
+  const { view, contents } = pageOf('shop')
+  const stops = () => contents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 1 })
+  for (const inFront of [true, false]) {
+    fake.keys.inFront = inFront
+    stops()
+    await browsers.open('shop', 'http://localhost:3000/cart')
+    stops()
+    browsers.act('shop', 'reload')
+    expect(contents.isCrashed()).toBe(false)
+    expect(fake.keys.at).toBe('the message box')
+  }
+  expect([...fake.views]).toEqual([view])
+})
+
+test('a page that the user opened gets the keys once the panel shows it, and only of a window in front', () => {
+  browsers.go('mine', 'http://localhost:3000/')
+  const { contents } = pageOf('mine')
+  browsers.focus('mine')
+  expect(fake.keys.at).toBe('the message box')
+  browsers.place('mine', PANEL)
+  // The user is in another app by then: it would come to the front of what they do there.
+  fake.keys.inFront = false
+  browsers.focus('mine')
+  expect(fake.keys.at).toBe('the message box')
+  fake.keys.inFront = true
+  browsers.focus('mine')
+  expect(fake.keys.at).toBe(contents.id)
+})
+
+test('the browser has one name for the whole app, and no sign-in that never answers', () => {
+  nameBrowser()
+  // The name of the storage alone would reach neither a frame of another site nor a shared worker.
+  expect(electron.agent).toBe('Mozilla/5.0 (X) Chrome/156.0.0.0 Safari/537.36 Vecdo/0.1')
+  expect(electron.switches).toContain('disable-blink-features=FedCm')
+})
+
+/** The user presses in a page, which opens another one then, as Chromium makes it: gives its tab and that page. */
+function opensFrom(tab: string, url: string, disposition = 'new-window') {
+  const { contents } = pageOf(tab)
+  const answer = contents.opens({ url, disposition })
+  if (!answer.createWindow) return { answer, tab: null, page: null }
+  const page = new fake.Contents()
+  expect(answer.createWindow({ webContents: page })).toBe(page)
+  return { answer, tab: sent.find(([name]) => name === 'vecdo:browser-opened')?.[2] as string, page }
+}
+const mouseDown = (tab: string) => pageOf(tab).contents.emit('before-mouse-event', {}, { type: 'mouseDown' })
+
+test('the window of a sign-in gets a tab and the keys, is closed off like every page, and gives the keys back', () => {
+  browsers.go('shop', 'https://shop.example')
+  browsers.place('shop', PANEL)
+  browsers.focus('shop')
+  const shop = pageOf('shop').contents
+  // Nothing was pressed: an advertisement opens nothing.
+  expect(opensFrom('shop', 'https://ads.example').answer).toEqual({ action: 'deny' })
+  mouseDown('shop')
+  const { answer, tab, page } = opensFrom('shop', 'https://accounts.google.com/')
+  if (!tab || !page) throw new Error('No tab was opened')
+  expect(sent).toContainEqual(['vecdo:browser-opened', 'shop', tab, true])
+  expect(shop.url).toBe('https://shop.example')
+  expect(answer.overrideBrowserWindowOptions?.webPreferences).toMatchObject({
+    ...{ partition: 'persist:vecdo-browser', sandbox: true, contextIsolation: true, nodeIntegration: false },
+  })
+  // One press opens one page, and none of the page that comes after it.
+  expect(opensFrom('shop', 'https://ads.example').answer).toEqual({ action: 'deny' })
+  mouseDown(tab)
+  browsers.go(tab, 'https://accounts.google.com/next')
+  expect(opensFrom(tab, 'https://ads.example').answer).toEqual({ action: 'deny' })
+  // The window of Vecdo may not know of it yet, when it says which pages are left.
+  browsers.keep(['shop'])
+  expect(browsers.existing(tab)).toBe(page)
+  // It gets the keys once it shows, and the site has them again after it closed itself.
+  browsers.place(tab, PANEL)
+  expect(fake.keys.at).toBe(page.id)
+  page.destroyed = true
+  page.emit('destroyed')
+  expect(sent.at(-1)).toEqual(['vecdo:browser-closed', tab])
+  expect(browsers.state(tab)).toBeNull()
+  browsers.place('shop', PANEL)
+  expect(fake.keys.at).toBe(shop.id)
+})
+
+test('a key pressed in the page opens a page too, like Enter on a link, but not one of Vecdo, like that to reload', () => {
+  browsers.go('shop', 'https://shop.example')
+  const press = (key: string, code: string, meta = false) => {
+    const input = { type: 'keyDown', key, code, meta, control: false, shift: false, alt: false, isAutoRepeat: false }
+    pageOf('shop').contents.emit('before-input-event', { preventDefault() {} }, input)
+  }
+  press('F5', 'F5')
+  expect(opensFrom('shop', 'https://ads.example').answer).toEqual({ action: 'deny' })
+  press('Enter', 'Enter')
+  expect(opensFrom('shop', 'https://accounts.google.com/').tab).not.toBeNull()
+})
+
+test('what opens while the user writes a message does not take their keys', () => {
+  browsers.go('shop', 'https://shop.example')
+  browsers.place('shop', PANEL)
+  mouseDown('shop')
+  const { tab } = opensFrom('shop', 'https://accounts.google.com/')
+  browsers.place(tab, PANEL)
+  expect(fake.keys.at).toBe('the message box')
+})
+
+test('what an agent presses opens in its own page, and a press of the user after that in a tab again', async () => {
+  browsers.go('shop', 'https://shop.example')
+  await browsers.pressedByAgent('shop', async () => {
+    mouseDown('shop')
+    expect(opensFrom('shop', 'https://shop.example/help').answer).toEqual({ action: 'deny' })
+  })
+  expect(pageOf('shop').contents.url).toBe('https://shop.example/help')
+  expect(sent.some(([name]) => name === 'vecdo:browser-opened')).toBe(false)
+  mouseDown('shop')
+  expect(opensFrom('shop', 'https://accounts.google.com/').tab).not.toBeNull()
+})
+
+test('a page that closes itself, also the first one of a task, is gone without an error, and can be opened again', () => {
+  browsers.go('shop', 'https://shop.example')
+  const { contents } = pageOf('shop')
+  contents.destroyed = true
+  contents.emit('destroyed')
+  expect(browsers.state('shop')).toBeNull()
+  browsers.go('shop', 'https://shop.example/again')
+  expect(browsers.state('shop')?.url).toBe('https://shop.example/again')
 })

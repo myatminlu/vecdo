@@ -1,0 +1,137 @@
+appId: dev.vecdo.phone
+name: The strip over the bar leads to the bot from every page, and back to the same page
+---
+- runFlow: parts/demo.yaml
+# Voice is not built, and nothing here looks as if it listened.
+- tapOn:
+    id: speak
+- extendedWaitUntil:
+    visible:
+      id: no-voice
+    timeout: 15000
+- takeScreenshot: 7-no-voice
+- runFlow:
+    file: parts/write.yaml
+    env:
+      FIELD: tell-bot
+      WORDS: Add gift cards to the shop
+- assertNotVisible:
+    id: no-voice
+- takeScreenshot: 7-strip
+# What is sent stands in the chat, with the answer.
+- tapOn:
+    id: send
+- extendedWaitUntil:
+    visible:
+      id: say
+    timeout: 30000
+- assertVisible: Add gift cards to the shop
+- waitForAnimationToEnd:
+    timeout: 8000
+- takeScreenshot: 7-strip-answer
+# The chat goes with its tab, so each tab shows what it is called after.
+- tapOn:
+    id: tab-board
+- extendedWaitUntil:
+    visible:
+      id: column-done
+    timeout: 30000
+- tapOn:
+    id: open-bot
+- extendedWaitUntil:
+    visible:
+      id: say
+    timeout: 30000
+- runFlow: parts/back.yaml
+- extendedWaitUntil:
+    visible:
+      id: column-done
+    timeout: 30000
+- tapOn:
+    id: tab-home
+- extendedWaitUntil:
+    visible:
+      id: sentence
+    timeout: 30000
+# From a task the chat opens over its page and says what is asked about, and what is written about that stays there. It is
+# one that waits for a check, because one that works asks something itself after a while, and then the bot tells it nothing.
+- runFlow:
+    file: parts/task.yaml
+    env: { TASK: task-version, COLUMN: column-watching }
+- tapOn: Ask Vecdo Bot about this
+- extendedWaitUntil:
+    visible:
+      id: about
+    timeout: 30000
+- runFlow:
+    file: parts/write.yaml
+    env:
+      FIELD: say
+      WORDS: Show the newest first
+- takeScreenshot: 7-ask-bot
+- tapOn:
+    id: send
+- extendedWaitUntil:
+    visible: I told “Prepare version 2.4”.*
+    timeout: 15000
+- assertNotVisible:
+    id: about
+- waitForAnimationToEnd:
+    timeout: 8000
+- takeScreenshot: 7-told
+# It is the same out of the chat, and back leads through each page once more. But first the task has to be ready: then the
+# chat grows and moves, and on its page "Stop" goes, so that what stood beside it comes under the finger.
+- extendedWaitUntil:
+    visible: .*Prepare version 2.4. is ready.*
+    timeout: 60000
+- tapOn:
+    id: task-version
+- extendedWaitUntil:
+    visible:
+      id: tell
+    timeout: 30000
+- tapOn: Ask Vecdo Bot about this
+- extendedWaitUntil:
+    visible:
+      id: about
+    timeout: 30000
+- runFlow: parts/keyboard-down.yaml
+- runFlow: parts/back.yaml
+- extendedWaitUntil:
+    visible:
+      id: tell
+    timeout: 30000
+- runFlow: parts/back.yaml
+- extendedWaitUntil:
+    visible:
+      id: bot-stands
+    timeout: 30000
+- runFlow: parts/back.yaml
+- extendedWaitUntil:
+    visible:
+      id: tell
+    timeout: 30000
+- runFlow: parts/back.yaml
+- extendedWaitUntil:
+    visible:
+      id: speak
+    timeout: 30000
+# A half-written idea waits at its own place, whatever page is opened meanwhile.
+- tapOn:
+    id: tab-ideas
+- runFlow:
+    file: parts/write.yaml
+    env:
+      FIELD: note
+      WORDS: A scarf in the colour
+- hideKeyboard
+- tapOn:
+    id: tab-board
+- tapOn:
+    id: tab-ideas
+- inputText: " of the bag"
+- tapOn:
+    id: send
+- extendedWaitUntil:
+    visible: A scarf in the colour of the bag.*
+    timeout: 15000

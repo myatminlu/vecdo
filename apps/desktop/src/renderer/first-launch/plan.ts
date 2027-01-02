@@ -5,20 +5,23 @@ import {
   FAMILY_NAMES,
   type Family,
   type FoundProject,
-  type Project,
+  RequestError,
   type Settings,
+  turningOn,
 } from '@vecdo/protocol'
+import { AGENTS, type AgentFamily } from '../accounts/connecting.ts'
+import { startClone } from '../new-conversation/clones.ts'
+import { knowsFullPermission } from '../permission/plan.ts'
+import { type Chosen, pathOf } from './steps.ts'
 
-import { connectLogin } from '../accounts/connect.ts'
+// What the setup finds on this computer and what Start does, without the screen, so that it can be tested.
 
-// What the first launch shows and what "Start using Vecdo" does, without the screen, so that it can be tested.
-
-/** The agents of the first launch, in this order. */
-const FAMILIES: Family[] = ['claude', 'codex', 'antigravity']
 /** A project used this recently is ticked at first. */
 const RECENT_MS = 7 * 24 * 60 * 60 * 1000
 /** Projects shown before "Show more". */
 export const SHOWN_PROJECTS = 5
+/** So long the start waits at most for what the CLIs say of the logins it added, which is only good to know. */
+const CHECKS_MS = 5_000
 
 export const INSTALL_PAGES: Partial<Record<Family, string>> = {
   claude: 'https://code.claude.com/docs/en/setup',
@@ -26,177 +29,200 @@ export const INSTALL_PAGES: Partial<Record<Family, string>> = {
   antigravity: 'https://antigravity.google/docs/getting-started/?app=antigravity&tab=cli',
 }
 
-/** Ready: signed in. Sign in or install: the button says what to do first. */
-export type AgentState = 'ready' | 'sign-in' | 'install'
+/**
+ * Whether the setup is shown: until the user finished it with Start. `begun`: this app showed it before, so closing it
+ * right after an account was connected is no end of it, and its other questions still come. Else an account that somebody
+ * is signed in to says that Vecdo was set up before it had these. One that nobody ever signed in to is what a sign-in
+ * leaves that was cancelled, or that the app was closed in, so it is no reason to skip the setup.
+ */
+export const needsSetup = (
+  accounts: Account[],
+  { cliSetupDone }: Pick<Settings, 'cliSetupDone'>,
+  begun: boolean,
+): boolean =>
+  !cliSetupDone && (begun || accounts.every(({ kind, info, email }) => kind === 'login' && !info?.signedIn && !email))
 
-/** The login of an agent in its own folder, which becomes an account when it is ticked. */
-export interface AgentChoice {
-  family: Family
-  state: AgentState
-  /** Like "Signed in, Max plan". */
-  detail: string
+// ---- Accounts ----
+
+/** Somebody is signed in to the CLI of an agent on this computer: at Start that becomes an account, while it is ticked. */
+export interface FoundLogin {
+  family: AgentFamily
+  /** Like "Max", `null` when the CLI does not say it. */
+  plan: string | null
   use: boolean
-  label: string
   /** The id of the account, made now, so that pressing Start again does not add it twice. */
   id: string
-  /** Whether the account is there already, like after signing in on this screen. */
-  added: boolean
-  installable?: boolean
 }
 
-export function agentChoices(agents: Agent[]): AgentChoice[] {
-  return FAMILIES.flatMap((family): AgentChoice[] => {
-    const agent = agents.find((a) => a.family === family)
-    if (!agent) return []
-    const login = agent.defaultLogin
-    const state: AgentState = !agent.path ? 'install' : login?.signedIn ? 'ready' : 'sign-in'
-    const detail = !agent.path
-      ? 'Not installed'
-      : !login
-        ? 'Did not answer'
-        : login.signedIn
-          ? `Signed in${login.plan ? `, ${login.plan} plan` : ''}`
-          : 'Not signed in'
-    return [
-      {
-        family,
-        state,
-        detail,
-        use: state === 'ready',
-        label: FAMILY_NAMES[family],
-        id: newId(),
-        added: false,
-        ...(agent.installable === undefined ? {} : { installable: agent.installable }),
-      },
-    ]
+export const foundLogins = (agents: Agent[]): FoundLogin[] =>
+  AGENTS.flatMap((family) => {
+    const agent = agents.find((one) => one.family === family)
+    if (!agent?.path || !agent.defaultLogin?.signedIn) return []
+    return [{ family, plan: agent.defaultLogin.plan, use: true, id: newId() }]
   })
-}
 
-/** A folder to bring in, found with the chats of the CLIs or picked by the user. */
+/** The account that such a login is: that of the CLI itself, or the one that Antigravity has. */
+export const accountOf = ({ family }: Pick<FoundLogin, 'family'>, accounts: readonly Account[]) =>
+  accounts.find(
+    (account) =>
+      account.family === family && account.kind === 'login' && (account.home === null || family === 'antigravity'),
+  )
+
+/** The agents whose own login becomes an account at Start, so that another account of one gets a folder of its own. */
+export const reservedLocalFamilies = (logins: readonly FoundLogin[]): ReadonlySet<Family> =>
+  new Set(logins.filter(({ use }) => use).map(({ family }) => family))
+
+// ---- Projects ----
+
+/** A project that was found with the chats of the CLIs. */
 export interface ProjectChoice {
   path: string
   name: string
-  /** Found ones are repositories. A picked one may be a folder without git. */
-  git: boolean
   worktrees: number
   families: Family[]
   chats: number
-  /** `null` for a folder the user picked. */
-  lastUsedAt: number | null
+  lastUsedAt: number
   use: boolean
   /** A project of Vecdo already. */
   added: boolean
   id: string
 }
 
-/** The most recent first. Those used in the last week are ticked, and those that are projects already. */
-export function projectChoices(found: FoundProject[], now = Date.now()): ProjectChoice[] {
-  return found
+/** The one used last first. That one is ticked, those of the last week, and those that are projects already. */
+export const projectChoices = (found: FoundProject[], now = Date.now()): ProjectChoice[] =>
+  found
     .toSorted((a, b) => b.lastUsedAt - a.lastUsedAt)
-    .map(({ name, path, worktrees, families, chats, lastUsedAt, projectId }) => {
+    .map(({ projectId, ...project }, n) => {
       const added = projectId !== null
-      const use = added || now - lastUsedAt < RECENT_MS
-      return { name, path, git: true, worktrees, families, chats, lastUsedAt, use, added, id: newId() }
+      return {
+        ...project,
+        added,
+        use: added || n === 0 || now - project.lastUsedAt < RECENT_MS,
+        id: projectId ?? newId(),
+      }
     })
+
+/** "3 of 14 projects". */
+export const selectedNote = (projects: readonly ProjectChoice[]) =>
+  `${projects.filter(({ use }) => use).length} of ${projects.length} ${projects.length === 1 ? 'project' : 'projects'}`
+
+/** Their names in a sentence, like "my-shop, landing-page and 3 more". */
+export function namesOf(projects: readonly Pick<ProjectChoice, 'name'>[], most = 2): string {
+  const names = projects.map(({ name }) => name)
+  if (names.length <= most + 1) return [names.slice(0, -1).join(', '), names.at(-1)].filter(Boolean).join(' and ')
+  return `${names.slice(0, most).join(', ')} and ${names.length - most} more`
 }
 
-/**
- * A folder the user picked, which was added as a project at once, so that it is known whether it has git. It comes before
- * the ones that were found. Picking one again changes nothing.
- */
-export function withPicked(projects: ProjectChoice[], { id, name, path, git }: Project): ProjectChoice[] {
-  const known = projects.find((project) => project.path === path)
-  if (known) return projects.map((project) => (project === known ? { ...project, use: true, added: true } : project))
-  const picked = { name, path, git, worktrees: 0, families: [], chats: 0, lastUsedAt: null, use: true, added: true }
-  return [{ ...picked, id }, ...projects]
-}
+// ---- Start ----
 
 /** The questions of "Ask me before an agent". Deleting and spending are always asked, so they cannot be turned off. */
 export type AskBefore = Settings['askBefore']
 
-/** What "Start using Vecdo" does: the ticked logins become accounts, the ticked folders projects. */
+/**
+ * What Start says of permissions: full permission, with its risk under it on the same screen, or to be asked. An engine
+ * from before it is told nothing of it.
+ */
+export function permissionOf(settings: Settings | null, way: 'full' | 'ask'): Partial<Settings> {
+  if (!settings || !knowsFullPermission(settings)) return {}
+  return way === 'full' ? turningOn(settings) : { fullPermission: false }
+}
+
+/** What the user chose to begin with cannot be made so: they are brought back to that question, with why. */
+export class ChoiceProblem extends Error {
+  /** Git does not know whom the versions are by, so the user is asked. */
+  readonly needsAuthor: boolean
+
+  constructor(why: string, needsAuthor = false) {
+    super(why)
+    this.needsAuthor = needsAuthor
+  }
+}
+
+/**
+ * What Start does: the found projects that are ticked are added, what the user chose to begin with is made, the ticked
+ * logins become accounts, and the settings are kept. Gives the project that the first message is for, which a repository
+ * may only become later. `chosen`: `null` for the found one that was used last.
+ */
 export async function startUsing(
   client: EngineClient,
   {
-    agents,
+    logins,
     projects,
+    chosen,
     askBefore,
-    onAgentAdded,
-    onAgentRemoved,
-    onProjectAdded,
+    permission = {},
   }: {
-    agents: AgentChoice[]
-    projects: ProjectChoice[]
+    logins: readonly FoundLogin[]
+    projects: readonly ProjectChoice[]
+    chosen: Chosen | null
     askBefore: AskBefore
-    onAgentAdded?: (id: string) => void
-    onAgentRemoved?: (id: string, nextId: string) => void
-    onProjectAdded?: (id: string) => void
+    /** See `permissionOf`. */
+    permission?: Partial<Settings>
   },
-): Promise<void> {
-  for (const { family, state, use, label, id, added } of agents) {
-    if (added && !use) {
-      await client.request('account.remove', { id })
-      onAgentRemoved?.(id, newId())
-    } else if (added) await client.request('account.rename', { id, label: label.trim() || FAMILY_NAMES[family] })
-    else if (use && state === 'ready') {
-      await client.request('account.add', { id, family, label: label.trim() || FAMILY_NAMES[family], home: null })
-      onAgentAdded?.(id)
-      // Model/plan refresh is best-effort once the account exists so a transient CLI check failure cannot strand setup.
-      await client.request('account.check', { id }).catch(() => {})
-    }
+): Promise<string | null> {
+  let first: string | null = null
+  // The one used last comes last, so that it is the newest project too: what looks for the newest one finds that.
+  for (const { id, path } of projects.filter(({ use }) => use).toReversed())
+    first = (await addFound(client, id, path)) ?? first
+  if (chosen) first = await make(client, chosen)
+  const checks: Promise<unknown>[] = []
+  for (const { id, family } of logins.filter(({ use }) => use)) {
+    await client.request('account.add', { id, family, label: FAMILY_NAMES[family], home: null })
+    // Model/plan refresh is best-effort once the account exists so a transient CLI check failure cannot strand setup.
+    checks.push(client.request('account.check', { id }).catch(() => {}))
   }
-  for (const { id, path } of projects.filter(({ use, added }) => use && !added)) {
-    await client.request('project.add', { id, path })
-    onProjectAdded?.(id)
-  }
-  await client.request('settings.set', { askBefore, cliSetupDone: true })
+  await client.request('settings.set', { askBefore, ...permission, cliSetupDone: true })
+  // The first task then has its models. A CLI that does not answer keeps nobody here: it is asked again later.
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const longEnough = new Promise((resolve) => {
+    timer = setTimeout(resolve, CHECKS_MS)
+  })
+  await Promise.race([Promise.all(checks), longEnough])
+  clearTimeout(timer)
+  return first
 }
 
-/** Families whose local CLI login is already staged to be added on "Start using Vecdo". */
-export function reservedLocalFamilies(agents: AgentChoice[] | null): ReadonlySet<Family> {
-  return new Set((agents ?? []).filter((a) => a.state === 'ready' && a.use && !a.added).map((a) => a.family))
-}
-
-/** Reflects a local/primary login added from the dialog in the matching first-launch row. */
-export function withAddedLogin(agents: AgentChoice[], account: Account): AgentChoice[] {
-  if (account.kind !== 'login' || (account.home !== null && account.family !== 'antigravity')) return agents
-  const signedIn = account.info?.signedIn ?? false
-  const detail = signedIn ? `Signed in${account.info?.plan ? `, ${account.info.plan} plan` : ''}` : 'Not signed in'
-  return agents.map((row) =>
-    row.family === account.family
-      ? {
-          ...row,
-          id: account.id,
-          added: true,
-          state: signedIn ? 'ready' : 'sign-in',
-          detail,
-          use: signedIn,
-          label: account.label,
-        }
-      : row,
+/** One that cannot be added, like because its folder is gone since, keeps nobody here: they never asked for it by name. */
+const addFound = (client: EngineClient, id: string, path: string): Promise<string | null> =>
+  client.request('project.add', { id, path }).then(
+    (project) => project.id,
+    (error: unknown) => {
+      if (error instanceof RequestError) return null
+      throw error
+    },
   )
+
+/** Makes the folder, its git and the project, and gives the id of that. The same choice again makes nothing twice. */
+async function make(client: EngineClient, chosen: Chosen): Promise<string> {
+  if (chosen.kind === 'clone') {
+    startClone(client, chosen)
+    return chosen.id
+  }
+  try {
+    return await makeHere(client, chosen)
+  } catch (error) {
+    // A connection that was lost says nothing of the choice.
+    if (error instanceof RequestError) throw new ChoiceProblem(error.message)
+    throw error
+  }
 }
 
-/** Signs in the login of an agent in its own CLI, which opens the browser. It is an account from then on. */
-export async function signIn(client: EngineClient, agent: AgentChoice): Promise<AgentChoice> {
-  const label = agent.label.trim() || FAMILY_NAMES[agent.family]
-  const account = await connectLogin(client, agent.id, agent.family, label, 'local')
-  const { info } = account
-  const signedIn = info?.signedIn ?? false
-  const detail = signedIn ? `Signed in${info?.plan ? `, ${info.plan} plan` : ''}` : 'Not signed in'
-  return { ...agent, id: account.id, added: true, state: signedIn ? 'ready' : 'sign-in', detail, use: signedIn }
+async function makeHere(client: EngineClient, chosen: Exclude<Chosen, { kind: 'clone' }>): Promise<string> {
+  const { id, name, author } = chosen
+  const path = pathOf(chosen)
+  const isNew = chosen.kind === 'new'
+  if (isNew && !(await client.request('project.list', {})).some((project) => project.id === id)) {
+    const there = await client.request('folder.look', { path })
+    if (there && (!there.empty || there.git))
+      throw new ChoiceProblem(`${name} is there already. Take another name, or choose that folder.`)
+  }
+  const project = await client.request('project.add', { id, path, ...(isNew ? { create: true } : {}) })
+  if (project.git || !(isNew ? chosen.git : chosen.connects)) return project.id
+  const { needsAuthor } = await client.request('project.connectGit', { id: project.id, ...(author ? { author } : {}) })
+  if (needsAuthor) throw new ChoiceProblem('Git writes your name beside each version, so it needs one.', true)
+  return project.id
 }
 
-/** "3 of 14 selected". */
-export const selectedNote = (projects: ProjectChoice[]) =>
-  `${projects.filter(({ use }) => use).length} of ${projects.length} selected`
-
-/** "1 of 3 ready". */
-export const readyNote = (agents: AgentChoice[]) =>
-  `${agents.filter(({ state }) => state === 'ready').length} of ${agents.length} ready`
-
-/** A path in the home folder starts with "~", like in the terminal. */
-export const shortPath = (path: string, home: string | null) =>
-  home && (path === home || path.startsWith(`${home}/`)) ? `~${path.slice(home.length)}` : path
+export { shortPath } from '../../shared/paths.ts'
 
 const newId = () => crypto.randomUUID()

@@ -138,8 +138,11 @@ test('what the proxy cannot do it says, like a host that has no address', async 
   const { net } = network()
   const address = await net.open('task-1')
   const unknown = await ask(address, 'CONNECT no-such-host.invalid:443 HTTP/1.1\r\n\r\n')
-  await vi.waitFor(() =>
-    expect(unknown.said()).toMatch(/^HTTP\/1\.1 502 Bad Gateway[\s\S]*Could not resolve host no-such-host\.invalid/),
+  // It says so once the resolver of the computer has answered, which took more than a second on a Mac of GitHub.
+  await vi.waitFor(
+    () =>
+      expect(unknown.said()).toMatch(/^HTTP\/1\.1 502 Bad Gateway[\s\S]*Could not resolve host no-such-host\.invalid/),
+    { timeout: 30_000 },
   )
   const https = await ask(address, 'GET https://example.com/ HTTP/1.1\r\n\r\n')
   await vi.waitFor(() => expect(https.said()).toMatch(/^HTTP\/1\.1 400 Bad Request/))

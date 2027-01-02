@@ -1,8 +1,19 @@
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
+import { userInfo } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, onTestFinished, test } from 'vitest'
+import { copiesOf } from '../src/copies.ts'
 import { keepKnown, keepUnmade, keepUnreadable, macGuard, namedByStartup } from '../src/guard.ts'
 
 // Temporary folders are always writable, so the home folder to protect has to be somewhere else.
@@ -222,7 +233,11 @@ mac('what the startup files of the user name and is not there, nor git includes,
       'source ~/.config/zsh/aliases.zsh',
     ].join('\n'),
   )
-  writeFileSync(join(home, '.gitconfig'), '[includeIf "gitdir:~/work/"]\n\tpath = ~/work/.gitconfig-work\n')
+  const byName = `~${userInfo().username}${'/..'.repeat(20)}${home}/work/by-name`
+  const included = ['~/work/.gitconfig-work', '~/work/shared', byName].map((path) => `\tpath = ${path}\n`).join('')
+  writeFileSync(join(home, '.gitconfig'), `[includeIf "gitdir:~/my work/"]\n${included}`)
+  // What an included one includes itself.
+  writeFileSync(join(home, 'work', 'shared'), '[include]\n\tpath = more\n')
   const named = namedByStartup(home, {})
   for (const path of [
     '.fzf.zsh',
@@ -232,6 +247,8 @@ mac('what the startup files of the user name and is not there, nor git includes,
     'go/bin',
     '.cargo/env',
     'work/.gitconfig-work',
+    'work/by-name',
+    'work/more',
     '.config/zsh',
   ])
     expect(named, path).toContain(join(home, path))
@@ -241,7 +258,8 @@ mac('what the startup files of the user name and is not there, nor git includes,
   expect(sh(`mkdir -p "${home}/.nvm" && echo x > "${home}/.nvm/nvm.sh"`)).toBe(false)
   expect(sh(`mkdir -p "${home}/work/tools"`)).toBe(false)
   expect(sh(`echo x > "${home}/.zsh/more.zsh"`)).toBe(false)
-  expect(sh(`echo x > "${home}/work/.gitconfig-work"`)).toBe(false)
+  for (const name of ['.gitconfig-work', 'by-name', 'more'])
+    expect(sh(`echo x > "${home}/work/${name}"`), name).toBe(false)
   expect(sh(`mkdir -p "${home}/.config/zsh"`)).toBe(false)
   expect(sh(`mkdir -p "${home}/.cargo" && echo x > "${home}/.cargo/env"`)).toBe(false)
   // The first run of go and cargo still makes their folders.
@@ -326,4 +344,32 @@ mac('the engine reads no file that the guard keeps from being read, also when a 
   expect(named).toContain(join(home, 'tools', 'plain'))
   expect(named).not.toContain(join(home, 'tools', 'from-ssh'))
   expect(named).not.toContain(join(home, 'tools', 'from-engine'))
+})
+
+mac('a copy that the user asked for writes over what they agreed to, and over nothing beside it', () => {
+  const { home, task, sh } = place()
+  const fonts = join(home, 'Library', 'Fonts')
+  mkdirSync(fonts, { recursive: true })
+  writeFileSync(join(task, 'New.ttf'), 'new')
+  writeFileSync(join(fonts, 'Old.ttf'), 'old')
+  writeFileSync(join(fonts, 'Other.ttf'), 'other')
+  const line = `cp New.ttf "${fonts}/Old.ttf" && cp New.ttf "${fonts}/" && mkdir -p "${fonts}/A/B" && cp New.ttf "${fonts}/A/B/"`
+  const read = copiesOf(line, { folder: task, own: [task], home })
+  if (!read || 'why' in read) throw new Error(`Vecdo does not read it: ${read?.why}`)
+  const opens = [task, ...read.over, ...read.made]
+  // Without their words the guard keeps what is there, and with them all of the line goes on.
+  expect(sh(line)).toBe(false)
+  expect(readFileSync(join(fonts, 'Old.ttf'), 'utf8')).toBe('old')
+  expect(sh(line, opens)).toBe(true)
+  for (const path of ['New.ttf', 'Old.ttf', 'A/B/New.ttf']) expect(readFileSync(join(fonts, path), 'utf8')).toBe('new')
+  const others = [
+    `echo x > "${fonts}/Other.ttf"`,
+    `rm "${fonts}/Other.ttf"`,
+    // Nor is something else put in the place of what it wrote over, like a link.
+    `rm "${fonts}/Old.ttf"`,
+    `ln -sf "${fonts}/Other.ttf" "${fonts}/Old.ttf"`,
+    `mv "${fonts}" "${home}/Moved"`,
+  ]
+  expect(others.map((script) => sh(script, opens))).toEqual(others.map(() => false))
+  expect(readFileSync(join(fonts, 'Other.ttf'), 'utf8')).toBe('other')
 })

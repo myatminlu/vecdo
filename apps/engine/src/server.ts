@@ -10,12 +10,15 @@ import {
   covers,
   type Decision,
   excerpt,
+  type InstallNow,
   isProven,
   type Level,
+  type LookedFolder,
   MESSAGE_ATTACHMENT_BYTES,
   type Method,
   methods,
   type Params,
+  PERMISSION,
   PROTOCOL_VERSION,
   type Proof,
   RequestError,
@@ -23,37 +26,61 @@ import {
   type ServerMessage,
   type Skill,
   searchWords,
+  type VoiceEvent,
+  WORDS,
+  withoutTaskLinks,
 } from '@vecdo/protocol'
 import { type WebSocket, WebSocketServer } from 'ws'
+import { AskedTwice } from './asked-twice.ts'
 import type { Attachments } from './attachments.ts'
 import type { Automations } from './automations.ts'
 import type { Backups } from './backups.ts'
 import type { Browser } from './browser.ts'
+import type { Cards } from './cards.ts'
+import { chatPart } from './chat-part.ts'
+import type { Computer } from './computer.ts'
 import type { Confirmations } from './confirmations.ts'
 import type { Context } from './context.ts'
 import type { Decider } from './decider.ts'
 import type { Decisions } from './decisions.ts'
 import type { Devices } from './devices.ts'
 import type { DiagnosticsAsk } from './diagnostics.ts'
+import type { DocsOffers } from './docs-offer.ts'
+import type { SaidEnough } from './enough.ts'
 import type { FileFinder } from './find-files.ts'
 import type { FollowUps } from './follow-ups.ts'
 import type { GitHub } from './github.ts'
+import type { GithubSignIn } from './github-sign-in.ts'
 import type { Ideas } from './ideas.ts'
 import type { Importer } from './importer.ts'
-import { findGit } from './install.ts'
+import type { Because, InTheirPlace } from './in-their-place.ts'
+import type { LateAsks } from './late-asks.ts'
+import type { LeftBehind } from './left-behind.ts'
+import type { LetDo } from './let-do.ts'
 import { may, needOf, refusal } from './levels.ts'
+import type { LocalSetup } from './local-setup.ts'
+import type { Many } from './many.ts'
+import type { MarkedByUser } from './marked-done.ts'
 import type { McpServers } from './mcp-servers.ts'
+import type { Moves } from './moves.ts'
 import type { Pauses } from './pauses.ts'
 import type { Preferences } from './preferences.ts'
+import { problemOf } from './problems.ts'
 import type { Adapters, Runner } from './runner.ts'
 import type { Service } from './service.ts'
+import type { Asker } from './sign-ins.ts'
 import type { SkillInstaller } from './skill-install.ts'
 import type { Skills } from './skills.ts'
+import { webProjects } from './stays-yours.ts'
 import type { StorageOfData } from './storage.ts'
 import type { Store } from './store.ts'
+import type { Switching } from './switching.ts'
 import { SecretRefused, type TaskSecrets } from './task-secrets.ts'
+import type { TaskStates } from './task-states.ts'
 import type { Terminals, Viewer } from './terminals.ts'
 import type { VecdoBot } from './vecdo-bot.ts'
+import type { BotSwitches } from './vecdo-bot-switch.ts'
+import type { Speaker, Voice } from './voice.ts'
 import type { Workspaces } from './workspaces.ts'
 
 const HELLO_TIMEOUT_MS = 5_000
@@ -78,6 +105,7 @@ interface Parts {
   decider: Decider
   runner: Runner
   workspaces: Workspaces
+  moves: Moves
   skills: Skills
   installer: SkillInstaller
   mcp: McpServers
@@ -88,29 +116,50 @@ interface Parts {
   storage: StorageOfData
   automations: Automations
   followUps: FollowUps
+  lateAsks: LateAsks
   vecdoBot: VecdoBot
+  cards: Cards
+  letDo: LetDo
+  switches: BotSwitches
+  switching: Switching
+  many: Many
+  inTheirPlace: InTheirPlace
+  enough: SaidEnough
+  marked: MarkedByUser
+  docs: DocsOffers
+  computer: Computer
+  leftBehind: LeftBehind
   pauses: Pauses
   ideas: Ideas
   preferences: Preferences
   devices: Devices
   confirmations: Confirmations
   backups: Backups
+  localSetup: LocalSetup
   taskSecrets: TaskSecrets
+  states: TaskStates
   service: Service
+  voice: Voice
   github: GitHub
+  githubSignIn: GithubSignIn
+  /** What a folder is that the user chose for a project (folder-look.ts). */
+  look(path: string): Promise<LookedFolder | null>
   finder: FileFinder
   addAccount(params: Params<'account.add'>): Promise<Account>
   changeAccount(params: Params<'account.change'>): Promise<Account>
   removeAccount(params: Params<'account.remove'>): Promise<Result<'account.remove'>>
-  separateAccount(params: Params<'account.separate'>): Promise<Account>
+  separateAccount(params: Params<'account.separate'>, by: Asker): Promise<Account>
   /** Installs a CLI, or git on Windows, with the installer of its maker (install.ts). */
   install(params: Params<'agent.install'>): Promise<Result<'agent.install'>>
-  /** Takes back an update of a CLI that waits for its agents. */
-  cancelUpdate(params: Params<'agent.cancelUpdate'>): Result<'agent.cancelUpdate'>
+  findGit(): Result<'git.find'>
+  /** Takes back an update of a CLI that waits for its agents, and ends an installation or an update that runs. */
+  cancelUpdate(params: Params<'agent.cancelUpdate'>): Promise<Result<'agent.cancelUpdate'>>
+  /** What it installs or updates now. */
+  installsNow(): InstallNow[]
   /** The CLIs on this computer, with what an update of each waits for. */
   agents(params: Params<'agent.list'>): Promise<Result<'agent.list'>>
-  /** Ends the engine, after the answer has gone out. */
-  quit(): void
+  /** Ends the engine, after the answer has gone out. `forGood`: no other one starts right after it, like with an update. */
+  quit(forGood: boolean): void
   /** What helps to find out why something does not work, as one text without secrets (diagnostics.ts). */
   diagnostics(ask: DiagnosticsAsk): Promise<{ name: string; text: string }>
   /** The task that the diagnostics would hold. */
@@ -119,6 +168,8 @@ interface Parts {
 
 export interface Server {
   url: string
+  /** Whether a client shows a chat right now. */
+  shows(chatId: string): boolean
   close(): Promise<void>
 }
 
@@ -139,7 +190,10 @@ export async function startServer(engine: Parts, token: string): Promise<Server>
   const publishChange = (change: Change) => {
     for (const connection of connections) connection.publishChange(change)
   }
-  engine.store.onChange(publishChange)
+  engine.store.onChange((change) =>
+    publishChange(change.kind === 'chat' ? { ...change, chat: engine.states.withState(change.chat) } : change),
+  )
+  engine.states.onChange((chat) => publishChange({ kind: 'chat', chat }))
   engine.mcp.onChange(publishChange)
   // Only for the connections of devices, which know these kinds of changes.
   engine.devices.onChange((devices) => {
@@ -148,18 +202,26 @@ export async function startServer(engine: Parts, token: string): Promise<Server>
   engine.confirmations.onChange((confirmations) => {
     for (const connection of connections) connection.publishOwn({ kind: 'confirmations', confirmations })
   })
+  // What Vecdo Bot does in the place of the user goes the same way as what an app asks, without a connection.
+  const askedTwice = new AskedTwice()
+  const own = new Connection(NO_SOCKET, engine, token, askedTwice)
+  engine.inTheirPlace.useRequests((...request) => own.inTheirPlace(...request))
   wss.on('connection', (socket) => {
-    const connection = new Connection(socket, engine, token)
+    const connection = new Connection(socket, engine, token, askedTwice)
     connections.add(connection)
     socket.on('close', () => {
       connections.delete(connection)
       engine.terminals.leave(connection)
       engine.browser.leave(connection)
+      engine.voice.leave(connection)
       engine.confirmations.left(connection)
+      engine.runner.signIns.left(connection)
+      engine.mcp.left(connection)
     })
   })
   return {
     url: `ws://127.0.0.1:${(wss.address() as AddressInfo).port}`,
+    shows: (chatId) => [...connections].some((connection) => connection.shows(chatId)),
     async close() {
       const closed = once(wss, 'close')
       wss.close()
@@ -169,14 +231,24 @@ export async function startServer(engine: Parts, token: string): Promise<Server>
   }
 }
 
-class Connection implements Viewer {
+/** For what the engine asks itself: nobody hears anything, and nothing comes in. */
+const NO_SOCKET = {
+  ...{ OPEN: 1, readyState: 3, bufferedAmount: 0 },
+  ...{ on: () => {}, send: () => {}, close: () => {}, terminate: () => {} },
+} as unknown as WebSocket
+
+class Connection implements Viewer, Speaker {
   readonly #socket: WebSocket
   readonly #store: Store
   readonly #mcp: McpServers
   readonly #handlers: Handlers
   readonly #live = new Set<string>()
   readonly #devices: Devices
+  readonly #cards: Cards
   readonly #confirmations: Confirmations
+  readonly #letDo: LetDo
+  readonly #vecdoBot: VecdoBot
+  readonly #askedTwice: AskedTwice
   /** What the device of this connection signs to prove itself, which no other connection gets. */
   readonly #challenge: string
   /**
@@ -192,7 +264,8 @@ class Connection implements Viewer {
   /** Whether the client knows of devices at all, and so of the changes about them. */
   #proves = false
 
-  constructor(socket: WebSocket, engine: Parts, token: string) {
+  /** `askedTwice`: the same for all connections, because a request comes again over another one. */
+  constructor(socket: WebSocket, engine: Parts, token: string, askedTwice: AskedTwice) {
     const {
       store,
       context,
@@ -200,6 +273,7 @@ class Connection implements Viewer {
       decider,
       runner,
       workspaces,
+      moves,
       skills,
       installer,
       mcp,
@@ -210,17 +284,32 @@ class Connection implements Viewer {
       storage,
       automations,
       followUps,
+      lateAsks,
       vecdoBot,
+      cards,
+      letDo,
+      switches,
+      enough,
+      marked,
+      docs,
+      switching,
+      many,
+      computer,
+      leftBehind,
       pauses,
       ideas,
       preferences,
       devices,
       confirmations,
       backups,
+      localSetup,
       service,
+      voice,
       github,
+      githubSignIn,
       finder,
       taskSecrets,
+      states,
     } = engine
     const { addAccount, changeAccount, removeAccount, separateAccount } = engine
     /** The skills at these folders, as `skill.list` describes them, for every project or for one. */
@@ -237,7 +326,11 @@ class Connection implements Viewer {
     this.#store = store
     this.#mcp = mcp
     this.#devices = devices
+    this.#cards = cards
     this.#confirmations = confirmations
+    this.#letDo = letDo
+    this.#vecdoBot = vecdoBot
+    this.#askedTwice = askedTwice
     this.#challenge = devices.challenge()
     /** The device of this connection, for what only a device asks. */
     const own = (): string => {
@@ -288,15 +381,35 @@ class Connection implements Viewer {
         this.#watching = true
         return {}
       },
-      'engine.status': () => ({ running: store.runningTurns() }),
-      'engine.quit': () => {
-        setImmediate(() => engine.quit())
+      'engine.status': () => {
+        const installing = engine.installsNow()
+        return { running: store.runningTurns(), ...(installing.length > 0 && { installing }) }
+      },
+      'engine.quit': ({ forGood }) => {
+        setImmediate(() => engine.quit(forGood === true))
         return {}
       },
       'diagnostics.task': () => engine.diagnosticsTask(),
       'diagnostics.collect': (ask) => engine.diagnostics(ask),
       'settings.get': () => store.getSettings(),
-      'settings.set': (params) => store.changeSettings(params),
+      'settings.set': (params) => {
+        const { answerAfter } = store.getSettings()
+        const settings = store.changeSettings(params)
+        // The time of a question changes also with full permission, when it had come with that.
+        const isOther = params.answerAfter !== undefined || settings.answerAfter !== answerAfter
+        if (params.fullPermission || isOther) decisions.judgeAgain()
+        const answers = params.vecdoBot?.answers
+        // At once, also what it looks at or checks now.
+        if (answers !== undefined) vecdoBot.answersSwitched(answers)
+        if (params.voice) voice.changed()
+        return settings
+      },
+      'permission.begin': ({ answerAfter }) => {
+        const settings = store.beginPermission(answerAfter)
+        decisions.began()
+        return settings
+      },
+      'permission.told': () => store.toldOfPermission(),
       'account.add': async (params) => {
         const added = await addAccount(params)
         mcp.accountsChanged()
@@ -312,18 +425,40 @@ class Connection implements Viewer {
       },
       'account.check': ({ id }) => runner.check(id),
       'account.pause': ({ id, pause }) => store.pauseAccount(id, pause),
-      'account.login': ({ id }) => runner.login(id),
+      'account.login': ({ id }) => runner.login(id, this),
+      'account.stopLogin': ({ id }) => {
+        runner.signIns.stop(id)
+        return {}
+      },
+      'account.signInState': ({ id }) => runner.signInState(id),
+      'account.signInByCode': ({ id }) => runner.signInByCode(id),
+      'account.signInCode': ({ id, code }) => runner.signInCode(id, code),
+      'account.deviceCode': ({ id }) => runner.deviceCode(id),
+      'account.openDevicePage': ({ id }) => runner.openDevicePage(id),
+      'account.signInByBrowser': ({ id }) => runner.signInByBrowser(id),
       'account.follow': ({ id }) => runner.follow(id),
       'account.separate': async (params) => {
-        const separate = await separateAccount(params)
+        const separate = await separateAccount(params, this)
         mcp.accountsChanged(params.id) // its new folder has signed in to nothing yet
         return separate
       },
       'project.add': (params) => workspaces.addProject(params),
       'project.computer': ({ id }) => workspaces.computer(id),
-      'project.clone': (params) => workspaces.cloneProject(params),
+      // For the bot, which may do it while nobody is there, git opens no window for a sign-in: that is never its own.
+      'project.clone': (params) => workspaces.cloneProject(params, { userAsked: socket !== NO_SOCKET }),
       'project.list': () => workspaces.listProjects(),
       'github.repos': ({ refresh }) => github.repos(refresh),
+      'github.state': () => githubSignIn.state(),
+      'github.connect': () => githubSignIn.connect(),
+      'github.code': () => githubSignIn.code,
+      'github.openPage': async () => {
+        await githubSignIn.openPage()
+        return {}
+      },
+      'github.stop': () => {
+        githubSignIn.stop()
+        return {}
+      },
       'project.repositories': ({ projectId, paths }) => workspaces.setRepositories(projectId, paths),
       'project.rename': ({ id, name }) => store.renameProject(id, name),
       'project.branches': ({ projectId }) => workspaces.branches(projectId),
@@ -334,22 +469,39 @@ class Connection implements Viewer {
       'branch.cleanup': async ({ projectId }) => ({ deleted: await workspaces.cleanBranches(projectId) }),
       'branch.preview': (params) => workspaces.switchPreview(params),
       'branch.switch': (params) => workspaces.switchBranch(params),
-      'project.connectGit': ({ id, anyway }) => workspaces.connectGit(id, anyway),
+      'project.connectGit': (params) => workspaces.connectGit(params),
       'project.hide': ({ id, hidden }) => store.hideProject(id, hidden),
+      'project.docs': ({ id, docs }) => store.setDocsOf(id, docs),
       'project.access': ({ id, access }) => store.setProjectAccess(id, access),
+      'project.frontends': async () => (await webProjects(store)).map(({ projectId, by }) => ({ projectId, by })),
+      'project.fullPermission': ({ project, on }) => {
+        const changed = store.setFullPermission(project, on)
+        decisions.judgeAgain()
+        return changed
+      },
       'project.remove': ({ id }) => workspaces.removeProject(id),
-      'workspace.archive': ({ id }) => workspaces.archive(id),
+      'workspace.archive': ({ id, losing }) => workspaces.archive(id, { losing }),
+      'workspace.losses': ({ workspaceIds }) => workspaces.losses(workspaceIds),
       'workspace.restore': ({ id }) => workspaces.restore(id),
+      'workspace.hide': ({ workspaceIds, hidden, was }) =>
+        was
+          ? store.hideAsBefore(was.filter(({ workspaceId }) => workspaceIds.includes(workspaceId)))
+          : store.hideWorkspaces(workspaceIds, hidden, (ids) => states.heldUp(ids)),
       'workspace.delete': ({ id }) => workspaces.delete(id),
+      'workspace.archiveMany': (params) => many.archive(params),
+      'workspace.restoreMany': (params) => many.restore(params),
+      'workspace.look': (params) => many.look(params),
+      'workspace.deleteMany': (params) => many.delete(params),
       'storage.get': () => storage.measure(),
       'storage.finished': ({ projectId, quick, workspaceIds, sizes }) =>
         storage.finished(projectId, { quick, workspaceIds, ...(sizes === undefined ? {} : { sizes }) }),
       'storage.sizes': async ({ workspaceIds }) => ({ sizes: await storage.sizes(workspaceIds) }),
-      'storage.clean': async ({ what, workspaceIds }) => ({ freed: await storage.clean(what, workspaceIds) }),
+      'storage.clean': ({ what, workspaceIds }) => storage.clean(what, workspaceIds),
       'usage.get': (params) => store.usage(params),
       'limits.history': ({ accountId }) => store.limitHistory(accountId),
       'workspace.create': (params) => workspaces.create(params),
       'workspace.addRepository': ({ id, repository }) => workspaces.addRepository(id, repository),
+      'workspace.move': (params) => moves.move(params),
       'workspace.list': ({ projectId }) => store.listWorkspaces(projectId),
       'workspace.changes': ({ id, repository }) => workspaces.changes(id, repository),
       'workspace.network': ({ id }) => store.listNetwork(id),
@@ -357,10 +509,11 @@ class Connection implements Viewer {
       'workspace.diff': ({ id, path, repository }) => workspaces.diff(id, path, repository),
       'workspace.files': ({ id, path, repository }) => workspaces.files(id, path, repository),
       'files.find': ({ projectId, workspaceId, query }) => finder.find(projectId, workspaceId, query),
-      'artifact.read': ({ projectId, name }) => context.readArtifact(projectId, name),
+      'artifact.read': ({ projectId, name, chatId }) => context.readArtifact(projectId, name, chatId),
       'workspace.read': ({ id, path, repository, preview }) => workspaces.read(id, path, repository, preview),
       'workspace.locate': ({ id, paths }) => workspaces.locate(id, paths),
       'workspace.apply': ({ id, keep }) => workspaces.apply(id, keep),
+      'workspace.leftToApply': ({ id }) => workspaces.leftToApply(id),
       'workspace.unapply': ({ id, keep }) => workspaces.unapply(id, keep),
       'terminal.open': (params) => terminals.open(params, this),
       'terminal.write': ({ id, data }) => {
@@ -384,18 +537,51 @@ class Connection implements Viewer {
         browser.answer(id, reply)
         return {}
       },
-      'chat.create': (params) => store.createChat(params),
-      'chat.list': ({ workspaceId }) => store.listChats(workspaceId),
-      'chat.rename': ({ id, title }) => store.renameChat(id, title),
-      'chat.read': ({ id, seq }) => store.readChat(id, seq),
-      'chat.unread': ({ id }) => store.unreadChat(id),
+      'voice.key': (params) => voice.key(params),
+      'voice.start': (params) => {
+        voice.start(this, params)
+        return {}
+      },
+      'voice.sound': (params) => {
+        voice.sound(this, params)
+        return {}
+      },
+      'voice.done': (params) => {
+        voice.done(this, params)
+        return {}
+      },
+      'voice.stop': (params) => {
+        voice.stop(this, params)
+        return {}
+      },
+      'voice.here': (params) => {
+        voice.here(this, params)
+        return {}
+      },
+      'voice.mute': (params) => {
+        voice.mute(this, params)
+        return {}
+      },
+      'voice.answer': (params) => {
+        voice.answer(this, params)
+        return {}
+      },
+      'voice.today': () => ({ seconds: voice.today() }),
+      'chat.create': (params) => states.withState(store.createChat(params)),
+      'chat.list': ({ workspaceId }) => states.withStates(store.listChats(workspaceId)),
+      'chat.rename': ({ id, title }) => states.withState(store.renameChat(id, title)),
+      'chat.renameMany': ({ chats }) => ({ renamed: store.renameChats(chats) }),
+      'chat.read': ({ id, seq }) => states.withState(store.readChat(id, seq)),
+      'chat.unread': ({ id }) => states.withState(store.unreadChat(id)),
       'chat.search': ({ query, projectId }) =>
         store
           .searchHistory(projectId ?? null, query, SEARCH_LIMIT, null)
           .map(({ chatId, workspaceId, what, text, at }) => ({
             ...{ chatId, workspaceId, what, at },
-            text: excerpt(text, searchWords(query)),
+            text: excerpt(withoutTaskLinks(text), searchWords(query)),
           })),
+      'chat.part': ({ chatId, until, wanted }) => chatPart(store, chatId, until, wanted),
+      'chat.pages': ({ chatId, until }) => store.readPages(chatId, until),
       'chat.watch': (params) => this.#watch(params),
       'chat.unwatch': ({ chatId }) => {
         // Also for a chat that is gone: there is nothing to send of it.
@@ -407,20 +593,60 @@ class Connection implements Viewer {
       'turn.start': (params) => (vecdoBot.is(params.chatId) ? vecdoBot.say(params) : runner.start(params)),
       'attachment.read': ({ id }) => attachments.read(id),
       'folder.describe': ({ path }) => runner.describeFolder(path),
+      'folder.look': ({ path }) => engine.look(path),
       'turn.stop': ({ id }) => runner.stop(id, 'user'),
+      'chat.enough': ({ id, on, asked }) =>
+        states.withState(on && asked === undefined ? marked.press(id) : enough.press(id, on, asked)),
+      'chat.done': (params) => marked.mark(params),
+      'chat.notDone': (params) => marked.takeBack(params),
+      'chat.docs': (params) => states.withState(docs.answer(params)),
       'pause.get': () => pauses.state(),
       'pause.look': ({ chatIds }) => ({ tasks: pauses.look(chatIds) }),
       'pause.start': (params) => pauses.start(params),
       'pause.resume': (params) => pauses.resume(params),
+      'computer.now': () => computer.now(),
+      'computer.look': () => computer.look(),
+      'leftRunning.stop': async ({ ids, data }) => ({
+        programs: await leftBehind.stop(ids, { data: data === true, byBot: socket === NO_SOCKET }),
+      }),
       'bot.get': () => vecdoBot.get(),
       'bot.switch': (params) => vecdoBot.switch(params),
       'bot.stop': (params) => vecdoBot.stop(params),
       'bot.resume': (params) => vecdoBot.resume(params),
       'bot.hand': (params) => vecdoBot.hand(params),
-      'bot.log': ({ limit }) => vecdoBot.log(limit),
+      'bot.handProject': (params) => vecdoBot.handProject(params),
+      'bot.handEverything': (params) => vecdoBot.handEverything(params),
+      'bot.manage': (params) => vecdoBot.manage(params),
+      'bot.lend': (params) => vecdoBot.lend(params),
+      'bot.cards': () => cards.list(),
+      // Only with the signature of the user's app, see `#granting`.
+      'bot.pressCard': () => {
+        throw new RequestError('unauthorized', 'Only your app presses a card')
+      },
+      'bot.leaveCard': (params) => cards.leave(params),
+      'bot.log': ({ limit, ...some }) => vecdoBot.log(limit, some),
+      'bot.away': () => vecdoBot.away(),
+      'bot.awaySeen': (params) => vecdoBot.awaySeen(params),
+      'user.here': () => vecdoBot.userIsHere(),
+      'bot.dropLeft': (params) => vecdoBot.dropLeft(params),
+      'asks.wait': (params) => {
+        const chat = lateAsks.wait(params)
+        // Whoever else watches hears it first: of a chat that only one client got nobody is told again.
+        states.look()
+        return states.withState(chat)
+      },
+      'asks.goOn': (params) => {
+        const chat = lateAsks.goOn(params)
+        states.look()
+        return states.withState(chat)
+      },
+      'bot.handOver': (params) => vecdoBot.handOver(params),
+      'bot.takeBack': (params) => vecdoBot.takeBack(params),
       'bot.notes': () => vecdoBot.notes.list(),
       'bot.note': (params) => vecdoBot.writeNote(params),
       'turn.switch': (params) => runner.switch(params),
+      'chat.switchMany': (params) => switching.many(params),
+      'bot.switchBack': (params) => switches.undo(params),
       'turn.undo': ({ id }) => runner.undo(id),
       'context.read': (params) => context.read(params),
       'context.write': (params) => context.write(params),
@@ -429,10 +655,16 @@ class Connection implements Viewer {
       'agent.list': (params) => engine.agents(params),
       'agent.install': (params) => engine.install(params),
       'agent.cancelUpdate': (params) => engine.cancelUpdate(params),
-      'git.find': () => findGit(),
+      'git.find': async ({ author }) => {
+        const found = engine.findGit()
+        return author && found.path ? { ...found, author: await workspaces.author() } : found
+      },
       'import.scan': () => importer.scan(),
       'import.chats': ({ projectId }) => importer.chats(projectId),
-      'import.open': (params) => importer.open(params),
+      'import.open': async (params) => {
+        const { chat, ...opened } = await importer.open(params)
+        return { ...opened, chat: states.withState(chat) }
+      },
       'checks.get': ({ projectId }) => runner.checks(projectId),
       'checks.set': ({ projectId, checks }) => runner.setChecks(projectId, checks),
       'ci.get': ({ projectId }) => runner.localCi(projectId),
@@ -467,9 +699,9 @@ class Connection implements Viewer {
       'mcp.found': () => mcp.found(),
       'mcp.importFound': () => mcp.importFound(),
       'mcp.import': ({ servers }) => mcp.import(servers),
-      'mcp.login': ({ id, accountId }) => mcp.login(id, accountId),
-      'mcp.stopLogin': ({ id, all }) => {
-        mcp.stopLogin(id, all)
+      'mcp.login': ({ id, accountId }) => mcp.login(id, accountId, this),
+      'mcp.stopLogin': async ({ id, all }) => {
+        await mcp.stopLogin(id, all)
         return {}
       },
       'mcp.check': ({ id }) => mcp.check(id),
@@ -481,8 +713,14 @@ class Connection implements Viewer {
         return {}
       },
       'decision.list': (params) => store.listDecisions(params),
-      // From a terminal, while an app is known, an answer counts once, whatever was picked.
-      'decision.answer': ({ id, answer }) => decisions.answer(id, answer, 'user', this.#level() === 'terminal'),
+      'passed.list': (params) => store.listPassed(params),
+      'decision.answer': ({ id, answer }) => {
+        // From a terminal, while an app is known, an answer counts once, whatever was picked.
+        const fromTerminal = this.#level() === 'terminal'
+        return letDo.isOpen(id)
+          ? letDo.decide(id, answer, fromTerminal)
+          : decisions.answer(id, answer, 'user', fromTerminal)
+      },
       'decider.list': ({ chatId, decisionId, limit }) => store.listDeciderRuns({ chatId, decisionId, limit }),
       'decider.rate': ({ id, rating, wanted = null, why = null }) => decider.rate(id, rating, wanted, why),
       'decider.lessons': () => store.listLessons(),
@@ -499,6 +737,8 @@ class Connection implements Viewer {
       },
       'idea.list': () => store.listIdeas(),
       'idea.save': (params) => ideas.save(params),
+      'idea.append': (params) => ideas.append(params),
+      'idea.undoAppend': (params) => ideas.undoAppend(params),
       'idea.use': (params) => ideas.use(params),
       'idea.remove': ({ id }) => ideas.remove(id),
       'preference.list': () => store.listPreferences(),
@@ -509,6 +749,9 @@ class Connection implements Viewer {
       // Only a client asks this: no agent has a tool that puts back or removes what Vecdo kept.
       'backup.undo': ({ id }) => backups.undo(id),
       'backup.remove': async ({ id }) => ({ freed: await backups.remove(id) }),
+      'local.list': ({ projectId, look }) => localSetup.list(projectId, look),
+      // Only a client asks this: no agent has a tool that removes something of the setup.
+      'local.remove': ({ id }) => localSetup.remove(id),
       'followup.list': () => store.listFollowUps(),
       'followup.change': (params) => followUps.change(params),
       'followup.start': ({ id }) => followUps.startNow(id),
@@ -558,6 +801,10 @@ class Connection implements Viewer {
     socket.on('message', (data) => this.#receive(String(data)))
   }
 
+  shows(chatId: string): boolean {
+    return this.#live.has(chatId)
+  }
+
   publish(event: ChatEvent): void {
     if (this.#live.has(event.chatId)) this.#send({ type: 'event', event })
   }
@@ -592,6 +839,10 @@ class Connection implements Viewer {
     this.#send({ type: 'browser.command', id, tab, command })
   }
 
+  voice(id: string, event: VoiceEvent): void {
+    this.#send({ type: 'voice', id, event })
+  }
+
   behind(): number {
     return this.#socket.bufferedAmount
   }
@@ -616,36 +867,75 @@ class Connection implements Viewer {
       const level = this.#level()
       const need = needOf(method as Method, parsed.data as never)
       const allowed = may(level, need)
+      // An app that waits to be accepted has the rights of a terminal, and asks nobody for more.
+      if (allowed !== 'yes' && level === 'terminal' && !this.#devices.isTerminal(this.#deviceId)) {
+        throw new RequestError(
+          'unauthorized',
+          'This app is not accepted as yours yet. Say "It is mine" in one that is, in Settings › Devices.',
+        )
+      }
       if (allowed === 'no') throw new RequestError('unauthorized', refusal(level, need))
       if (allowed === 'confirm') {
-        // Only for `vecdo` in a terminal, where the user typed it: an app that waits to be accepted asks nobody.
-        if (!this.#devices.isTerminal(this.#deviceId)) {
-          throw new RequestError(
-            'unauthorized',
-            'This app is not accepted as yours yet. Say "It is mine" in one that is, in Settings › Devices.',
-          )
-        }
-        // The terminal waits, and an app of the user says yes or no. With a yes it is the request of that app.
+        // For `vecdo` in a terminal, where the user typed it. The terminal waits, and an app of the user says yes or no.
+        // With a yes it is the request of that app.
         this.#send({ type: 'confirming', id })
         const said = await this.#confirmations.ask(this, method, isProven(method) ? params : parsed.data)
         const result = await this.#granting(said.by, said.proof, method, params, parsed.data, handler)
         this.#send({ type: 'result', id, result })
         return
       }
-      const result =
-        level === 'app' && this.#deviceId !== null
-          ? await this.#granting(this.#deviceId, proof, method, params, parsed.data, handler)
-          : await handler(parsed.data)
+      const run = async () => {
+        if (level !== 'app') return handler(parsed.data)
+        if (method === 'turn.start') return this.#written(params, parsed.data as Params<'turn.start'>, handler)
+        if (this.#deviceId === null) return handler(parsed.data)
+        return this.#granting(this.#deviceId, proof, method, params, parsed.data, handler)
+      }
+      const which = { deviceId: this.#deviceId, method: method as Method, once: message.once }
+      const result = await this.#askedTwice.answer(which, run)
       this.#send({ type: 'result', id, result })
     } catch (error) {
       const known = error instanceof RequestError
       if (!known) console.error(`${method} failed`, error)
       const reply = known
         ? { code: error.code, message: error.message }
-        : { code: 'internal' as const, message: 'Internal error' }
+        : // Who has not proven the key of the engine is told nothing about this computer.
+          { code: 'internal' as const, message: this.#trusted ? problemOf(error) : 'Internal error' }
       this.#send({ type: 'error', id, ...reply })
       if (!this.#trusted) this.#socket.close(1008, reply.code)
     }
+  }
+
+  /**
+   * Does a request for Vecdo Bot in the place of the user, which only `InTheirPlace` lets it. What needs a signature is
+   * signed by the app in which they asked for it, over exactly this request, so that it counts like one of their own.
+   * `still` throws when it may not be done any more after that.
+   */
+  async inTheirPlace(method: Method, params: unknown, because: Because, still?: () => void): Promise<unknown> {
+    const parsed = methods[method].params.safeParse(params)
+    if (!parsed.success) throw new RequestError('invalid', parsed.error.message)
+    const handler = this.#handlers[method] as (params: unknown) => unknown
+    if (!isProven(method) || covers(method, parsed.data).length === 0) return handler(parsed.data)
+    if (because.by !== 'words') throw new RequestError('unauthorized', 'Only the owner grants this')
+    const { messageId, words } = because
+    const said = await this.#confirmations.ask(this, method, params, { messageId, words: excerpt(words, []) })
+    still?.()
+    return this.#granting(said.by, said.proof, method, params, parsed.data, handler)
+  }
+
+  /**
+   * Starts the turn of a message, and keeps beside it that the user wrote these words in an app of theirs, where that app
+   * signed them (`WORDS`). A message without it is one all the same, and lets nobody do anything.
+   */
+  #written(raw: unknown, params: Params<'turn.start'>, handler: (params: unknown) => unknown): unknown {
+    const { id, chatId, signed } = params
+    const { text } = raw as { text: string }
+    const words = { id, chatId, text }
+    const deviceId = this.#deviceId
+    const isKnown = this.#store.findTurn(id) ?? this.#store.findMessage(chatId, id)
+    const subjects = covers(WORDS, words)
+    if (isKnown || !signed || deviceId === null || text !== params.text || subjects.length === 0) return handler(params)
+    if (!this.#devices.verified(deviceId, signed, WORDS, words)) return handler(params)
+    return this.#devices.keeping(deviceId, signed, WORDS, words, subjects, () => handler(params))
   }
 
   /**
@@ -669,10 +959,17 @@ class Connection implements Viewer {
       // Only what the question named for this answer, and only while it waits: an answer that comes too late grants nothing.
       const { id, answer, grants = [] } = params as Params<'decision.answer'>
       const decision = this.#store.getDecision(id)
-      if (decision.status !== 'waiting') return handler(params)
-      const named = decision.lasting?.[answer] ?? []
+      const waits = decision.status === 'waiting'
+      // What was set aside for them waits no more: "Do it" lets its task do it, once and nothing beyond that.
+      if (!waits && !(this.#letDo.isOpen(id) && answer === PERMISSION.once)) return handler(params)
+      const named = (waits && decision.lasting?.[answer]) || []
       const strange = grants.find((each) => !named.some((one) => one.what === each.what && one.value === each.value))
       if (strange) throw new RequestError('invalid', 'This answer does not grant that')
+    }
+    // Nobody pressed anything for this one, so it counts only where nobody has said anything about it, whatever became
+    // of what they said. Looked at before its signature takes the place of theirs.
+    if (method === 'permission.begin' && this.#store.saidOfPermission()) {
+      throw new RequestError('invalid', 'The user has said already whether agents work with full permission')
     }
     // Only what waits to be taken over is taken over, whatever else the request names.
     if (method === 'grant.adopt') {
@@ -680,6 +977,14 @@ class Connection implements Viewer {
       await this.#devices.keeping(deviceId, proof, method, raw, subjects, () => undefined)
       return { adopted: subjects.length }
     }
+    // Its card looks at everything again first, and only then keeps the signature with what the press grants.
+    if (method === 'bot.pressCard') {
+      return this.#cards.press(params as Params<'bot.pressCard'>, (some, work) =>
+        this.#devices.keeping(deviceId, proof, method, raw, some, work),
+      )
+    }
+    // A time that ran out ends with its own signature, which the new one replaces, and while the bot is still on.
+    if (method === 'bot.handEverything' || method === 'bot.switch') this.#vecdoBot.catchUp()
     return this.#devices.keeping(deviceId, proof, method, raw, subjects, () => handler(params))
   }
 

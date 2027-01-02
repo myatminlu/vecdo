@@ -7,12 +7,21 @@
   height: 12px;
 }
 
-/* It waits for the user. */
-.waits {
+/* It cannot go on until the user answers. */
+.needs {
   width: 7px;
   height: 7px;
   border-radius: 50%;
   background: var(--status-waiting);
+}
+
+/* It asks the user something, and holds nothing up meanwhile. */
+.asks {
+  width: 8px;
+  height: 8px;
+  box-sizing: border-box;
+  border: 1.5px solid var(--status-waiting);
+  border-radius: 50%;
 }
 
 /* The user or the engine stopped it. */
@@ -23,10 +32,18 @@
   background: var(--text-quiet);
 }
 
-/* The user paused it: it goes on when they resume. */
-.paused {
-  width: 7px;
-  height: 7px;
-  border: 1.5px solid var(--status-waiting);
-  border-radius: 50%;
+/* How many stand in each way, one mark with its number beside the other. None is cut off: what has no room goes below. */
+.counts {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  vertical-align: top;
+}
+
+.counted {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
 }

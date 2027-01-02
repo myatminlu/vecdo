@@ -14,7 +14,7 @@ import {
   type Workspace,
 } from '@vecdo/protocol'
 import type { CliChat } from './adapter.ts'
-import { gitEnv, gitProgram, UNGUARDED_GIT } from './guard.ts'
+import { engineGit, gitEnv, gitProgram } from './guard.ts'
 import { CLI_FAMILIES, type CliFamily, canUpdateCli, cliMaintenance } from './install.ts'
 import { realPath } from './platform.ts'
 import { execFile } from './processes.ts'
@@ -100,6 +100,7 @@ export class Importer {
           }
         }
         const script = adapter.installScript?.()
+        const telemetryOff = adapter.telemetryOff?.()
         return {
           family,
           path: found?.path ?? null,
@@ -108,6 +109,7 @@ export class Importer {
           ...(script ? { installable: !found && !custom } : {}),
           ...(found && script ? { updateable: !custom && canUpdateCli(this.#adapters, family, found.path) } : {}),
           ...(maintenance ? { maintenance } : {}),
+          ...(telemetryOff ? { telemetryOff } : {}),
         }
       }),
     )
@@ -156,7 +158,7 @@ export class Importer {
       const where = found.home ? `--home ${found.home}` : '--default'
       throw new RequestError(
         'invalid',
-        `First add the login of ${FAMILY_NAMES[family]} that has this chat: vecdo accounts add ${family} "Main" ${where}`,
+        `First add the ${FAMILY_NAMES[family]} account that has this chat: vecdo accounts add ${family} "Main" ${where}`,
       )
     }
     const workspace: Workspace = await this.#workspaces.create({ id: workspaceId, projectId, name: found.title })
@@ -228,7 +230,7 @@ async function repositoryOf(folder: string): Promise<{ root: string; top: string
   while (!existsSync(place) && dirname(place) !== place) place = dirname(place)
   try {
     const args = ['-C', place, 'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir']
-    const [top = '', common = ''] = (await exec(gitProgram(), [...UNGUARDED_GIT, ...args], { env: gitEnv() })).stdout
+    const [top = '', common = ''] = (await exec(gitProgram(), [...engineGit(place), ...args], { env: gitEnv() })).stdout
       .trim()
       .split('\n')
     // A worktree belongs to the repository whose commits it uses.

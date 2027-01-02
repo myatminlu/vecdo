@@ -1,5 +1,6 @@
+import type { InstallNow } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
-import { agoText, restartQuestion, updateCard, updateRow } from '../src/renderer/shell/update-plan.ts'
+import { agoText, pageVersion, restartQuestion, updateCard, updateRow } from '../src/renderer/shell/update-plan.ts'
 import { canScheduleAuto, createUpdateMachine, type Updater, type UpdaterEvent } from '../src/shared/update-machine.ts'
 import {
   deltaName,
@@ -9,6 +10,7 @@ import {
   isMacArch,
   isNewer,
   isReleaseVersion,
+  notInstalledOf,
   releasePage,
   type UpdateStatus,
   versionInFeed,
@@ -69,8 +71,11 @@ test('versions compare number by number, and the version of an update is in the 
   expect(isNewer('0.10.0', '0.9.0')).toBe(true)
   expect(isNewer('0.2.0', '0.2.0')).toBe(false)
   expect(isNewer('0.1.9', '0.2.0')).toBe(false)
+  expect(isNewer('0.1.10', '0.1.9')).toBe(true)
+  expect(isNewer('0.1.9', '0.1.10')).toBe(false)
   expect(isNewer('1.0.0', '0.99.99')).toBe(true)
   expect(versionInName('Vecdo 0.2.0')).toBe('0.2.0')
+  expect(versionInName('Vecdo 0.1.10')).toBe('0.1.10')
   expect(versionInName('Vecdo')).toBeNull()
 })
 
@@ -80,6 +85,7 @@ const status = (state: UpdateStatus['state'], more: Partial<UpdateStatus> = {}):
   checkedAt: null,
   state,
   updatedFrom: null,
+  notInstalled: null,
   waitingFor: null,
   ...more,
 })
@@ -110,15 +116,36 @@ test('the card above Settings says that a new version is ready, then whom a rest
   expect(updateCard(null)).toBeNull()
 })
 
+test('a restart that waits says that it waits for what is installed or updated too', () => {
+  const codex = { what: 'codex', update: true } as const
+  const waits = (waitingFor: number, ...installing: InstallNow[]) =>
+    status({ kind: 'ready', version: '0.2.0' }, { waitingFor, installing })
+  // The tasks are done, and an update that waited for them runs now.
+  expect(updateCard(waits(0, codex))).toMatchObject({ title: 'Restarts after the update of Codex', button: 'Now' })
+  expect(updateRow(waits(0, codex), 0)).toMatchObject({
+    ...{ detail: 'It restarts after the update of Codex.', whatsNew: false, button: { label: 'Restart now' } },
+  })
+  expect(updateCard(waits(2, codex))).toMatchObject({ title: 'Restarts after 2 tasks and the update of Codex' })
+  const more = waits(0, codex, { what: 'git', update: false }, { what: 'claude', update: true })
+  expect(updateCard(more)).toMatchObject({
+    title: 'Restarts after the installation of Git and the updates of Codex and Claude Code',
+  })
+  const moves = status({ kind: 'elsewhere' }, { waitingFor: 0, installing: [codex] })
+  expect(updateCard(moves)).toMatchObject({ title: 'Moves after the update of Codex', button: 'Now' })
+  expect(updateRow(moves, 0)).toMatchObject({
+    ...{ detail: 'It moves to Applications after the update of Codex.', button: { label: 'Move now' } },
+  })
+})
+
 test('a restart while tasks work asks, and says how they go on, by the setting "Go on after a restart"', () => {
   expect(restartQuestion(2, { move: false, goOnAfterRestart: true })).toEqual({
-    title: '2 tasks are working',
+    title: '2 tasks are in the middle of their work',
     text: 'Restarting now stops them. They go on by themselves where they stopped when Vecdo is back.',
     later: 'When they are done',
     now: 'Restart now',
   })
   expect(restartQuestion(1, { move: false, goOnAfterRestart: false })).toEqual({
-    title: '1 task is working',
+    title: '1 task is in the middle of its work',
     text: 'Restarting now stops it. It goes on where it stopped with Continue.',
     later: 'When it is done',
     now: 'Restart now',
@@ -237,6 +264,7 @@ function setupMachine({
     | null = null
   const fetched: { url: string; method: string }[] = []
   const onStopAuto = vi.fn()
+  const onNotInstalled = vi.fn()
   const machine = createUpdateMachine({
     platform,
     url: 'https://example.com/feed',
@@ -252,6 +280,7 @@ function setupMachine({
     },
     onStopAuto,
     isRestarting: () => restartingFlag,
+    onNotInstalled,
     now: () => ++nowTick,
   })
   return {
@@ -259,6 +288,7 @@ function setupMachine({
     updater,
     fetched,
     onStopAuto,
+    onNotInstalled,
     state: () => current,
     setFeed(status: number, body: string) {
       currentFeedStatus = status
@@ -389,4 +419,68 @@ test('canScheduleAuto allows toggling auto-checks during checking and downloadin
   await pendingCheck
   expect(race.updater.checkCalls).toBe(0)
   expect(race.state().state).toEqual({ kind: 'ready', version: '0.1.2' })
+})
+
+test('a start that is still of the old version after a restart into a new one says so, and how to get it', () => {
+  expect(notInstalledOf('0.2.0', '0.1.0')).toBe('0.2.0')
+  // It worked, or the user installed a newer one by hand.
+  for (const version of ['0.2.0', '0.3.0']) expect(notInstalledOf('0.2.0', version)).toBeNull()
+  // The file of the app is not trusted with an address: only the version of a release goes into one.
+  for (const saved of [null, undefined, 2, '', '9.9.9/../x', '0.2']) expect(notInstalledOf(saved, '0.1.0')).toBeNull()
+
+  const missed = status({ kind: 'idle' }, { notInstalled: '0.2.0', checkedAt: 0 })
+  expect(updateCard(missed)).toEqual({
+    title: 'Vecdo 0.2.0 was not installed',
+    detail: 'Download it yourself',
+    whatsNew: true,
+    button: null,
+    close: true,
+  })
+  expect(pageVersion(missed)).toBe('0.2.0')
+  expect(updateRow(missed, 0)).toMatchObject({
+    name: 'Vecdo 0.1.0',
+    detail: expect.stringMatching(/^Vecdo 0\.2\.0 was not installed\. You still use 0\.1\.0, and nothing is lost\./),
+    link: 'Download it yourself',
+    button: { does: 'check' },
+  })
+
+  const again = status({ kind: 'ready', version: '0.2.0' }, { notInstalled: '0.2.0' })
+  expect(updateCard(again)).toMatchObject({ title: 'Vecdo 0.2.0 was not installed', button: 'Try again' })
+  expect(updateRow(again, 0)).toMatchObject({
+    name: 'Vecdo 0.2.0 was not installed',
+    button: { label: 'Try again', does: 'restart' },
+  })
+  // Waiting for tasks, it says that, and a version after the one that failed is a new one.
+  expect(updateCard({ ...again, waitingFor: 1 })).toMatchObject({ title: 'Restarts after 1 task' })
+  const newer = status({ kind: 'ready', version: '0.3.0' }, { notInstalled: '0.2.0' })
+  expect(updateCard(newer)).toMatchObject({ title: 'Vecdo 0.3.0 is ready', button: 'Restart' })
+  expect(pageVersion(newer)).toBe('0.3.0')
+})
+
+test('a download that breaks off is not told as a look that failed, and the second one in a row is told in the sidebar', async () => {
+  const ctx = setupMachine({ platform: 'win32', initial: status({ kind: 'idle' }) })
+  const breakOff = async () => {
+    await ctx.machine.check()
+    ctx.updater.emit('available')
+    ctx.updater.emit('error', new Error('ENOSPC'))
+  }
+  await breakOff()
+  expect(ctx.state().state).toEqual({ kind: 'failed', message: 'ENOSPC', brokeOff: 1 })
+  expect(updateRow(ctx.state(), 0).detail).toBe('Could not download the new version: ENOSPC')
+  expect(updateCard(ctx.state())).toBeNull()
+  await breakOff()
+  expect(updateCard(ctx.state())).toMatchObject({ title: 'Vecdo could not update', button: 'Try again', again: true })
+  // One that comes through starts the count again.
+  await ctx.machine.check()
+  ctx.updater.emit('available')
+  ctx.updater.emit('downloaded', '0.2.0')
+  expect(ctx.state().state).toEqual({ kind: 'ready', version: '0.2.0' })
+})
+
+test('an installer that does not start leaves the new version ready, and says that it was not installed', () => {
+  const ctx = setupMachine({ platform: 'win32', initial: status({ kind: 'ready', version: '0.2.0' }) })
+  ctx.setRestarting(true)
+  ctx.updater.emit('error', new Error('spawn EPERM'))
+  expect(ctx.onNotInstalled).toHaveBeenCalledOnce()
+  expect(ctx.state().state).toEqual({ kind: 'ready', version: '0.2.0' })
 })

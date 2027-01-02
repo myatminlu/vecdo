@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { randomBytes, randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { AgentEvent } from '@vecdo/protocol'
@@ -123,6 +123,8 @@ test('a folder without git is a project whose tasks work in copies, and never ge
   // The folder itself is not touched, until the user says so.
   expect(existsSync(join(folder, 'february.md'))).toBe(false)
   expect(existsSync(join(folder, '.git'))).toBe(false)
+  const left = async () => (await client.request('workspace.leftToApply', { id: workspace.id })).files
+  expect(await left()).toEqual(['february.md', 'notes/ideas.txt'])
 
   expect(await client.request('workspace.apply', { id: workspace.id })).toEqual({
     written: ['february.md', 'notes/ideas.txt'],
@@ -138,6 +140,42 @@ test('a folder without git is a project whose tasks work in copies, and never ge
     removed: [],
     conflicts: [],
   })
+  expect(await left()).toEqual([])
+})
+
+test('what a task put in counts as put in, whatever the user does with it there, until they take it out again', async () => {
+  const { client, task } = await setup()
+  const folder = plainFolder()
+  writeFileSync(join(folder, 'old.md'), 'Old\n')
+  const project = await client.request('project.add', { id: randomUUID(), path: folder })
+  const { workspace, say } = await task(project.id)
+  const { id } = workspace
+  const left = async () => (await client.request('workspace.leftToApply', { id })).files
+  expect(await left()).toEqual([])
+
+  await say('january.md=January by the task; april.md=April; old.md=')
+  expect((await left()).sort()).toEqual(['april.md', 'january.md', 'old.md'])
+  await client.request('workspace.apply', { id })
+  expect(await left()).toEqual([])
+  // The user goes on with one of them, and wants the one back that the task removed.
+  writeFileSync(join(folder, 'january.md'), 'January by the user\n')
+  writeFileSync(join(folder, 'old.md'), 'Old again\n')
+  expect(await left()).toEqual([])
+  // What the task does after that is new.
+  await say('april.md=April, once more')
+  expect(await left()).toEqual(['april.md'])
+
+  await client.request('workspace.unapply', { id, keep: { 'january.md': 'folder', 'old.md': 'folder' } })
+  expect(existsSync(join(folder, 'april.md'))).toBe(false)
+  expect(await left()).toContain('april.md')
+})
+
+test('only a task in a copy has something that its folder lacks', async () => {
+  const { client, task } = await setup()
+  const repository = temporaryRepository(temporaryFolder())
+  const project = await client.request('project.add', { id: randomUUID(), path: repository })
+  const { workspace } = await task(project.id)
+  await expect(client.request('workspace.leftToApply', { id: workspace.id })).rejects.toThrow('merge the branch')
 })
 
 test('the files of a task of a folder without git leave out what its history leaves out', async () => {
@@ -198,6 +236,30 @@ test('a file that the folder changed as well is only written when the user says 
     conflicts: [],
   })
   expect(readFileSync(join(folder, 'january.md'), 'utf8')).toBe('January by the task')
+})
+
+test('nothing of a task is put into the folder while git would leave out a part of it, and it says which', async () => {
+  const { client, task } = await setup()
+  const folder = plainFolder()
+  const project = await client.request('project.add', { id: randomUUID(), path: folder })
+  const { workspace, say } = await task(project.id)
+  await say('february.md=February')
+  // A repository without a commit: git adds nothing of what is in it.
+  const begun = join(workspace.path, 'begun')
+  mkdirSync(begun)
+  writeFileSync(join(begun, 'plan.md'), 'Plan\n')
+  inFolder(begun, 'init', '--quiet')
+  await expect(client.request('workspace.apply', { id: workspace.id })).rejects.toThrow(
+    /^Git could not do its part: .*begun/,
+  )
+  expect(existsSync(join(folder, 'february.md'))).toBe(false)
+  // Without that these are files of the task like any other.
+  rmSync(join(begun, '.git'), { recursive: true, maxRetries: 10 })
+  expect(await client.request('workspace.apply', { id: workspace.id })).toEqual({
+    written: ['begun/plan.md', 'february.md'],
+    removed: [],
+    conflicts: [],
+  })
 })
 
 test('every task starts from the folder as it is then, and undo works in its copy', async () => {
@@ -410,3 +472,34 @@ test('the files of a folder without git are kept without compression, those of a
   await other.say('more.md=More')
   expect(keptSize(join(repository.path, '.git'), join(other.workspace.path, 'data.txt'))).toBeLessThan(big.length / 10)
 })
+
+test('large files that do not change are kept once, however many turns and tasks there are', async () => {
+  const { client, dataDir, task } = await setup()
+  // Above `core.bigFileThreshold` of Vecdo's own repositories, so that git keeps each in a pack of its own.
+  const size = 11 * 1024 * 1024
+  const folder = plainFolder()
+  writeFileSync(join(folder, 'teaser.mp4'), randomBytes(size))
+  const project = await client.request('project.add', { id: randomUUID(), path: folder })
+  const { workspace, say } = await task(project.id, 'Video')
+  // One that the agent made and nobody committed, too.
+  writeFileSync(join(workspace.path, 'render.mp4'), randomBytes(size))
+  await say('note.md=1')
+  const taken = () => [bytesIn(join(dataDir, 'folders')), bytesIn(join(dataDir, 'backups'))]
+  const [history = 0, backups = 0] = taken()
+  expect(history).toBeGreaterThan(2 * size)
+  expect(backups).toBeGreaterThan(2 * size)
+  for (const text of ['note.md=2', 'note.md=3', 'note.md=4']) await say(text)
+  // Another task takes the folder as it is, and the first one is put into it.
+  await (await task(project.id, 'Second')).say('other.md=1')
+  await client.request('workspace.apply', { id: workspace.id })
+  await say('note.md=5')
+  const [historyAfter = 0, backupsAfter = 0] = taken()
+  expect(historyAfter - history).toBeLessThan(size / 10)
+  expect(backupsAfter - backups).toBeLessThan(size / 10)
+})
+
+/** The bytes of all files below a folder. */
+const bytesIn = (folder: string): number =>
+  readdirSync(folder, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .reduce((sum, entry) => sum + statSync(join(entry.parentPath, entry.name)).size, 0)

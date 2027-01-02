@@ -1,17 +1,28 @@
 import { CONTINUE, EFFORT_NAMES, FAMILY_NAMES, type Settings } from '@vecdo/protocol'
 import { useState } from 'react'
+import { BudgetField } from '../accounts/BudgetField.tsx'
+import { budgetEnded } from '../accounts/plan.ts'
 import { leftLabel } from '../composer/choice.ts'
+import { leavesKeys } from '../composer/cursor.ts'
 import { modelName } from '../new-conversation/plan.ts'
-import { Button, CheckBox, Tile } from '../parts/parts.tsx'
+import { AccountTile, Button, CheckBox, KeyMark } from '../parts/parts.tsx'
 import type { EngineState } from '../state/engine-state.ts'
 import styles from './LimitCard.module.css'
-import { goesOnWith, type LimitMove } from './moving.ts'
+import { goesOnWith, type LimitMove, limitTitle, movesTo } from './moving.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
+/** What is left of an account that could go on, amber when it is little. */
+const Left = ({ text, low }: { text: string; low: boolean }) => (
+  <span className={styles.left} data-low={low || undefined}>
+    {text}
+  </span>
+)
+
 /**
  * Above the composer when a limit stopped this chat or tasks that it split off: who goes on, also of another agent, and
- * which of them move. They go on with what they were doing, like with Continue.
+ * which of them move. They go on with what they were doing, like with Continue. At the end of the budget of an API key the
+ * user can change it right there, and then the task goes on with the same key.
  */
 export function LimitCard({
   state,
@@ -28,9 +39,12 @@ export function LimitCard({
   const [left, setLeft] = useState<string[]>([])
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
+  const [budgeting, setBudgeting] = useState(false)
   const chosen = move.to.find(({ account }) => account.id === to) ?? move.to[0]
-  const going = move.stopped.filter(({ chatId }) => !left.includes(chatId))
-  const names = [...new Set(move.stopped.flatMap(({ account }) => account?.label ?? []))]
+  const moving = chosen ? movesTo(move, chosen.account) : []
+  const going = moving.filter(({ chatId }) => !left.includes(chatId))
+  const { key } = move
+  const ended = key && budgetEnded(key)
   const go = async () => {
     if (!chosen) return
     setBusy(true)
@@ -48,14 +62,19 @@ export function LimitCard({
     if (failed) setProblem(messageOf(failed.reason))
   }
   return (
-    <section className={styles.card} aria-label="Go on with another account">
+    <section className={styles.card} aria-label="Go on with another account" {...leavesKeys}>
       <div className={styles.top}>
-        <p className={styles.title}>{names.length > 0 ? `${names.join(' and ')} reached the limit` : 'At the limit'}</p>
+        <p className={styles.title}>{limitTitle(move)}</p>
         <button type="button" className={styles.later} onClick={onClose}>
           Not now
         </button>
       </div>
-      <p className={styles.heading}>Go on with</p>
+      {ended && (
+        <p className={styles.heading} title={ended.more}>
+          {ended.text}
+        </p>
+      )}
+      {move.to.length > 0 && <p className={styles.heading}>Go on with</p>}
       <fieldset className={styles.accounts} aria-label="Go on with">
         {move.to.map(({ account, model, effort }) => (
           <label key={account.id} className={styles.account}>
@@ -67,22 +86,27 @@ export function LimitCard({
               checked={account.id === chosen?.account.id}
               onChange={() => setTo(account.id)}
             />
-            <Tile name={account.label} family={account.family} />
+            <AccountTile account={account} />
             <span className={styles.name}>{account.label}</span>
+            {account.kind === 'key' && <KeyMark />}
             <span className={styles.quiet}>
-              {[FAMILY_NAMES[account.family], modelName(account, model), effort && EFFORT_NAMES[effort]]
+              {[
+                `${FAMILY_NAMES[account.family]}${account.kind === 'key' ? ' API' : ''}`,
+                modelName(account, model),
+                effort && EFFORT_NAMES[effort],
+              ]
                 .filter(Boolean)
                 .join(' · ')}
             </span>
-            <span className={styles.left}>{leftLabel(account, model).text}</span>
+            <Left {...leftLabel(account, model)} />
           </label>
         ))}
       </fieldset>
-      {move.stopped.length > 1 && (
+      {moving.length > 1 && (
         <>
           <p className={styles.heading}>What moves</p>
           <div className={styles.tasks}>
-            {move.stopped.map(({ chatId, name, account }) => (
+            {moving.map(({ chatId, name, account }) => (
               <div key={chatId} className={styles.task}>
                 <CheckBox
                   checked={!left.includes(chatId)}
@@ -97,16 +121,40 @@ export function LimitCard({
         </>
       )}
       {problem && <p className={styles.problem}>{problem}</p>}
-      <div className={styles.bottom}>
-        <span className={styles.quiet}>
-          {chosen && move.stopped.some(({ account }) => account && account.family !== chosen.account.family)
-            ? 'Another agent goes on from the notes, the files and the branch.'
-            : 'It goes on in the same conversation.'}
-        </span>
-        <Button disabled={busy || going.length === 0} onClick={() => void go()}>
-          {going.length > 1 ? `Move ${going.length} and go on` : 'Go on'}
-        </Button>
-      </div>
+      {key && budgeting ? (
+        <BudgetField
+          client={state.client}
+          account={key}
+          onClose={(saved) => {
+            setBudgeting(false)
+            if (saved) setTo(key.id)
+          }}
+        />
+      ) : (
+        <div className={styles.bottom}>
+          <span className={styles.quiet}>
+            {!chosen
+              ? ''
+              : moving.some(({ account }) => account && account.family !== chosen.account.family)
+                ? 'Another agent goes on from the notes, the files and the branch.'
+                : 'It goes on in the same conversation.'}
+          </span>
+          {key && (
+            <Button
+              look="secondary"
+              aria-label={`Change the budget for ${key.label}`}
+              onClick={() => setBudgeting(true)}
+            >
+              Change the budget
+            </Button>
+          )}
+          {chosen && (
+            <Button disabled={busy || going.length === 0} onClick={() => void go()}>
+              {going.length > 1 ? `Move ${going.length} and go on` : 'Go on'}
+            </Button>
+          )}
+        </div>
+      )}
     </section>
   )
 }

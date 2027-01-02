@@ -16,7 +16,7 @@ import { type AddressInfo, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { expect, onTestFinished, test } from 'vitest'
+import { expect, onTestFinished, test, vi } from 'vitest'
 import { guardFor } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
@@ -57,6 +57,8 @@ test.runIf(process.platform === 'darwin')('existing files outside the workspace 
   expect(sh('echo more >> "$1/keep"')).toBe(false)
   expect(sh('echo x > mine && mv -f mine "$1/keep"')).toBe(false)
   expect(sh('mv "$1/keep" stolen')).toBe(false)
+  // Nor under another name, by which it would lie in the open folder.
+  expect(sh('ln "$1/keep" other && echo gone > other')).toBe(false)
   expect(sh('rm -rf "$1"')).toBe(false)
   expect(sh('cd "$1" && echo 1 > .config && echo 2 > .config.new && mv -f .config.new .config')).toBe(true)
   expect(sh('cd "$1" && echo 1 > xconfig && echo 2 > xconfig')).toBe(false) // the dot is a dot
@@ -91,10 +93,45 @@ test.runIf(process.platform === 'darwin')('the settings and hooks of git stay cl
   expect(sh('rm -rf "$1/hooks"')).toBe(false)
   expect(sh('echo "gitdir: /tmp/evil" > .git')).toBe(false)
   expect(sh('echo /tmp/evil > "$1/worktrees/task/commondir"')).toBe(false)
+  // Nor where git has written down the place of a worktree: with another one in there it takes this one for that.
+  expect(sh('echo /tmp/evil > "$1/worktrees/task/gitdir"')).toBe(false)
+  expect(sh('rm -f "$1/worktrees/task/gitdir"')).toBe(false)
   expect(readFileSync(join(common, 'config'), 'utf8')).not.toContain('evil')
   expect(existsSync(join(common, 'hooks/pre-commit'))).toBe(false)
   expect(execFileSync('git', ['-C', worktree, 'log', '--format=%s'], { encoding: 'utf8' })).toBe('Work\nFirst\n')
 })
+
+test.runIf(process.platform === 'darwin')(
+  'a .git file that a task writes elsewhere opens no worktree of another task',
+  () => {
+    const home = realpathSync(mkdtempSync(join(base, '.guard-home-')))
+    onTestFinished(() => rmSync(home, { recursive: true, force: true }))
+    vi.stubEnv('HOME', home)
+    onTestFinished(() => void vi.unstubAllEnvs())
+    const repository = join(home, 'shop')
+    const cache = join(home, '.cache')
+    const [task, other] = [join(home, 'task'), join(home, 'other')]
+    const git = (...args: string[]) => execFileSync('git', ['-C', repository, ...args], { stdio: 'pipe' })
+    for (const folder of [repository, cache]) mkdirSync(folder)
+    git('init', '--quiet', '--initial-branch=main')
+    git('-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit', '--quiet', '--allow-empty', '-m', 'First')
+    for (const folder of [task, other]) git('worktree', 'add', '--quiet', '-b', basename(folder), folder)
+    const common = join(repository, '.git')
+    const sh = (script: string) => {
+      const [file = '', ...args] = macGuard(
+        ['/bin/sh', '-c', script, 'sh', common],
+        [task, common, ownBranch(common, 'task')],
+      )
+      return spawnSync(file, args, { cwd: task, env: { ...process.env, HOME: home } }).status === 0
+    }
+    // A cache is open to every task, so each can write there. The next guard reads what it names.
+    expect(sh(`echo "gitdir: $1/worktrees/other" > "${cache}/.git"`)).toBe(true)
+    expect(readFileSync(join(cache, '.git'), 'utf8')).toContain('worktrees/other')
+    for (const name of ['index', 'HEAD', 'gitdir', 'logs/HEAD'])
+      expect(sh(`echo x > "$1/worktrees/other/${name}"`)).toBe(false)
+    expect(sh('echo x > "$1/worktrees/task/logs/HEAD"')).toBe(true)
+  },
+)
 
 test.runIf(process.platform === 'darwin')('a reviewer runs pnpm and builds, but cannot change the code', () => {
   const worktree = realpathSync(mkdtempSync(join(base, '.guard-review-')))
@@ -115,7 +152,7 @@ test.runIf(process.platform === 'darwin')('a reviewer runs pnpm and builds, but 
   expect(readFileSync(join(worktree, 'README.md'), 'utf8')).toBe('original\n')
 })
 
-test.runIf(process.platform === 'darwin')('nothing may make what starts programs at the next login or terminal', () => {
+test.runIf(process.platform === 'darwin')('nothing may make what starts programs at every sign-in or terminal', () => {
   const home = realpathSync(mkdtempSync(join(base, '.guard-home-')))
   onTestFinished(() => rmSync(home, { recursive: true, force: true }))
   const { HOME } = process.env
@@ -130,6 +167,9 @@ test.runIf(process.platform === 'darwin')('nothing may make what starts programs
   expect(make('.zshenv')).toBe(false)
   expect(make('.gitconfig')).toBe(false)
   expect(make('.ssh')).toBe(false)
+  // By its settings gh, also that of the engine, would run what they name or take another server for GitHub.
+  expect(make('.config/gh')).toBe(false)
+  expect(make('.config/other')).toBe(true)
   // Nor any file directly in the home folder, which a startup file or a tool would read if it were there (L1).
   expect(make('notes.txt')).toBe(false)
   mkdirSync(join(home, 'Documents'))
@@ -390,7 +430,7 @@ test.runIf(process.platform === 'darwin')(
 )
 
 test.runIf(process.platform === 'darwin')(
-  'in the guard an agent reads the folder of its own account, not the logins of the others',
+  'in the guard an agent reads the folder of its own account, not the sign-ins of the others',
   async () => {
     const data = realpathSync(mkdtempSync(join(base, '.guard-accounts-')))
     onTestFinished(() => rmSync(data, { recursive: true, force: true }))
@@ -495,7 +535,7 @@ test.runIf(process.platform === 'darwin')(
 )
 
 test.runIf(process.platform === 'darwin')(
-  'the default login of a CLI outside the data of Vecdo is read only by the agents of that login',
+  'the default sign-in of a CLI outside the data of Vecdo is read only by the agents of that account',
   () => {
     const home = realpathSync(mkdtempSync(join(tmpdir(), 'vh-')))
     onTestFinished(() => rmSync(home, { recursive: true, force: true }))
@@ -692,13 +732,34 @@ test.runIf(process.platform === 'darwin')(
     const files = {
       secret: [
         '.aws/credentials',
+        '.aws/cli/cache/0123.json',
+        '.aws/sso/cache/0123.json',
+        '.aws/login/cache/0123.json',
+        '.aws/boto/cache/0123.json',
         '.netrc',
+        '.git-credentials',
         '.config/gcloud/application_default_credentials.json',
+        '.azure/msal_token_cache.json',
+        '.vault-token',
+        '.pypirc',
+        '.cargo/credentials.toml',
+        '.terraform.d/credentials.tfrc.json',
+        '.password-store/shop.gpg',
+        '.gnupg/private-keys-v1.d/0123.key',
         'Library/Application Support/Google/Chrome/Default/Login Data',
+        'Library/Application Support/Google/Chrome/Default/Login Data For Account',
+        'Library/Application Support/Google/Chrome/Default/Login Data For Account-journal',
+        'Library/Application Support/Google/Chrome/Default/Web Data',
+        'Library/Application Support/Google/Chrome/Default/Account Web Data',
         'Library/Application Support/Google/Chrome/Profile 1/Cookies',
         'Library/Application Support/Firefox/Profiles/abc.default/logins.json',
+        'Library/Application Support/Firefox/Profiles/abc.default/logins-backup.json',
       ],
-      open: ['.aws/config', 'notes.md', 'Library/Application Support/Google/Chrome/Default/Preferences'],
+      open: [
+        ...['.aws/config', '.aws/cli/alias', 'notes.md'],
+        'Library/Application Support/Google/Chrome/Default/Preferences',
+        'Library/Application Support/Google/Chrome/Default/Cookies.txt',
+      ],
     }
     for (const path of [...files.secret, ...files.open]) {
       mkdirSync(dirname(join(home, path)), { recursive: true })

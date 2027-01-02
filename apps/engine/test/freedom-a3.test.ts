@@ -169,8 +169,8 @@ test('docker context use makes the next commands go to that engine', () => {
     'data',
   )
   // The engine of this computer, as without it.
-  for (const line of ['docker context use default && docker compose down -v'])
-    expect(questions(line, project), line).toEqual(questions('docker compose down -v', project))
+  const said = (line: string) => questions(line, project).map(({ title, rule }) => ({ title, rule }))
+  expect(said('docker context use default && docker compose down -v')).toEqual(said('docker compose down -v'))
   free(['docker context ls', 'docker context inspect prod', 'docker context use prod && docker ps'], project)
 })
 

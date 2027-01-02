@@ -14,9 +14,12 @@ import {
 import { homedir, tmpdir } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { hooksInSettings, settingsFrom } from './git-settings.ts'
 import { readItself, wayIsClear } from './own-files.ts'
-import { cliFolders, gitProgram, isInside, realPath, systemProgram } from './platform.ts'
+import { cliFolders, gitProgram, inAnyCapitals, isInside, realPath, samePath, systemProgram } from './platform.ts'
 import { execFile, execFileSync } from './processes.ts'
+import type { HeldKeys } from './ssh-keys.ts'
+import { cachesIn, cachesOf } from './task-caches.ts'
 import { sealClosed } from './windows-helper.ts'
 
 /**
@@ -49,11 +52,21 @@ export type Guard = ((
    * the list of the hosts that it reached (network.ts). Only the guard of Windows has one.
    */
   through?: (proxy: string) => Guard
+  /**
+   * The same guard for what works in the folder `task`, with a folder of its own for the caches of npm and the like
+   * (task-caches.ts). Only the guard of Windows has one: elsewhere the caches of the user are open.
+   */
+  caching?: (task: string) => Guard
 }
 
-/** `guard`, through the proxy of a task when it has one. */
-export const throughProxy = (guard: Guard, proxy: string | null | undefined): Guard =>
-  proxy && guard.through ? guard.through(proxy) : guard
+/**
+ * `guard`, through the proxy of a task when it has one, and with the caches of what works in the folder `task` where it
+ * needs its own.
+ */
+export const throughProxy = (guard: Guard, proxy: string | null | undefined, task?: string): Guard => {
+  const through = proxy && guard.through ? guard.through(proxy) : guard
+  return (task && through.caching?.(task)) || through
+}
 
 /**
  * `guard`, in which a command also reaches `socket`, the one of Vecdo's filter of Docker for its task
@@ -86,15 +99,62 @@ export const withReadable = (guard: Guard, folders: string[] | undefined): Guard
  * a worktree runs there: no hooks, which can be in the worktree, and no fsmonitor. Nor does git go into a submodule,
  * which an agent can make in its workspace with a `.git` file that names a git folder of its own: git would take the
  * settings of that folder there, like a filter, whose program would run outside the guard, as `git status` did at the
- * end of a turn (the review of 2026-12-11). `git add` goes in all the same, so the engine adds without them (`addAll`).
+ * end of a turn (the review of 2026-12-11). These settings alone do not hold it back: a `.gitmodules` with
+ * `ignore = none` counts more than `diff.ignoreSubmodules` (2026-12-25), and only an option of the command counts more
+ * than that. So every `git status` takes `NO_SUBMODULES` too (`notCommitted`), `git switch` is quiet, which else shows
+ * what is not committed, the engine compares only commits and trees and merges only what is a fast-forward, because git
+ * puts the rest aside first (`Workspaces.update`), and nothing aside for that either (`goForward`), and it adds without
+ * submodules (`addAll`). What a diff says of a submodule is only its commit: more it would ask a git that it starts there.
+ * Nor does git tidy up after a fetch: that is the work of the user's own git, and it runs `gc.recentObjectsHook`.
  * Nor does a repository that it makes, with `init` or `clone`, get the files of git's template folder: Homebrew's git
  * keeps it in a folder of the user, where an agent could add settings with a filter, which the engine's git would then
  * run in the new repository (C8, the review of 2026-12-11).
+ *
+ * Never alone: the hooks that settings define have to be turned off besides (`engineGit`, `unguardedGit`).
  */
 export const UNGUARDED_GIT = [
   ...['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'init.templateDir='],
   ...['-c', 'diff.ignoreSubmodules=dirty', '-c', 'submodule.recurse=false', '-c', 'fetch.recurseSubmodules=false'],
+  ...['-c', 'diff.submodule=short', '-c', 'maintenance.auto=false', '-c', 'gc.auto=0'],
 ]
+
+/**
+ * What turns off the hooks that the settings of git define, like [hook "lint"], for a git that works in `folder`, or
+ * that has no repository yet: git runs them besides those of `core.hooksPath`, and each is turned off only by itself.
+ * Read anew for every git, right before it starts.
+ */
+export function hooksOff(folder: string | null): string[] {
+  const hooks = hooksInSettings(folder)
+  // Such a setting ends at the first "=", so git would turn off another one.
+  const unclear = hooks.find((hook) => hook.includes('='))
+  if (unclear !== undefined)
+    throw new Error(`Vecdo cannot turn off ${unclear} of the settings of git, because of the = in its name`)
+  return hooks.flatMap((hook) => ['-c', `${hook}.enabled=false`])
+}
+
+/** The start of a git command of the engine that works in `folder`, or that makes a repository: nothing of others runs. */
+export const engineGit = (folder: string | null): string[] => [...UNGUARDED_GIT, ...hooksOff(folder)]
+
+/**
+ * The environment of a line of an agent that runs outside the data guard because nothing in it starts another program
+ * (`onlyTakes`): its git, which works in `folder`, has the settings of `engineGit`, so that a hook which comes there
+ * meanwhile does not run.
+ */
+export function withoutHooks(folder: string, env: NodeJS.ProcessEnv = gitEnv()): NodeJS.ProcessEnv {
+  const settings = [
+    ...UNGUARDED_GIT.filter((word) => word !== '-c').map((setting) => setting.split(/=(.*)/s)),
+    ...hooksInSettings(folder).map((hook) => [`${hook}.enabled`, 'false']),
+  ]
+  const first = Number(env.GIT_CONFIG_COUNT) || 0
+  const added = settings.flatMap(([key = '', value = ''], n) => [
+    [`GIT_CONFIG_KEY_${first + n}`, key],
+    [`GIT_CONFIG_VALUE_${first + n}`, value],
+  ])
+  return { ...env, ...Object.fromEntries(added), GIT_CONFIG_COUNT: String(first + settings.length) }
+}
+
+/** For `git status`, beside `UNGUARDED_GIT`: whether a submodule is at another commit, and never what is in it. */
+export const NO_SUBMODULES = '--ignore-submodules=dirty'
 
 /**
  * The environment of the git of the engine in a folder that an agent writes in, like `git status` at the end of every
@@ -104,9 +164,14 @@ export const UNGUARDED_GIT = [
  * there, like osxkeychain. Only on macOS: elsewhere agents run in the guard of Windows or with Full access, and there the
  * system keeps what git needs to work, like the line ends and the credential manager of Git for Windows, or the filter
  * of git-lfs that its packages for Linux put there.
+ *
+ * Everywhere without the replacements of `git replace`, which every task of a repository may make, and by which an agent
+ * could show the engine other files than a commit has, like to the review before a merge, or another commit in the place
+ * of one: a branch that is merged nowhere would look as if the main branch had all of it.
  */
 export function gitEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  return process.platform === 'darwin' ? { ...env, GIT_CONFIG_NOSYSTEM: '1', GIT_ATTR_NOSYSTEM: '1' } : env
+  const ofSystem = process.platform === 'darwin' ? { GIT_CONFIG_NOSYSTEM: '1', GIT_ATTR_NOSYSTEM: '1' } : {}
+  return { ...env, ...ofSystem, GIT_NO_REPLACE_OBJECTS: '1' }
 }
 
 // The programs that the engine runs itself, outside the guard, by their whole paths: see there.
@@ -162,6 +227,9 @@ const AUTORUN = [
   '.oh-my-zsh/custom',
   '.gitconfig',
   '.config/git',
+  // Its aliases, editor and pager are commands, and by its `http_unix_socket` whatever listens there would answer the gh
+  // of the engine as GitHub, by which it tells whether a pull request is green (own-merges.ts).
+  '.config/gh',
   '.npmrc',
 ]
 
@@ -503,7 +571,11 @@ function closedPlaces(): string {
  */
 const SECRET_READS = [
   '.aws/credentials',
+  // What the command line of AWS and its libraries got for a role or a sign-in, which works by itself until it ends.
   '.aws/sso/cache',
+  '.aws/cli/cache',
+  '.aws/login/cache',
+  '.aws/boto/cache',
   '.config/gcloud/credentials.db',
   '.config/gcloud/access_tokens.db',
   '.config/gcloud/application_default_credentials.json',
@@ -527,10 +599,16 @@ const SECRET_READS = [
   'Library/Containers/com.apple.Safari/Data/Library/Cookies',
 ]
 
+/**
+ * The files in which Chromium keeps passwords, cookies and cards, with what it writes beside them, like a journal. Also
+ * those of the account that is signed in to the browser, like `Login Data For Account`, by how their names begin.
+ */
+const CHROMIUM_STORES = '(Login Data|(Account )?Web Data|Cookies)([ -][^/]*)?$'
+
 /** The passwords and cookies of browsers, also of Vecdo's own, by a pattern in the home folder. */
 const SECRET_READ_PATTERNS = [
-  '^Library/Application Support/(Google/Chrome[^/]*|Chromium|BraveSoftware/[^/]+|Microsoft Edge[^/]*|Arc/User Data|Vivaldi|com\\.operasoftware\\.Opera[^/]*|Vecdo)/(.*/)?(Login Data|Cookies|Web Data)(-journal)?$',
-  '^Library/Application Support/Firefox/Profiles/[^/]+/(logins\\.json|key4\\.db|cookies\\.sqlite)(-wal|-shm)?$',
+  `^Library/Application Support/(Google/Chrome[^/]*|Chromium|BraveSoftware/[^/]+|Microsoft Edge[^/]*|Arc/User Data|Vivaldi|com\\.operasoftware\\.Opera[^/]*|Vecdo)/(.*/)?${CHROMIUM_STORES}`,
+  '^Library/Application Support/Firefox/Profiles/[^/]+/(logins\\.json|logins-backup\\.json|key4\\.db|cookies\\.sqlite)(-wal|-shm)?$',
 ]
 
 /** The ssh-add of the system, on Windows the one of its OpenSSH, which talks to the ssh-agent of Windows. */
@@ -557,12 +635,15 @@ export const sshAgent = {
       return [] // no agent, or no keys in it
     }
   },
+  /** The keys without a passphrase that an agent of Vecdo holds for the guard of macOS (ssh-keys.ts), `null` for none. */
+  own: (): HeldKeys | null => null,
 }
 let held: { at: number; keys: Set<string>; from: () => string[] } | null = null
 
 /**
  * The files of the keys of ssh in the home folder that ssh-agent holds, found by their public halves next to them: git
- * and ssh sign with the agent and never read them. Any other key stays open, or git over ssh would break with it.
+ * and ssh sign with the agent and never read them. Any other key stays open, or git over ssh would break with it, like
+ * one with a passphrase that is in no agent yet. Those without a passphrase an agent of Vecdo holds (`sshAgent.own`).
  */
 function keysInAgent(home: string): string[] {
   if (!held || held.from !== sshAgent.keys || Date.now() - held.at > 60_000) {
@@ -592,8 +673,10 @@ function keysInAgent(home: string): string[] {
 }
 
 /**
- * The rules of a profile that keep files with secrets from being read. The keys of ssh only those that ssh-agent holds,
- * since git and ssh would read the others; their public halves stay open.
+ * The rules of a profile that keep files with secrets from being read. The keys of ssh only those that an agent holds,
+ * the user's or that of Vecdo, since git and ssh would read the others; their public halves stay open. Of such a key only
+ * what is in the file is closed, and not that it is there: ssh passes over a key that is named to it, as with `-i`, when
+ * it cannot look at its file, and then asks no agent for it either.
  */
 function closedSecrets(home = homedir()): string {
   // Not the real path of what lies in the container of another app, like Safari's: looking there may ask the user.
@@ -613,9 +696,12 @@ function closedSecrets(home = homedir()): string {
       ...patterns.map((pattern) => `(regex ${JSON.stringify(pattern)})`),
     ].join(' ')})`,
   ]
-  const keys = [...new Set(keysInAgent(home).flatMap((key) => [key, real(key)]))]
+  const held = [...keysInAgent(home), ...(sshAgent.own()?.files ?? [])]
+  const keys = [...new Set(held.flatMap((key) => [key, real(key)]))]
   if (keys.length > 0)
-    rules.push(`(deny file-read* ${keys.map((key) => `(literal ${JSON.stringify(key)})`).join(' ')})`)
+    rules.push(
+      `(deny file-read-data file-read-xattr ${keys.map((key) => `(literal ${JSON.stringify(key)})`).join(' ')})`,
+    )
   return rules.join('\n')
 }
 
@@ -651,10 +737,12 @@ const WINDOWS_SECRET_READS = [
   'AppData/Roaming/terraform.d/credentials.tfrc.json',
   'AppData/Roaming/gnupg/private-keys-v1.d',
   '_netrc',
-  // The passwords and cookies of the browsers, and Local State with the key of their cookies.
+  // The passwords and cookies of the browsers, and Local State with the key of their cookies. The cookies by their folder
+  // Network, as a browser that runs shares their file with nobody: a folder stays closed with all in it, whatever has a
+  // file in it open, also once the browser ended (`named` in `windowsGuardThrough`).
   ...WINDOWS_CHROMIUM.flatMap((data) => [
     `${data}/Local State`,
-    ...['Login Data*', 'Web Data*', 'Cookies*', 'Network/Cookies*'].flatMap((file) => [
+    ...['Login Data*', 'Web Data*', 'Account Web Data*', 'Cookies*', 'Network'].flatMap((file) => [
       `${data}/${file}`,
       `${data}/*/${file}`,
       `${data}/Partitions/*/${file}`,
@@ -860,6 +948,33 @@ export function keepKnown(folders: () => string[]): void {
   known = folders
 }
 
+/**
+ * Why nothing in the data guard writes at a path also when one line has it open, like a copy that the user asked for
+ * (copies.ts), so that Vecdo can say it before it is tried: `vecdo` for Vecdo's own files, `starts` for a place from
+ * where something would be run or followed later, and what git and the CLIs take for theirs (`UNMADE`). `null`: it may.
+ * The profile of `macGuard` closes nearly all of it by itself, and this only says why.
+ */
+export function closedAnyway(home = homedir()): (path: string) => 'vecdo' | 'starts' | null {
+  const at = (places: Iterable<string>, below = '(/|$)') =>
+    [...new Set([...places].flatMap((place) => [place, real(place)]))].map(
+      (place) => new RegExp(`^${place.split('*').map(escaped).join('[^/]*')}${below}`, 'i'),
+    )
+  const own = at([...DATA, ...PROGRAMS, join(home, APP_DATA)])
+  const starts = at([
+    ...AUTORUN.map((place) => join(home, place)),
+    ...[...SYSTEM_AUTORUN, ...CLOSED, ...OUT, ...LOGINS, ...containerEngines().sockets],
+  ])
+  const programs = new Set([...programFolders()].map((folder) => folder.toLowerCase()))
+  const names = [new RegExp(unmadePattern(), 'i'), new RegExp(`${IN_GIT}(/|$)`), /^\/[^/]*$/]
+  // What starts with a dot there is of a program, which often reads it when it starts.
+  const dots = at([home], '/\\.[^/]+(/|$)')
+  return (path) => {
+    if (own.some((place) => place.test(path))) return 'vecdo'
+    const isProgram = programs.has(dirname(path).toLowerCase()) || programs.has(path.toLowerCase())
+    return isProgram || [...starts, ...names, ...dots].some((place) => place.test(path)) ? 'starts' : null
+  }
+}
+
 /** The pattern of a profile for a path that is, or lies below, a name of `UNMADE` right after `start`. */
 function unmadePattern(start = ''): string {
   const folders = [...UNMADE].filter((name) => name.endsWith('/')).map((name) => escaped(name.slice(0, -1)))
@@ -1027,7 +1142,7 @@ export function namedByStartup(home: string, env: NodeJS.ProcessEnv = process.en
     visit(file, 0, READ.most)
   }
   for (const file of fishes) visit(file, 0, READ.most)
-  for (const path of gitIncludes(home, env)) named.add(path)
+  for (const path of gitIncludes(home, secret)) named.add(path)
   // A cache and what is in it (the caches are open, and their hooks are a finding of their own, L5), and the folders that
   // tools or the engine make above one, but what is in the folders of the engine, like ~/.config/zsh.
   const caches = CACHES.map((name) => join(home, name))
@@ -1098,36 +1213,19 @@ function pathsIn(line: string, home: string): string[] {
 }
 
 /**
- * The files that the user's settings of git include, `include.path` and `includeIf.<condition>.path`, as git itself says
- * them, with the home folder of `env` like git: a missing one would be read by every git of the user, outside the guard.
+ * The files that the user's settings of git include, also under a condition, and those that these include: a missing one
+ * would be read by every git of the user, outside the guard.
  */
-function gitIncludes(home: string, env: NodeJS.ProcessEnv): string[] {
-  let listed: string
-  try {
-    // By its whole path, never one that an agent put first on PATH (platform.ts).
-    listed = execFileSync(
-      gitProgram(),
-      ['config', '--global', '--show-origin', '--get-regexp', '^include(if\\..*)?\\.path$'],
-      {
-        encoding: 'utf8',
-        timeout: 3_000,
-        stdio: ['ignore', 'pipe', 'ignore'],
-        env: { ...gitEnv(env), HOME: home, XDG_CONFIG_HOME: join(home, '.config') },
-        windowsHide: true,
-      },
-    )
-  } catch {
-    return [] // none, or no git
+function gitIncludes(home: string, isSecret: (file: string) => boolean): string[] {
+  const own = [join(home, '.config', 'git', 'config'), join(home, '.gitconfig')]
+  const named: string[] = []
+  const read = (file: string) => {
+    named.push(file)
+    const text = isSecret(file) ? null : readItself(file, { limit: READ.most, follow: true })
+    return text?.toString('utf8') ?? null
   }
-  return listed.split('\n').flatMap((line) => {
-    // `file:<settings>\t<key> <path>`
-    const tab = line.indexOf('\t')
-    const settings = line.startsWith('file:') && tab !== -1 ? line.slice('file:'.length, tab) : home
-    const value = line.slice(tab + 1).replace(/^\S+\s+/, '')
-    if (!value) return []
-    const path = value.startsWith('~/') ? join(home, value.slice(2)) : resolve(dirname(settings), value)
-    return [path]
-  })
+  settingsFrom(own, read, home)
+  return named.filter((file) => !own.includes(file)).map((file) => resolve(file))
 }
 
 /** The rule of a profile that keeps the paths of `namedByStartup` from being made, but in the turn's own folders. */
@@ -1155,6 +1253,9 @@ function unmadeByStartup(home: string, own: string[]): string {
  * begins like theirs, also of a simulator that runs: `simctl` and a test on a simulator then say that the service of
  * CoreSimulator is not there, and `shortcuts` that it cannot reach its helper. Building for macOS and for a simulator,
  * the tests of a Mac, `swift build`, `swiftc` and `clang` need none of them (measured there too).
+ *
+ * Nor the microphone and the camera. macOS asks the user once for each app, and counts every program that an app started
+ * as that app: once Vecdo may listen, for the voice of the user (voice.ts), so could each command of an agent.
  */
 const SERVICES_OUTSIDE = ['CoreSimulator\\.', 'shortcuts', 'WorkflowKit', 'siri\\.VoiceShortcuts']
 
@@ -1162,6 +1263,7 @@ const ASKED_OUTSIDE = [
   '(deny lsopen)',
   '(deny appleevent-send)',
   '(deny job-creation)',
+  '(deny device-microphone device-camera)',
   `(deny mach-lookup ${[
     'com.apple.xpc.smd',
     'com.apple.backgroundtaskmanagement',
@@ -1187,7 +1289,8 @@ const DATABASE_SOCKETS = `^/private/tmp/(\\.s\\.PGSQL\\.[0-9]+|mysql[^/]*\\.sock
 /**
  * The agents of ssh keys of apps, where they keep their socket, which `IdentityAgent` in ~/.ssh/config names: 1Password,
  * Secretive and Bitwarden, from its site and from the App Store. Never looked at, because they are in the folders of
- * other apps, where macOS may ask the user whether Vecdo may see their data; nor is ~/.ssh/config read.
+ * other apps, where macOS may ask the user whether Vecdo may see their data. Where the settings of ssh name one, the
+ * files of the keys stay open as they are (ssh-keys.ts).
  */
 const AGENTS_OF_APPS = [
   'Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock',
@@ -1206,6 +1309,8 @@ function keySockets(home: string): string[] {
   const gnupg = process.env.GNUPGHOME
   const named = [
     process.env.SSH_AUTH_SOCK ?? '',
+    // Behind it are the user's own agent and that of Vecdo, and nothing but signing (ssh-keys.ts).
+    sshAgent.own()?.socket ?? '',
     ...[...new Set([join(home, '.gnupg'), gnupg ?? ''])].flatMap((folder) =>
       ['S.gpg-agent', 'S.gpg-agent.ssh', 'S.keyboxd'].map((name) => (isAbsolute(folder) ? join(folder, name) : '')),
     ),
@@ -1361,17 +1466,50 @@ function reachKept(own: string[], open: string[]): string {
 }
 
 /**
- * A command with its own temporary folder, and with Docker through the filter of its task, where it has one: env takes a
- * first word with `=` for a variable, so then it is run by sh.
+ * macOS: the cache in which xcrun keeps where each tool of Xcode is. /usr/bin/git, python3, make and the like are only
+ * names there, which run what it says, also for the engine and in the user's own terminal, and it is in the temporary
+ * folder of the system for the user, which the guards leave open. A cache with another path in it ran that program
+ * (measured on 2026-12-30). So nothing in a guard writes it or puts one in its place, and a command has a cache of its
+ * own in its temporary folder (`withTemporary`): what it writes there, only its own guard runs.
  */
-function withTemporary(command: string[], folder: string | null, docker: string | null = null): string[] {
+const XCRUN_CACHE = `(deny ${WRITES} (regex ${JSON.stringify('^/private/var/folders/[^/]+/[^/]+/T/xcrun_db')}))`
+
+/**
+ * A command with its own temporary folder, with Docker through the filter of its task, where it has one, and with `more`
+ * variables: env takes a first word with `=` for a variable, so then it is run by sh.
+ */
+function withTemporary(
+  command: string[],
+  folder: string | null,
+  docker: string | null = null,
+  more: Record<string, string> = {},
+): string[] {
   const variables = [
-    ...(folder === null ? [] : [`TMPDIR=${folder}/`]),
+    ...(folder === null ? [] : [`TMPDIR=${folder}/`, `xcrun_db=${folder}/xcrun_db`]),
     ...(docker === null ? [] : dockerVariables(docker, folder)),
+    ...Object.entries(more).map(([name, value]) => `${name}=${value}`),
   ]
   if (variables.length === 0) return command
   const program = (command[0] ?? '').includes('=') ? ['/bin/sh', '-c', 'exec "$0" "$@"'] : []
   return ['/usr/bin/env', ...variables, ...program, ...command]
+}
+
+/**
+ * No upkeep of git by itself in a guard that keeps the packs of the repositories (`keptHistory`, `windowsHistory`). After
+ * a commit, a merge, a rebase or a fetch, git starts `git maintenance run --auto`, which writes the packs together into a
+ * new one and then takes the old ones away. There it may not, so that nothing was freed, and it began anew after the
+ * next commit: in a folder without git with 6 GB of videos each commit of one line took another 6 GB of the disk, until
+ * its history had 54 GB (measured on 2026-12-26). Outside the guard git goes on with it, like the user's own and the
+ * fetches of the engine, and there it takes the old packs away.
+ *
+ * With `gc.auto` too, for a git before 2.29, which starts `git gc --auto`, and for that command itself. In the variable of
+ * `git -c`, after what the user's own has, which every version of git reads, in the form that all of them know. Not as
+ * GIT_CONFIG_KEY_0 and the like: a CLI that leaves variables with KEY in their names out of its commands, as Codex can,
+ * would leave only their number, and then no git command works.
+ */
+export function withoutUpkeep(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  const own = variable(env, 'GIT_CONFIG_PARAMETERS')
+  return { GIT_CONFIG_PARAMETERS: `${own && `${own} `}'maintenance.auto=false' 'gc.auto=0'` }
 }
 
 /**
@@ -1448,6 +1586,7 @@ export const macGuard: Guard = (
     closedData(opened),
     // The open folders themselves stay where they are, after the lines that open them.
     pinned(open, gits),
+    XCRUN_CACHE,
     // What the open git folders keep of the history of their repositories.
     ...keptHistory(gits, opened, branches),
     // Nor a socket of another app taken away, nor the folder of an app with its sockets, also in the temporary folders.
@@ -1488,7 +1627,12 @@ export const macGuard: Guard = (
     // The places through which programs of the user take orders: last, so that no open folder lets anything through.
     keptOut(),
   ].join('\n')
-  return ['/usr/bin/sandbox-exec', '-p', profile, ...withTemporary(command, temporary?.named ?? null, docker)]
+  const agent = sshAgent.own()
+  const run = withTemporary(command, temporary?.named ?? null, docker, {
+    ...withoutUpkeep(),
+    ...(agent === null ? {} : { SSH_AUTH_SOCK: agent.socket }),
+  })
+  return ['/usr/bin/sandbox-exec', '-p', profile, ...run]
 }
 
 /**
@@ -1569,12 +1713,7 @@ function isBuilt(folder: string, gits: string[]): boolean {
  * after PATH, also when they are not on PATH (`cliFolders`). The temporary folders stay open, also on PATH.
  */
 function closedPrograms(): string {
-  const temporary = new Set([tmpdir(), '/tmp', '/var/tmp'].flatMap((path) => [path, real(path)]))
-  const folders = new Set<string>()
-  for (const folder of [...(process.env.PATH ?? '').split(delimiter), ...cliFolders()]) {
-    if (!isAbsolute(folder) || temporary.has(folder)) continue
-    for (const form of [resolve(folder), real(resolve(folder))]) if (!temporary.has(form)) folders.add(form)
-  }
+  const folders = programFolders()
   if (folders.size === 0) return ''
   const above = new Set<string>()
   for (const folder of folders) for (let up = dirname(folder); up !== dirname(up); up = dirname(up)) above.add(up)
@@ -1586,6 +1725,17 @@ function closedPrograms(): string {
     `(deny file-write-unlink file-write-create ${[...above].map((up) => `(literal ${JSON.stringify(up)})`).join(' ')})`,
     `(deny ${WRITES} ${programs.join(' ')})`,
   ].join('\n')
+}
+
+/** The folders that `closedPrograms` keeps as they are: any other may have a program that an agent put there. */
+export function programFolders(): Set<string> {
+  const temporary = new Set([tmpdir(), '/tmp', '/var/tmp'].flatMap((path) => [path, real(path)]))
+  const folders = new Set<string>()
+  for (const folder of [...(process.env.PATH ?? '').split(delimiter), ...cliFolders()]) {
+    if (!isAbsolute(folder) || temporary.has(folder)) continue
+    for (const form of [resolve(folder), real(resolve(folder))]) if (!temporary.has(form)) folders.add(form)
+  }
+  return folders
 }
 
 /**
@@ -1645,7 +1795,8 @@ function named(file: string, form: RegExp): string | null {
 }
 
 /**
- * The settings and hooks of a git folder and those of its worktrees. Its `modules` as a whole, also when it is not there
+ * The settings and hooks of a git folder and those of its worktrees, with the file in which git has where each worktree
+ * is: with another place in it, git would take the worktree of another task for this one. Its `modules` as a whole, also when it is not there
  * yet: git keeps the submodules of the user's own checkout there, at every depth, and makes one there when the user
  * fetches it, also through a link that something in the guard put in its place or in that of one of them (the reviews
  * of 2026-12-11). No task needs it: git keeps the submodules of a worktree in its admin folder, where an agent may still
@@ -1658,6 +1809,7 @@ function settingsOf(git: string): string[] {
     join(git, 'hooks'),
     join(git, 'modules'),
     join(git, 'worktrees/*/commondir'),
+    join(git, 'worktrees/*/gitdir'),
     join(git, 'worktrees/*/config.worktree'),
     ...unread,
     ...gits.flatMap((module) => [join(module, 'config'), join(module, 'hooks')]),
@@ -1941,12 +2093,23 @@ function refsOf(git: string): { names: string[]; loose: Set<string> } {
   return { names: [...names], loose }
 }
 
-/** The admin folders of the worktrees of `git` that are open, as their `.git` files name them. */
+/** The admin folders of the worktrees of `git` that are open. */
 function ownAdmins(git: string, opened: string[]): string[] {
   return opened.flatMap((folder) => {
-    const admin = named(join(folder, '.git'), /^gitdir: (.+)$/m)
+    const admin = adminOf(folder)
     return admin !== null && isInside(join(git, 'worktrees'), real(admin)) ? [real(admin)] : []
   })
+}
+
+/**
+ * The admin folder of a worktree, as its `.git` file names it, when that one names the worktree too: a task can write a
+ * `.git` file in every open folder that has none yet, like in a cache or beside its notes, and name the admin folder of
+ * another task in it. In that one nothing but the engine says where its worktree is (`settingsOf`).
+ */
+function adminOf(folder: string): string | null {
+  const admin = named(join(folder, '.git'), /^gitdir: (.+)$/m)
+  const back = admin === null ? null : named(join(admin, 'gitdir'), /^(.+)$/m)
+  return back !== null && basename(back) === '.git' && samePath(real(dirname(back)), real(folder)) ? admin : null
 }
 
 /** A name as a pattern that finds it in every case of its letters, which a folder of macOS does not tell apart. */
@@ -2011,6 +2174,7 @@ const WINDOWS_AUTORUN = [
   '.ssh',
   '.gitconfig',
   '.config/git',
+  'AppData/Roaming/GitHub CLI',
   '.npmrc',
   'Documents/PowerShell',
   'Documents/WindowsPowerShell',
@@ -2034,6 +2198,8 @@ const WINDOWS_CACHES = [
 export interface GuardNetwork {
   proxy: string
   bin: string | null
+  /** More variables for its programs, like the folders of the caches of a task. */
+  more?: Record<string, string>
 }
 
 /**
@@ -2061,8 +2227,9 @@ function windowsGuardThrough(
   network: GuardNetwork | null,
   sealed: { done: boolean },
 ): Guard {
-  // Nothing in it is looked at only and it has no filter of Docker, but the secrets of the command's own task are read.
-  const guard: Guard = (command, writable, more = [], logins = [], _looked, _docker, readable = []) => {
+  // It has no filter of Docker, but the secrets of the command's own task are read. What is looked at only is read as
+  // everything is; the git there is told of it (`safeTasks`).
+  const guard: Guard = (command, writable, more = [], logins = [], looked = [], _docker, readable = []) => {
     // What is there of them, by their long names, like C:\Users\runneradmin and not C:\Users\RUNNER~1, as programs name
     // them. MXC knows no patterns, so a path with *, like ~\.claude.json* of the default login of Claude Code, opens the
     // files that are there.
@@ -2113,20 +2280,84 @@ function windowsGuardThrough(
     const unreadable = [...own, ...PRIVATE, ...secrets.flatMap(expanded), ...windowsKeysInAgent(home), ...out]
       .filter((path) => existsSync(dirname(path)))
       .map((path) => (existsSync(path) ? realEntry(path) : join(realPath(dirname(path)), basename(path))))
+    // Nothing in a folder that is closed already, unless something between them is open again: Windows opens every place
+    // that the policy names, and starts nothing while a program shares one with nobody (0x80070020), as Vecdo itself and
+    // the browsers do with their cookies.
+    const named = unreadable.filter(
+      (path) =>
+        !unreadable.some(
+          (above) =>
+            isInside(above, dirname(path)) &&
+            ![...open, ...closed].some((between) => isInside(above, between) && isInside(between, path)),
+        ),
+    )
     mkdirSync(folder, { recursive: true, mode: 0o700 })
     if (!sealed.done) {
       sealClosed([folder], helper)
       sealed.done = true
     }
     const file = join(folder, `${randomUUID()}.json`)
-    const reach = network
-      ? { environment: networkEnvironment(network, helper), path: network.bin ? [network.bin] : [] }
-      : {}
-    writeFileSync(file, JSON.stringify({ writable: open, closed, unreadable, ...reach }), { mode: 0o600 })
+    // Both tell git in the same variable, so the folders come after the upkeep there, which comes after what the user has.
+    const upkeep = withoutUpkeep()
+    const told = { ...upkeep, ...safeTasks([...writable, ...looked], upkeep) }
+    const environment = { ...told, ...(network ? networkEnvironment(network, helper) : {}) }
+    const path = network?.bin ? [network.bin] : []
+    const policy = { writable: open, closed, unreadable: named, environment, path }
+    writeFileSync(file, JSON.stringify(policy), { mode: 0o600 })
     return [helper, 'run', '--guard', file, '--', ...command]
   }
-  if (network) guard.through = (proxy) => windowsGuardThrough(helper, folder, home, { ...network, proxy }, sealed)
+  if (network) {
+    guard.through = (proxy) => windowsGuardThrough(helper, folder, home, { ...network, proxy }, sealed)
+    guard.caching = (task) => {
+      const caches = cachesOf(join(dirname(folder), 'caches'), task)
+      if (!caches) return guard
+      const own = windowsGuardThrough(helper, folder, home, { ...network, more: cachesIn(caches) }, sealed)
+      return (command, writable, ...rest) => own(command, [...writable, caches], ...rest)
+    }
+  }
   return guard
+}
+
+/**
+ * What tells git in the guard of Windows that the folders of the task are the user's own (`safe.directory`). Where Vecdo
+ * runs as an administrator, like without UAC, what it makes belongs to the group of the administrators. git takes that
+ * for its user's own, but in the guard nobody is in that group, and git refused every command in the folder of the task
+ * ("detected dubious ownership").
+ *
+ * Never `*` alone, nor any folder but those of tasks among `folders`: everywhere else git asks whose a folder is as before, so
+ * the settings of a repository of someone else start no program. The engine's own git, outside the guard, gets none of
+ * this: it still refuses a project that belongs to someone else, before a task of it can begin.
+ *
+ * In the variable of `git -c`, which every git reads, after what `env` has in it: what the user has (`withLongPaths`),
+ * and that git does no upkeep there (`withoutUpkeep`). Nothing where no folder is one of a task.
+ */
+export function safeTasks(folders: string[], env: NodeJS.ProcessEnv): Record<string, string> {
+  const tasks = [...new Set(folders.filter(isTaskFolder).map(realPath))]
+  if (tasks.length === 0) return {}
+  // Each with what is in it, like a repository that the agent makes there, which git takes since 2.46. As git names a
+  // folder on Windows, and in the quotes of a shell, which git takes off.
+  const quoted = tasks
+    .map((path) => path.split(sep).join('/').replaceAll("'", "'\\''"))
+    .flatMap((path) => [`'safe.directory=${path}'`, `'safe.directory=${path}/*'`])
+  return { GIT_CONFIG_PARAMETERS: [variable(env, 'GIT_CONFIG_PARAMETERS'), ...quoted].filter(Boolean).join(' ') }
+}
+
+/**
+ * Whether the engine made this folder for a task: a worktree among those of the tasks in its data folder, with no link on
+ * the way, of which the admin folder in the git folder of the project says that it is there. A `.git` file that something
+ * in the guard made or changed, so that it names the git folder of someone else, makes no such folder, nor does one in
+ * another folder that an agent writes there, like that of its account, which other tasks have too, or of its caches.
+ */
+function isTaskFolder(folder: string): boolean {
+  try {
+    const data = dataFolderOf(folder)
+    if (data === null || !isInside(join(data, 'workspaces'), folder) || !isWhereItShouldBe(folder)) return false
+    const admin = named(join(folder, '.git'), /^gitdir: (.+)$/m)
+    const back = admin === null ? null : named(join(admin, 'gitdir'), /^(.+)$/m)
+    return back !== null && basename(back) === '.git' && samePath(real(dirname(back)), real(folder))
+  } catch {
+    return false // gone, or nothing that can be looked at
+  }
 }
 
 /** Where the programs of this computer itself are, which the proxy of Vecdo leaves to the programs. */
@@ -2139,7 +2370,7 @@ const HERE = 'localhost,127.0.0.1,::1'
  * the proxy added.
  */
 export function networkEnvironment(
-  { proxy, bin }: GuardNetwork,
+  { proxy, bin, more = {} }: GuardNetwork,
   helper: string,
   env = process.env,
 ): Record<string, string> {
@@ -2155,6 +2386,7 @@ export function networkEnvironment(
     '-Dhttp.nonProxyHosts=localhost|127.*|[::1]',
   ]
   const variables: Record<string, string> = {
+    ...more,
     ...{ HTTPS_PROXY: url, HTTP_PROXY: url, NO_PROXY: HERE },
     // The tools of Git for Windows, like its curl, look only for these.
     ...{ https_proxy: url, http_proxy: url, no_proxy: HERE },
@@ -2314,7 +2546,7 @@ function windowsHistory(writable: string[]): string[] {
     }
   }
   const admins = writable.flatMap((folder) => {
-    const admin = named(join(folder, '.git'), /^gitdir: (.+)$/m)
+    const admin = adminOf(folder)
     return admin === null ? [] : [found(admin)]
   })
   const entries = (folder: string) => {
@@ -2420,7 +2652,7 @@ export function hostGuard(windows: Guard | null = null): Guard {
   return () => {
     throw new NoGuard(
       process.platform === 'win32'
-        ? 'This Windows has no data guard, which Windows 11 24H2 with the update of October 2026 has. Agents run here only in a project with Full access.'
+        ? 'This Windows has no data guard, which Windows 11 24H2 with the update of October 2026 has. Update Windows to get it, or turn on Full access in the settings of the project: its agents then work without a guard, as in your own terminal.'
         : 'Agents and the programs of MCP servers can only run on macOS and Windows 11 for now, because the data guard needs it',
     )
   }
@@ -2468,14 +2700,25 @@ function dataFolderOf(path: string): string | null {
 }
 
 /**
- * The start of a git command that the engine runs itself, outside the guard, in `cwd`: UNGUARDED_GIT, and in a data
+ * Where a real path is beside the data folders of the engine: `in` one, or `above` what is in one, as such a folder is
+ * itself. In any capitals, which a disk of macOS does not tell apart.
+ */
+export function besideData(path: string): 'in' | 'above' | null {
+  const at = inAnyCapitals(path)
+  const folders = [...DATA].flatMap((folder) => [folder, real(folder)]).map(inAnyCapitals)
+  if (folders.some((folder) => isInside(at, folder))) return 'above'
+  return folders.some((folder) => isInside(folder, at)) ? 'in' : null
+}
+
+/**
+ * The start of a git command that the engine runs itself, outside the guard, in `cwd`: `engineGit`, and in a data
  * folder of the engine only in a folder of its own, with no link on the way, nor in the place of the admin folder of a
  * worktree. Through a link that something in the guard put there, git would take the settings of a repository of the
  * agent, like a filter, and start its program outside the guard (the reviews of 2026-12-10).
  */
 export function unguardedGit(cwd: string): string[] {
   if (!isWhereItShouldBe(cwd)) throw new Error(`${cwd} is not where it should be, so Vecdo does not run git there`)
-  return [...UNGUARDED_GIT, '-C', cwd]
+  return [...engineGit(cwd), '-C', cwd]
 }
 
 /**
@@ -2558,7 +2801,7 @@ function gitsElsewhere(): string {
   const settings = [
     `${IN_GIT}/config(\\.worktree)?$`,
     `${IN_GIT}/hooks(/|$)`,
-    `${IN_GIT}/worktrees/[^/]+/(commondir|config\\.worktree)$`,
+    `${IN_GIT}/worktrees/[^/]+/(commondir|gitdir|config\\.worktree)$`,
     `${IN_GIT}/modules/(.*/)?(config(\\.worktree)?|hooks(/.*)?)$`,
   ]
   const names = regex(`${IN_GIT}/(.*/)?(refs/(heads|remotes|tags)|logs/refs)/`)
@@ -2667,9 +2910,12 @@ export const minimumGuard: Guard = (command, writable, more = [], logins = [], _
   const home = homedir()
   makeHomeFolders(home)
   // The open folders as in the data guard (`macGuard`): here they only say which folders in the data folder are the
-  // command's own, which account is its own, and where a new git folder may be made.
+  // command's own, which account is its own, and where a new git folder may be made. Not the task's own branches, which
+  // are open in their git folder: as paths of their own, `pinned` would keep git from moving them at a commit, and a
+  // link that the task put in the place of one would open what it names, like the hooks of another repository.
   const caches = CACHES.map((cache) => join(home, cache))
-  const own = writable.flatMap((path) => asFound(path))
+  const given = writable.filter((path) => !isOwnBranch(writable, path))
+  const own = given.flatMap((path) => asFound(path))
   const opened = [...own, ...caches.flatMap((path) => asFound(path, home))]
   const open = [...opened, ...[tmpdir(), '/tmp', '/var/tmp', '/dev'].map(real)]
   const gits = gitFolders(opened)
@@ -2708,6 +2954,7 @@ export const minimumGuard: Guard = (command, writable, more = [], logins = [], _
     // From here on as in the data guard, in the same order, so that each rule wins over the open folders as it does there.
     closedData(opened),
     pinned(open, gits),
+    XCRUN_CACHE,
     // Nor a socket of another app taken away, nor the folder of an app with its sockets, in the temporary folders.
     socketsKept(sockets, engines.sockets),
     // Nor its named pipe, nor a folder elsewhere moved into a place of the command's own, with what is in it.
@@ -2721,7 +2968,7 @@ export const minimumGuard: Guard = (command, writable, more = [], logins = [], _
     ownFilesKept(logins),
     // The cookies of the app's own browser, with the sign-ins of the user: the other secrets of tools stay open, as in
     // the user's own terminal, where reading them is asked in commands.
-    `(deny file-read* (regex ${JSON.stringify(`^${escaped(real(home))}/Library/Application Support/Vecdo[^/]*/(.*/)?(Login Data|Cookies|Web Data)(-journal)?$`)}))`,
+    `(deny file-read* (regex ${JSON.stringify(`^${escaped(real(home))}/Library/Application Support/Vecdo[^/]*/(.*/)?${CHROMIUM_STORES}`)}))`,
     closedLogins(logins),
     // Nor the folders of the other accounts and the secrets of other tasks, as in the data guard.
     privateFolders([...open, ...readable.flatMap((path) => asFound(path))]),

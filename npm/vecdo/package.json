@@ -1,0 +1,34 @@
+{
+  "name": "vecdo",
+  "version": "0.0.1",
+  "description": "Opens the Vecdo desktop app from a terminal, or shows where to download it.",
+  "keywords": [
+    "vecdo",
+    "coding-agents",
+    "desktop-app",
+    "launcher"
+  ],
+  "homepage": "https://github.com/myatminlu/vecdo#readme",
+  "bugs": "https://github.com/myatminlu/vecdo/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/myatminlu/vecdo.git",
+    "directory": "npm/vecdo"
+  },
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "bin": {
+    "vecdo": "bin/vecdo.js"
+  },
+  "files": [
+    "bin/vecdo.js",
+    "lib/vecdo.js"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  }
+}
