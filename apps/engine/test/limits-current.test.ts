@@ -219,9 +219,14 @@ test('what an agent hears is kept in the history, and never counts when it may b
   const store = new Store(join(temporaryFolder(), 'vecdo.db'))
   onTestFinished(() => store.close())
   const now = Date.now()
+  // A check is noted when it comes, by the clock, so that is the one of the test too: on a slow computer the first one
+  // was noted two milliseconds late, after what an agent hears below at `now + 1`.
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(now - HOUR)
+  onTestFinished(() => clock.mockRestore())
   const resetsAt = now + 2 * DAY
   store.addAccount({ id: 'a', family: 'claude', label: 'One', home: null })
   const said = (usedPercent: number, at = resetsAt) => [{ period: 'week' as const, usedPercent, resetsAt: at }]
+  const history = () => store.limitHistory('a').map(({ at, usedPercent }) => ({ after: at - now, usedPercent }))
   // Before a check named the limits, nothing is known of whose they are.
   expect(store.sayLimits('a', said(50), now)).toBe(true)
   expect(store.getAccount('a').info).toBeNull()
@@ -232,11 +237,17 @@ test('what an agent hears is kept in the history, and never counts when it may b
   // The same again within seconds tells nobody anything.
   store.sayLimits('a', said(76.4), now + 2)
   expect(store.getAccount('a').info?.limits).toMatchObject([{ at: now + 1 }])
+  const kept = [
+    { after: -HOUR, usedPercent: 73 },
+    { after: 1, usedPercent: 76.4 },
+  ]
+  expect(history()).toEqual(kept)
   // A check whose answer is older than that takes nothing back, in the history neither.
+  clock.mockReturnValue(now + 3)
   store.saveAccountInfo('a', info([week(75, { resetsAt })], now))
-  expect(store.limitHistory('a').map(({ usedPercent }) => usedPercent)).toEqual([73, 76.4])
+  expect(history()).toEqual(kept)
   // It resets at another time, so it may be another login: a check has to look.
-  expect(store.sayLimits('a', said(5, resetsAt + DAY), now + 3)).toBe(false)
+  expect(store.sayLimits('a', said(5, resetsAt + DAY), now + 4)).toBe(false)
   expect(store.getAccount('a').info?.limits).toMatchObject([{ usedPercent: 76.4 }])
 
   store.limitsUnsaid('a', busy)

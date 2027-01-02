@@ -269,7 +269,8 @@ async function fakeDocker() {
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
   const socket = join(dir, 'docker.sock')
   const got: { method: string; path: string; body: string; headers: IncomingHttpHeaders }[] = []
-  const fake = { socket, got, dir, refuses: false, quits: false }
+  /** `starts`: what it answers when a container is started. */
+  const fake = { socket, got, dir, refuses: false, quits: false, starts: 201 }
   const keep = (incoming: IncomingMessage, then: () => void) => {
     const parts: Buffer[] = []
     incoming.on('data', (part: Buffer) => parts.push(part))
@@ -288,7 +289,9 @@ async function fakeDocker() {
     }
     if (incoming.url === '/version') return void outgoing.end('{"ApiVersion":"1.56"}')
     keep(incoming, () => {
-      outgoing.writeHead(201, { 'Content-Type': 'application/json' })
+      const isStart = /^\/(v1\.56\/)?containers\/[^/]+\/(re)?start(\?|$)/.test(incoming.url ?? '')
+      if (isStart && fake.starts === 204) return void outgoing.writeHead(204).end()
+      outgoing.writeHead(isStart ? fake.starts : 201, { 'Content-Type': 'application/json' })
       outgoing.end(yes)
     })
   })
@@ -409,6 +412,48 @@ async function filterOf(upstream: () => string | null, dir: string) {
   await filter.ready('task-1')
   return { filter, told, socket }
 }
+
+test('who looks after the containers that tasks leave hears which ones a task started, once they run', async () => {
+  const docker = await fakeDocker()
+  const { filter, socket } = await filterOf(() => docker.socket, docker.dir)
+  const heard: [string, string, string, boolean][] = []
+  filter.onStarted(({ workspaceId, projectId }, container, again) =>
+    heard.push([workspaceId, projectId, container, again]),
+  )
+  // Docker says that it runs already, that it is not there, or that it could not be started.
+  for (const status of [304, 404, 500]) {
+    docker.starts = status
+    await ask(socket, 'POST', '/v1.56/containers/shop-db/start')
+  }
+  expect(heard).toEqual([])
+  docker.starts = 204
+  const id = 'a1'.repeat(32)
+  await ask(socket, 'POST', `/v1.56/containers/${id}/start`)
+  await ask(socket, 'POST', '/containers/shop_db-1.old/start?detachKeys=ctrl-x')
+  await ask(socket, 'POST', '/v1.56/containers/shop-db/restart?t=5')
+  expect(heard).toEqual([
+    ['task-1', 'project-1', id, false],
+    ['task-1', 'project-1', 'shop_db-1.old', false],
+    ['task-1', 'project-1', 'shop-db', true],
+  ])
+  // What is no start, and a name that is none: an error there would end the engine with every task in it.
+  await ask(socket, 'POST', '/v1.56/containers/shop-db/stop')
+  await ask(socket, 'GET', '/v1.56/containers/shop-db/start')
+  for (const name of ['%E0%A4%A', '%', 'a%2Fb', 'start', '..']) await ask(socket, 'POST', `/containers/${name}/start`)
+  expect(heard.slice(3).map(([, , name]) => name)).toEqual(['start'])
+})
+
+test('the engine asks Docker itself, and hears when there is none', async () => {
+  const docker = await fakeDocker()
+  let upstream: string | null = docker.socket
+  const { filter } = await filterOf(() => upstream, docker.dir)
+  expect(await filter.ask('GET', '/containers/json')).toMatchObject({ status: 201, json: { Id: 'abc' } })
+  expect(await filter.ask('GET', '/containers/none/json')).toMatchObject({ status: 404, said: 'No such thing' })
+  docker.quits = true
+  await expect(filter.ask('GET', '/containers/json')).rejects.toThrow()
+  upstream = null
+  await expect(filter.ask('GET', '/containers/json')).rejects.toThrow()
+})
 
 test('a connection is joined to Docker only for what takes it over, and only when Docker said so', async () => {
   const docker = await fakeDocker()

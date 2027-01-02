@@ -153,8 +153,8 @@ interface Parts {
   installsNow(): InstallNow[]
   /** The CLIs on this computer, with what an update of each waits for. */
   agents(params: Params<'agent.list'>): Promise<Result<'agent.list'>>
-  /** Ends the engine, after the answer has gone out. */
-  quit(): void
+  /** Ends the engine, after the answer has gone out. `forGood`: no other one starts right after it, like with an update. */
+  quit(forGood: boolean): void
   /** What helps to find out why something does not work, as one text without secrets (diagnostics.ts). */
   diagnostics(ask: DiagnosticsAsk): Promise<{ name: string; text: string }>
   /** The task that the diagnostics would hold. */
@@ -163,6 +163,8 @@ interface Parts {
 
 export interface Server {
   url: string
+  /** Whether a client shows a chat right now. */
+  shows(chatId: string): boolean
   close(): Promise<void>
 }
 
@@ -214,6 +216,7 @@ export async function startServer(engine: Parts, token: string): Promise<Server>
   })
   return {
     url: `ws://127.0.0.1:${(wss.address() as AddressInfo).port}`,
+    shows: (chatId) => [...connections].some((connection) => connection.shows(chatId)),
     async close() {
       const closed = once(wss, 'close')
       wss.close()
@@ -373,8 +376,8 @@ class Connection implements Viewer, Speaker {
         const installing = engine.installsNow()
         return { running: store.runningTurns(), ...(installing.length > 0 && { installing }) }
       },
-      'engine.quit': () => {
-        setImmediate(() => engine.quit())
+      'engine.quit': ({ forGood }) => {
+        setImmediate(() => engine.quit(forGood === true))
         return {}
       },
       'diagnostics.task': () => engine.diagnosticsTask(),
@@ -780,6 +783,10 @@ class Connection implements Viewer, Speaker {
       socket.terminate()
     })
     socket.on('message', (data) => this.#receive(String(data)))
+  }
+
+  shows(chatId: string): boolean {
+    return this.#live.has(chatId)
   }
 
   publish(event: ChatEvent): void {
