@@ -13912,7 +13912,7 @@ const RULES: Record<string, Rule> = {
     /^aside\s+(do|drop)\b/,
     /^allowed\s+remove\b/,
     /^accounts\s+(add|budget|key|login|pause|resume|separate|remove)\b/,
-    /^agents\s+use\b/,
+    /^agents\s+(use|telemetry)\b/,
     /^mcp\s+(add|import|login|trust|folders|remove)\b/,
     /^skills\s+(off|on|add|update|remove)\b/,
   ),

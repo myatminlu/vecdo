@@ -74,6 +74,7 @@ const REVIEWED: Record<string, Record<string, string>> = {
   'database-servers.ts': {
     file: "docker by program('docker'), or a tool of PostgreSQL by its whole path (FOLDERS in database-postgres.ts)",
   },
+  'erase.ts': { file: 'git by gitProgram, on Windows in a job of the helper, which has its whole path too (jobbed)' },
   'github.ts': { cli: "gh by program('gh'), or the fake of a test" },
   'going-on.ts': {
     program: 'caffeinate by its whole path, systemd-inhibit or Windows PowerShell by systemProgram, or the helper',

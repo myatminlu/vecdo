@@ -176,7 +176,7 @@ function dice(seed: number) {
   return { next, one: <T>(of: readonly T[]): T => of[Math.floor(next() * of.length)] as T }
 }
 
-test('on which account it would work, and what hinders it, is what the engine says, in 4,000 made-up worlds', () => {
+test('on which account it would work, and what hinders it, is what the engine says, in 5,000 made-up worlds', () => {
   const { next, one } = dice(20_261_231)
   const engine = (accounts: Account[], settings: BotSettings, byUser: boolean) => {
     const store = {
@@ -187,7 +187,7 @@ test('on which account it would work, and what hinders it, is what the engine sa
     return botWorker(store as unknown as Store, { byUser, now: NOW })
   }
   const seen = { works: 0, stops: 0, waits: 0, keeps: 0, other: 0 }
-  for (let round = 0; round < 4_000; round++) {
+  for (let round = 0; round < 5_000; round++) {
     const accounts = Array.from({ length: Math.floor(next() * 4) }, (_, index): Account => {
       const label = `A${index}`
       const base = next() < 0.2 ? codex(label) : account(label)

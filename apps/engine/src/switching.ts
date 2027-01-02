@@ -4,6 +4,7 @@ import {
   EFFORT_NAMES,
   leftNow,
   leftOfBudget,
+  leftWithAge,
   loginChanged,
   type Params,
   type Result,
@@ -84,21 +85,21 @@ export class Switching {
     const lines = [...new Set(came.map(({ to }) => to.accountId))].map((id) => {
       const account = this.#store.getAccount(id)
       const model = came.find(({ to }) => to.accountId === id)?.to.model ?? null
-      const { left } = leftNow(account, model, this.#now())
+      const has = leftWithAge(leftNow(account, model, this.#now()), this.#now())
       const resets = tightestLimit(account.info?.limits ?? [], model, this.#now())?.resetsAt
       const budget = leftOfBudget(account)
       const works = chats.filter(({ id: chatId, status, lastTurn }) => {
         const goesOn = status === 'running' || status === 'waiting' || this.#goingOn.goesOn(chatId) !== 'no'
         return goesOn && lastTurn && this.#store.goesOnAs(lastTurn).accountId === id
       }).length
-      const has = budget
+      const left = budget
         ? `${budget} is left there of its budget for this month`
-        : left === null
+        : has === null
           ? 'nobody knows how much is left there'
-          : `${Math.floor(left)}% is left there`
+          : `${has.replace('% left', '% is left there')}`
       const until = resets ? `, and its limit resets at ${clock(resets)}` : ''
       const together = works > 1 ? ' Together they may use it up at the same time.' : ''
-      return `With this, ${tasks(works)} ${works === 1 ? 'works' : 'work'} on ${loginName(account)}: ${has}${until}.${together}`
+      return `With this, ${tasks(works)} ${works === 1 ? 'works' : 'work'} on ${loginName(account)}: ${left}${until}.${together}`
     })
     if (lines.length === 0) return null
     return `${lines.join(' ')} The first step on another account uses more, because it reads the conversation from the beginning.`

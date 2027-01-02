@@ -18,6 +18,7 @@ import {
   FAMILY_NAMES,
   isStepOver,
   leftNow,
+  leftWithAge,
   RequestError,
   type TaskIs,
   type TaskState,
@@ -301,11 +302,11 @@ function loginsOf(store: Store, now: number): BotLogin[] {
     .filter(({ id, kind }) => kind === 'login' && rules.logins.includes(id))
     .map((account) => {
       const model = taskModelOf(store, account)
-      const { left } = leftNow(account, model, now)
+      const { left, sure, at } = leftNow(account, model, now)
       const { id: accountId, label, family } = account
       const offer = lendable(account, model, rules, now)
       return {
-        ...{ accountId, label, family, left, closed: closedFor(account, model, rules, now) },
+        ...{ accountId, label, family, left, leftAt: sure ? null : at, closed: closedFor(account, model, rules, now) },
         lend: 'until' in offer ? { until: offer.until } : null,
         lentUntil: rules.lent?.get(accountId) ?? null,
       }
@@ -688,8 +689,8 @@ export function authorityText(
   const { agents, tasks, wakes } = brakes
   const open = logins.filter(({ closed }) => closed === null)
   const closed = logins.filter(({ closed }) => closed !== null)
-  const named = ({ label, family, left, lentUntil }: BotLogin) =>
-    `${label} (${FAMILY_NAMES[family]}${left === null ? '' : `, ${Math.floor(left)}% left`}${lentUntil ? `, all of it lent to you by the owner until ${clock(lentUntil)}` : ''})`
+  const named = ({ label, family, left, leftAt = null, lentUntil }: BotLogin) =>
+    `${label} (${FAMILY_NAMES[family]}${left === null ? '' : `, ${leftWithAge({ left, sure: leftAt === null, at: leftAt })}`}${lentUntil ? `, all of it lent to you by the owner until ${clock(lentUntil)}` : ''})`
   return [
     agents.of === null
       ? `- Agents that work now: ${agents.used}. No number holds you: start as many tasks as the work has parts, and Vecdo starts their agents one after the other, as fast as this computer has room for them.`

@@ -100,6 +100,9 @@ test('the accounts of a model are its logins and keys, with what is left of each
   expect(keys.map(({ label }) => label)).toEqual(['Main'])
   expect(leftLabel(work, 'opus')).toEqual({ text: '12%', low: false })
   expect(leftLabel(account('Low', 'claude', [opus], 8), 'opus')).toEqual({ text: '8%', low: true })
+  // Said hours ago: its age stands where the reset does, and takes no room from the name.
+  const old = { ...work, info: work.info && { ...work.info, limitsAt: Date.now() - 2 * 3_600_000 } }
+  expect(leftLabel(old, 'opus')).toEqual({ text: '12% 2h ago', low: false, old: { left: '12%', age: '2h ago' } })
   expect(leftLabel(key, 'opus')).toEqual({ text: '$31 of $50 left', low: false })
   expect(leftLabel(account('Out', 'claude', [opus], 50, { info: null }), 'opus').low).toBe(true)
   const settings = { lastUsed: { claude: { accountId: personal.id, model: 'opus', effort: null, at: 1 } } }

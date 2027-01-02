@@ -1,0 +1,11 @@
+{
+  "extends": "expo/tsconfig.base",
+  "compilerOptions": {
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noEmit": true,
+    "types": ["react"],
+    "paths": { "@/*": ["./src/*"] }
+  },
+  "include": ["src"]
+}

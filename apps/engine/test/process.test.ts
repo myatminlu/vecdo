@@ -1,7 +1,7 @@
-import { type ChildProcess, spawn } from 'node:child_process'
+import { type ChildProcess, execFileSync, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { type ChatEvent, EngineInfo } from '@vecdo/protocol'
@@ -139,3 +139,30 @@ test('a client can stop the engine the same way, also on Windows, which has no S
   expect(events.at(-1)?.event).toEqual({ type: 'turn.stopped', by: 'engine' })
   expect(existsSync(join(dataDir, 'engine.json'))).toBe(false)
 })
+
+test.runIf(process.platform === 'darwin')(
+  'on a Mac the engine holds the keys of ssh while it runs, and leaves nothing of them behind',
+  async () => {
+    const [home, dataDir, other] = [temporaryFolder(), temporaryFolder(), temporaryFolder()]
+    mkdirSync(join(home, '.ssh'))
+    const made = ['-q', '-t', 'ed25519', '-N', '', '-C', 'a test', '-f', join(home, '.ssh', 'id_ed25519')]
+    execFileSync('ssh-keygen', made)
+    const sockets = (data: string) => (existsSync(join(data, 'ssh')) ? readdirSync(join(data, 'ssh')).sort() : [])
+
+    const { child } = launch(dataDir, { HOME: home, VECDO_SSH_AGENT: '' })
+    const client = await connect(dataDir, child)
+    expect(sockets(dataDir)).toEqual([`agent-${child.pid}`, `own-${child.pid}-0`])
+    const env = { ...process.env, SSH_AUTH_SOCK: join(dataDir, 'ssh', `agent-${child.pid}`) }
+    expect(execFileSync('ssh-add', ['-L'], { env, encoding: 'utf8' }).trim()).toBe(
+      readFileSync(join(home, '.ssh', 'id_ed25519.pub'), 'utf8').trim(),
+    )
+    child.kill('SIGTERM')
+    await Promise.all([client.closed, once(child, 'exit')])
+    expect(sockets(dataDir)).toEqual([])
+
+    // And none where the user does not want it.
+    const second = launch(other, { HOME: home, VECDO_SSH_AGENT: 'off' })
+    await connect(other, second.child)
+    expect(sockets(other)).toEqual([])
+  },
+)

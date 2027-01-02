@@ -233,8 +233,8 @@ export function DeleteTasks({
       onClose={onClose}
     >
       <p>
-        {one ? 'Its chat and its folder go' : 'Their chats and folders go'}, and nothing brings {one ? 'it' : 'them'}{' '}
-        back.
+        {one ? 'Its chat, its folder and its copies for Undo go' : 'Their chats, folders and copies for Undo go'}, and
+        nothing brings {one ? 'it' : 'them'} back.
         {live.length > 0 && ` Archive frees the disk too, and ${one ? 'it' : 'they'} can be restored.`}
       </p>
       {problem === null ? (
