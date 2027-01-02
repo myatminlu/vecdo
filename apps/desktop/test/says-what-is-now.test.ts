@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import type { Automation, AutomationRun, Chat, Storage, Workspace } from '@vecdo/protocol'
+import type { Account, Automation, AutomationRun, Chat, Storage, Workspace } from '@vecdo/protocol'
 import { act, createElement, type ReactElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { AccountsPage } from '../src/renderer/accounts/AccountsPage.tsx'
 import { AutomationEditor } from '../src/renderer/automations/AutomationEditor.tsx'
 import { AutomationsPage } from '../src/renderer/automations/AutomationsPage.tsx'
 import { StoragePage } from '../src/renderer/settings/StoragePage.tsx'
@@ -153,4 +154,36 @@ test('a run that found nothing says so in the list of the runs too, as in the ro
     const rows = page === 'all' ? 2 : 1
     expect([page, before, count('Nothing new')]).toEqual([page, 0, rows])
   }
+})
+
+test('an account says how its tasks stand, so that nobody takes those that only wait for a command for ones that work', async () => {
+  const account = {
+    ...{ id: crypto.randomUUID(), family: 'claude', label: 'Saya', home: null, kind: 'login', budget: null, spent: 0 },
+    ...{ keyHint: null, createdAt: 0, checkedAt: 1, removedAt: null, pause: null },
+    info: { signedIn: true, email: null, plan: 'Max', models: [], limits: [] },
+  } as Account
+  const has = (more: Partial<Chat>, accountId = account.id) =>
+    chat(workspace('Login'), { status: 'running', lastTurn: { accountId } as Chat['lastTurn'], ...more })
+  const works = () => has({ state: stands('works') })
+  const waits = () => has({ state: stands('watches', { what: 'A command still runs: pnpm test' }) })
+  const first = {
+    accounts: [account],
+    // What ended there, and what another account works on, is none of them.
+    chats: [works(), works(), waits(), has({ status: 'finished' }), has({ state: stands('works') }, 'another')],
+  }
+  const { holder, change } = await open(
+    (state, data) => createElement(AccountsPage, { state, data, adding: false, onAdding: () => {} }),
+    () => [],
+    first,
+  )
+  const more = () => holder.querySelector('[aria-label="More for Saya"]')
+  const said = () =>
+    [...(more()?.parentElement?.previousElementSibling?.querySelectorAll('[role="img"]') ?? [])].map((one) =>
+      one.getAttribute('aria-label'),
+    )
+  expect(said()).toEqual(['Working: 2', 'Watching: 1'])
+  await change({ chats: [waits()] })
+  expect(said()).toEqual(['Watching: 1'])
+  await change({ chats: [] })
+  expect(more()?.parentElement?.previousElementSibling?.textContent).toBe('None')
 })

@@ -81,14 +81,14 @@ export function secondLine(account: Account): string {
     : 'Sign in again to use it'
 }
 
-/** The titles of the tasks an account works on now, like "Upgrade Next.js and Coupon codes at checkout". */
+/** The titles of the tasks that have an account now, also where it only waits, like "Upgrade Next.js and Coupon codes". */
 export function workingOn(account: Account, chats: Chat[]): string {
   const titles = chats
     .filter(
       ({ status, lastTurn }) => (status === 'running' || status === 'waiting') && lastTurn?.accountId === account.id,
     )
     .map((chat) => chat.title)
-  if (titles.length === 0) return 'Nothing now'
+  if (titles.length === 0) return 'None'
   return titles.length === 1 ? (titles[0] ?? '') : `${titles.slice(0, -1).join(', ')} and ${titles.at(-1)}`
 }
 
@@ -110,7 +110,7 @@ export function detailsOf(
   now = Date.now(),
 ): Detail[] {
   const agent = AGENT_NAMES[account.family]
-  const working = { label: 'Working on', value: workingOn(account, chats) }
+  const working = { label: 'Tasks now', value: workingOn(account, chats) }
   if (account.kind === 'key') {
     return [
       { label: 'Runs with', value: agent },
