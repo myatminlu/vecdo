@@ -43,9 +43,13 @@ function notesWith(given: Record<string, string> = {}, store = database()) {
   const clock = { now: BEGAN }
   const folder = join(root, 'vecdo-bot')
   const fileOf = (name: string) => join(folder, `${name}.md`)
-  // As an engine from before wrote them: nobody knows when each entry was noted.
+  // As an engine from before wrote them: nobody knows when each entry was noted. Each is a second newer than the one before,
+  // because a disk may give the same time to two that are written right after each other.
   mkdirSync(join(folder, 'plans'), { recursive: true })
-  for (const [name, text] of Object.entries(given)) writeFileSync(fileOf(name), `${text}\n`)
+  for (const [n, [name, text]] of Object.entries(given).entries()) {
+    writeFileSync(fileOf(name), `${text}\n`)
+    utimesSync(fileOf(name), BEGAN / 1_000 + n, BEGAN / 1_000 + n)
+  }
   const notes = new BotNotes(root, store, () => clock.now)
   const asItIs = (todo: string) => todo
   let turn = 0
