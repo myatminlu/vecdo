@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import type { DeciderItem } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import { asksLeft, asksText, noteAsks, openAsks, standing } from '../src/asks.ts'
 import type { PullRequest } from '../src/github.ts'
@@ -152,9 +153,16 @@ test('a question says in which repository its pull request is, and into which br
 const numbersOf = (text: string, options: string[]) =>
   pullsAskedFor({ text, options }, [REPO])?.pulls.map(({ number }) => number) ?? null
 
+/** One thing that the Decider left to the user, as the agent had asked it. */
+const leaves = (point: string, options: string[] = [], more: Partial<DeciderItem> = {}): DeciderItem => ({
+  ...{ ask: `About: ${point}`, topic: 'merge', answer: 'Yes', confidence: 50, reason: '', evidence: [], point },
+  ...{ leftToUser: 'It is yours.', user: null, agreed: null, options: options.map((label) => ({ label, means: '' })) },
+  ...more,
+})
+
 function setup({ repositories = [REPO] } = {}) {
   const made = world()
-  const { store, github, clock } = made
+  const { store, github, clock, accountId } = made
   /** What GitHub says of a pull request that is none of its tasks. */
   const others = new Map<number, Pick<PullRequest, 'state' | 'endedAt'> & { baseRefName?: string }>()
   const calls: number[] = []
@@ -175,10 +183,45 @@ function setup({ repositories = [REPO] } = {}) {
   return {
     ...{ ...made, others, calls, log },
     look: () => settled.look(clock.now),
+    /** The Decider leaves these to the user at the end of a turn: a card of its own in the chat. */
+    card: ({ id, chatId }: { id: string; chatId: string }, ...items: DeciderItem[]) =>
+      store.addDeciderRun({
+        ...{ id: randomUUID(), chatId, turnId: id, kind: 'next', decisionId: null, mode: 'on', status: 'advised' },
+        ...{ topic: null, answer: null, confidence: null, reason: null, leftToUser: null, trace: null, items },
+        ...{ council: null, merge: null, userAnswer: null, agreed: null, accountId, model: 'opus' },
+        decidedAt: clock.now,
+      }).id,
+    /** Which things of a card do not wait for the user any more. */
+    over: (runId: string) => store.getDeciderRun(runId).items?.map((item) => item.over ?? false),
+    /** What the history of a chat says to be settled, with the pull requests. */
+    settles: (chatId: string) =>
+      store
+        .readEvents(chatId, 0, 1_000)
+        .flatMap(({ event }) =>
+          event.type === 'notice' && event.settles ? [{ settles: event.settles, over: event.over }] : [],
+        ),
     /** What a chat still asks, short. */
     left: (chatId: string) => asksLeft(store, made.chat(chatId), log())?.asks.map(({ text }) => text) ?? [],
   }
 }
+
+test('a question names its pull request in a field of its own, and no words are read for it', () => {
+  const both = [REPO, 'me/backend']
+  const named = (text: string, pull: string, ...options: string[]) => pullsAskedFor({ text, options, pull }, both)
+  const fix = 'Shall the fix of the sign-in go in? It keeps each phone signed in, and 3 phones were tried.'
+  expect(pullsAskedFor({ text: fix, options: [] }, both)).toBeNull()
+  expect(named(fix, '#12', 'Yes', 'Keep the old one')).toMatchObject({
+    pulls: [{ number: 12, repo: null }],
+    isNamed: true,
+  })
+  expect(named(fix, 'me/backend#7')?.pulls).toEqual([{ number: 7, repo: 'me/backend' }])
+  expect(named(fix, 'Backend#7')?.pulls).toEqual([{ number: 7, repo: 'me/backend' }])
+  expect([...(named(`${fix} Into main.`, '#12')?.into ?? [])]).toEqual(['main'])
+  // In a repository of which the task has nothing, and with more to decide than whether it goes in, its words keep it.
+  expect(named(fix, 'me/other#7')).toBeNull()
+  expect(named('Shall the fix go in, and be released as 0.2.0?', '#12')).toBeNull()
+  expect(named(fix, '#12', 'Yes, and delete the old data', 'No')).toBeNull()
+})
 
 test('a question about two pull requests goes away when both went in, and the history of its task says why', async () => {
   const { store, chat, clock, did, look, left, pull, others, notices, stands } = setup()
@@ -379,4 +422,76 @@ test('GitHub is asked for ten others in one look, and once for each that is over
   others.set(101, { state: 'MERGED', endedAt: clock.now + HOUR })
   await look()
   expect([calls.length, left(again.chatId)]).toEqual([14, ['Merge #101?']])
+})
+
+test('a card of the Decider is settled too, long after the last answer there asked something else', async () => {
+  const { store, chat, clock, did, turn, card, over, look, left, pull, settles, notices } = setup()
+  const merge = 'PR #12 (the fix of the sign-in) ကို main ထဲ ထည့်မလား?'
+  const shop = did('Shop', says([asks(merge, 'ထည့်မယ်', 'မထည့်သေးဘူး')]), FINISHED)
+  const run = card(shop.turn, leaves(merge, ['ထည့်မယ်', 'မထည့်သေးဘူး']), leaves('Which colour should it have?', ['Blue']))
+  // Its agent went on by itself since, and asks nothing of it any more.
+  turn(shop.chatId, { type: 'text.delta', text: 'I went on with the rest.' }, FINISHED)
+  store.readChat(shop.chatId, chat(shop.chatId).lastSeq)
+  pull(shop.workspaceId, 12, 'green')
+  await look()
+  expect([left(shop.chatId), over(run), settles(shop.chatId)]).toEqual([[], [false, false], []])
+
+  clock.now += 2 * DAY
+  const { endedAt } = pull(shop.workspaceId, 12, 'merged')
+  await look()
+  expect(over(run)).toEqual([true, false])
+  expect(settles(shop.chatId)).toEqual([
+    { settles: [`${merge} (ထည့်မယ် · မထည့်သေးဘူး)`], over: [{ name: '#12', state: 'merged', at: endedAt }] },
+  ])
+  // It is told once, and is nothing new to read.
+  expect(chat(shop.chatId).readSeq).toBe(chat(shop.chatId).lastSeq)
+  await look()
+  expect(notices(shop.chatId)).toHaveLength(1)
+})
+
+test('what both the last answer and its card ask is told once, and the card knows its pull request by the field', async () => {
+  const { did, card, over, look, left, pull, settles } = setup()
+  const fix = 'Shall the fix of the sign-in go in? 3 phones were tried.'
+  const shop = did('Shop', says([{ ...asks(fix, 'Yes', 'No'), pull: 12 }]), FINISHED)
+  const run = card(shop.turn, leaves(fix, ['Yes', 'No'], { pull: '#12' }))
+  const words = did('Words', says([asks(fix, 'Yes', 'No')]), FINISHED)
+  const other = card(words.turn, leaves(fix, ['Yes', 'No']))
+  pull(shop.workspaceId, 12, 'closed')
+  await look()
+  expect([left(shop.chatId), over(run)]).toEqual([[], [true]])
+  expect(settles(shop.chatId)).toMatchObject([{ over: [{ name: '#12', state: 'closed' }] }])
+  // Where nobody named the pull request and the words say more, it stays.
+  expect([left(words.chatId), over(other), settles(words.chatId)]).toEqual([[fix], [false], []])
+})
+
+test('a card that the user has dealt with is left alone: in the chat, by way of Vecdo Bot, and what they answered', async () => {
+  const { store, accountId, clock, did, card, over, look, pull, settles, bot, turn } = setup()
+  const ask = 'Merge #12 into main?'
+  const asked = (name: string, item = leaves(ask)) => {
+    const made = did(name, { type: 'text.delta', text: 'It is built.' }, FINISHED)
+    return { ...made, run: card(made.turn, item) }
+  }
+  const old = asked('Old')
+  clock.now += 61 * DAY
+  const wrote = asked('Wrote')
+  const passed = asked('Passed on')
+  const answered = asked('Answered', leaves(ask, [], { user: 'Yes' }))
+  const own = asked('The Decider answered', leaves(ask, [], { leftToUser: null }))
+  const open = asked('Open')
+  clock.now += MINUTE
+  turn(wrote.chatId, { type: 'text.delta', text: 'I see.' }, FINISHED)
+  // What they wrote to Vecdo Bot, which passed it on: that closes the card in the chat as well.
+  const said = turn(bot.chatId, FINISHED)
+  const params = { id: randomUUID(), chatId: passed.chatId, accountId, model: 'opus', text: 'They said yes' }
+  const words = { chatId: bot.chatId, seq: 1, id: said.id, at: clock.now, text: 'Yes, put it in' }
+  store.startTurn(params as never, [], 'bot', [], [], [], null, null, null, [words])
+  for (const { workspaceId } of [wrote, passed, answered, own, old, open]) {
+    pull(workspaceId, 12, 'merged', { endedAt: clock.now })
+    await look()
+  }
+  const all = { wrote, passed, answered, own, old, open }
+  expect(Object.fromEntries(Object.entries(all).map(([name, { run }]) => [name, over(run)]))).toEqual({
+    ...{ wrote: [false], passed: [false], answered: [false], own: [false], old: [false], open: [true] },
+  })
+  expect(Object.values(all).map(({ chatId }) => settles(chatId).length)).toEqual([0, 0, 0, 0, 0, 1])
 })

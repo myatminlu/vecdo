@@ -31,7 +31,7 @@ import type { OwnerWords, ShownStep, Store } from './store.ts'
 import type { NamedPull } from './their-merges.ts'
 import { lastNo } from './their-no.ts'
 import { areApart, factsOfPush, type KnownPush, knownPushes, whyNotPushed } from './their-pushes.ts'
-import { clock, cutTo } from './vecdo-bot-board.ts'
+import { clock, cutTo, personTime } from './vecdo-bot-board.ts'
 import { inLine } from './vecdo-bot-lines.ts'
 import {
   answeredFor,
@@ -497,7 +497,7 @@ export class TheirWords {
   ): string | null {
     const before = done.filter((one) => one.at >= asks.at && this.#isSameIn(one, chatId, step))
     if (step.outside === 'exactly' && before[0])
-      return `It ran at ${clock(before[0].at)} by what you wrote, and your words let it run once.`
+      return `It ran at ${personTime(before[0].at)} by what you wrote, and your words let it run once.`
     // Words that ask for it by themselves too may ask for it again and again, as the check reads them.
     const isYes = asks.yesTo === 'this' || (asks.isShown && whyItCounts({ ...asks, isShown: false }, counts) !== null)
     if (!isYes && step.outside !== 'exactly') return null
@@ -505,7 +505,7 @@ export class TheirWords {
       return 'It goes on already by what you wrote, and that lets it run once.'
     if (!isYes) return null
     const ran = before.find((one) => endOfPassed(this.#store, one, done) !== 'failed')
-    if (ran) return `It ran at ${clock(ran.at)} because you said yes to it, and a yes lets it run once.`
+    if (ran) return `It ran at ${personTime(ran.at)} because you said yes to it, and a yes lets it run once.`
     return before.length < TRIES
       ? null
       : `It was tried ${before.length} times because you said yes to it, and failed each time.`

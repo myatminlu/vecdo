@@ -219,14 +219,22 @@ test('the second half of a double click on the button, under which Undo came, do
 
 test('the second half of a double click on the small one opens nothing of its row, where another one came into its place', async () => {
   const asked = eventsOf(started(), status({ ...LEFT, decide: [ASKS] }), FINISHED)
-  const { engine, card, sent } = await shown({ state: asking('Which green?') }, asked)
+  const { engine, holder, sent } = await shown({ state: asking('Which green?') }, asked)
   const clicks = async (name: string, detail: number) => {
-    const all = [...(card('Message')?.querySelectorAll('button') ?? [])]
+    const all = [...holder.querySelectorAll('section[aria-label^="Message"] button')]
     const one = all.find((each) => each.getAttribute('aria-label') === name)
-    await act(async () => void one?.dispatchEvent(new MouseEvent('click', { bubbles: true, detail })))
+    await act(async () => {
+      for (const what of ['pointerdown', 'click']) {
+        const event = new MouseEvent(what, { bubbles: true, detail })
+        Object.defineProperty(event, 'timeStamp', { value: performance.now() })
+        one?.dispatchEvent(event)
+      }
+    })
   }
   const menu = () => document.querySelector('[role="menu"]')
   const other = 'Add files or a folder'
+  // The chat has just come, and a press right then is meant for what stood there before.
+  reads()
   await clicks(MARK_DONE, 1)
   expect(sent('chat.done')).toEqual([{ chatIds: ['shop'] }])
   act(() => engine.chat('shop', over))

@@ -28,6 +28,11 @@
   animation: flash 1.6s ease-out;
 }
 
+/* One of several questions in a message, which an answer quotes. */
+::highlight(vecdo-quoted) {
+  background-color: color-mix(in srgb, var(--brand-ember) 30%, transparent);
+}
+
 @keyframes flash {
   0%,
   35% {
@@ -1087,6 +1092,45 @@
 .endedHow {
   color: var(--text-soft);
   font-weight: 500;
+}
+
+/* Above one of several answers of a turn: the messages of the user that it is for. */
+.answersTo {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  margin-bottom: 10px;
+}
+
+/* As wide as its words, because it is no part of the answer under it. */
+.answersTo > button {
+  width: auto;
+  max-width: 100%;
+}
+
+/* Under each of them but the last one, which has the line that ends the turn. */
+.answerEnds {
+  composes: meta quiet from "../type.module.css";
+  margin-top: 6px;
+}
+
+/* A message that nobody has answered, in the colour and the shape of a task that asks. */
+.ring {
+  display: inline-block;
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border: 1.5px solid var(--status-waiting);
+  border-radius: 50%;
+}
+
+.leftOpen {
+  color: var(--status-waiting);
+}
+
+.leftOpen .ring {
+  margin-right: 5px;
 }
 
 /* Stopped by the user: the square of a stopped task, like in the sidebar. */

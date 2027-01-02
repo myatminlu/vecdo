@@ -97,9 +97,17 @@ export type Place = Pick<Quote, 'chatId' | 'seq' | 'at'>
 
 /** The message to show once its chat is there, like one of another task that a quote opens. */
 let next: { quote: Place; until: number } | null = null
+const listening = new Set<() => void>()
 
 export const showLater = (quote: Place | null) => {
   next = quote && { quote, until: Date.now() + COMES_WITHIN_MS }
+  for (const listener of listening) listener()
 }
 
 export const shownLater = () => (next && Date.now() < next.until ? next.quote : null)
+
+/** Tells of each `showLater`, for a chat that is on the screen by then, like the one beside that in which it is quoted. */
+export function onShowLater(listener: () => void): () => void {
+  listening.add(listener)
+  return () => listening.delete(listener)
+}

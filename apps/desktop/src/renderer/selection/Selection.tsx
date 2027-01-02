@@ -17,8 +17,9 @@ import styles from './Selection.module.css'
 import { type Chosen, NOTHING_CHOSEN, type Place, TaskSelection } from './store.ts'
 
 // Choosing tasks, the same in the sidebar, on the Board, on the page of a project and in "Hidden and archived": the box of
-// a row, ⌘-click for one more, Shift-click for all up to there, and the same with the keys. A plain click always opens the
-// task, also while some are chosen. Each of these places spreads `usePlace` on what holds its rows. A row is a line
+// a row, ⌘-click for one more, Shift-click for all up to there, and the same with the keys. A plain click opens the task:
+// in the list of the sidebar also while some are chosen, and elsewhere only while none is, because its chat comes in over
+// the others there. Each of these places spreads `usePlace` on what holds its rows. A row is a line
 // (`SELECT_LINE`) of a `SelectBox` and the button that opens the task, which has `data-select`, and what that begins with
 // is a `Lead`, whose place the box takes.
 
@@ -63,11 +64,12 @@ export interface PlaceProps<Element extends HTMLElement> {
 
 /**
  * A list in which tasks can be chosen. It takes a press before the row does, so that a row knows nothing of it: one with
- * ⌘ or Shift chooses, and any other goes on to what it was for. `whole`: see `Place`.
+ * ⌘ or Shift chooses, and any other goes on to what it was for. `whole`: see `Place`. `beside`: its rows open a chat that
+ * comes in over the page, and would hide what is chosen there, so while any is, a plain press on a row chooses too.
  */
 export function usePlace<Element extends HTMLElement = HTMLDivElement>(
   name: string,
-  whole?: Place['whole'],
+  { whole, beside = false }: { whole?: Place['whole']; beside?: boolean } = {},
 ): PlaceProps<Element> {
   const selection = useContext(SelectionContext)
   const ref = useRef<Element>(null)
@@ -89,6 +91,10 @@ export function usePlace<Element extends HTMLElement = HTMLDivElement>(
   useEffect(() => selection?.changed(), [selection, ids])
 
   const rowOf = (event: MouseEvent | KeyboardEvent) => ref.current && rowAt(event.target, ref.current)
+  const isChoosing = () => {
+    const { asked, ids } = selection?.now() ?? NOTHING_CHOSEN
+    return asked || ids.length > 0
+  }
   const taken = (event: MouseEvent | KeyboardEvent) => {
     event.preventDefault()
     event.stopPropagation()
@@ -103,7 +109,7 @@ export function usePlace<Element extends HTMLElement = HTMLDivElement>(
       const row = selection && rowOf(event)
       if (!row || event.altKey) return
       if (event.shiftKey) selection.reach(row.id, tasksIn(row.list), place)
-      else if (row.box || isMore(event)) selection.toggle(row.id, place)
+      else if (row.box || isMore(event) || (beside && isChoosing())) selection.toggle(row.id, place)
       else return
       taken(event)
       // The keys go on from there. The box keeps them itself when it was pressed with one.

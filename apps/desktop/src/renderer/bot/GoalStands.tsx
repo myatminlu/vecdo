@@ -37,17 +37,17 @@ export function StandsMark({ is, says = STANDS_NAMES[is] }: { is: StandsIs; says
   )
 }
 
-/** Many goals in one line: how many stand in each way, what needs the user first. */
+/**
+ * Many goals in one line: how many stand in each way, what needs the user first. What each mark means the card of the name
+ * beside them says, or the line below it once it is open (board/Meaning.tsx), so they have no tip of their own over that.
+ */
 export const StandsChips = ({ goals }: { goals: readonly GoalStands[] }) =>
-  standsCounts(goals).map(({ is, of }) => {
-    const says = `${STANDS_NAMES[is]}: ${of}`
-    return (
-      <span key={is} className={styles.chip} role="img" aria-label={says} title={says}>
-        <StandsMark is={is} says="" />
-        {of}
-      </span>
-    )
-  })
+  standsCounts(goals).map(({ is, of }) => (
+    <span key={is} className={styles.chip} role="img" aria-label={`${STANDS_NAMES[is]}: ${of}`}>
+      <StandsMark is={is} says="" />
+      {of}
+    </span>
+  ))
 
 /**
  * The line of a goal. The names of steps and the questions of agents in it are only text, whatever stands in them: the

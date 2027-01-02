@@ -7,8 +7,12 @@ import type { KeyboardEvent } from 'react'
 const CARD = '[data-card]'
 const COLUMN = '[data-column]'
 
-/** Whether it shows: a column that is folded or that a narrow window leaves out is on the page all the same. */
-const shows = (element: Element): boolean => element.checkVisibility?.() ?? true
+/**
+ * Whether it shows: a column that is folded, that a narrow window leaves out or that lies under a chat is on the page all
+ * the same.
+ */
+const shows = (element: Element): boolean =>
+  (element.checkVisibility?.() ?? true) && element.closest('[inert]') === null
 
 const cardsOf = (column: Element): HTMLElement[] => [...column.querySelectorAll<HTMLElement>(CARD)].filter(shows)
 

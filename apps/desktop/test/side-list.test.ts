@@ -242,12 +242,12 @@ test('what goes on by itself where nobody answers is a line with its clock under
   const [name, says, since] = row.title.split('\n')
   // In the last hour of a day that is tomorrow.
   expect([name, says]).toEqual(['Footer', `Needs you, or goes on ${atTime(at)}: Which link first?`])
-  expect(since).toMatch(/^ဆိုင် · Since /)
-  // Of several it is the name of the group, how many they are and the first of them.
+  expect(since).toMatch(/^ဆိုင် · Last activity /)
+  // Of several it is the name of the group, how many they are and the first of them, which asked last.
   await shows([
     waits('Colours', 'Which green?'),
-    goesOn('Footer', 'Which link first?', at + HOUR),
-    goesOn('Icons', 'Which size?', at),
+    goesOn('Footer', 'Which link first?', at),
+    goesOn('Icons', 'Which size?', at + HOUR, {}, NOW),
   ])
   expect(group('goes').textContent).toBe('Goes on by itself2Icons')
   await press(group('goes').querySelector('button') as HTMLElement)

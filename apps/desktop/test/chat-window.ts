@@ -8,6 +8,7 @@ import {
   type Decision,
   newestPart,
   onlyLines,
+  PartWanted,
   type Project,
   type TurnEvent,
   type VecdoBot,
@@ -57,6 +58,20 @@ export const stopsClock = (): ((ms: number) => void) => {
   }
 }
 
+/** How wide the frame of the window is, in which the page stands and the chat that came in beside it. */
+let frame = 600
+/**
+ * Nothing is laid out here, so a test says it before it opens something. At first there is room for only one of the two: the
+ * chat has all of it then, and the page waits under it.
+ */
+export const frameIs = (width: number): void => {
+  const before = frame
+  frame = width
+  onTestFinished(() => {
+    frame = before
+  })
+}
+
 /** What jsdom has not, for the window to be drawn in it, and a clock for which the user reads before they press. */
 export function fillPage(): void {
   ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -72,6 +87,12 @@ export function fillPage(): void {
   } as unknown as typeof IntersectionObserver
   window.matchMedia = (query: string) =>
     ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList
+  Object.defineProperty(HTMLElement.prototype, 'clientWidth', {
+    configurable: true,
+    get(this: HTMLElement) {
+      return this.querySelector(':scope > [data-view]') ? frame : 0
+    },
+  })
   Element.prototype.scrollIntoView = () => {}
   HTMLElement.prototype.scrollTo ??= () => {}
   vi.spyOn(performance, 'now').mockImplementation(() => stopped ?? clock() + later)
@@ -214,7 +235,8 @@ export function engineOf({
     write: (params: Params) => request('turn.start', params),
     part: async (chatId: string, until: number, wanted: Wanted) => {
       if (!parts) return null
-      const part = partOf(stored.get(chatId) ?? [], until, wanted)
+      // What the real one does not take it takes for older than the parts, and then reads each chat whole.
+      const part = partOf(stored.get(chatId) ?? [], until, PartWanted.parse(wanted))
       send(chatId, part.events.length + part.before.length)
       return part
     },
@@ -277,23 +299,29 @@ export async function openWindow(engine: PlayedEngine) {
     await settle()
   }
   await draw(engine)
+  /** Nobody presses what lies under a chat that covers the page, or writes in it. */
+  const inReach = (one: Element) => one.closest('[inert]') === null
   const button = (words: string, within: ParentNode = holder) => {
     const found = [...within.querySelectorAll('button')].find(
       (one) =>
-        [one.textContent?.trim(), one.getAttribute('aria-label'), one.title].includes(words) ||
-        one.getAttribute('aria-label')?.startsWith(`${words}.`),
+        inReach(one) &&
+        ([one.textContent?.trim(), one.getAttribute('aria-label'), one.title].includes(words) ||
+          one.getAttribute('aria-label')?.startsWith(`${words}.`)),
     )
     if (!found) throw new Error(`There is no button "${words}"`)
     return found
   }
-  const composer = () => holder.querySelector<HTMLElement>('section[aria-label="Message"]')
+  const composer = () =>
+    [...holder.querySelectorAll<HTMLElement>('section[aria-label="Message"]')].find(inReach) ?? null
+  /** The name of the chat that came in beside the page, `null` while there is none. */
+  const beside = () => holder.querySelector('[data-view="beside"]')?.getAttribute('aria-label') ?? null
   const editor = () => {
     const found = composer()?.querySelector<HTMLElement>('[contenteditable="true"]')
     if (!found) throw new Error('There is no composer')
     return found
   }
   return {
-    ...{ holder, button, composer, editor },
+    ...{ holder, button, composer, editor, beside },
     /** The connection ended and is back: the same window over a new one, as the app does it. */
     connects: draw,
     /** Opens a task from the sidebar, also from the Decision Box there, or the chat of Vecdo Bot. */

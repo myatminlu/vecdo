@@ -1,5 +1,5 @@
 import type { Behind, FileChange } from '@vecdo/protocol'
-import { type RefObject, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { lastName } from '../../shared/paths.ts'
 import iconCopy from '../assets/icon-copy.svg'
@@ -7,7 +7,8 @@ import iconFile from '../assets/icon-file.svg'
 import iconFolderOpen from '../assets/icon-folder-open.svg'
 import iconPlus from '../assets/icon-plus.svg'
 import { Icon } from '../parts/parts.tsx'
-import { usePlacement } from '../parts/placement.ts'
+import { besidePanel, usePlacement } from '../parts/placement.ts'
+import { type HoverCard, useHoverCard } from '../parts/useHoverCard.ts'
 import { useRowMenu } from '../parts/useRowMenu.tsx'
 import { CheckMark } from '../task/CheckMark.tsx'
 import { REVEAL_LABEL, useOnDisk } from '../task/places.tsx'
@@ -27,16 +28,6 @@ export function ChangedLines({ added, removed }: { added: number | null; removed
     </span>
   )
 }
-
-/** How long the pointer rests on the line before its card shows, so that it does not flash when the pointer passes. */
-const CARD_AFTER_MS = 300
-/** How long the card stays after the pointer left the line, so that it can go over the gap onto the card. */
-const CARD_LEAVE_MS = 150
-/**
- * The same while the card is beside the panel: the way onto it is longer there, over the padding and the edge of the
- * panel, and a pointer that goes slowly, or stops on its way, still comes onto it. It covers no file there meanwhile.
- */
-const CARD_ACROSS_MS = 300
 
 /**
  * How far main has gone on without a folder of the task, in the words of git, with Update from main. Resting the pointer
@@ -59,55 +50,11 @@ function BehindBanner({
   updating: boolean
   onUpdate: () => void
 }) {
-  const banner = useRef<HTMLDivElement>(null)
-  const box = useRef<HTMLDivElement>(null)
-  const timer = useRef<number | undefined>(undefined)
-  const [shown, setShown] = useState(false)
-  const id = useId()
   const card = behindCard(behind, update.busy)
-  const show = (now: boolean) => {
-    window.clearTimeout(timer.current)
-    if (now) setShown(true)
-    else timer.current = window.setTimeout(() => setShown(true), CARD_AFTER_MS)
-  }
-  const hide = () => {
-    window.clearTimeout(timer.current)
-    setShown(false)
-  }
-  const leave = () => {
-    window.clearTimeout(timer.current)
-    const across = box.current?.getAttribute('data-popup') === 'left'
-    timer.current = window.setTimeout(() => setShown(false), across ? CARD_ACROSS_MS : CARD_LEAVE_MS)
-  }
-  useEffect(() => () => window.clearTimeout(timer.current), [])
-  useEffect(() => {
-    if (!shown) return
-    // Only what moves the line itself leaves the card behind, like the Changes that scroll; not the chat that follows
-    // what the agent writes.
-    const scrolled = (event: Event) => {
-      const line = banner.current
-      if (line && event.target instanceof Node && event.target.contains(line)) setShown(false)
-    }
-    // Escape closes it also when the keys are elsewhere, like after the pointer opened it.
-    const onEscape = (event: KeyboardEvent) => event.key === 'Escape' && setShown(false)
-    window.addEventListener('scroll', scrolled, true)
-    document.addEventListener('keydown', onEscape)
-    return () => {
-      window.removeEventListener('scroll', scrolled, true)
-      document.removeEventListener('keydown', onEscape)
-    }
-  }, [shown])
+  // The card shows with the keys on its button too, and only says what the button brings.
+  const hover = useHoverCard<HTMLDivElement>(card !== null)
   return (
-    // biome-ignore lint/a11y/noStaticElementInteractions: the card shows with the keys on its button too, and only says what the button brings
-    <div
-      ref={banner}
-      className={styles.behind}
-      onMouseEnter={() => card && show(false)}
-      onMouseLeave={leave}
-      // Only with the keys: a click on Update from main focuses it too.
-      onFocus={(event) => card && event.target.matches(':focus-visible') && show(true)}
-      onBlur={hide}
-    >
+    <div className={styles.behind} {...hover.line}>
       <span className={styles.behindText}>{behindLabel(behind, repository)}</span>
       <button
         type="button"
@@ -121,34 +68,14 @@ function BehindBanner({
               ? 'When the agent is done'
               : `Brings the newest of ${behind.branch} into this task`
         }
-        aria-describedby={shown && card ? id : undefined}
+        aria-describedby={hover.shown ? hover.card.id : undefined}
         onClick={onUpdate}
       >
         {updating ? 'Updating…' : `Update from ${behind.branch}`}
       </button>
-      {shown && card && (
-        <BehindCard
-          key={card.titles.join('\n')}
-          id={id}
-          anchor={banner}
-          box={box}
-          card={card}
-          onEnter={() => window.clearTimeout(timer.current)}
-          onLeave={leave}
-        />
-      )}
+      {hover.shown && card && <BehindCard key={card.titles.join('\n')} card={card} hover={hover} />}
     </div>
   )
-}
-
-/**
- * The panel the line is in. The card stays clear of all of it, also of its edge, which the pointer drags to make the
- * panel wider, like to read the line on one line. And it stays in the part of the window that the panel is in, beside
- * the sidebar: over the chat, never over the sidebar, also when the chat is narrower than the card.
- */
-const besideOf = (line: HTMLElement) => {
-  const panel = line.closest('aside')
-  return panel && { clear: panel, within: line.closest('main') }
 }
 
 /**
@@ -156,27 +83,21 @@ const besideOf = (line: HTMLElement) => {
  * far behind the task is, as the owner chose on 2026-12-11: there it covers none of the files under the line. Only
  * without room there, like beside a panel as wide as the window or a chat narrower than the card, it opens under the
  * line. Each title takes two lines at most, and only as many titles as fit in the window are listed; the others are
- * counted with the rest. `box`: the card itself, for the line to know where it is.
+ * counted with the rest.
  */
 function BehindCard({
-  id,
-  anchor,
-  box,
   card,
-  onEnter,
-  onLeave,
+  hover,
 }: {
-  id: string
-  anchor: RefObject<HTMLDivElement | null>
-  box: RefObject<HTMLDivElement | null>
   card: NonNullable<ReturnType<typeof behindCard>>
-  onEnter: () => void
-  onLeave: () => void
+  hover: HoverCard<HTMLDivElement>
 }) {
+  const box = hover.card.ref
   const [fit, setFit] = useState(card.titles.length)
   const titles = card.titles.slice(0, fit)
   const more = moreLine(card.more + card.titles.length - titles.length)
-  const placement = usePlacement(anchor, box, { beside: besideOf, content: [...titles, more, card.note].join('\n') })
+  const content = [...titles, more, card.note].join('\n')
+  const placement = usePlacement(hover.line.ref, box, { beside: besidePanel, content })
   const placed = placement['data-popup'] !== undefined
   // One title less while it does not fit in the room it was placed in, before the window shows it.
   useLayoutEffect(() => {
@@ -184,15 +105,7 @@ function BehindCard({
     if (placed && element && fit > 1 && element.scrollHeight > element.clientHeight + 1) setFit(fit - 1)
   })
   return createPortal(
-    <div
-      ref={box}
-      id={id}
-      role="tooltip"
-      className={styles.behindCard}
-      {...placement}
-      onMouseEnter={onEnter}
-      onMouseLeave={onLeave}
-    >
+    <div className={styles.behindCard} {...hover.card} {...placement}>
       <p className={styles.behindHeading}>{card.heading}</p>
       <ul className={styles.behindTitles}>
         {titles.map((title, index) => (

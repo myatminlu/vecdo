@@ -40,11 +40,13 @@ import { bridge, pathOfFile } from '../engine.ts'
 import type { UsageAge } from '../new-conversation/plan.ts'
 import { isOfShell } from '../panel/terminal-keys.ts'
 import { Menu, type MenuRow } from '../parts/Menu.tsx'
+import { isInFront } from '../parts/pane.ts'
 import { AccountTile, Icon, KeyMark, PauseMark, Tile } from '../parts/parts.tsx'
 import { QuoteLine } from '../parts/QuoteLine.tsx'
 import { isSecondHalf } from '../parts/useMeant.ts'
 import { Viewer } from '../parts/Viewer.tsx'
 import { keysOf, shortcutOf } from '../shell/shortcuts.ts'
+import { TwoChats } from '../shell/two-chats.ts'
 import { OpenPreview } from '../task/file-preview.ts'
 import { REVEAL_LABEL } from '../task/places.tsx'
 import { useDictate } from '../voice/Dictate.tsx'
@@ -95,8 +97,9 @@ import { rememberedEffort } from './efforts.ts'
 import { LimitsMenu } from './LimitsMenu.tsx'
 import { keyLeft } from './limits.ts'
 import { composing, type EditorHandle, MessageEditor, type Range } from './MessageEditor.tsx'
-import { ModelMenu, type OwnChoice } from './ModelMenu.tsx'
+import { ModelMenu } from './ModelMenu.tsx'
 import { chipParts, inserted, rowKey, type Suggestion, typedAt } from './mentions.ts'
+import { type OwnChoice, OwnMenu, ownWords } from './OwnMenu.tsx'
 import { pastedTextFile, shouldAttachPastedText } from './paste.ts'
 import {
   chipInPlaceOf,
@@ -232,12 +235,12 @@ export function Ring({ left, low = left <= LOW_LEFT }: { left: number; low?: boo
 }
 
 /**
- * The composer that ⌘U and ⇧⌘U add to: the one with the keys, else the first on the screen, and while something is open
- * over the window only one in it, like Keep an idea.
+ * The composer that ⌘U and ⇧⌘U add to: the one with the keys, else the first on the screen, of two chats there the one in
+ * front, and while something is open over the window only one in it, like Keep an idea.
  */
 function takesFiles(): HTMLElement | null {
   const open = [...document.querySelectorAll<HTMLElement>('[data-takes-files]')].filter(
-    (composer) => composer.getClientRects().length > 0,
+    (composer) => composer.getClientRects().length > 0 && isInFront(composer),
   )
   const over = document.querySelector('[data-dim]')
   const here = over ? open.filter((composer) => over.contains(composer)) : open
@@ -253,6 +256,8 @@ export interface ComposerProps {
    */
   draftKey?: string
   placeholder: string
+  /** Whose chat this is, like the title of a task. It says so while another chat is on the screen too. */
+  whose?: string
   /** The account of the next message, `null` while none can be chosen. */
   account: Account | null
   /** Opens Accounts when there is no usable account for a new conversation. */
@@ -351,6 +356,7 @@ export function Composer({
   onText,
   draftKey,
   placeholder,
+  whose,
   account,
   onOpenAccounts,
   model,
@@ -381,6 +387,7 @@ export function Composer({
   const section = useRef<HTMLElement>(null)
   const filePicker = useRef<HTMLInputElement>(null)
   const openPreview = useContext(OpenPreview)
+  const writesTo = useContext(TwoChats) ? whose : undefined
   /** The chip whose menu is open, and the file of the message that the viewer shows. */
   const [chipMenu, setChipMenu] = useState<{ chip: Chip; element: HTMLElement } | null>(null)
   const chipAnchor = useRef<HTMLElement | null>(null)
@@ -411,7 +418,8 @@ export function Composer({
   const money = account?.kind === 'key' ? keyLeft(account) : null
   const accountButton = useRef<HTMLButtonElement>(null)
   const usageButton = useRef<HTMLButtonElement>(null)
-  const [menuOpen, setMenuOpen] = useState(false)
+  /** `'models'`: with the models beside it, where one that cannot be used says why. */
+  const [menuOpen, setMenuOpen] = useState<boolean | 'models'>(false)
   const [usage, setUsage] = useState<'limits' | 'usedUp' | null>(null)
   const [cursor, setCursor] = useState(0)
   const [asked, setAsked] = useState<Suggestion[]>([])
@@ -560,7 +568,7 @@ export function Composer({
   // has the keys of a menu that goes, but not those of the secret, whose last letters would stand in the message.
   const [over, setOver] = useState({ of: draftKey, menu: false })
   if (over.of !== draftKey) {
-    setOver({ of: draftKey, menu: menuOpen || adding || chipMenu !== null || viewing !== null })
+    setOver({ of: draftKey, menu: menuOpen !== false || adding || chipMenu !== null || viewing !== null })
     setKeeping(null)
     setChipMenu(null)
     setViewing(null)
@@ -742,10 +750,15 @@ export function Composer({
     return () => clearTimeout(timer)
   }, [bounces])
 
+  const closeMenu = () => {
+    setMenuOpen(false)
+    editor.current?.focus()
+  }
+
   /** What a shortcut opens where it can choose nothing: the way to an account while there is none, or the menu, with why. */
   const opened = useEffectEvent((barred: boolean) => {
     if (here.missing) here.open()
-    else if (barred) setMenuOpen(true)
+    else if (barred) setMenuOpen('models')
     return here.missing || barred
   })
   // ⌃⌘1 to ⌃⌘9 choose the model at that place of the menu. The order is the user's, so it never chooses by itself.
@@ -753,6 +766,7 @@ export function Composer({
     if (!picker) return
     const shortcut = (event: globalThis.KeyboardEvent) => {
       if (!event.ctrlKey || !event.metaKey || !/^[1-9]$/.test(event.key)) return
+      if (!isInFront(section.current)) return
       const { accounts, own } = picker
       const model = shownModels(accounts, picker.settings, own?.offered)[Number(event.key) - 1]
       // The same places as in every menu, also of one that cannot be used here.
@@ -857,7 +871,7 @@ export function Composer({
     <section
       ref={section}
       className={dropping ? `${styles.composer} ${styles.dropping}` : styles.composer}
-      aria-label="Message"
+      aria-label={writesTo ? `Message to ${writesTo}` : 'Message'}
       data-takes-files={chips ? '' : undefined}
       {...keepsKeys}
       onDragOver={(event) => {
@@ -930,6 +944,11 @@ export function Composer({
         </div>
       )}
       <ChipPeek hidden={chipMenu !== null} className={styles.input}>
+        {writesTo && !to && (
+          <p className={styles.writesTo} title={writesTo}>
+            To <b className={styles.writesToName}>{writesTo}</b>
+          </p>
+        )}
         {to && (
           <button
             type="button"
@@ -1196,8 +1215,8 @@ export function Composer({
             type="button"
             className={styles.account}
             aria-haspopup="menu"
-            aria-expanded={menuOpen}
-            title={picker?.own?.note}
+            aria-expanded={menuOpen !== false}
+            title={picker?.own && ownWords(picker.own)}
             onClick={() => picker && setMenuOpen(!menuOpen)}
           >
             {picker?.own && <span className={styles.own}>{picker.own.label}</span>}
@@ -1218,22 +1237,32 @@ export function Composer({
         ) : (
           <span className={styles.noAccount}>No account is signed in</span>
         )}
-        {menuOpen && picker && (
-          <ModelMenu
-            anchor={accountButton}
-            accounts={picker.accounts}
-            settings={picker.settings}
-            choice={picker.choice}
-            onChoose={picker.onChoose}
-            onOrder={picker.onOrder}
-            onAddAccount={picker.onAddAccount}
-            own={picker.own}
-            onClose={() => {
-              setMenuOpen(false)
-              editor.current?.focus()
-            }}
-          />
-        )}
+        {menuOpen !== false &&
+          picker &&
+          (picker.own ? (
+            <OwnMenu
+              anchor={accountButton}
+              accounts={picker.accounts}
+              settings={picker.settings}
+              choice={picker.choice}
+              onChoose={picker.onChoose}
+              onAddAccount={picker.onAddAccount}
+              own={picker.own}
+              shows={menuOpen === 'models' ? 'model' : null}
+              onClose={closeMenu}
+            />
+          ) : (
+            <ModelMenu
+              anchor={accountButton}
+              accounts={picker.accounts}
+              settings={picker.settings}
+              choice={picker.choice}
+              onChoose={picker.onChoose}
+              onOrder={picker.onOrder}
+              onAddAccount={picker.onAddAccount}
+              onClose={closeMenu}
+            />
+          ))}
         {permission}
         <span className={styles.space} />
         {/* It goes with the press on it, and what stands at the right of it stays where it is, like the microphone. */}

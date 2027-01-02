@@ -18,6 +18,7 @@ import { expect, onTestFinished, test, vi } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { makeKey, signText, TERMINAL_KEY, terminalSigner } from '../src/device-key.ts'
 import { type Engine, startEngine } from '../src/engine.ts'
+import { personTime } from '../src/vecdo-bot-board.ts'
 import {
   addAccount,
   appOf,
@@ -711,12 +712,12 @@ test('Vecdo Bot is turned on, let go on and given tasks only from an app, its st
     .then((all) => all.find(({ id }) => id === projectId) as Project)
   await saysNo(
     terminal.request('bot.hand', { workspaceId: workspace.id, to: true, until }),
-    'hand a task to Vecdo Bot until 2026-12-24 08:00',
+    `hand a task to Vecdo Bot until ${personTime(until)}`,
     true,
   )
   await saysNo(
     terminal.request('bot.handProject', { projectId, to: true, until }),
-    `hand ${name} to Vecdo Bot, with all tasks that begin there later until 2026-12-24 08:00`,
+    `hand ${name} to Vecdo Bot, with all tasks that begin there later until ${personTime(until)}`,
     true,
   )
   await saysNo(
@@ -726,7 +727,7 @@ test('Vecdo Bot is turned on, let go on and given tasks only from an app, its st
   )
   await saysNo(
     terminal.request('bot.handEverything', { to: true, until }),
-    'hand everything to Vecdo Bot, in every project and with what begins there later, which answers for you meanwhile, so that you are not asked until 2026-12-24 08:00',
+    `hand everything to Vecdo Bot, in every project and with what begins there later, which answers for you meanwhile, so that you are not asked until ${personTime(until)}`,
     true,
   )
   await saysNo(

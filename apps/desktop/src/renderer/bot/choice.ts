@@ -12,12 +12,11 @@ import {
 } from '@vecdo/protocol'
 import type { Picker } from '../composer/Composer.tsx'
 import type { Choice, ModelChoice } from '../composer/choice.ts'
-import type { Why } from '../composer/ModelMenu.tsx'
+import type { Why } from '../composer/SideMenus.tsx'
 
 // With what Vecdo Bot itself works, as the user chooses it in its composer, beside its chat and in its settings, which
-// are one choice (`BotSettings.worksOn`). The menu is that of every chat, as the owner asked on 2026-12-28, but only what the
-// engine would take can be chosen in it: a ticked account of Claude and an Opus of it, never a key. The rest is greyed
-// there and says why.
+// are one choice (`BotSettings.worksOn`) with one menu (`OwnMenu.tsx`). Only what the engine would take can be chosen in
+// it: a ticked account of Claude and an Opus of it, never a key. The rest is greyed there and says why.
 
 /** The accounts that it can work on itself, each with the models and efforts that it can work with. */
 export function botAccounts(accounts: readonly Account[], ticked: readonly string[]): Account[] {
@@ -69,13 +68,14 @@ export function botChoice(bot: VecdoBot, accounts: readonly Account[]): Choice |
   return next && account ? { account, model: next.model, effort: next.effort } : null
 }
 
+/** The chats of which one is that of the bot, for what it does now. */
+type Chats = readonly Pick<Chat, 'id' | 'lastTurn'>[]
+
+const lastTurnOf = (bot: VecdoBot, chats: Chats) => chats.find(({ id }) => id === bot.chatId)?.lastTurn
+
 /** What the user has to know about the choice now: that it works on something else, and that a turn goes on as it is. */
-export function choiceNotes(
-  bot: VecdoBot,
-  chats: readonly Pick<Chat, 'id' | 'lastTurn'>[],
-  accounts: readonly Account[],
-): string[] {
-  const last = chats.find(({ id }) => id === bot.chatId)?.lastTurn
+export function choiceNotes(bot: VecdoBot, chats: Chats, accounts: readonly Account[]): string[] {
+  const last = lastTurnOf(bot, chats)
   const { next } = bot
   const other =
     last?.status === 'running' &&
@@ -105,7 +105,7 @@ export function choiceWords(own: Pick<BotSettings, 'worksOn'>, choice: Choice | 
  * cannot be used. `ways`: the order of the models, which is one with that of the chats, and the ways to more accounts.
  */
 export function botPicker(
-  { bot, accounts, settings }: { bot: VecdoBot; accounts: Account[]; settings: Settings },
+  { bot, accounts, chats, settings }: { bot: VecdoBot; accounts: Account[]; chats: Chats; settings: Settings },
   onWorksOn: (worksOn: NonNullable<BotSettings['worksOn']> | null) => void,
   { onTick, ...ways }: Pick<Picker, 'onOrder' | 'onAddAccount'> & { onTick?: () => void } = {},
 ): Picker & Required<Pick<Picker, 'own'>> {
@@ -125,18 +125,15 @@ export function botPicker(
     ...ways,
     own: {
       label: 'Bot itself',
-      note: [
-        'The default of Vecdo Bot itself, from its next turn on: the same here, beside its chat and in its settings.',
-        'It works only with an Opus of Claude for now, its tasks with all that you tick.',
-        'Name an account for its tasks with @ in your message.',
-        bot.instead,
-      ]
-        .filter(Boolean)
-        .join(' '),
+      title: 'Account of Vecdo Bot itself',
+      detail: 'Your tasks keep their own accounts.',
+      instead: bot.instead ?? null,
+      works: lastTurnOf(bot, chats)?.status === 'running',
+      chosen: own?.worksOn?.accountId ?? null,
+      automatic: { detail: 'Most left', onPick: () => onWorksOn(null) },
       ...{ offered, notModel },
       notAccount: (account) => notAccount(account, ticked),
       only: { family: 'claude', why: 'Vecdo Bot itself works only with Claude for now' },
-      automatic: { chosen: !own?.worksOn, detail: 'Most left', onPick: () => onWorksOn(null) },
       onTick,
     },
   }

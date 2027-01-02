@@ -12,7 +12,7 @@ import type { Store } from './store.ts'
 import { lastNo } from './their-no.ts'
 import { isNew, ToldOnce } from './told-once.ts'
 import { BotRefused, type VecdoBot } from './vecdo-bot.ts'
-import { clock } from './vecdo-bot-board.ts'
+import { clock, personTime } from './vecdo-bot-board.ts'
 import { inLine, shortId } from './vecdo-bot-lines.ts'
 import { stateOf } from './vecdo-bot-pulls.ts'
 import { answersTo, asShown, isOwners, mayAsk, ownWords, typedBy, whoseWords } from './whose-words.ts'
@@ -124,12 +124,12 @@ export class StandingOrder {
       const no = this.#stoppedIn(chats)
       if (no !== null)
         return {
-          why: `You pressed Stop or said no there at ${clock(no)}, and your word for everything does not open that again.`,
+          why: `You pressed Stop or said no there at ${personTime(no)}, and your word for everything does not open that again.`,
         }
     }
     if (!this.#isRead(order))
       return {
-        why: `You have written so much to Vecdo Bot since ${clock(order.at)} that Vecdo cannot be sure any more what of it still counts.`,
+        why: `You have written so much to Vecdo Bot since ${personTime(order.at)} that Vecdo cannot be sure any more what of it still counts.`,
       }
     return order
   }
@@ -224,7 +224,7 @@ export class StandingOrder {
       this.#store.changeBot({ order: null })
       throw new BotRefused('The owner stopped or refused something after they wrote that, so it does not count.')
     }
-    const ends = everything.until === null ? 'until you take everything back' : `until ${clock(everything.until)}`
+    const ends = everything.until === null ? 'until you take everything back' : `until ${personTime(everything.until)}`
     const says = `Vecdo Bot finishes all that it leads now, ${ends}, as you wrote: “${inLine(withoutSecrets(from.text), 200)}”. That is also what goes live: it merges what is green, deploys and releases what is on the main branch, one after the other in each project. Stop, “Take everything back” or a word that it should not ends it at once.`
     this.#bot.says(says)
     this.#bot.noteAction('order', says, chatId)

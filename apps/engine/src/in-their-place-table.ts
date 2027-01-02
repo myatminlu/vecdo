@@ -370,7 +370,8 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
   'bot.leaveCard': inside('Put a card away'),
   'bot.log': looks('Read what Vecdo Bot did'),
   'bot.away': looks('Read what happened while the owner was away'),
-  'bot.awaySeen': asked('Put the card of what happened away'),
+  'bot.awaySeen': asked('Put away what happened while the owner was away'),
+  'user.here': inside('Say that the owner does something in the app'),
   'bot.notes': looks('Read the notes of Vecdo Bot'),
   'bot.note': itself('Write a note of Vecdo Bot'),
 

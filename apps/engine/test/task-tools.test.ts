@@ -141,6 +141,29 @@ test('an agent reads the projects, tasks and accounts without asking', async () 
   expect(await client.request('decision.list', {})).toEqual([])
 })
 
+test('a task is found by the name that the user sees and by the one that it was made with, and none is taken for another', async () => {
+  const { client, project, task } = await setup()
+  const called = async (made: string, title: string) => {
+    const workspace = await client.request('workspace.create', { id: randomUUID(), projectId: project.id, name: made })
+    return (await client.request('chat.create', { id: randomUUID(), workspaceId: workspace.id, title })).id
+  }
+  const board = await called('Three designs', 'Board as columns')
+  const here = await task('Overview')
+  // The list has the name that stands in the sidebar.
+  const tasks = await here.say(tool('list_tasks'))
+  expect(tasks).toContain(`- Board as columns (id ${board})`)
+  expect(tasks).not.toContain('Three designs')
+  const reads = (which: string) => here.say(tool('read_task', { task: which }))
+  for (const name of ['board as COLUMNS', 'Three designs', board])
+    expect(await reads(name)).toContain(`Board as columns (id ${board})`)
+  // Nobody can tell which of the two is meant once another one has the name that this one had.
+  const other = await called('Later', 'Three designs')
+  expect(await reads('Three designs')).toBe(
+    `Failed: Several tasks are or were called "Three designs": ${board} "Board as columns", ${other} "Three designs". Use the id.`,
+  )
+  expect(await reads(other)).toContain(`Three designs (id ${other})`)
+})
+
 test('what an agent splits off takes the model of the settings, unless the agent names one', async () => {
   const { client, task } = await setup()
   await client.request('settings.set', { splitDefaults: { echo: { model: 'echo', effort: 'low' } } })

@@ -1,0 +1,104 @@
+/* The menu of what Vecdo Bot itself works on (OwnMenu.tsx): whose account it is, then the accounts, then all else. */
+.menu {
+  composes: side from "./ModelMenu.module.css";
+  width: 340px;
+}
+
+/* It stays in sight while the rows under it scroll. */
+.head {
+  flex: none;
+  padding: 6px 10px 4px;
+}
+
+.title {
+  composes: main from "../type.module.css";
+  font: 600 14px / 24px var(--font-ui);
+}
+
+.detail {
+  composes: ui soft from "../type.module.css";
+}
+
+/* Why it works on something else than what is chosen. */
+.instead {
+  composes: meta from "../type.module.css";
+  display: flex;
+  gap: 8px;
+  padding-top: 6px;
+  color: var(--status-waiting);
+}
+
+.instead > :first-child {
+  flex: none;
+  margin-top: 3px;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  text-align: left;
+  outline: none;
+}
+
+.row:hover,
+.row[aria-checked="true"],
+.row[aria-expanded="true"] {
+  background: var(--bg-control);
+}
+
+.row[aria-disabled="true"]:hover {
+  background: transparent;
+}
+
+.row:disabled {
+  opacity: 0.4;
+}
+
+/* A row has the keys from the start, which only who uses them has to see. */
+.menu[data-keys] .row:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: -2px;
+}
+
+.tick {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 12px;
+  color: var(--status-done);
+}
+
+/* What is left of an account stays whole: its name is cut first. */
+.left {
+  composes: ui quiet from "../type.module.css";
+  flex: none;
+  white-space: nowrap;
+}
+
+.low {
+  color: var(--status-waiting);
+}
+
+/* They begin where the names of the rows do. */
+.tips {
+  composes: meta quiet from "../type.module.css";
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 2px 10px 4px 31px;
+}
+
+/* The letter that the user types, as it stands on a key. */
+.sign {
+  padding: 0 5px;
+  border: 1px solid var(--line-card);
+  border-radius: 5px;
+  font: 500 12px / 16px var(--font-ui);
+}

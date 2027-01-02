@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { Under } from '../shell/under.ts'
 
 // An answer to a decision, from the press until the engine has it. Its card says at once that it is on its way, however
 // busy the engine is, and goes only when the engine has decided it: a press never looks done before it is. It counts
@@ -67,7 +68,7 @@ export function useAnswering(id: string): { answer: string | null; late: boolean
 
 /**
  * Says why something did not work: in the chat where the user pressed it, and with its title over all pages where they
- * are elsewhere by then.
+ * are elsewhere by then, or another chat lies over it.
  */
 export function useProblemOf(
   chat: { id: string; title: string },
@@ -75,12 +76,14 @@ export function useProblemOf(
   elsewhere: ((note: string) => void) | undefined,
 ): (problem: string) => void {
   const shown = useRef<string | null>(null)
+  const under = useContext(Under)
   useLayoutEffect(() => {
+    if (under) return
     shown.current = chat.id
     return () => {
       shown.current = null
     }
-  }, [chat.id])
+  }, [chat.id, under])
   return (problem) =>
     shown.current === chat.id ? here(problem) : elsewhere?.(`Your answer in “${chat.title}” did not go. ${problem}`)
 }

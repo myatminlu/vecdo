@@ -1,0 +1,115 @@
+/* The head of the chat in the panel, as high as the tabs of a page, with a line under it. */
+.head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 46px;
+  padding: 0 8px 0 14px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.title {
+  composes: uiStrong main cut from "../type.module.css";
+  flex: 0 1 auto;
+  margin: 0;
+  line-height: 30px;
+}
+
+.project {
+  composes: meta quiet cut from "../type.module.css";
+  flex: 0 3 auto;
+}
+
+.space {
+  flex: 1;
+}
+
+.rename {
+  flex: 1000;
+  min-width: 0;
+}
+
+.button {
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  transition: background-color var(--motion-fast) ease;
+}
+
+.button + .button {
+  margin-left: -6px;
+}
+
+/* To the chat before: the same chevron, turned round, close to the edge. */
+.back {
+  composes: button;
+  margin-left: -8px;
+}
+
+.back > * {
+  transform: rotate(180deg);
+}
+
+.whole {
+  composes: uiMedium main from "../type.module.css";
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  padding: 0 11px 0 9px;
+  border: 1px solid var(--line-card);
+  border-radius: 8px;
+  background: var(--bg-raised);
+  white-space: nowrap;
+  transition:
+    background-color var(--motion-fast) ease,
+    border-color var(--motion-fast) ease;
+}
+
+.whole + .button {
+  margin-left: -4px;
+}
+
+.button:hover,
+.button[aria-expanded="true"] {
+  background: var(--bg-control);
+}
+
+.whole:hover {
+  border-color: var(--line-focus);
+  background: var(--bg-control);
+}
+
+.button:focus-visible,
+.whole:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: -2px;
+}
+
+/* Something new in the tools that are closed, like what an agent did in the browser. */
+.dot {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  display: grid;
+  place-items: center;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--bg-panel);
+  pointer-events: none;
+}
+
+:root[data-motion="less"] .button,
+:root[data-motion="less"] .whole {
+  transition: none;
+}

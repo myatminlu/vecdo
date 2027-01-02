@@ -18,7 +18,7 @@ import { useSame } from './same.ts'
 // The tasks as their names stand above what Vecdo Bot says of them, as the owner chose on 2026-12-30. Which task that is comes
 // only from what the engine knows: the tasks that it woke the bot for, by their ids, and those that made a pull request to
 // which a passage links, by its whole address. A name in the words of an agent never makes one, because two tasks can have
-// the same name, and any text can have one in it.
+// the same name, and any text can have one in it: an agent that means a task links to its id (linked-tasks.ts).
 
 export interface NamedTask {
   title: string
@@ -48,36 +48,40 @@ export interface NamedTasks {
   pulls: Readonly<Record<string, readonly string[]>>
 }
 
-type Known = Readonly<{ projects: Project[]; workspaces: Workspace[]; chats: Chat[] }>
+export type Known = Readonly<{ projects: Project[]; workspaces: Workspace[]; chats: Chat[] }>
 
-export function namedTasks({ projects, workspaces, chats }: Known, now = Date.now()): NamedTasks {
+/** All tasks, and what each of them is for who reads its name. */
+export function namesOf({ projects, workspaces, chats }: Known) {
   const nameOf = new Map(projects.map(({ id, name }) => [id, name]))
   const all = tasksOf(workspaces, chats)
   const sameName = new Map<string, Task[]>()
   for (const task of all) sameName.set(task.chat.title, [...(sameName.get(task.chat.title) ?? []), task])
-  const besideOf = ({ workspace, chat }: Task): string | null => {
+  const besideOf = ({ workspace, chat }: Task, now: number): string | null => {
     const others = (sameName.get(chat.title) ?? []).filter((one) => one.workspace.id !== workspace.id)
     if (others.length === 0) return null
     const project = nameOf.get(workspace.projectId)
     if (project && others.every((one) => one.workspace.projectId !== workspace.projectId)) return project
     return workspace.branch ?? `began ${atTime(workspace.createdAt, now)}`
   }
-  const tasks = Object.fromEntries(
-    all.map((task): [string, NamedTask] => {
-      const { workspace, chat } = task
-      const { status, waitingFor, rests, lined, pulls = [] } = chat
-      const project = nameOf.get(workspace.projectId)
-      const away = workspace.archivedAt !== null ? 'Archived' : isHidden(task) ? 'Hidden' : null
-      const is = {
-        ...{ title: chat.title, beside: besideOf(task), is: markOf(chat), pulls },
-        where: [...(project ? [project] : []), ...(away ? [away] : [])],
-        // Without what changes with each word that its agent writes.
-        stands: { status, waitingFor, rests, lined, lastTurn: null, updatedAt: 0, state: stateOf(chat) },
-      }
-      return [workspace.id, is]
-    }),
-  )
-  return { tasks, pulls: madeBy(workspaces, chats) }
+  const named = (task: Task, now = Date.now()): NamedTask => {
+    const { workspace, chat } = task
+    const { status, waitingFor, rests, lined, pulls = [] } = chat
+    const project = nameOf.get(workspace.projectId)
+    const away = workspace.archivedAt !== null ? 'Archived' : isHidden(task) ? 'Hidden' : null
+    return {
+      ...{ title: chat.title, beside: besideOf(task, now), is: markOf(chat), pulls },
+      where: [...(project ? [project] : []), ...(away ? [away] : [])],
+      // Without what changes with each word that its agent writes.
+      stands: { status, waitingFor, rests, lined, lastTurn: null, updatedAt: 0, state: stateOf(chat) },
+    }
+  }
+  return { all, named }
+}
+
+export function namedTasks(known: Known, now = Date.now()): NamedTasks {
+  const { all, named } = namesOf(known)
+  const tasks = Object.fromEntries(all.map((task): [string, NamedTask] => [task.workspace.id, named(task, now)]))
+  return { tasks, pulls: madeBy(known.workspaces, known.chats) }
 }
 
 /** Which tasks made each pull request. The main chat of a task shows that one too, and has not made it. */

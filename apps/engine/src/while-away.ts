@@ -85,46 +85,54 @@ interface Task {
 
 /**
  * What happened while everything was handed over, `null` when there was no such time or the user has put it away. `since`:
- * what is counted, like finished tasks, only since then, as for the summary of a day. What went wrong and is still so is
- * always told whole. `news`: whether anything happened since then. That tasks work on is none by itself.
+ * what is counted, like finished tasks, only since then, as for the summary of a day. `until`: and only as it was then,
+ * like when they came back (here.ts). What went wrong and is still so is always told whole. `news`: whether anything
+ * happened since then. That tasks work on is none by itself.
  */
 export function whileAway(
   store: Store,
   known: KnownNow,
   now: number,
   since?: number,
+  until?: number,
 ): { away: BotAway; news: boolean } | null {
   const { time, turnedOff, tidied } = store.getAway()
   const { chatId: botId, everything } = store.getBot()
   if (!time || !botId) return null
   const open = time.to === null && store.handedEverything(now) !== null
+  const end = Math.max(time.from, Math.min(now, time.to ?? everything?.until ?? now))
   const from = Math.max(time.from, since ?? time.from)
-  const to = Math.max(from, Math.min(now, time.to ?? everything?.until ?? now))
+  const to = Math.max(from, Math.min(end, until ?? end))
   const isIn = (at: number) => at >= from && at <= to
 
   const kept = time.to === null ? (everything?.kept ?? []) : time.kept
-  const { tasks, covers, isCovered } = coveredBy(store, botId, kept, to)
+  const { tasksAt, covers, isCovered } = coveredBy(store, botId, kept)
+  const tasks = tasksAt(end)
   const told = troubleOf(store, known, tasks, { botId, time, tidied, now })
   const besides = [
     ...automationsOff(store, turnedOff, { since: time.since, covers }),
     ...followUpsLost(store, tasks, time.since),
-    ...keysNearlyUsed(store, from, to),
-  ]
-  const trouble = [...told.trouble, ...besides].toSorted(
+    // For the user it goes on until they put it away, and a summary tells it of its own day.
+    ...keysNearlyUsed(store, until === undefined ? from : time.from, end),
+  ].map((one) => ({ ...one, alone: true }))
+  const trouble: AwayTrouble[] = [...told.trouble, ...besides].toSorted(
     (a, b) => TONES.indexOf(a.tone) - TONES.indexOf(b.tone) || b.at - a.at,
   )
   const of = (tone: AwayTrouble['tone']) => trouble.filter((one) => one.tone === tone).length
-  // What went wrong never pushes what they have to decide out of the list.
-  const [wrong, yours] = [
-    trouble.filter(({ tone }) => tone !== 'yours').slice(0, LISTED),
-    trouble.filter(({ tone }) => tone === 'yours').slice(0, LISTED),
-  ]
+  // What went wrong never pushes what they have to decide out of the list, nor what no other list has.
+  const wrong = trouble.filter(({ tone }) => tone !== 'yours')
+  const cut = new Set([...wrong.filter(({ alone }) => alone), ...wrong.filter(({ alone }) => !alone)].slice(LISTED))
+  const yours = trouble.filter(({ tone }) => tone === 'yours').slice(0, LISTED)
 
-  // Each task once, whatever happened in it: what is wrong counts first, then what goes on.
-  const done = tasks.filter(({ workspace, turn }) => {
-    if (told.open.has(workspace.id)) return false
-    return turn.status === 'finished' && turn.endedAt !== null && turn.endedAt >= from
+  // Each task once, whatever happened in it: what is wrong counts first, then what goes on. With which one somebody went on
+  // after that time, it is told as it was then, so that the number does not get less while they look at them.
+  const ended = (to === end ? tasks : tasksAt(to)).filter(({ workspace, turn, isLast }) => {
+    if (isLast && told.open.has(workspace.id)) return false
+    // One that began in that time may have ended after everything was the user's again, but not after they came back.
+    return turn.status === 'finished' && (turn.endedAt ?? 0) >= from && (turn.endedAt ?? 0) <= (until ?? now)
   })
+  const wentOn = store.endsOf(ended.filter(({ isLast }) => !isLast).map(({ turn }) => turn.id))
+  const done = ended.filter(({ turn, isLast }) => isLast || against(wentOn.get(turn.id) ?? [], []).length === 0)
   const finished = placesOf(done.filter(({ workspace }) => !workspace.automationId))
   const runs = placesOf(done.filter(({ workspace }) => workspace.automationId))
 
@@ -148,13 +156,15 @@ export function whileAway(
   const others = questions.filter((decision) => !decision.byBot && chatIds.has(decision.chatId))
 
   const aside = store.listAside(Number.MAX_SAFE_INTEGER)
-  const leftOut = store.listLeftOut(Number.MAX_SAFE_INTEGER, from).filter(({ chatId }) => chatIds.has(chatId))
+  const leftOut = store
+    .listLeftOut(Number.MAX_SAFE_INTEGER, from)
+    .filter(({ chatId, aside }) => chatIds.has(chatId) && isIn(aside?.at ?? from))
   const spent = store.spentBetween(from, to).reduce((sum, { usd }) => sum + usd, 0)
   const bot = botStands(store, known, time)
   const away: BotAway = {
-    ...{ from, to, open, bot },
+    ...{ from, to, open, since: time.from, at: end, bot },
     ...{
-      trouble: [...wrong, ...yours],
+      trouble: [...wrong.filter((one) => !cut.has(one)), ...yours],
       troubles: { failed: of('failed'), stands: of('stands'), look: of('look'), yours: of('yours') },
     },
     before: told.before,
@@ -193,7 +203,7 @@ export function whileAway(
 }
 
 /** The tasks that were not asked about in that time, as `Store.withoutAsking` tells it, each chat with its last turn then. */
-function coveredBy(store: Store, botId: string, kept: string[], to: number) {
+function coveredBy(store: Store, botId: string, kept: string[]) {
   const workspaces = new Map(store.listWorkspaces().map((workspace) => [workspace.id, workspace]))
   const chats = store.listChats().filter(({ id }) => id !== botId)
   const places = new Map(chats.map(({ id, workspaceId }) => [id, workspaceId]))
@@ -201,16 +211,17 @@ function coveredBy(store: Store, botId: string, kept: string[], to: number) {
   const covered = unaskedTasks([...workspaces.values()], {
     ...{ botId, projects, placeOf: (chatId) => places.get(chatId), everything: { kept } },
   })
-  const tasks = chats.flatMap((chat): Task[] => {
-    const workspace = workspaces.get(chat.workspaceId)
-    if (!workspace || !covered.has(workspace.id)) return []
-    const last = chat.lastTurn
-    const turn = last && last.createdAt <= to ? last : last && turnBefore(store, chat, to)
-    return turn ? [{ workspace, chat, turn, isLast: turn.id === last?.id }] : []
-  })
   const names = new Map(projects.map(({ id, name }) => [id, name]))
   return {
-    tasks: tasks.map((task) => ({ ...task, project: names.get(task.workspace.projectId) ?? null })),
+    tasksAt: (to: number): Told[] =>
+      chats.flatMap((chat) => {
+        const workspace = workspaces.get(chat.workspaceId)
+        if (!workspace || !covered.has(workspace.id)) return []
+        const last = chat.lastTurn
+        const turn = last && last.createdAt <= to ? last : last && turnBefore(store, chat, to)
+        const project = names.get(workspace.projectId) ?? null
+        return turn ? [{ workspace, chat, turn, isLast: turn.id === last?.id, project }] : []
+      }),
     isCovered: (workspaceId: string) => covered.has(workspaceId),
     /** The name of a project that was handed over with everything, `null` for one that was not. */
     covers: (projectId: string): string | null => {

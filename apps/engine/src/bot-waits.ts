@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { GitHub } from './github.ts'
 import type { Store } from './store.ts'
-import { clock } from './vecdo-bot-board.ts'
+import { clock, personTime } from './vecdo-bot-board.ts'
 import { inLine } from './vecdo-bot-lines.ts'
 import { stateOf } from './vecdo-bot-pulls.ts'
 
@@ -44,13 +44,9 @@ export interface Wait {
 
 type Sees = Pick<GitHub, 'pullRequestOf' | 'ci' | 'releases'>
 
-/** A time as a person says it, because the user reads what happened too, like "Dec 28, 8:00 AM". */
-export const personTime = (at: number): string =>
-  new Date(at).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
-
-/** What it waits for, in words. */
-export function waitWords(what: WaitFor): string {
-  if ('at' in what) return clock(what.at)
+/** What it waits for, in words. `time`: how it says one, which the bot reads in another way than the user. */
+export function waitWords(what: WaitFor, time: (at: number) => string = clock): string {
+  if ('at' in what) return time(what.at)
   const repo = inLine(what.repo, 80)
   if ('release' in what) return `the next release of ${repo}`
   return `#${what.pull} of ${repo} is ${what.is === 'green' ? 'green, merged or closed' : 'merged or closed'}`

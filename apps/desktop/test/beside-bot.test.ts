@@ -83,7 +83,7 @@ async function withBot(tasks: Task[], { waiting = [] as Decision[] } = {}) {
     await settle()
   }
   const focused = () => document.activeElement
-  return { ...window, engine, beside, line, inSidebar, esc, toggle, focused }
+  return { ...window, engine, beside, chatBeside: window.beside, line, inSidebar, esc, toggle, focused }
 }
 
 test('how many need the user stands above the message box, beside it and in the sidebar, as the same number', async () => {
@@ -203,17 +203,21 @@ test('an open question of its tasks in the chat says what to do next already, an
   expect(line()?.textContent).toBe('1 task needs youColoursSee')
 })
 
-test('a press on a task opens its chat, and the Board with all of them is one press away', async () => {
-  const { holder, beside, toggle, open, composer } = await withBot([ends('b', 'Footer', 'Merge #12?')])
+test('a press on a task shows its chat beside that of the bot, and the Board with all is one press away', async () => {
+  const { holder, beside, chatBeside, toggle, open, composer } = await withBot([ends('b', 'Footer', 'Merge #12?')])
   await toggle('Open the Board')
   expect(holder.querySelector('[data-column="needs"]')?.textContent).toContain('Footer')
-  expect([beside(), composer()]).toEqual([null, null])
+  // The chat goes along to its end, and this list does not, because the Board has all of it (bot-on-board.test.ts).
+  const atEnd = holder.querySelector('section[aria-label="The chat of Vecdo Bot"]')
+  expect([beside(), atEnd?.contains(composer())]).toEqual([null, true])
   await open('Vecdo Bot')
   await act(async () => beside()?.querySelector<HTMLElement>('[data-card]')?.click())
   await settle()
-  expect(beside()).toBeNull()
-  expect(composer()).not.toBeNull()
-  expect(holder.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toContain('Footer')
+  expect(chatBeside()).toBe('The chat of “Footer”')
+  // What the user looked at is still there, and each box says to whom it writes.
+  expect(beside()).not.toBeNull()
+  const boxes = [...holder.querySelectorAll('section[aria-label^="Message"]')]
+  expect(boxes.map((one) => one.getAttribute('aria-label'))).toEqual(['Message to Vecdo Bot', 'Message to Footer'])
 })
 
 test('that everything is handed over stands beside the chat and no more over it, where what holds the bot still does', async () => {

@@ -368,6 +368,10 @@ export type Tokens = z.infer<typeof Tokens>
 export const Job = z.object({ id: z.string(), title: z.string(), since: z.int(), works: z.literal(true).optional() })
 export type Job = z.infer<typeof Job>
 
+/** A pull request that is over, by its name in the chat of a task, like "#12". */
+export const PullOver = z.object({ name: z.string(), state: z.enum(['merged', 'closed']), at: z.int() })
+export type PullOver = z.infer<typeof PullOver>
+
 export const AgentEvent = z.discriminatedUnion('type', [
   // The account has taken up the conversation, a new one or one that another account has started.
   z.object({ type: z.literal('session.started'), nativeSessionId: z.string() }),
@@ -417,6 +421,8 @@ export const AgentEvent = z.discriminatedUnion('type', [
     // What the answer before it asked and does not wait for the user any more, each in its words: the pull request that it
     // was about is over, as GitHub says, or they put it away. Only the engine writes it, by what it measured itself.
     settles: z.array(z.string()).min(1).optional().catch(undefined),
+    // The pull requests by which it is settled, as GitHub says: a card that asked it has one line of it then.
+    over: z.array(PullOver).min(1).optional().catch(undefined),
     // The user ended the work here, or lets it rest, or took that back, with what stayed as it was.
     enough: EnoughNote.optional().catch(undefined),
     // What the work here left running, like a server: whether Vecdo stopped it, or that it still runs.
@@ -1145,6 +1151,10 @@ export const TurnEvent = z.discriminatedUnion('type', [
     folders: z.array(SharedFolder).optional(),
     chips: z.array(TextChip).optional(),
   }),
+  // What the agent says next answers these messages of the user, and not the others beside them: Vecdo Bot answers each of
+  // several by itself, as the owner asked on 2027-01-01. It only says which ones, and the engine takes their words from its
+  // database (answers-apart.ts). `alone`: there was nothing else that it could be about, so no client says it above it.
+  z.object({ type: z.literal('answer.begins'), to: z.array(Quote).min(1), alone: z.literal(true).optional() }),
   // A file that the agent showed the user, like a screenshot of the app it tested, a video or a PDF. It is kept with
   // the files of the chat, which clients read with attachment.read. `from`: the whole path of the agent's file, the
   // original, which `workspace.locate` finds for Show in Finder. Chats from before it have none.
@@ -2838,6 +2848,10 @@ export const DeciderItem = z.object({
   point: z.string().nullable().optional(),
   /** Whether the agent has something to do right away by the answer. Not when it is to wait or not to do it. Older engines do not say it. */
   now: z.boolean().optional(),
+  /** The pull request whose merge is all that it asks, where its agent named one (`pull` of a point of its status). */
+  pull: z.string().optional().catch(undefined),
+  /** What it asked is over, as GitHub says (`settles` of a notice), so that it waits for nobody any more. */
+  over: z.literal(true).optional().catch(undefined),
 })
 export type DeciderItem = z.infer<typeof DeciderItem>
 
@@ -3478,7 +3492,13 @@ export type Manages = z.infer<typeof Manages>
 export const Workspace = z.object({
   id: Id,
   projectId: Id,
+  /**
+   * How the task is called: like its first chat, which is the name that the user sees everywhere, in one line of plain
+   * words. Agents hear this one, so that they and the user mean the same task by it.
+   */
   name: z.string(),
+  /** How it was called when it was made, where that is another name, for whoever looks for it by that. */
+  formerName: z.string().optional(),
   branch: z.string(),
   path: z.string(),
   /** The commit it started from. `null` for workspaces of older versions. */
@@ -4164,7 +4184,7 @@ export const Chat = z.object({
    * engines do not say it.
    */
   unguarded: z.literal(true).optional(),
-  /** When a turn last started or ended, or a decision was asked or answered. For "2m ago" in a list. */
+  /** When a turn last started or ended, or a decision was asked or answered. What a list shows is more: `latestOf`. */
   updatedAt: z.int(),
   /**
    * With what it goes on instead of what its last turn used, as the user chose while nothing worked there or while a step
@@ -4244,6 +4264,15 @@ export function stateOf({ status, lastTurn, waitingFor, rests, lined, updatedAt:
   if (status === 'interrupted') return is('problem', 'Cut off when Vecdo ended')
   return is(IS_OF[status], null, { detail: status === 'failed' ? (lastTurn?.failure?.message ?? null) : null })
 }
+
+/**
+ * When something last happened in the task of a chat: its agent began, asked, answered or ended, somebody answered it, or how
+ * it stands changed, like when its pull request went in. Every list that says how long ago that is, or has the newest first,
+ * goes by this, as the owner asked on 2027-01-02: the sidebar went by when a turn or a question began or ended, and the Board
+ * by since when a task stands so, and the same task had "20m" in one and "8m" in the other. What an agent writes and runs
+ * while it works is none of it, so nothing moves in a list for that.
+ */
+export const latestOf = (chat: Stood): number => Math.max(chat.updatedAt, chat.rests?.since ?? 0, stateOf(chat).at)
 
 /**
  * Whether the lists leave a task out, the same in every client: the user hid it. One that came to need them after that, or
@@ -5220,9 +5249,10 @@ export const VecdoBot = z.object({
     .optional(),
   /**
    * The time in which everything was handed over and which the user has not put away yet (`bot.awaySeen`), also after it
-   * is over: what happened in it is in `bot.away`. `to`: `null` while it goes on. Older engines do not say it.
+   * is over: what happened in it is in `bot.away`. `to`: `null` while it goes on. `back`: when the user came back last, so
+   * that the numbers are of another time from then on. Older engines do not say it, nor `back`.
    */
-  away: z.object({ from: z.int(), to: z.int().nullable() }).nullable().optional(),
+  away: z.object({ from: z.int(), to: z.int().nullable(), back: z.int().nullable().optional() }).nullable().optional(),
   /** The last summary of a day, for clients to tell once. Older engines do not say it. */
   told: BotTold.nullable().optional(),
   /**
@@ -6322,6 +6352,11 @@ export const methods = {
    * time, or the user has put it away.
    */
   'bot.away': { params: z.object({}), result: BotAway.nullable() },
+  /**
+   * The user does something in an app, which says so now and then and not what: what happened while they were away is
+   * counted by it (`BotAway.from`). It is kept as the last times alone, and only while there is something to tell of that.
+   */
+  'user.here': { params: z.object({}), result: z.object({}) },
   /** "Got it": the user has seen what happened until `to`, so that the next one begins there. */
   'bot.awaySeen': { params: z.object({ to: z.int() }), result: VecdoBot },
   /**
@@ -6872,6 +6907,7 @@ export * from './left.ts'
 export * from './left-out.ts'
 export * from './left-running.ts'
 export * from './memory.ts'
+export * from './not-answered.ts'
 export * from './part.ts'
 export * from './permission.ts'
 export * from './phone.ts'
@@ -6881,4 +6917,5 @@ export * from './schedule.ts'
 export * from './secrets.ts'
 export * from './state.ts'
 export * from './status.ts'
+export * from './task-links.ts'
 export * from './voice.ts'

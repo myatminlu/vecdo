@@ -45,8 +45,9 @@ test('once a day in the morning the user is told what happened, never twice, and
 
   time.ahead += 12 * HOUR + MINUTE
   await vi.waitFor(() => expect(summedOf(chat.events)).toHaveLength(1), PATIENTLY)
+  // A name is told in plain words, whatever was written in it (`asName`).
   expect(summedOf(chat.events)[0]).toMatch(
-    /^What happened in the last 21 h while you were not asked, from .+ 12:\d\d to .+ 09:\d\d: 1 failed, 1 task finished\. “Broke \*\*it\*\*”: Failed\.$/,
+    /^What happened in the last 21 h while you were not asked, from \w+ \d+, 12:\d\d\sPM to \w+ \d+, 9:\d\d\sAM: 1 failed, 1 task finished\. “Broke it”: Failed\.$/,
   )
   // What an app shows as a notification has no word of a task.
   const { told } = await get()
@@ -64,7 +65,7 @@ test('once a day in the morning the user is told what happened, never twice, and
   await has('Later', 'finished')
   time.ahead += DAY
   await vi.waitFor(() => expect(summedOf(chat.events)).toHaveLength(2), PATIENTLY)
-  expect(summedOf(chat.events)[1]).toContain(': 1 failed, 1 task finished. “Broke **it**”: Failed.')
+  expect(summedOf(chat.events)[1]).toContain(': 1 failed, 1 task finished. “Broke it”: Failed.')
   expect((await get()).told?.at).toBeGreaterThan(told?.at ?? 0)
 })
 
@@ -110,6 +111,8 @@ test('the card counts until the user puts it away, and nothing of it is lost by 
   await has('Broke', 'failed')
   await decided('Which?', ({ status }) => status === 'answered')
   await has('Asks', 'finished')
+  // They were there when they handed it over, and have not been since.
+  time.ahead += HOUR
   const first = await awayOf(world)
   expect(first).toMatchObject({
     ...{ open: true, finished: 1, troubles: { failed: 1, stands: 0, look: 0 }, bot: null },
@@ -134,9 +137,9 @@ test('the card counts until the user puts it away, and nothing of it is lost by 
   // Seen until then, once, also when a client asks again.
   time.ahead += MINUTE
   const to = first?.to ?? 0
-  expect((await seen(world, to)).away).toEqual({ from: to, to: null })
-  expect((await seen(world, to)).away).toEqual({ from: to, to: null })
-  expect((await seen(world, 1)).away).toEqual({ from: to, to: null })
+  expect((await seen(world, to)).away).toMatchObject({ from: to, to: null })
+  expect((await seen(world, to)).away).toMatchObject({ from: to, to: null })
+  expect((await seen(world, 1)).away).toMatchObject({ from: to, to: null })
   expect(await awayOf(world)).toMatchObject({ from: to, finished: 0, trouble: [], before: 1 })
   await start(broke.id, 'Hello')
   await has('Broke', 'finished')
@@ -146,13 +149,76 @@ test('the card counts until the user puts it away, and nothing of it is lost by 
   time.ahead += MINUTE
   await handEverything(false)
   const { away } = await get()
-  expect(away).toEqual({ from: to, to: expect.any(Number) })
+  expect(away).toMatchObject({ from: to, to: expect.any(Number) })
   time.ahead += DAY
   await restart()
   expect(await awayOf(world)).toMatchObject({ open: false, to: away?.to, finished: 1 })
   expect((await seen(world, (away?.to ?? 0) - 1)).away).not.toBeNull()
   expect((await seen(world, Date.now())).away).toBeNull()
   expect(await awayOf(world)).toBeNull()
+})
+
+test('their app says when they are there, so the card is of the last night and not of the week since they handed it over', async () => {
+  const world = await unasked({ delays: AT_ONCE })
+  const { task, has, tell, get, clock: time, client, restart } = world
+  const isHere = () => client().request('user.here', {})
+  const span = async () => {
+    const away = await awayOf(world)
+    return away && { hours: (away.to - away.from) / HOUR, finished: away.finished, open: away.open }
+  }
+  const { away: began } = await get()
+  // They pressed it, so they were there, and nothing that happens before they go is told as if they had been away.
+  await task('While they look', 'Hello')
+  await has('While they look', 'finished')
+  expect([began?.back, await span()]).toEqual([began?.from, { hours: 0, finished: 0, open: true }])
+  // Six days on which they worked with it, each with a night.
+  for (let day = 0; day < 6; day++) {
+    for (let hour = 0; hour < 3; hour++) {
+      await isHere()
+      time.ahead += 20 * MINUTE
+    }
+    await isHere()
+    time.ahead += 8 * HOUR
+  }
+  await task('At night', 'Hello')
+  await has('At night', 'finished')
+  // Nobody came back yet, like for another window of theirs.
+  expect((await span())?.hours).toBeCloseTo(8, 1)
+  await isHere()
+  await vi.waitFor(async () => expect((await get()).away?.back).toBeGreaterThan((began?.back ?? 0) + DAY), PATIENTLY)
+  expect(await span()).toMatchObject({ hours: expect.closeTo(8, 1), finished: 1 })
+
+  // Now they work, and it stays what it was, also after a restart, until they put it away.
+  const before = await awayOf(world)
+  time.ahead += 20 * MINUTE
+  await isHere()
+  await task('By day', 'Hello')
+  await has('By day', 'finished')
+  await tell('Go on.', 'Yes.')
+  await restart()
+  await isHere()
+  const now = await awayOf(world)
+  expect(now).toMatchObject({ from: before?.from, to: before?.to, finished: 1, since: began?.from })
+  expect(now?.at).toBeGreaterThan(before?.to ?? 0)
+  expect((await seen(world, now?.at ?? 0)).away).toMatchObject({ from: now?.at, to: null })
+  expect(await span()).toEqual({ hours: 0, finished: 0, open: true })
+})
+
+test('that they are there is kept only while there is something to tell them, and is nothing that they asked for', async () => {
+  const world = await setup({ answers: true, delays: AT_ONCE })
+  const { tell, get, client, clock: time } = world
+  const { handEverything } = hands(world)
+  const isHere = () => client().request('user.here', {})
+  await tell('Hello', 'Hi')
+  expect([await isHere(), (await get()).away]).toEqual([{}, null])
+  await handEverything(true)
+  time.ahead += 2 * HOUR
+  await isHere()
+  const { away } = await get()
+  expect((away?.back ?? 0) - (away?.from ?? 0)).toBeGreaterThanOrEqual(2 * HOUR)
+  await handEverything(false)
+  await seen(world, Date.now())
+  expect([await isHere(), (await get()).away]).toEqual([{}, null])
 })
 
 test('a time in which nothing ran is told, and why Vecdo Bot itself does nothing, also at the end of a night', async () => {
@@ -274,7 +340,7 @@ test('what they never put away stays in the chat when they hand everything over 
   await handEverything(true)
   await vi.waitFor(() => expect(summedOf(chat.events)).toHaveLength(1), PATIENTLY)
   expect(summedOf(chat.events)[0]).toMatch(
-    /^What happened in 3 h while you were not asked, from .+ 12:\d\d to .+ 15:\d\d: 1 failed, nothing ran for 3 h, 1 task finished, 1 task still works\. “Broke”: Failed\.$/,
+    /^What happened in 3 h while you were not asked, from \w+ \d+, 12:\d\d\sPM to \w+ \d+, 3:\d\d\sPM: 1 failed, nothing ran for 3 h, 1 task finished, 1 task still works\. “Broke”: Failed\.$/,
   )
   // They are here, so nothing calls them. The new card counts anew, and does not forget what is still wrong.
   expect((await get()).told).toBeNull()
@@ -390,7 +456,7 @@ test('a hand-over whose signature counts no more ends, so that the days in which
 
 test('what Vecdo Bot allowed is counted, and nothing that a task says of itself is', async () => {
   const world = await unasked({ gate: { sampled: () => false } })
-  const { plan, task, has, decided, client } = world
+  const { plan, task, has, decided, client, clock: time } = world
   plan.answers.push([{ answer: PERMISSION.once }])
   await client().request('settings.set', { askBefore: { push: true, publish: true, branch: true, backedUp: false } })
   await task('Shop', 'run git push -u origin HEAD')
@@ -398,6 +464,7 @@ test('what Vecdo Bot allowed is counted, and nothing that a task says of itself 
   await has('Shop', 'finished')
   await task('Proud', 'All 12 tests are green, 3 pull requests merged and nothing failed.')
   await has('Proud', 'finished')
+  time.ahead += HOUR
   expect(await awayOf(world)).toMatchObject({
     ...{ finished: 2, allowed: { all: 1, kept: 0, undo: 0 }, aside: 0, spent: 0 },
     pulls: { green: 0, merged: 0, at: null },

@@ -71,3 +71,26 @@ function sectionsOf(answer: string | null): StatusSection[] {
   const json = lastStatusJson(answer ?? '')
   return (json === null ? null : readStatus(json)) ?? []
 }
+
+/** So many letters of a question are enough to know it by: a long one is written down cut (`wordsOf` of the engine). */
+const KNOWN_BY = 400
+/** A question by its letters and digits alone, whatever signs, spaces and capitals it has where it was written again. */
+const lettersOf = (text: string): string =>
+  text
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, '')
+    .slice(0, KNOWN_BY)
+
+/**
+ * Whether what the engine says to be settled (`settles` of a notice) is this question of a card: by its words, with its
+ * choices or without them, as the agent asked it or as the Decider named it.
+ */
+export function isSettled(
+  settles: readonly string[],
+  { what, point, options }: { what: string; point?: string | null | undefined; options: readonly { label: string }[] },
+): boolean {
+  const choices = options.map(({ label }) => label).join(' · ')
+  const texts = [what, point ?? what].flatMap((text) => [text, `${text} (${choices})`]).map(lettersOf)
+  return settles.map(lettersOf).some((one) => one !== '' && texts.includes(one))
+}

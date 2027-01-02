@@ -23,6 +23,7 @@ import {
   type SharedFolder,
   type StatusKind,
   stoppedBy,
+  type TaskPull,
   type TextChip,
   type WaitsYours,
   type Worked,
@@ -129,13 +130,15 @@ import type { SendsAnswers } from './left.ts'
 import { type Kept, keptOf, useKept } from './left-answers.ts'
 import { Linked, Markdown, WebLink } from './Markdown.tsx'
 import { MovedLine } from './MovedLine.tsx'
+import { NewLine } from './NewLine.tsx'
+import { withLine } from './new-part.ts'
 import { PagePreview } from './PagePreview.tsx'
 import { PassedWords } from './PassedWords.tsx'
 import { copyOfPermission, PermissionAnswer } from './Permission.tsx'
 import { PreferenceLine } from './PreferenceLine.tsx'
 import type { Locator } from './paths.ts'
 import { type ChatLinks, REVEAL_LABEL, useLocated, useOnDisk, useWhereOf } from './places.tsx'
-import { partOf, placeOf, quoteOfBlock, showLater, shownLater } from './replies.ts'
+import { onShowLater, partOf, placeOf, quoteOfBlock, showLater, shownLater } from './replies.ts'
 import { type SecretActions, SecretCard } from './Secret.tsx'
 import { SelectionReply } from './SelectionReply.tsx'
 import { ShownFiles } from './ShownFiles.tsx'
@@ -174,9 +177,11 @@ import {
   workedFor,
 } from './transcript.ts'
 import { UnreadLine } from './UnreadLine.tsx'
+import type { LineInChat } from './useNewPart.ts'
 import { AboutAnswer, QuietWakes, toldOf } from './WakeFold.tsx'
 import { VecdoLine, WakeLine } from './WakeLine.tsx'
-import { type Folded, type Lead, type Wake, withWakesFolded } from './wakes.ts'
+import { type Lead, type Wake, withWakesFolded } from './wakes.ts'
+import { rangeOf } from './words-in.ts'
 
 /** The same while a chat folds no wake-ups. */
 const NO_LEADS: ReadonlyMap<string, Lead> = new Map()
@@ -186,6 +191,7 @@ const NO_DECISIONS: Decision[] = []
 const NONE_ANSWERED: ReadonlyMap<string, Decision> = new Map()
 /** The same while the user opened no line of a chat. */
 const NOTHING_OPENED: ReadonlySet<string> = new Set()
+const NONE_WAITS: ReadonlySet<string> = new Set()
 
 /** The name of an account, also of one that was removed. */
 export type NameOf = (accountId: string) => { name: string; account: Account | null }
@@ -262,6 +268,9 @@ export const Conversation = memo(function Conversation({
   goesOn = null,
   stays = null,
   onHold,
+  newLine = null,
+  waiting = NONE_WAITS,
+  pulls,
 }: {
   blocks: Block[]
   nameOf: NameOf
@@ -364,6 +373,12 @@ export const Conversation = memo(function Conversation({
   /** What of it waits for them all the same, with why (`TaskState.stays`). */
   stays?: WaitsYours | null
   onHold?: HoldsAsks | undefined
+  /** The line above what is new (useNewPart.ts). */
+  newLine?: LineInChat | null
+  /** The messages of the user that the last turn left without an answer, by their keys (`notAnswered`). */
+  waiting?: ReadonlySet<string>
+  /** The pull requests of its task, as GitHub says. */
+  pulls?: readonly TaskPull[] | undefined
 }) {
   // Each chat for itself, because the lines of all chats have the same keys, and as the user left it when they come back.
   const [openedIn, setOpenedIn] = useState<Record<string, ReadonlySet<string>>>({})
@@ -404,7 +419,7 @@ export const Conversation = memo(function Conversation({
     (decider !== null && decider !== undefined && runOfDecision(decider.runs, block.decisionId)?.status === 'decided')
   const together = withStuckTogether(withAnswersTogether(blocks, notOfUser))
   const folded = foldsWakes ? withWakesFolded(together) : null
-  const shown: readonly Folded[] = folded?.shown ?? together
+  const shown = withLine(folded?.shown ?? together, newLine?.above ?? null)
   const leads = folded?.leads ?? NO_LEADS
   const terminal = useMemo(() => new Map(fromTerminal.map((decision) => [decision.id, decision])), [fromTerminal])
   /** Where the chat says last that the user ended the work here, which they can take back while it holds. */
@@ -460,7 +475,7 @@ export const Conversation = memo(function Conversation({
     [locator, onOpenFile, onShowFolder, readAttachment, openArtifact],
   )
   const root = useRef<HTMLDivElement>(null)
-  /** What the agent said in each turn, for Reply and Copy on the line that ends it. */
+  /** What the agent said in each turn, for Reply and Copy on the line that ends it, and under each of several answers. */
   const said = saidByEnd(blocks)
   // What a message is given stays the same, so that a long chat is not drawn again for every letter in the composer.
   const now = useRef({ blocks, chatId, onReplyTo, onQuote, onJump })
@@ -471,12 +486,14 @@ export const Conversation = memo(function Conversation({
     if (quote) now.current.onReplyTo?.(words ? partOf(quote, words) : quote)
   }, [])
   /** Whether a quoted message is here, which is then shown for a moment in another colour. */
-  const show = useCallback((quote: Pick<Quote, 'chatId' | 'seq'>) => {
+  const show = useCallback((quote: Pick<Quote, 'chatId' | 'seq'> & Partial<Pick<Quote, 'part' | 'text'>>) => {
     const key = placeOf(quote, now.current.blocks, now.current.chatId)
     const element = key && root.current?.querySelector<HTMLElement>(`[data-message="${CSS.escape(key)}"]`)
     if (!element) return false
     now.current.onJump?.()
-    flash(element)
+    // One of several questions in a message is told apart from the others.
+    const words = quote.part ? element.querySelector<HTMLElement>('[data-words]') : null
+    if (!words || !flashWords(words, quote.text ?? '')) flash(element)
     return true
   }, [])
   const openQuote = useCallback(
@@ -491,6 +508,15 @@ export const Conversation = memo(function Conversation({
     const later = shownLater()
     if (later?.chatId === chatId && show(later)) showLater(null)
   }, [blocks, chatId])
+  // Also where it is on the screen already, beside the chat in which it is quoted.
+  useEffect(
+    () =>
+      onShowLater(() => {
+        const later = shownLater()
+        if (later?.chatId === now.current.chatId && show(later)) showLater(null)
+      }),
+    [show],
+  )
   const onReplyKey = onReplyTo ? reply : undefined
 
   return (
@@ -504,6 +530,8 @@ export const Conversation = memo(function Conversation({
       >
         {shown.map(function draw(block): ReactNode {
           switch (block.type) {
+            case 'new':
+              return newLine && <NewLine key={block.key} line={newLine.line} />
             case 'quiet': {
               const { key, wakes, tasks } = block
               const isOpen = wakes.some((wake) => opened.has(wake.key))
@@ -581,6 +609,7 @@ export const Conversation = memo(function Conversation({
                     agent={agent}
                     onQuote={openQuote}
                     messageKey={block.key}
+                    waits={waiting.has(block.key)}
                     onReply={block.added?.state === 'sending' ? undefined : onReplyKey}
                   />
                   {run && decider && <DeciderMessage run={run} onRate={decider.onRate} />}
@@ -590,6 +619,13 @@ export const Conversation = memo(function Conversation({
             case 'text':
               return (
                 <div key={block.key} data-said={block.key} data-message={block.key}>
+                  {block.to && block.to.length > 0 && (
+                    <div className={styles.answersTo}>
+                      {block.to.map((quote) => (
+                        <QuoteLine key={quote.seq} quote={quote} onOpen={() => openQuote(quote)} />
+                      ))}
+                    </div>
+                  )}
                   {block.card ? (
                     <Report
                       text={block.text}
@@ -615,6 +651,11 @@ export const Conversation = memo(function Conversation({
                       foot={footOf(block.key)}
                       over={overOf(block)}
                     />
+                  )}
+                  {said.has(block.key) && (
+                    <div className={styles.answerEnds} data-copy="skip">
+                      <AfterSaid said={said.get(block.key)} root={root} onReply={onReplyKey} alone />
+                    </div>
                   )}
                 </div>
               )
@@ -881,6 +922,10 @@ export const Conversation = memo(function Conversation({
                   onPage={openArtifact}
                   goesOn={block.open && goesOn?.turnId === block.turnId ? goesOn : null}
                   stays={block.open && stays?.turnId === block.turnId ? stays : null}
+                  at={block.at ?? null}
+                  over={block.over}
+                  elsewhere={block.elsewhere ?? null}
+                  pulls={pulls}
                   onHold={onHold}
                   foot={footOf(block.id)}
                 />
@@ -1054,8 +1099,15 @@ export const Conversation = memo(function Conversation({
                 )
               }
               if (note.by === 'user') {
+                const isLeft = block.key === lastKey && waiting.size > 0
                 return (
-                  <Ended key={block.key} ms={note.ms} copy={copy}>
+                  <Ended
+                    key={block.key}
+                    ms={note.ms}
+                    copy={copy}
+                    left={isLeft ? waiting.size : 0}
+                    action={isLeft ? onContinue : null}
+                  >
                     {stoppedBy(note)}
                   </Ended>
                 )
@@ -1341,22 +1393,40 @@ type Said = { key: string; text: string; card: TextCard | null; handedOver: Hand
 /** The card of an answer that leaves things to the user, see `Report`. */
 type TextCard = NonNullable<Extract<Block, { type: 'text' }>['card']>
 
-/** What the agent said in each turn, by the key of the line that ends the turn: Done, or how it stopped. */
+/**
+ * What the agent said in each turn, by the key of the line that ends the turn: Done, or how it stopped. Where it answered
+ * each of several messages by itself, that is only the last answer, and those before it stand by what each ends with.
+ */
 function saidByEnd(blocks: Block[]): Map<string, Said> {
   const ends = new Map<string, Said>()
   let said: Said = []
+  /** Whether it said for whom these words are, and whether it did something after them. */
+  let isApart = false
+  let isDoing = false
   for (const block of blocks) {
     if (block.type === 'text') {
+      const last = said.at(-1)
+      if (block.to) {
+        // What an agent says before it does something is no answer, but where it said for whom it is.
+        if (last && (isApart || !isDoing)) ends.set(last.key, said)
+        said = []
+        isApart = true
+      }
+      isDoing = false
       said.push({ key: block.key, text: block.text, card: block.card ?? null, handedOver: block.handedOver ?? null })
     } else if (block.type === 'delivered') {
       said.push({ key: block.key, text: '', card: null, handedOver: block.handedOver })
-    } else if (block.type === 'user' && !block.added) said = []
-    else if (
+    } else if (block.type === 'activity') isDoing = true
+    else if (block.type === 'user' && !block.added) {
+      said = []
+      isApart = false
+    } else if (
       block.type === 'worked' ||
       (block.type === 'note' && /^(failed|waits|stopped|paused)$/.test(block.note.kind))
     ) {
       ends.set(block.key, said)
       said = []
+      isApart = false
     }
   }
   return ends
@@ -1379,25 +1449,47 @@ function flash(element: HTMLElement) {
   element.addEventListener('animationend', () => element.classList.remove(flash), { once: true })
 }
 
+/** How long words of a message show in the colour of a selection, after which they look as before. */
+const FLASH_MS = 1_600
+
+/** Shows these words of a message like that. Says whether they are in it: of a file or a chip in them nobody knows. */
+function flashWords(element: HTMLElement, words: string): boolean {
+  const range = rangeOf(element, words)
+  const colours = typeof CSS === 'undefined' ? undefined : CSS.highlights
+  if (!range || !colours) return false
+  const show = () => range.startContainer.parentElement?.scrollIntoView?.({ block: 'center' })
+  show()
+  requestAnimationFrame(show)
+  const lit = new Highlight(range)
+  colours.set('vecdo-quoted', lit)
+  setTimeout(() => colours.get('vecdo-quoted') === lit && colours.delete('vecdo-quoted'), FLASH_MS)
+  return true
+}
+
 /** Whether this is a Mac, for the names of keys. */
 const MAC = (bridge?.platform ?? 'darwin') === 'darwin'
 
-/** On the line that ends a turn: Reply to the last thing that the agent said in it, and Copy of all of it. */
+/**
+ * On the line that ends a turn: Reply to the last thing that the agent said in it, and Copy of all of it. `alone`: under
+ * one of several answers, where nothing stands before them.
+ */
 function AfterSaid({
   said,
   root,
   onReply,
+  alone = false,
 }: {
   said: Said | undefined
   root: RefObject<HTMLDivElement | null>
   onReply: ((key: string) => void) | undefined
+  alone?: boolean
 }) {
   const last = said?.findLast(({ text }) => text.trim())
   return (
     <>
       {last && onReply && (
         <>
-          {' · '}
+          {!alone && ' · '}
           <button
             type="button"
             className={styles.copyEnd}
@@ -1513,6 +1605,7 @@ const UserMessage = memo(function UserMessage({
   agent,
   onQuote,
   messageKey = '',
+  waits = false,
   onReply,
 }: {
   text: string
@@ -1553,6 +1646,8 @@ const UserMessage = memo(function UserMessage({
   agent?: string | undefined
   onQuote?: ((quote: Quote) => void) | undefined
   messageKey?: string
+  /** Nobody has answered it, and the turn that should have is over. */
+  waits?: boolean
   onReply?: ((key: string) => void) | undefined
 }) {
   const [copied, setCopied] = useState(false)
@@ -1652,6 +1747,7 @@ const UserMessage = memo(function UserMessage({
             </span>
           )}
           {added && ADDED[added] && <span className={ADDED[added].look}>{ADDED[added].words}</span>}
+          {waits && <span className={styles.ring} role="img" aria-label="Not answered yet" title="Not answered yet" />}
           <span className={styles.meta}>{sentAt(at)}</span>
           {onReply && (
             <button type="button" className={styles.copy} onClick={() => onReply(messageKey)}>
@@ -1979,9 +2075,12 @@ function Ended({
   title,
   action = null,
   copy = null,
+  left = 0,
   children,
 }: {
   ms: number | undefined
+  /** How many messages of the user it left without an answer. */
+  left?: number
   problem?: boolean
   /** The user paused it: two bars, not the square of a stop. */
   paused?: boolean
@@ -2013,6 +2112,13 @@ function Ended({
             <Linked text={children} />
           </span>
           {ms !== undefined && ` · ${workedFor(ms)}`}
+          {left > 0 && (
+            <span className={styles.leftOpen}>
+              {' · '}
+              <span className={styles.ring} />
+              {`${left} ${left === 1 ? 'message' : 'messages'} not answered yet`}
+            </span>
+          )}
           {copy}
         </span>
       </span>

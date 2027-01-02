@@ -116,9 +116,9 @@ async function windowWith(tasks: Task[], { losses = {}, refuses = {} }: Engine =
   let manage: Manage | null = null
   const of = {
     ...{ client, projects: [project('shop', 'ဆိုင်'), project('app', 'mobile-app', 5)], tasks, unreadTasks: [] },
-    ...{ seeingChatId: null, onMarkRead: () => {}, onMarkUnread: () => {}, onMarkAllRead: () => {} },
+    ...{ seeing: [], onMarkRead: () => {}, onMarkUnread: () => {}, onMarkAllRead: () => {} },
     ...{ onProblem: (problem: string) => problems.push(problem), onTaskGone: gone, onProjectGone: () => {} },
-    ...{ onCleanUp: () => {}, onDelete: vi.fn(), openId: open?.workspace.id ?? null, onOpen: opened },
+    ...{ onCleanUp: () => {}, onDelete: vi.fn(), openIds: open ? [open.workspace.id] : [], onOpen: opened },
   }
   const hand = (now: Manage) => {
     manage = now
@@ -191,8 +191,8 @@ describe('Hide', () => {
     const ids = ['w-Pay', 'w-Card', 'w-Cash']
     const was = ids.map((workspaceId) => ({ workspaceId, hiddenAt: null }))
     expect(sent('workspace.hide').at(-1)).toEqual({ workspaceIds: ids, hidden: false, was })
-    // It was on the screen, so it is there again.
-    expect(opened).toHaveBeenCalledExactlyOnceWith('w-Pay')
+    // It was on the screen, so it is there again, where it was.
+    expect(opened).toHaveBeenCalledExactlyOnceWith('w-Pay', true)
     expect(note()).toBeNull()
   })
 
@@ -262,7 +262,7 @@ describe('Archive', () => {
     expect(gone).toHaveBeenCalledExactlyOnceWith('w-Pay')
     await press('Undo')
     expect(asked.slice(1)).toEqual([['workspace.restore', { id: 'w-Pay' }]])
-    expect(opened).toHaveBeenCalledExactlyOnceWith('w-Pay')
+    expect(opened).toHaveBeenCalledExactlyOnceWith('w-Pay', true)
   })
 
   test('taken back leaves a task hidden that was hidden before', async () => {

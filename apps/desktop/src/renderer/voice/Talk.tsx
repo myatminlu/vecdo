@@ -77,11 +77,11 @@ export function useTalk(
   }
 }
 
-/** Talk where no message box is on the screen, like in the settings. `covered`: a panel lies over the chat. */
-export function TalkAtEnd({ voice, covered }: { voice: Voice; covered: boolean }) {
+/** Talk where no message box is on the screen, like in the settings. `covered`: what lies over the chats there now. */
+export function TalkAtEnd({ voice, covered }: { voice: Voice; covered: string }) {
   const { control } = voice
   const { talk } = control
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the panel that comes or goes is what changes the place
+  // biome-ignore lint/correctness/useExhaustiveDependencies: what comes over a chat or goes is what changes the place
   useLayoutEffect(() => control.look(), [control, covered])
   const here = useTalkPart(talk, (state) => state.talk !== null && state.place === null)
   if (!here) return null

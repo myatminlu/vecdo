@@ -4,8 +4,9 @@ import { Dot, HiddenMark } from '../parts/parts.tsx'
 import { TaskMark } from '../parts/TaskMark.tsx'
 import { markOf, standsWords } from '../parts/task-marks.ts'
 import { hiddenWords } from '../shell/hiding.ts'
+import { useIsOpen } from '../shell/open-task.ts'
 import { isUnreadChat } from '../shell/plan.ts'
-import { type BoardCard, cardWords, sinceWords } from './plan.ts'
+import { type BoardCard, cardWords, timeWords } from './plan.ts'
 import styles from './SideRow.module.css'
 import { Asks, CardButtons, Pulls } from './TaskCard.tsx'
 import type { CardFacts } from './useCards.tsx'
@@ -37,8 +38,10 @@ export function SideRow({
   onMenu,
   onPutAway,
 }: CardFacts & RowLook & { card: BoardCard }) {
-  const { task, line, more, asks, at } = card
+  const { task, line, more, asks, at, aside } = card
   const { chat } = task
+  // A step that is set aside opens elsewhere.
+  const isOpen = useIsOpen(task.workspace.id) && aside !== 'step'
   const unread = isUnreadChat(chat)
   const pulls = chat.pulls ?? []
   const [pull] = pulls
@@ -69,7 +72,8 @@ export function SideRow({
         type="button"
         data-card
         className={styles.open}
-        title={[chat.title, tells, `${project} · ${sinceWords(at)}`].filter(Boolean).join('\n')}
+        aria-current={isOpen || undefined}
+        title={[chat.title, tells, `${project} · ${timeWords(card)}`].filter(Boolean).join('\n')}
         aria-label={cardWords(card, { project, led, unread })}
         onClick={onOpen}
         onContextMenu={(event) => {

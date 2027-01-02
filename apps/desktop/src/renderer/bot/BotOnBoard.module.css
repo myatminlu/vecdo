@@ -1,0 +1,31 @@
+/* The name of Vecdo Bot at the end of the Board, as high as the columns, like one of them that is folded. */
+.name {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 7px 0;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  writing-mode: vertical-rl;
+  transition: background-color var(--motion-fast) ease;
+}
+
+.name:hover {
+  background: var(--bg-control);
+}
+
+.name:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: -2px;
+}
+
+.words {
+  composes: uiStrong main cut from "../type.module.css";
+}
+
+:root[data-motion="less"] .name {
+  transition: none;
+}

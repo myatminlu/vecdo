@@ -1,4 +1,5 @@
 import { type MouseEvent, type PointerEvent, type RefObject, useEffect, useLayoutEffect, useRef } from 'react'
+import { type Pane, paneOf } from '../parts/pane.ts'
 import { beganAt, MEANT_MS } from '../voice/presses.ts'
 import { placeAtPoint, select, selectEnd, selectionOf } from './editor.ts'
 
@@ -62,18 +63,20 @@ interface Gone {
   writes: boolean
 }
 
-let gone: Gone | null = null
+/** The box that went last in each pane: what goes in one chat comes back there, never in the one beside it. */
+const gone = new Map<Pane, Gone>()
 
 const elsewhere = () => {
-  if (gone) gone.writes = false
+  for (const one of gone.values()) one.writes = false
 }
 
-function boxGoes(next: Gone | null): void {
+function boxGoes(pane: Pane, next: Gone | null): void {
+  if (next) gone.set(pane, next)
+  else gone.delete(pane)
   for (const what of ['pointerdown', 'focusin']) {
-    if (next) document.addEventListener(what, elsewhere, true)
+    if (gone.size > 0) document.addEventListener(what, elsewhere, true)
     else document.removeEventListener(what, elsewhere, true)
   }
-  gone = next
 }
 
 /** What the words are kept under whose box comes back because the user answered, and when one did so last. */
@@ -83,7 +86,7 @@ let answeredAt = Number.NEGATIVE_INFINITY
 /** The user answers the question that stands in the place of the box of these words: they write on there once it is back. */
 export function writesOn(words: string): void {
   answers = words
-  if (gone?.words === words) gone.writes = true
+  for (const one of gone.values()) if (one.words === words) one.writes = true
 }
 
 /** A press right after the box came back is the second one of the answer that stood there, and sends no words of the box. */
@@ -100,8 +103,9 @@ export function useCursorComesBack(box: RefObject<HTMLElement | null>, words: st
   useLayoutEffect(() => {
     const element = box.current
     if (!element || !wordsIn.has(element)) return
-    const before = gone
-    boxGoes(null)
+    const pane = paneOf(element) ?? 'page'
+    const before = gone.get(pane)
+    boxGoes(pane, null)
     if (answers === wordsIn.get(element)) answeredAt = performance.now()
     answers = null
     // Other words have places of their own, like those of the task that a new conversation became.
@@ -109,7 +113,7 @@ export function useCursorComesBack(box: RefObject<HTMLElement | null>, words: st
     if (before?.writes && isFree(element)) giveKeys(element)
     return () => {
       const at = selectionOf(element) ?? last.get(element) ?? null
-      boxGoes({ words: wordsIn.get(element) ?? '', at, writes: document.activeElement === element })
+      boxGoes(pane, { words: wordsIn.get(element) ?? '', at, writes: document.activeElement === element })
     }
   }, [box])
 }

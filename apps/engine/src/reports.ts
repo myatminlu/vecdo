@@ -178,6 +178,8 @@ function saidIn(events: TurnEvent[]): string[] {
     else parts.push({ kind, text })
   }
   for (const event of events) {
+    if (event.type === 'answer.begins' && !event.alone)
+      add('other', event.to.map((quote) => inReplyTo(quote).trim()).join('\n'))
     if (event.type === 'text.delta') add('text', event.text)
     if (event.type === 'tool.started') add('tools', `- ${event.kind}: ${cut(oneLine(event.title), 200)}`, '\n')
     if (event.type === 'skill.used') add('tools', `- skill: ${event.name}`, '\n')

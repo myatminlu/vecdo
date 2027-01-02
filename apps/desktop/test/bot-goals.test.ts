@@ -486,7 +486,8 @@ test('goals that are over stand behind one line while others go on, and show at 
   // It waits for nothing any more, so nothing of that stands below its name.
   expect(listOf(holder).textContent).toMatch(/1 doneOld1 of 1$/)
   again(cards([over, untested]))
-  expect(holder.textContent).toBe('GoalsOld1 of 1Older1 of 1')
+  // With none that goes on, the line above them says what the goals are.
+  expect(holder.textContent).toBe('GoalsWhat you asked Vecdo Bot to carry to its end.Old1 of 1Older1 of 1')
   expect(marks(holder)).toEqual(['1 of 1 step done', '1 of 1 step done, 1 of them not tested'])
   // Without a goal there is nothing of it.
   again(cards([]))

@@ -49,6 +49,19 @@ test('with words it finds tasks and projects with all of them, and the messages 
   expect(searchSections('nothing like it', tasks, projects, [])).toEqual([])
 })
 
+test('a task is found by the name that it was made with too, after those that are called so now, and says it', () => {
+  const was = task('4', 'p1', 'Board as columns', 1)
+  const made = { ...was, workspace: { ...was.workspace, formerName: 'Three login designs' } }
+  const [found] = searchSections('login', [...tasks, made], projects, [])
+  expect(found?.rows.map(({ name, line }) => [name, line])).toEqual([
+    ['Fix flaky login test', null],
+    ['Board as columns', 'It was called “Three login designs”'],
+  ])
+  // Once it is found by its name there is nothing more to say.
+  const [now] = searchSections('board columns', [...tasks, made], projects, [])
+  expect(now?.rows.map(({ name, line }) => [name, line])).toEqual([['Board as columns', null]])
+})
+
 test('the words that were searched for are marked in a line', () => {
   expect(marked('Run the Login test? (yes)', ['login', '(yes)'])).toEqual([
     { text: 'Run the ', hit: false },

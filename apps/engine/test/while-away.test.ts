@@ -122,11 +122,11 @@ function setup() {
     },
   })
   onTestFinished(() => states.close())
-  const look = (at: number, since?: number) => {
+  const look = (at: number, since?: number, until?: number) => {
     now = at
     states.look()
     const { pulls, problem } = known
-    return whileAway(store, { pulls, pullsOf, stateOf: (chat) => states.of(chat), left, problem }, at, since)
+    return whileAway(store, { pulls, pullsOf, stateOf: (chat) => states.of(chat), left, problem }, at, since, until)
   }
   const report = (at: number) => {
     const found = look(at)
@@ -182,6 +182,54 @@ test('a task that finished counts once, and not where the engine knows something
   expect(report(BEGAN + 9 * HOUR)).toMatchObject({ finished: 3, troubles: { failed: 1, stands: 0, look: 4, yours: 1 } })
   // Since when: the checks failed an hour after the task had finished.
   expect(report(BEGAN + 9 * HOUR).trouble[0]).toMatchObject({ at: BEGAN + 4 * HOUR, workspaceId: red.workspaceId })
+})
+
+test('the numbers are of when they were away last, and stay while they work on, but what went wrong goes on', () => {
+  const { turn, did, pull, handOver, putAway, look } = setup()
+  handOver()
+  // They were there until midnight, and came back at eight in the morning.
+  const [left, back] = [BEGAN + 2 * HOUR, BEGAN + 10 * HOUR]
+  const away = (now: number) => look(now, left, back)?.away
+  did('In the evening', BEGAN + HOUR, FINISHED)
+  const merged = did('At night', BEGAN + 3 * HOUR, { type: 'cost', usd: 2 } as TurnEvent, FINISHED)
+  pull(merged.workspaceId, 'merged', BEGAN + 4 * HOUR)
+  const goesOn = did('They go on with it', BEGAN + 5 * HOUR, FINISHED)
+  const unfit = did('Its checks failed', BEGAN + 6 * HOUR, check('test', false), FINISHED)
+  const long = did('Ends after they are back', back - 1, FINISHED)
+  const night = { finished: 2, pulls: { merged: 1, red: 0 }, spent: 2, from: left, to: back, since: BEGAN, open: true }
+  expect(away(back)).toMatchObject({ ...night, at: back, troubles: { failed: 0, stands: 0, look: 1 } })
+
+  // In the morning: two of them work again, one of which was no good news at night, and another one fails.
+  turn(goesOn.chatId, back + HOUR)
+  turn(unfit.chatId, back + HOUR)
+  turn(long.chatId, back + HOUR, { type: 'cost', usd: 5 } as TurnEvent, FINISHED)
+  const red = did('Fails while they are there', back + HOUR, FINISHED)
+  pull(red.workspaceId, 'red', back + 2 * HOUR)
+  did('By day', back + HOUR, FINISHED)
+  const noon = away(back + 4 * HOUR)
+  expect(noon).toMatchObject({ ...night, at: back + 4 * HOUR, working: 2, troubles: { failed: 1, look: 0 } })
+  expect(noon?.trouble.map(({ name }) => name)).toEqual(['Fails while they are there'])
+  // "Got it" puts away all of what stood there, also what went wrong after they came back.
+  putAway(back + 4 * HOUR)
+  expect(away(back + 5 * HOUR)).toMatchObject({ finished: 0, trouble: [], troubles: { failed: 0 }, before: 1 })
+})
+
+test('away after it was over, or before it began, is no time of which there are numbers', () => {
+  const { store, did, handOver, at, look } = setup()
+  const away = (now: number, left: number, back: number) => look(now, left, back)?.away
+  // Until two in the morning.
+  const over = BEGAN + 4 * HOUR
+  handOver(BEGAN, over)
+  did('In it', BEGAN + 3 * HOUR, FINISHED)
+  did('After it', BEGAN + 5 * HOUR, FINISHED)
+  const morning = BEGAN + 10 * HOUR
+  at(over)
+  store.setEverything(null, over)
+  expect(away(morning, BEGAN + 2 * HOUR, morning)).toMatchObject({ open: false, to: over, at: over, finished: 1 })
+  const asked = away(morning, BEGAN + 9 * HOUR, morning)
+  expect([asked?.finished, (asked?.to ?? 0) - (asked?.from ?? 0)]).toEqual([0, 0])
+  const before = away(morning, BEGAN - 5 * HOUR, BEGAN - HOUR)
+  expect([before?.finished, before?.from, before?.to]).toEqual([0, BEGAN, BEGAN])
 })
 
 test('a check that lacked a service of the project is told with what it needs, and not as one that failed', () => {
@@ -635,14 +683,24 @@ test('what gets worse while they are there again stays on the list, when they ne
   )
 })
 
-test('many that went wrong never push what waits for a decision out of the list', () => {
-  const { did, handOver, report } = setup()
+test('many that went wrong push neither what waits for a decision nor what no other list has out of the list', () => {
+  const { store, account, shop, did, handOver, report, at } = setup()
   handOver()
+  const schedule = { days: [1], times: ['09:00'] }
+  const nightly = { id: randomUUID(), projectId: shop, name: 'Nightly', prompt: 'Look', schedule, accountId: account }
+  store.saveAutomation({ ...nightly, model: 'opus', branch: null } as never)
+  at(BEGAN)
+  store.stopAutomation(nightly.id, 'The run could not start: no branch')
   for (let n = 0; n < 52; n++) did(`Broke ${n}`, BEGAN + n * MINUTE, failed('invalid', 'No'))
   did('Asks', BEGAN + HOUR, leaves('Which plan?'), FINISHED)
   const { trouble, troubles } = report(BEGAN + 3 * HOUR)
   expect([trouble.length, trouble.at(-1)?.name]).toEqual([51, 'Asks'])
-  expect(troubles).toMatchObject({ failed: 52, yours: 1 })
+  // It is the oldest of them, so it stands last among them.
+  expect(trouble.slice(0, 50).map(({ name }) => name)).toEqual([
+    ...Array.from({ length: 49 }, (_, n) => `Broke ${51 - n}`),
+    'Nightly',
+  ])
+  expect(troubles).toMatchObject({ failed: 53, yours: 1 })
 })
 
 test('a run that Vecdo put away by itself is told when it went wrong, and one that the user put away is not', () => {
@@ -850,7 +908,7 @@ test('what makes no news of its own is looked for: automations, follow-ups and m
     {
       ...{ tone: 'failed', name: 'Off', project: 'shop', detail: 'The run could not start: no branch' },
       what: 'Vecdo turned this automation off, so it does not run any more',
-      ...{ at: BEGAN + HOUR, until: null, workspaceId: null },
+      ...{ at: BEGAN + HOUR, until: null, workspaceId: null, alone: true },
     },
   ])
 

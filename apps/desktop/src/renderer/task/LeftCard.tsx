@@ -1,13 +1,27 @@
-import { type GoesOn, LEFT_TITLE, type LeftOption, OLD_LEFT, type WaitsYours, waitsWhyWords } from '@vecdo/protocol'
+import {
+  atTime,
+  type GoesOn,
+  LEFT_TITLE,
+  type LeftOption,
+  OLD_LEFT,
+  quoteLine,
+  type TaskPull,
+  type WaitsYours,
+  waitsWhyWords,
+  withoutTaskLinks,
+} from '@vecdo/protocol'
 import { type KeyboardEvent, memo, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import iconArrowUp from '../assets/icon-arrow-up.svg'
 import iconDecider from '../assets/icon-decider.svg'
 import iconDone from '../assets/icon-done-12.svg'
 import iconNext from '../assets/icon-next.svg'
 import iconPrevious from '../assets/icon-previous.svg'
+import iconProblem from '../assets/icon-problem-12.svg'
 import { composing } from '../composer/MessageEditor.tsx'
 import { bridge } from '../engine.ts'
+import { PullMark } from '../parts/Pull.tsx'
 import { Icon, StateMark } from '../parts/parts.tsx'
+import { withTasks } from '../parts/TaskLink.tsx'
 import { isSecondHalf } from '../parts/useMeant.ts'
 import { GoesOnLine, GoesOnMark, type WhatNext } from './GoesOn.tsx'
 import { goesOnWhen, type Unanswered, unanswered } from './goes-on.ts'
@@ -30,6 +44,7 @@ import {
   matchThings,
   messageIdOf,
   nextOpen,
+  pullsIn,
   quietWords,
   type SendsAnswers,
   SKIPPED,
@@ -42,6 +57,7 @@ import { PageRow } from './PageRow.tsx'
 import { DecideMark } from './StatusCard.tsx'
 import type { PageBeside, ShownPage } from './shown.ts'
 import { useReady } from './together.ts'
+import type { Over } from './transcript.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -120,6 +136,10 @@ export const LeftCard = memo(function LeftCard({
   goesOn = null,
   stays = null,
   onHold,
+  at = null,
+  over = NOT_OVER,
+  elsewhere = null,
+  pulls = NO_PULLS,
   foot = null,
 }: {
   id: string
@@ -155,6 +175,14 @@ export const LeftCard = memo(function LeftCard({
   /** Why others wait for them all the same. Neither: nothing goes on there without them at all. */
   stays?: WaitsYours | null
   onHold?: HoldsAsks | undefined
+  /** When it was asked. */
+  at?: number | null
+  /** What of it is over by now, by the places of its things. */
+  over?: readonly (Over | null)[] | undefined
+  /** They answered it in the chat of Vecdo Bot, in these words. */
+  elsewhere?: { at: number; text: string } | null
+  /** The pull requests of the task, as GitHub says. */
+  pulls?: readonly TaskPull[] | undefined
   /** What can be done with all of its things at once, instead of an answer, at the end of the card while it asks. */
   foot?: ReactNode
 }) {
@@ -179,6 +207,10 @@ export const LeftCard = memo(function LeftCard({
       goesOn={goesOn}
       stays={stays}
       onHold={onHold}
+      askedAt={at}
+      over={over}
+      elsewhere={elsewhere}
+      pulls={pulls}
       foot={foot}
     />
   )
@@ -186,6 +218,32 @@ export const LeftCard = memo(function LeftCard({
 
 /** No cards to take answers from, the same each time, so that the memo of the card holds. */
 const NONE: Carried[] = []
+const NOT_OVER: readonly (Over | null)[] = []
+const NO_PULLS: readonly TaskPull[] = []
+
+/** That it is over, and since when, as it is read now. */
+const overWords = ({ pulls, words }: Over): string =>
+  pulls.length === 0
+    ? words
+    : pulls
+        .map(({ name, state, at }) => {
+          return state === 'merged'
+            ? `${name} was merged ${atTime(at)}`
+            : `${name} was closed ${atTime(at)}, without a merge`
+        })
+        .join(', and ')
+
+/** The mark of how it is over: that of its pull request, or a check. */
+const OverMark = ({ is }: Pick<Over, 'is'>) =>
+  is === 'away' ? <Icon src={iconDone} size={12} /> : <PullMark pull={{ is }} />
+
+/** What is over, above what is still asked. */
+const OverLine = ({ over, title }: { over: Over; title?: string }) => (
+  <p className={styles.over} title={title}>
+    <OverMark is={over.is} />
+    <span>{overWords(over)}</span>
+  </p>
+)
 
 /** A note that asks the user to act, and what an older engine left to them: its words. */
 function Words({ text, open }: { text: string; open: boolean }) {
@@ -250,6 +308,10 @@ function Things({
   goesOn,
   stays,
   onHold,
+  askedAt,
+  over,
+  elsewhere,
+  pulls,
   foot,
 }: {
   id: string
@@ -270,6 +332,10 @@ function Things({
   goesOn: GoesOn | null
   stays: WaitsYours | null
   onHold?: HoldsAsks | undefined
+  askedAt: number | null
+  over: readonly (Over | null)[]
+  elsewhere: { at: number; text: string } | null
+  pulls: readonly TaskPull[]
   foot: ReactNode
 }) {
   const { decisionId } = left
@@ -284,7 +350,13 @@ function Things({
   const kept = stored ?? (carried ? { ...carried, message: null, sent: false, at: 0 } : null)
   const count = items.length
   const optional = source === 'agent'
-  const answers: Answers = decisionId ? [answered] : (kept?.answers ?? [])
+  /** What is over needs no answer, like what the user skipped. */
+  const isOver = (n: number) => Boolean(over[n])
+  const withOver = (all: Answers): Answers =>
+    over.length === 0 ? all : Array.from({ length: count }, (_, n) => (isOver(n) ? SKIPPED : (all[n] ?? null)))
+  const answers: Answers = decisionId ? [answered] : withOver(kept?.answers ?? [])
+  /** The places of the things that are still asked. */
+  const places = items.map((_, n) => n).filter((n) => !isOver(n))
   // The message with its answers came after it, also when the app did not hear back that it went.
   const wentOut = kept?.sent === true || (replyId !== null && kept?.message === replyId)
   const [handed] = useState(() => (open && carry.length > 0 ? focusFrom(left.items, carry) : null))
@@ -295,7 +367,9 @@ function Things({
   )
   /** What waits for them is first where the rest goes on without them: they came for that. */
   const waitsFirst = goesOn === null ? undefined : [...alone.stays.keys()].find((n) => isOpen(answers, n))
-  const [at, setAt] = useState(() => handed?.at ?? waitsFirst ?? nextOpen(answers, count, -1) ?? 0)
+  const [chosen, setAt] = useState(() => handed?.at ?? waitsFirst ?? nextOpen(answers, count, -1) ?? 0)
+  // What is shown may be over while the card is on the screen.
+  const at = isOver(chosen) ? (nextOpen(answers, count, chosen) ?? places[0] ?? chosen) : chosen
   // Words written there to change an answer are written on here.
   const [changing, setChanging] = useState<number | null>(() =>
     handed?.field && !isOpen(answers, handed.at) ? handed.at : null,
@@ -366,7 +440,8 @@ function Things({
   useEffect(() => {
     const now = keptOf(id)
     if (!open || decisionId || !now?.message || now.failed || wentOut) return
-    if (cardState(now.answers, count, now.sent) === 'ready') void send(now.answers)
+    const all = withOver(now.answers)
+    if (cardState(all, count, now.sent) === 'ready' && answeredCount(all, count) > 0) void send(all)
   }, [])
 
   // On a page with the cards of other tasks, one press sends these answers with theirs. Not while they give another answer
@@ -380,7 +455,7 @@ function Things({
   shownNow.current = at
   if (!item) return null
   // Everything was picked, then the user wrote a message instead of pressing Send.
-  if (onAnswers && isUnsent({ open, again, left, replyId }, kept)) {
+  if (onAnswers && isUnsent({ open, again, left, replyId }, kept && { ...kept, answers })) {
     return (
       <Unsent
         items={items}
@@ -394,6 +469,28 @@ function Things({
   }
   // The agent's points that were not answered here stay in its report, like in older chats: no card for them.
   if (optional && !open && !wentOut) return null
+  const lastOver = open && !wentOut && places.length === 0 ? over.find((one) => one !== null) : null
+  const away = !open && !wentOut && !again ? elsewhere : null
+  if (lastOver || away) {
+    const words = lastOver
+      ? `${overWords(lastOver)}.`
+      : `You wrote to it in the chat of Vecdo Bot ${atTime(away?.at ?? 0)}:`
+    const rest = lastOver ? 'Nothing is asked any more.' : `“${quoteLine(away?.text ?? '')}”`
+    return (
+      <Quiet
+        left={left}
+        answers={[]}
+        title={words}
+        words={rest}
+        mark={<OverMark is={lastOver?.is ?? 'away'} />}
+        shown={shown}
+        focus={hadFocus.current}
+        onShow={() => setShown(!shown)}
+        // Something else may still be open there, like another pull request.
+        foot={lastOver && !decisionId ? foot : null}
+      />
+    )
+  }
   if (!open || wentOut) {
     // Only what went to the agent counts as answered; what was only chosen here did not go.
     const given: Answers = decisionId ? answers : wentOut ? answers : []
@@ -469,7 +566,7 @@ function Things({
     begins()
     // From the store, which a second click in the same moment already sees.
     const before = keptOf(id)
-    const all = Array.from({ length: count }, (_, n) => (n === place ? answer : (before?.answers[n] ?? null)))
+    const all = withOver(Array.from({ length: count }, (_, n) => (n === place ? answer : (before?.answers[n] ?? null))))
     // Everything skipped closes the card, with nothing to send.
     const goes = how === 'written' || (how === 'signIn' && count === 1) || answeredCount(all, count) === 0
     const drafts = [...(before?.drafts ?? [])]
@@ -523,11 +620,11 @@ function Things({
     setChanging(null)
     setAt(to)
   }
-  const move = (step: number) => go((at + step + count) % count)
+  const move = (step: number) => go(places[(places.indexOf(at) + step + places.length) % places.length] ?? at)
   // ← and → go through the things while the card has the focus, but not while words are written in it. On a dot, the
   // focus goes with them to the dot of the thing shown.
   const keys = (event: KeyboardEvent<HTMLElement>) => {
-    if (count < 2 || event.target instanceof HTMLTextAreaElement) return
+    if (places.length < 2 || event.target instanceof HTMLTextAreaElement) return
     if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
       event.preventDefault()
       const onDot = event.target instanceof HTMLElement && event.target.dataset.dot !== undefined
@@ -540,8 +637,17 @@ function Things({
     }
   }
   const answer = isOpen(answers, at) ? null : (answers[at] ?? null)
+  const about = pullsIn(item, pulls)
+  const old = about.find(({ pull }) => pull.asOf !== undefined)?.pull.asOf
+  // What is over of what it asks, where it asks something besides: that is told once, also beside another thing.
+  const overToo = about.flatMap(({ pull: { is, at: since }, name }): Over[] => {
+    const isTold = over.some((one) => one?.pulls.some((pull) => pull.name === name))
+    return isTold || (is !== 'merged' && is !== 'closed')
+      ? []
+      : [{ is, pulls: [{ name, state: is, at: since }], words: '' }]
+  })
   // A question that takes more than one option: its own card lets the user pick them, here they are only read.
-  const elsewhere = decisionId !== null && left.multiple === true
+  const isOnlyRead = decisionId !== null && left.multiple === true
   return (
     <section
       ref={card}
@@ -555,25 +661,43 @@ function Things({
       onKeyDown={keys}
     >
       <Head source={source}>
-        {count > 1 && (
+        {askedAt !== null && (
+          <span className={styles.asked} data-copy="skip">
+            Asked {atTime(askedAt)}
+          </span>
+        )}
+        {places.length > 1 && (
           <span className={styles.pager} data-copy="skip">
             <button type="button" className={styles.pagerButton} aria-label="Previous" onClick={() => move(-1)}>
               <Icon src={iconPrevious} size={14} />
             </button>
-            <Dots items={items} answers={answers} at={at} alone={goesAlone ? alone : null} onGo={go} />
+            <Dots items={items} places={places} answers={answers} at={at} alone={goesAlone ? alone : null} onGo={go} />
             <button type="button" className={styles.pagerButton} aria-label="Next" onClick={() => move(1)}>
               <Icon src={iconNext} size={14} />
             </button>
           </span>
         )}
       </Head>
+      {over.map(
+        // biome-ignore lint/suspicious/noArrayIndexKey: the things of a card never move
+        (one, n) => one && <OverLine key={n} over={one} title={withoutTaskLinks(items[n]?.what ?? '')} />,
+      )}
+      {overToo.map((one) => (
+        <OverLine key={one.pulls[0]?.name} over={one} />
+      ))}
+      {old !== undefined && (
+        <p className={styles.old}>
+          <Icon src={iconProblem} size={12} colour="currentColor" />
+          <span>GitHub has not answered since {atTime(old).replace(/^(?:at|on) /, '')}, so this may be old.</span>
+        </p>
+      )}
       <p className={styles.what}>
         {goesAlone && alone.stays.has(at) && (
           <span className={styles.waits} data-copy="skip">
             <GoesOnMark is="waits" says={waitsWhyWords(alone.stays.get(at) ?? null)} />
           </span>
         )}
-        {item.what}
+        {withTasks(item.what)}
       </p>
       {item.why && (
         <p className={styles.why}>
@@ -581,7 +705,7 @@ function Things({
         </p>
       )}
       {page && <PageRow beside={page} onPage={onPage ?? null} />}
-      {elsewhere ? (
+      {isOnlyRead ? (
         <Elsewhere item={item} />
       ) : answer !== null && changing !== at ? (
         <p className={styles.answered} role="status">
@@ -704,7 +828,7 @@ function Unsent({
           return (
             // biome-ignore lint/suspicious/noArrayIndexKey: the things of a note never move
             <li key={n} className={styles.listItem}>
-              <span className={styles.listWhat}>{item.what}</span>
+              <span className={styles.listWhat}>{withTasks(item.what)}</span>
               <span className={styles.listAnswer}>{answer}</span>
             </li>
           )
@@ -816,12 +940,15 @@ function Actions({
  */
 function Dots({
   items,
+  places,
   answers,
   at,
   alone,
   onGo,
 }: {
   items: CardItem[]
+  /** The places of those that are still asked. */
+  places: readonly number[]
   answers: Answers
   at: number
   /** What becomes of the things that nobody answers. `null`: nothing goes on without the user. */
@@ -833,12 +960,15 @@ function Dots({
     if (answer) return `Goes on with ${answer}`
     return alone?.stays.has(n) ? 'Waits for you' : 'No answer yet'
   }
-  const { start, end } = dotsOf(items.length, at)
+  const shown = places.indexOf(at)
+  const { start, end } = dotsOf(places.length, shown)
   return (
-    <fieldset className={styles.dots} aria-label={`${at + 1} of ${items.length}`}>
+    <fieldset className={styles.dots} aria-label={`${shown + 1} of ${places.length}`}>
       {start > 0 && <span className={styles.more}>+{start}</span>}
-      {items.slice(start, end).map((item, offset) => {
-        const n = start + offset
+      {places.slice(start, end).flatMap((n, offset) => {
+        const item = items[n]
+        if (!item) return []
+        const number = start + offset + 1
         const answer = isOpen(answers, n) ? null : (answers[n] ?? null)
         const state = answer !== null ? answerWords(answer) : n === at ? 'Shown now' : open(n)
         return (
@@ -850,21 +980,21 @@ function Dots({
             data-at={n === at ? '' : undefined}
             data-answered={answer && answer !== SKIPPED ? '' : undefined}
             data-skipped={answer === SKIPPED ? '' : undefined}
-            aria-label={`${n + 1}. ${item.what}. ${state}`}
+            aria-label={`${number}. ${withoutTaskLinks(item.what)}. ${state}`}
             aria-current={n === at ? 'step' : undefined}
             onClick={() => onGo(n)}
           >
             <span className={styles.dotMark} />
             <span className={styles.tip} aria-hidden>
               <span className={styles.tipWhat}>
-                {n + 1}. {item.what}
+                {number}. {withoutTaskLinks(item.what)}
               </span>
               <span className={styles.tipState}>{state}</span>
             </span>
           </button>
         )
       })}
-      {end < items.length && <span className={styles.more}>+{items.length - end}</span>}
+      {end < places.length && <span className={styles.more}>+{places.length - end}</span>}
     </fieldset>
   )
 }
@@ -997,7 +1127,9 @@ function Choices({
 function Quiet({
   left,
   answers,
+  title = LEFT_TITLE,
   words,
+  mark = <Icon src={iconDone} size={12} />,
   shown,
   focus,
   onShow,
@@ -1005,7 +1137,10 @@ function Quiet({
 }: {
   left: CardLeft
   answers: Answers
+  /** What is said first, where that is not what the card was. */
+  title?: string
   words: string
+  mark?: ReactNode
   shown: boolean
   /** The card had the focus when it went quiet: its Show takes it, so that it is not lost. */
   focus: boolean
@@ -1022,10 +1157,14 @@ function Quiet({
   return (
     <section className={styles.quiet} aria-label={LEFT_TITLE}>
       {/* Copied, the line is what became of the things, without Show, which is none of its words either. */}
-      <div className={styles.quietLine} role="status" data-copy-text={`${LEFT_TITLE} · ${words}`}>
-        <Icon src={iconDone} size={12} />
-        <span className={styles.quietTitle}>{LEFT_TITLE}</span>
-        <span className={styles.quietWords}>· {words}</span>
+      <div
+        className={styles.quietLine}
+        role="status"
+        data-copy-text={title === LEFT_TITLE ? `${title} · ${words}` : `${title} ${words}`}
+      >
+        {mark}
+        <span className={styles.quietTitle}>{title}</span>
+        <span className={styles.quietWords}>{title === LEFT_TITLE ? `· ${words}` : words}</span>
         <button
           ref={show}
           type="button"
@@ -1049,7 +1188,7 @@ function Quiet({
             return (
               // biome-ignore lint/suspicious/noArrayIndexKey: the things of a note never move
               <li key={n} className={styles.listItem}>
-                <span className={styles.listWhat}>{item.what}</span>
+                <span className={styles.listWhat}>{withTasks(item.what)}</span>
                 <span className={styles.listAnswer}>
                   {answer !== null
                     ? answerWords(answer)

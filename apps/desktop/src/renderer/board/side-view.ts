@@ -4,10 +4,13 @@ import { COLUMNS, type ColumnIs, KINDS, type KindIs } from './plan.ts'
 
 // What of the list beside the chat of Vecdo Bot (SideList.tsx) stands open: as the user left it.
 
-/** A part of what stands beside that chat: a column of the Board, the goals of the bot, or all that is about itself. */
-export type SidePart = ColumnIs | 'goals' | 'bot'
+/**
+ * A part of what stands beside that chat: a column of the Board, the goals of the bot, what happened while the user was away,
+ * or all that is about the bot itself.
+ */
+export type SidePart = ColumnIs | 'goals' | 'away' | 'bot'
 
-const PARTS: readonly SidePart[] = [...COLUMNS, 'goals', 'bot']
+const PARTS: readonly SidePart[] = [...COLUMNS, 'goals', 'away', 'bot']
 
 export interface SideView {
   /** The parts that are open. The others are a line with their number. */

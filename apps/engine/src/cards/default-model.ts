@@ -13,7 +13,7 @@ import {
 import { z } from 'zod'
 import { loginName } from '../references.ts'
 import type { Store } from '../store.ts'
-import { clock } from '../vecdo-bot-board.ts'
+import { personTime } from '../vecdo-bot-board.ts'
 import { inLine } from '../vecdo-bot-lines.ts'
 import { loginNamed, loginTold, modelNamed, modelTold } from '../vecdo-bot-named.ts'
 import { brokenLogin } from '../vecdo-bot-rules.ts'
@@ -247,7 +247,7 @@ function meanwhile(store: Store, will: Starts, { account, model, effort }: Start
   const otherwise = start.model !== model || start.effort !== effort
   if (!other && !otherwise) return []
   const until = leftAgainAt(store.getAccount(account.id).info?.limits ?? [], model, now)
-  const left = `${loginTold(store, account)} has nothing left${model ? ` for ${modelTold(account, model)}` : ''}${until ? ` until ${clock(until)}` : ''}`
+  const left = `${loginTold(store, account)} has nothing left${model ? ` for ${modelTold(account, model)}` : ''}${until ? ` until ${personTime(until)}` : ''}`
   const how = [
     ...(otherwise ? [`with ${withEffort(start.account, start)}`] : []),
     ...(other ? [`on ${loginTold(store, start.account)}`] : []),

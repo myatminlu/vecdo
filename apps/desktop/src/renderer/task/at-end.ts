@@ -65,6 +65,8 @@ export class AtEnd {
   #goal: number | null = null
   /** How often the user moved the chat. */
   #moves = 0
+  /** How often they did something with it: began to move it, pressed or typed in it, or asked for a place of it. */
+  #does = 0
   readonly #last: () => string | undefined
   readonly #onUp: (up: Up | null) => void
 
@@ -98,10 +100,12 @@ export class AtEnd {
       if (deltaY !== 0) this.#goes(deltaY < 0)
     }
     const typed = (event: KeyboardEvent) => {
+      if (event.target instanceof Node && box.contains(event.target)) this.#does++
       const up = goesUp(event)
       if (up !== null) this.#goes(up)
     }
     const pressed = ({ target }: PointerEvent) => {
+      this.#does++
       this.#goal = null
       // Its scroll bar: what stands in the box is pressed for something else.
       if (target === box) this.#wait()
@@ -163,6 +167,7 @@ export class AtEnd {
 
   /** The user asked for the end, like with a message that they send: what comes next shows it, and it follows that. */
   follow(): void {
+    this.#does++
     const box = this.scroller.current
     // They are done with these words, which would keep it where they are.
     if (box && hasSelected(box)) document.getSelection()?.removeAllRanges()
@@ -172,8 +177,15 @@ export class AtEnd {
 
   /** What the user asked for is further up: nothing moves it from there. */
   leave(): void {
+    this.#does++
     this.#goal = null
     this.#set(false)
+  }
+
+  /** They do not go there after all. A chat that still shows its end goes on with what comes, as before they asked. */
+  stay(): void {
+    const box = this.#shown()
+    if (box && belowOf(box) <= END_PX) this.#set(true)
   }
 
   /** Goes to the end, as the user asked. */
@@ -193,6 +205,15 @@ export class AtEnd {
     }
   }
 
+  /**
+   * For a place that the user asked for and that takes a while to be there, to be called at the press: what it gives says
+   * whether they have left the chat alone since. Else nothing takes them from where they are.
+   */
+  leftAlone(): () => boolean {
+    const does = this.#does
+    return () => does === this.#does
+  }
+
   /** The box, while it is on the screen: behind a file that is shown in its place it has no height, and so no end. */
   #shown(): HTMLElement | null {
     const box = this.scroller.current
@@ -203,6 +224,7 @@ export class AtEnd {
   #goes(up: boolean): void {
     const box = this.#shown()
     if (!box) return
+    this.#does++
     this.#moves++
     this.#goal = up ? null : box.scrollHeight - box.clientHeight
     if (up) this.#wait()

@@ -1,11 +1,13 @@
 import { type ReactNode, useRef, useState } from 'react'
 import iconBranch from '../assets/icon-branch-14.svg'
+import iconBack from '../assets/icon-chevron-right-12.svg'
 import iconHide from '../assets/icon-hide.svg'
 import iconMore from '../assets/icon-more.svg'
 import iconPanelLeft from '../assets/icon-panel-left.svg'
 import iconPanelRight from '../assets/icon-panel-right.svg'
 import iconRename from '../assets/icon-square-pen.svg'
 import { Menu, type MenuRow } from '../parts/Menu.tsx'
+import type { Pane } from '../parts/pane.ts'
 import { Dot, Icon } from '../parts/parts.tsx'
 import { RenameField } from '../parts/RenameField.tsx'
 import styles from './TitleBar.module.css'
@@ -50,6 +52,10 @@ export type TitleBarProps =
     panel?: { open: boolean; onToggle: () => void; dot?: string | undefined; name?: string; title?: string }
     /** While the sidebar is hidden: a button that shows it, after the buttons of macOS. */
     sidebar?: { macOS: boolean; onShow: () => void }
+    /** What was there before a chat of the panel got the whole page: one press goes back to it. */
+    back?: { title: string; onBack: () => void } | null
+    /** It belongs to the page, whose keys its buttons share. Not while a chat lies over all of that. */
+    pane?: Pane | undefined
     /** What the ··· menu does, after Rename. Without it and without Rename there is no ··· button. */
     more?: MenuRow[]
   }
@@ -71,7 +77,7 @@ export function TitleBar(props: TitleBarProps) {
     ...(props.more ?? []),
   ]
   return (
-    <header className={props.sidebar?.macOS ? styles.barAlone : styles.bar}>
+    <header className={props.sidebar?.macOS ? styles.barAlone : styles.bar} data-pane={props.pane}>
       {props.sidebar && (
         <button
           type="button"
@@ -81,6 +87,18 @@ export function TitleBar(props: TitleBarProps) {
           onClick={props.sidebar.onShow}
         >
           <Icon src={iconPanelLeft} />
+        </button>
+      )}
+      {props.back && (
+        <button
+          type="button"
+          className={styles.back}
+          aria-label={`Back to “${props.back.title}”`}
+          title={`Back to “${props.back.title}”`}
+          onClick={props.back.onBack}
+        >
+          <Icon src={iconBack} size={12} colour="currentColor" />
+          <span className={styles.backTitle}>{props.back.title}</span>
         </button>
       )}
       {props.kind === 'task' ? (

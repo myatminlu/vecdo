@@ -405,3 +405,72 @@ test('a chat drawn again, as it is every 16 ms while an agent writes, makes no w
     normalize.mockRestore()
   }
 })
+
+/** A card of the Decider at the end of a turn, and what came into the chat after it. */
+function after(left: LeftToYou, ...more: (TurnEvent & { id?: string })[]) {
+  const blocks = transcript(events(...roundOf(1, left), ...more))
+  const [block] = lefts(blocks)
+  if (!block) throw new Error('No card')
+  const notes = blocks.flatMap((other) =>
+    other.type === 'note' && 'text' in other.note ? [String(other.note.text)] : [],
+  )
+  return { block, notes }
+}
+const MERGE = 'PR #12 ကို main ထဲ ထည့်မလား?'
+const COLOUR = 'ခလုတ်က ဘယ်အရောင်လဲ'
+const MERGED = { name: '#12', state: 'merged', at: 90_000 } as const
+
+test('what GitHub says to be over is over in the card that asked it, and is told there and nowhere else', () => {
+  const text = `#12 was merged at 10:40 am, so this does not wait for you any more: “${MERGE} (ထည့်မယ် · မထည့်သေးဘူး)”`
+  const settles = [`${MERGE} (ထည့်မယ် · မထည့်သေးဘူး)`]
+  const options = ['ထည့်မယ်', 'မထည့်သေးဘူး'].map((label) => ({ label, means: '' }))
+  const both = card({ ...thing('Merge the fix', MERGE), options }, thing('The colour', COLOUR))
+  const { block, notes } = after(both, { type: 'notice', text, settles, over: [MERGED] })
+  expect(block.open).toBe(true)
+  expect(block.over).toEqual([{ is: 'merged', pulls: [MERGED], words: '#12 was merged at 10:40 am' }, null])
+  expect(notes).toEqual([])
+
+  // An older engine said it in words alone, and the user puts a question away.
+  const is = (words: string, settled: string[]) => {
+    const made = after(both, { type: 'notice', text: words, settles: settled })
+    return [made.block.over?.map((one) => one && [one.is, one.words]), made.notes.length]
+  }
+  expect(is(text, settles)).toEqual([[['merged', '#12 was merged at 10:40 am'], null], 0])
+  expect(is(text.replace('merged at', 'closed without being merged at'), settles)).toEqual([
+    [['closed', '#12 was closed without being merged at 10:40 am'], null],
+    0,
+  ])
+  expect(is(`You put away what this answer asked: “${COLOUR}”`, [COLOUR])).toEqual([
+    [null, ['away', 'You put it away']],
+    0,
+  ])
+  // Of another question it is told where it happened, and nothing in the card is over.
+  expect(is(text, ['PR #13 ကို main ထဲ ထည့်မလား?'])).toEqual([undefined, 1])
+  // So is what no card has the whole of.
+  expect(is(text, [...settles, 'Another one?'])).toEqual([[['merged', '#12 was merged at 10:40 am'], null], 1])
+})
+
+test('a question for which its agent waits is never over by a pull request, only with an answer', () => {
+  const asked = { ...card(thing('Merge the fix', MERGE)), decisionId: 'one' }
+  const text = '#12 was merged at 10:40 am, so this does not wait for you any more:'
+  const { block, notes } = after(asked, { type: 'notice', text, settles: [MERGE], over: [MERGED] })
+  expect([block.over, notes.length]).toEqual([undefined, 1])
+})
+
+test('what the user wrote to Vecdo Bot and it passed on answers the card of the Decider, and no other words of the bot do', () => {
+  const passes = [{ chatId: crypto.randomUUID(), seq: 4, at: 50_000, text: 'ထည့်မယ်' }]
+  const told = (more: object): TurnEvent =>
+    ({ type: 'turn.started', accountId: work, model: 'm', text: 'They said yes', ...more }) as TurnEvent
+  const one = card(thing('Merge the fix', MERGE))
+  const passed = after(one, told({ byBot: true, passes })).block
+  expect([passed.open, passed.elsewhere]).toEqual([false, { at: 50_000, text: 'ထည့်မယ်' }])
+  const byItself = after(one, told({ byBot: true })).block
+  expect([byItself.open, byItself.elsewhere]).toEqual([true, undefined])
+  // What they write there themselves is no answer from elsewhere.
+  const own = after(one, told({})).block
+  expect([own.open, own.elsewhere]).toEqual([false, undefined])
+  // Once it is answered, what became of the pull request is told in the chat.
+  const settled: TurnEvent = { type: 'notice', text: '#12 was merged', settles: [MERGE], over: [MERGED] }
+  const later = after(one, told({ byBot: true, passes }), settled)
+  expect([later.block.over, later.notes]).toEqual([undefined, ['#12 was merged']])
+})
