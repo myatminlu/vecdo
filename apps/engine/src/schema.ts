@@ -34,6 +34,7 @@ import { sql } from 'drizzle-orm'
 import type { Where } from './databases.ts'
 import type { DatabaseAt } from './databases-taken.ts'
 import type { IdeaAddition } from './idea-additions.ts'
+import type { NoteAbout } from './note-entries.ts'
 
 /**
  * What the watcher of an automation knows, kept between its looks: when it looked last, the keys of what it has seen,
@@ -1088,6 +1089,8 @@ export const botNoteChanges = sqliteTable(
     now: text(),
     /** The turn in which the bot wrote it, without a reference. `null`: the user did. */
     turnId: text('turn_id'),
+    /** Where each of the two is from, and where what went stood, so that it can come back. */
+    about: text({ mode: 'json' }).$type<NoteAbout>(),
   },
   (t) => [index('bot_note_changes_at').on(t.at)],
 )

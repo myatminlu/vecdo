@@ -1,7 +1,7 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "0fa79615-8cd2-4382-9a0a-73484e6ce7a7",
+  "id": "fd979fe1-2126-47df-8634-34d008564da4",
   "prevIds": [
     "4e1aad63-057b-4124-913e-ca85d7a5c684"
   ],
@@ -1005,6 +1005,16 @@
     {
       "table": "bot_note_changes",
       "name": "turn_id",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "bot_note_changes",
+      "name": "about",
       "type": "text",
       "notNull": false,
       "autoincrement": false,

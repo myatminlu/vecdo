@@ -5172,6 +5172,11 @@ export const VecdoBot = z.object({
    * `stuck`: one of them needs the user. Older engines do not say it.
    */
   goalNews: BotTold.extend({ stuck: z.boolean() }).nullable().optional(),
+  /**
+   * How many entries its memory has with the orders of the user for it, and a number that is another one after each change
+   * of a note, so that a client reads them anew (`bot.memory`). Older engines do not say it.
+   */
+  notes: z.object({ count: z.int().min(0), rev: z.int() }).optional(),
 })
 export type VecdoBot = z.infer<typeof VecdoBot>
 
@@ -5208,6 +5213,94 @@ export type BotAction = z.infer<typeof BotAction>
 /** A note that Vecdo Bot wrote for itself. `name`: `memory`, `todo`, or `plans/<name>`. */
 export const BotNote = z.object({ name: z.string(), text: z.string(), changedAt: z.int().nullable() })
 export type BotNote = z.infer<typeof BotNote>
+
+/** Words of the user in the chat of Vecdo Bot after which it noted something, as the engine has them, without secrets. */
+export const NoteSaid = z.object({
+  chatId: Id,
+  seq: z.int().min(0),
+  at: z.int(),
+  text: z.string(),
+  cut: z.boolean().optional(),
+})
+export type NoteSaid = z.infer<typeof NoteSaid>
+
+/**
+ * One entry of a note of Vecdo Bot, or of the orders that the user wrote for it. Where it is from the engine knows from what
+ * it wrote down itself, and never from what the entry says. Nothing in it is an order or a permission.
+ */
+export const NoteEntry = z.object({
+  /** The heading that it stands under, and all of it as it stands there. Both together name it in `bot.changeNote`. */
+  under: z.string(),
+  text: z.string(),
+  /** What the user reads of it and changes: without its sign, the time in front of it and what belongs to a step. */
+  words: z.string(),
+  /** When it was noted. `isDay`: only the day is known. `null`: Vecdo did not keep that yet. */
+  noted: z.object({ at: z.int(), isDay: z.boolean() }).nullable(),
+  /** When it got other words the last time. */
+  changed: z.int().nullable(),
+  /** Who wrote it as it stands: the user, the bot right after words of theirs (`said`), or the bot by itself. */
+  by: z.enum(['user', 'said', 'bot']).nullable(),
+  said: NoteSaid.nullable(),
+})
+export type NoteEntry = z.infer<typeof NoteEntry>
+
+/** Entries that belong together: the orders, what the user decided, facts, a project, or what stands under another heading. */
+export const NoteKind = z.object({
+  id: z.string(),
+  is: z.enum(['orders', 'decided', 'facts', 'project', 'other']),
+  name: z.string(),
+  /** Under which heading one more goes. */
+  under: z.string(),
+  entries: z.array(NoteEntry),
+})
+export type NoteKind = z.infer<typeof NoteKind>
+
+/** A goal of the todo list with its steps. `goal`: `null` for what stands above the first one. */
+export const NoteGoal = z.object({
+  goal: NoteEntry.nullable(),
+  /** `ticked`: `null` for what has no box. How a step really stands is in `BotBoard.goals`. */
+  steps: z.array(NoteEntry.extend({ ticked: z.boolean().nullable() })),
+})
+export type NoteGoal = z.infer<typeof NoteGoal>
+
+/** What became of an entry in the last 30 days, and can be taken back. */
+export const NoteLately = z.object({
+  /** What `bot.undoNote` takes. */
+  ids: z.array(Id),
+  at: z.int(),
+  /** The user did it themselves, and else the bot. */
+  byUser: z.boolean(),
+  /** `memory`, `orders`, `todo` or `plans/<name>`. */
+  note: z.string(),
+  /** Where it stands or stood, like the name of its kind. */
+  where: z.string(),
+  /**
+   * Its words before and since. Without `now` it was taken out. Without `was` it is new, or a plan that the user changed,
+   * of which only the name stands here.
+   */
+  was: z.string().nullable(),
+  now: z.string().nullable(),
+  /** How many steps went along with a goal. */
+  steps: z.int().min(0),
+})
+export type NoteLately = z.infer<typeof NoteLately>
+
+/** All that Vecdo Bot remembers, entry by entry, as the owner chose on 2027-01-02. */
+export const BotMemory = z.object({
+  /** As `VecdoBot.notes` has it. */
+  rev: z.int(),
+  /** The orders, what the user decided and the facts first, also without an entry. */
+  kinds: z.array(NoteKind),
+  todo: z.array(NoteGoal),
+  /** The one that was changed last first. */
+  plans: z.array(z.object({ name: z.string(), text: z.string(), changed: z.int().nullable() })),
+  lately: z.array(NoteLately),
+})
+export type BotMemory = z.infer<typeof BotMemory>
+
+/** What a change of the notes left there, with the ids that take it back. None: it stood there already as it was asked. */
+export const BotMemoryChanged = z.object({ memory: BotMemory, ids: z.array(Id) })
+export type BotMemoryChanged = z.infer<typeof BotMemoryChanged>
 
 export const Change = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('settings'), settings: Settings }),
@@ -6282,6 +6375,29 @@ export const methods = {
     params: z.object({ name: z.string().max(80), text: z.string().max(60_000) }),
     result: z.array(BotNote),
   },
+  /** The same entry by entry, with where each is from, and the orders that the user wrote for the bot alone. */
+  'bot.memory': { params: z.object({}), result: BotMemory },
+  /**
+   * The user adds one entry to its memory or todo list (`was` is null), gives one other words, or has it forgotten (`now` is
+   * null), and all else stays as it is. `under` and `was`: the heading and the text of the entry as `NoteEntry` has them.
+   * `now`: only its words, to which the engine gives its sign again. Of a plan, `plans/<name>`, both are all of it.
+   */
+  'bot.changeNote': {
+    params: z.object({
+      note: z.string().max(80),
+      under: z.string().max(1_000),
+      was: z.string().max(60_000).nullable(),
+      now: z.string().max(60_000).nullable(),
+    }),
+    result: BotMemoryChanged,
+  },
+  /** The same for the orders of the user for the bot alone, which it reads at every turn and never changes itself. */
+  'bot.order': {
+    params: z.object({ was: z.string().max(20_000).nullable(), now: z.string().max(20_000).nullable() }),
+    result: BotMemoryChanged,
+  },
+  /** Takes back what became of entries (`NoteLately.ids`): each is again what it was, where it was. */
+  'bot.undoNote': { params: z.object({ ids: z.array(Id).min(1).max(500) }), result: BotMemoryChanged },
   /**
    * Goes on with another account, model or effort while the turn runs: once the step that runs is done, so that no command
    * is cut off. Another agent does not have the conversation, and gets what was asked, said and done so far.

@@ -4,6 +4,38 @@ import { join } from 'node:path'
 import { type BotNote, RequestError } from '@vecdo/protocol'
 import { placesWith } from './letters.ts'
 import { withoutSecrets } from './masking.ts'
+import {
+  ALONE,
+  aboveOf,
+  changesOf,
+  type Entry,
+  entriesOf,
+  FURTHER_IN,
+  given,
+  HEADING,
+  isBare,
+  isDone,
+  type Lines,
+  likeness,
+  linesOf,
+  type NoteAbout,
+  type NoteChange,
+  type Origin,
+  POINT,
+  pairsIn,
+  placeOf,
+  plain,
+  REWORDED,
+  SIGN,
+  sameAs,
+  sectionsOf,
+  sharedBy,
+  textOf,
+  tidied,
+  UNKNOWN,
+  withMore,
+  withoutEngine,
+} from './note-entries.ts'
 import { isOwnFolder, makeOwnFolder, readOwn, writeOwn } from './own-files.ts'
 import type { NoteChangeRow, Store } from './store.ts'
 import { BOT_LIMITS, clock, personTime, tokensOf } from './vecdo-bot-board.ts'
@@ -22,7 +54,13 @@ import { endOfNotes, MOST_PLANS } from './vecdo-bot-words.ts'
 // - Nothing goes that it has not read in the same turn, however it writes (`#mayGo`). The engine knows what it gave it to
 //   read, line by line, so this holds for what the user wrote there meanwhile too.
 // - What goes stays here for 30 days, written down before the note is (`#put`), and so does when an entry was noted.
-// - What the user took out themselves it does not write again by itself (`#notAgain`).
+// - What the user took out themselves it does not write again by itself (`#notAgain`), and what they wrote there, changed or
+//   brought back it leaves as it is (`#theirs`).
+//
+// The user sees all of them, entry by entry, as the owner chose that day (bot-memory.ts): with when each was noted and after
+// which words of theirs, which the engine knows from what it kept and never from what the note says. They change and take
+// out single ones (`edit`) and take back what became of any (`undo`). Beside them stand the orders that they wrote for the
+// bot alone. Those it can only read, as rules of the user, and no tool of it names them.
 //
 // A note is never an order, whoever the bot has it from, and nothing that decides a permission reads one. A page or a task may
 // have it write down something that looks like words of the owner or of Vecdo, so it reads each note up to a line that nobody
@@ -32,6 +70,8 @@ import { endOfNotes, MOST_PLANS } from './vecdo-bot-words.ts'
 export const MEMORY_LETTERS = 12_000
 const TODO_LETTERS = 12_000
 const PLAN_LETTERS = 24_000
+/** The bot reads all of the orders of the user at every turn, so they are short. */
+export const ORDERS_LETTERS = 6_000
 /** From here on the bot hears how full a note is. */
 const NEARLY = 0.8
 /** How much of a note one page has, and how much is found at once, in tokens. */
@@ -42,13 +82,15 @@ const KEPT_MS = 30 * 24 * 60 * 60_000
 const DAY_MS = 24 * 60 * 60_000
 /** Of what went so many are looked at for some words. */
 const GONE = 500
+/** So much of what became of the notes the user sees at once. */
+const LATELY = 100
 /** What one line that says how many entries are missing takes, in tokens. */
 const MISSING = 16
 /** How much of an entry a refusal quotes, and of how many. */
 const QUOTED = 100
 const QUOTES = 3
 
-type Kind = 'memory' | 'todo' | 'plan'
+type Kind = 'memory' | 'todo' | 'plan' | 'orders'
 interface Note {
   name: string
   kind: Kind
@@ -58,14 +100,6 @@ interface Note {
   what: string
 }
 
-/** What became of an entry: added (`was` is null), taken out (`now` is null), or changed. */
-export interface NoteChange {
-  /** The heading that it stands under, empty for none. */
-  under: string
-  was: string | null
-  now: string | null
-}
-
 /** What the bot changes in a note: words that stand there (`old`) into others (`new`), or something more (without `old`). */
 export interface NoteEdit {
   old: string
@@ -73,123 +107,51 @@ export interface NoteEdit {
   under: string
 }
 
-/** A turn of the bot, and when the owner last wrote in it, `null` when they did not. */
-export interface OfTurn {
-  turnId: string
-  askedAt: number | null
-}
-
-type History = Pick<Store, 'keepNoteChanges' | 'dropNoteChanges' | 'emptyNoteChange' | 'noteChanges'>
-
-const invalid = (message: string) => new RequestError('invalid', message)
-
-// ---- How a note is made up ----
-
-const linesOf = (text: string): string[] => text.split('\n')
-
-const HEADING = /^\s*(#{1,6})\s+(\S.*)$/
-/** How an entry of a list begins, and what stands before the words of a line: that, with the box of a step, or a heading. */
-const POINT = /^ ?(?:[-*+•]|\d{1,3}[.)])\s/
-const SIGN = /^\s*(?:#{1,6}\s+|(?:[-*+•]|\d{1,3}[.)])\s+(?:\[[xX ]\]\s+)?)/
-const STEP = /^\s*[-*]\s*\[[xX ]\]\s/
-const TICKED = /^\s*[-*]\s*\[[xX]\]\s/
-/** A line that belongs to the entry above it, because it stands further in. */
-const FURTHER_IN = /^(?: {2}|\t)/
-/** What is left of a line once all of its words are gone, without the spaces around it. */
-const BARE = /^(?:#{1,6}|(?:[-*+•]|\d{1,3}[.)])(?:\s*\[[xX ]\])?)?$/
-const isBare = (line: string): boolean => BARE.test(line.trim())
-
-/** The lines from one to before another. */
-interface Lines {
-  from: number
-  to: number
-}
-
-interface Section {
-  title: string
-  /** How many signs its heading has, and in which line that stands. None: what stands before the first one. */
-  depth: number
-  head: number | null
-  entries: Lines[]
-}
-
-/** The headings of a note with their entries: each point of a list with what belongs to it, and each other passage. */
-function sectionsOf(lines: readonly string[]): Section[] {
-  let section: Section = { title: '', depth: 0, head: null, entries: [] }
-  const sections = [section]
-  let isApart = true
-  for (const [at, line] of lines.entries()) {
-    const [, signs, title = ''] = HEADING.exec(line) ?? []
-    if (signs) {
-      section = { title: title.trim(), depth: signs.length, head: at, entries: [] }
-      sections.push(section)
-      isApart = true
-    } else if (!line.trim()) isApart = true
-    else {
-      const last = section.entries.at(-1)
-      if (last && (FURTHER_IN.test(line) || (!isApart && !POINT.test(line)))) last.to = at + 1
-      else section.entries.push({ from: at, to: at + 1 })
-      isApart = false
-    }
-  }
-  return sections
-}
-
-const textOf = (lines: readonly string[], { from, to }: Lines): string => lines.slice(from, to).join('\n').trimEnd()
-
-interface Entry {
-  /** The heading that it stands under, empty for none. */
-  under: string
+/** A message of the user that the bot has before it in a turn. */
+export interface SaidThen {
+  chatId: string
+  seq: number
   text: string
 }
 
-/** Every entry of a note, and each heading as one, so that what becomes of it is not forgotten either. */
-function entriesOf(text: string): Entry[] {
-  const lines = linesOf(text)
-  return sectionsOf(lines).flatMap(({ title, head, entries }) => [
-    ...(head === null ? [] : [{ under: '', text: (lines[head] ?? '').trim() }]),
-    ...entries.map((entry) => ({ under: title, text: textOf(lines, entry) })),
-  ])
+/** A turn of the bot, with what the owner wrote in it, and when they last did: `null` when they did not. */
+export interface OfTurn {
+  turnId: string
+  askedAt: number | null
+  said?: readonly SaidThen[]
 }
 
-/** An entry for who looks whether it is the same: a step stays that one when it is ticked. */
-const sameAs = (entry: string): string =>
-  linesOf(entry)
-    .map((line) => line.replace(TICKED, (sign) => sign.replace(/[xX]/, ' ')).trim())
-    .join('\n')
-
-/** Its letters and digits alone, so that other spaces and signs make no other one of it. All of it where it has none. */
-const plain = (text: string): string => {
-  const own = text.normalize('NFC').toLowerCase().trim()
-  return own.replace(/[^\p{L}\p{M}\p{N}]+/gu, '') || own
+/** A heading of a note with what stands below it, each with where it is from. `head`: `null` above the first one. */
+export interface Standing {
+  title: string
+  head: StandingEntry | null
+  entries: StandingEntry[]
+}
+export interface StandingEntry {
+  text: string
+  /** `null`: it stood there before Vecdo kept that. */
+  from: Origin | null
 }
 
-// ---- What the engine writes among them ----
+/** What became of an entry lately and can be taken back, or of a goal with its steps. */
+export interface Lately extends NoteChange {
+  /** What `undo` takes. */
+  ids: string[]
+  at: number
+  byUser: boolean
+  note: string
+  /** How many steps went along with a goal. */
+  steps: number
+}
 
-const BEHIND = ' — ENGINE: '
-const ALONE = '(ENGINE: '
+type History = Pick<
+  Store,
+  'keepNoteChanges' | 'dropNoteChanges' | 'emptyNoteChange' | 'noteChanges' | 'noteChangesOf' | 'noteChangesToShow'
+>
 
-/** A note without what looks like a word of the engine in it, line for line. */
-const withoutEngine = (text: string): string =>
-  linesOf(text)
-    .map((line) => (line.trimStart().startsWith(ALONE) ? '' : (line.split(BEHIND)[0] ?? '')))
-    .join('\n')
-
-/** What the bot gives of a note: without the words that the engine had put there, which it copied along. */
-const given = (text: string): string =>
-  withoutEngine(
-    linesOf(text.replace(/\r\n?/g, '\n'))
-      .filter((line) => !line.trimStart().startsWith(ALONE))
-      .join('\n'),
-  ).trim()
+const invalid = (message: string) => new RequestError('invalid', message)
 
 // ---- As much of it as there is room for ----
-
-/** Whether an entry of the todo list is done, so that it comes after those that are not. */
-const isDone = (entry: string): boolean => {
-  const steps = linesOf(entry).filter((line) => STEP.test(line))
-  return steps.length > 0 && steps.every((line) => TICKED.test(line))
-}
 
 /**
  * What the bot reads of a note at each turn, and which of its lines these are: all of it where there is room, else one entry
@@ -263,63 +225,6 @@ function pageEnd(text: string, from: number): number {
   }
   // Never between the two halves of one letter.
   return /[\ud800-\udbff]/.test(text[low - 1] ?? '') ? low - 1 : low
-}
-
-// ---- What is another one than before ----
-
-/** From here on an entry is the old one in other words, by the pairs of letters that both have. */
-const REWORDED = 0.5
-/** More pairs of entries than this are not compared. */
-const MOST_COMPARED = 5_000
-
-function pairsIn(text: string): Map<string, number> {
-  const letters = [...plain(text)]
-  const pairs = new Map<string, number>()
-  for (let at = 1; at < letters.length; at++) {
-    const pair = `${letters[at - 1]}${letters[at]}`
-    pairs.set(pair, (pairs.get(pair) ?? 0) + 1)
-  }
-  return pairs
-}
-
-function likeness(one: Map<string, number>, other: Map<string, number>): number {
-  let [both, all] = [0, 0]
-  for (const [pair, times] of one) {
-    both += Math.min(times, other.get(pair) ?? 0)
-    all += times
-  }
-  for (const times of other.values()) all += times
-  return all === 0 ? 0 : (2 * both) / all
-}
-
-/** Those of two lists that the other one does not have, as often as they are there more. */
-function onlyIn<T>(some: readonly T[], others: readonly T[], keyOf: (one: T) => string): [T[], T[]] {
-  const there = Map.groupBy(others, keyOf)
-  const alone = some.filter((one) => there.get(keyOf(one))?.shift() === undefined)
-  const left = new Set([...there.values()].flat())
-  return [alone, others.filter((one) => left.has(one))]
-}
-
-/**
- * What became of the entries of a note. What only moved, or a step that was ticked, is no change. One that went and one
- * that came under the same heading are one entry in other words where they have enough in common.
- */
-export function changesOf(was: string, now: string): NoteChange[] {
-  const same = ({ under, text }: Entry) => `${under}\n${sameAs(text)}`
-  const [before, after] = onlyIn(entriesOf(was), entriesOf(now), same)
-  const [gone, fresh] = onlyIn(before, after, ({ text }) => sameAs(text))
-  const isMuch = gone.length * fresh.length > MOST_COMPARED
-  const left = new Map(fresh.map((one) => [one, isMuch ? null : pairsIn(one.text)]))
-  const changes = gone.map(({ under, text }): NoteChange => {
-    const pairs = isMuch ? null : pairsIn(text)
-    const [best] = [...left]
-      .flatMap(([one, its]) => (pairs && its && one.under === under ? [{ one, like: likeness(pairs, its) }] : []))
-      .toSorted((a, b) => b.like - a.like)
-    if (!best || best.like < REWORDED) return { under, was: text, now: null }
-    left.delete(best.one)
-    return { under, was: text, now: best.one.text }
-  })
-  return [...changes, ...[...left.keys()].map(({ under, text }) => ({ under, was: null, now: text }))]
 }
 
 // ---- One change of the bot ----
@@ -449,6 +354,117 @@ function asEntry(kind: Kind, fresh: string): string {
     .join('\n')}`
 }
 
+// ---- What the user takes back ----
+
+/** In words for the user: what they saw is another one by now. */
+const ANOTHER =
+  'Vecdo Bot has written this anew since you saw it, so nothing was changed. What stands there now is in the list.'
+
+/** So much of a message of the user is compared with an entry, in letters. */
+const COMPARED = 4_000
+/** From here on an entry has enough of the letters of a message to be about that one. */
+const ABOUT = 0.5
+
+/** Where an entry is from that is written now: from the user, or from the bot with the words of theirs that it had then. */
+function writtenIn(by: OfTurn | null, at: number, back?: ReadonlyMap<string, Origin>) {
+  const all = (by?.said ?? []).map((one) => ({ one, pairs: pairsIn(one.text.slice(0, COMPARED)) }))
+  /** Of several messages the one that an entry has the most of, else the newest. */
+  const saidFor = (entry: string): Origin['said'] => {
+    const its = pairsIn(entry)
+    const [best = all.at(-1)] = all
+      .map((some) => ({ ...some, has: sharedBy(its, some.pairs) }))
+      .filter(({ has }) => has >= ABOUT)
+      .toSorted((a, b) => b.has - a.has)
+    return best ? { chatId: best.one.chatId, seq: best.one.seq } : null
+  }
+  return (entry: string, isNew: boolean, before: Origin | null): Origin => {
+    if (back) return { ...(back.get(sameAs(entry)) ?? UNKNOWN), theirs: at }
+    const times = isNew ? { noted: at, changed: null } : { noted: before?.noted ?? null, changed: at }
+    if (!by) return { ...times, by: 'user', said: before?.said ?? null, theirs: at }
+    const said = saidFor(entry)
+    return { ...times, by: said ? 'said' : 'bot', said: said ?? before?.said ?? null, theirs: null }
+  }
+}
+
+/** A note as it was before some changes, with what becomes of its entries by that. */
+interface Back {
+  text: string
+  changes: NoteChange[]
+  /** Some of it is another one by now. */
+  isAnother: boolean
+}
+
+/** Only all of a plan comes back: nobody can tell where a part of one belongs by now. */
+function planBack(text: string, rows: readonly NoteChangeRow[]): Back {
+  const row = rows.find(({ about }) => about?.whole)
+  const was = row?.was ?? ''
+  if (row && text === was) return { text, changes: [], isAnother: false }
+  if (!row || text !== (row.now ?? '')) return { text, changes: [], isAnother: true }
+  return { text: was, changes: [{ under: '', was: row.now, now: row.was }], isAnother: false }
+}
+
+function entriesBack(
+  { kind }: Note,
+  given: string,
+  rows: readonly NoteChangeRow[],
+  isReworded: (entry: string) => boolean,
+): Back {
+  const isHead = ({ was, now }: NoteChange) => HEADING.test(was ?? now ?? '')
+  // A heading is there before what stood below it comes back, and goes after that has gone.
+  const ordered = [
+    ...rows.filter((row) => isHead(row) && row.was !== null),
+    ...rows.filter((row) => !isHead(row)),
+    ...rows.filter((row) => isHead(row) && row.was === null),
+  ]
+  const changes: NoteChange[] = []
+  let [text, isAnother] = [given, false]
+  for (const row of ordered) {
+    const { under, was, now } = row
+    const lines = linesOf(text)
+    const place = now === null ? null : placeOf(lines, { under, text: now })
+    if (was !== null && placeOf(lines, { under, text: was })) continue
+    if (now !== null && !place) {
+      isAnother ||= was !== null || isReworded(now)
+      continue
+    }
+    if (place) text = tidied(lines.toSpliced(place.from, place.to - place.from, ...(was === null ? [] : [was])))
+    else if (was !== null) {
+      const back = putBack(kind, lines, { ...row, was })
+      if (back.head) changes.push({ under: '', was: null, now: back.head })
+      text = back.text
+    }
+    changes.push({ under, was: now, now: was })
+  }
+  return { text, changes, isAnother }
+}
+
+/** An entry that went comes back to where it stood, with its heading where that is gone too (`head`). */
+function putBack(
+  kind: Kind,
+  lines: readonly string[],
+  { under, was, about }: NoteChangeRow & { was: string },
+): { text: string; head?: string } {
+  const sections = sectionsOf(lines)
+  const above = about?.above
+  if (HEADING.test(was)) {
+    const heads = sections.flatMap(({ head }) => head ?? [])
+    const upper = above ? heads.findIndex((at) => (lines[at] ?? '').trim() === above) : -1
+    const next = above === '' ? heads[0] : upper < 0 ? undefined : heads[upper + 1]
+    return { text: tidied(lines.toSpliced(next ?? lines.length, 0, '', was, '')) }
+  }
+  const there = sections.find(({ title, head }) =>
+    under ? head !== null && plain(title) === plain(under) : head === null,
+  )
+  if (!there) {
+    const head = `# ${under}`
+    return { text: tidied([...lines, '', head, was]), head }
+  }
+  const upper = above ? there.entries.find((one) => sameAs(textOf(lines, one)) === sameAs(above)) : undefined
+  // Where nobody knows its place any more it is the newest of a memory, and the last step of a goal.
+  const end = above !== '' && kind === 'todo' ? there.entries.at(-1)?.to : there.entries[0]?.from
+  return { text: withMore(lines, upper?.to ?? end ?? (there.head ?? -1) + 1, was) }
+}
+
 // ---- The notes themselves ----
 
 /** A note as the bot names it in a tool: its memory, its todo list, or a plan by its name alone. */
@@ -459,9 +475,14 @@ export function noteNamed(said: string): string {
   return name.startsWith('plans/') ? name : `plans/${name}`
 }
 
+/** What the user wrote down for the bot alone. */
+const ORDERS = 'orders'
+
 function noteOf(name: string): Note {
   if (name === 'memory') return { name, kind: 'memory', file: 'memory.md', most: MEMORY_LETTERS, what: 'memory' }
   if (name === 'todo') return { name, kind: 'todo', file: 'todo.md', most: TODO_LETTERS, what: 'todo list' }
+  // No tool of the bot gets here: `noteNamed` makes a plan of every name but the two above.
+  if (name === ORDERS) return { name, kind: 'orders', file: 'orders.md', most: ORDERS_LETTERS, what: 'orders' }
   if (!name.startsWith('plans/')) throw invalid(`There is no note "${name}"`)
   const plan = planName(name.slice('plans/'.length))
   return {
@@ -495,12 +516,16 @@ export class BotNotes {
   /** What it has read of them in its turn: of each line, with the heading above it, how many of its letters. */
   #read: { turnId: string; upTo: Map<string, number> } = { turnId: '', upTo: new Map() }
   #tidied = 0
+  /** Of each note, where its entries are from that stand there, by their words (`sameAs`). */
+  readonly #origins = new Map<string, Map<string, Origin>>()
+  #rev: number
 
   constructor(root: string, history: History, now: () => number = Date.now) {
     this.#root = root
     this.#folder = join(root, 'vecdo-bot')
     this.#history = history
     this.#now = now
+    this.#rev = now()
   }
 
   get memory(): string {
@@ -509,6 +534,17 @@ export class BotNotes {
 
   get todo(): string {
     return this.#textOf(noteOf('todo'))
+  }
+
+  /** What the user wrote down for the bot alone, as rules of theirs (`writtenRules`). */
+  get orders(): string {
+    return this.#textOf(noteOf(ORDERS))
+  }
+
+  /** For clients: how many entries the memory and the orders have, and a number that is another one after each change. */
+  get mark(): { count: number; rev: number } {
+    const entries = ['memory', ORDERS].flatMap((name) => sectionsOf(linesOf(this.#textOf(noteOf(name)))))
+    return { count: entries.reduce((sum, one) => sum + one.entries.length, 0), rev: this.#rev }
   }
 
   plan(name: string): string {
@@ -542,10 +578,180 @@ export class BotNotes {
     return [note('memory'), note('todo'), ...this.plans().map((name) => note(`plans/${name}`))]
   }
 
+  // ---- What the user reads and writes ----
+
+  /** The entries of a note as they stand there, with where each is from. */
+  standing(name: 'memory' | 'todo' | 'orders'): Standing[] {
+    const note = noteOf(name)
+    const text = this.#textOf(note)
+    const lines = linesOf(text)
+    const known = this.#originsOf(note, text)
+    const as = (one: string): StandingEntry => ({ text: one, from: known.get(sameAs(one)) ?? null })
+    return sectionsOf(lines).flatMap(({ title, head, entries }) =>
+      head === null && entries.length === 0
+        ? []
+        : [
+            {
+              title,
+              head: head === null ? null : as((lines[head] ?? '').trim()),
+              entries: entries.map((one) => as(textOf(lines, one))),
+            },
+          ],
+    )
+  }
+
   /** The user writes a note anew, or deletes it with an empty text. It throws with what is wrong, in words for them. */
   write(name: string, text: string): void {
+    if (name === ORDERS) throw invalid('Each of your orders is written by itself')
     const note = noteOf(name)
     this.#put(note, this.#textOf(note), withoutSecrets(text.replace(/\r\n?/g, '\n')).trim(), null)
+  }
+
+  /**
+   * The user adds one entry (`was` is null), gives one other words or takes one out (`now` is null), and all else stays as it
+   * is. Of a plan these are all of it. What was done already is not done again. It throws in words for them, and returns the
+   * ids of what became of it, which `undo` takes.
+   */
+  edit(name: string, { under, was, now }: NoteChange): string[] {
+    const note = noteOf(name)
+    const text = this.#textOf(note)
+    const fresh = now === null ? null : withoutSecrets(given(now))
+    if (fresh === '') throw invalid('Write something, or forget it.')
+    if (note.kind === 'plan') {
+      if (text === (fresh ?? '')) return []
+      if (!was || text !== was) throw invalid(ANOTHER)
+      return this.#put(note, text, fresh ?? '', null).ids
+    }
+    const lines = linesOf(text)
+    if (was === null) return fresh === null ? [] : this.#add(note, lines, under, fresh)
+    const place = placeOf(lines, { under, text: was })
+    const isThere = fresh !== null && fresh !== was && placeOf(lines, { under, text: fresh }) !== null
+    if (!place) {
+      // Asked twice, like over another connection: it is as they wanted it.
+      if (fresh === null ? !this.#isReworded(name, was) : isThere) return []
+      throw invalid(ANOTHER)
+    }
+    if (isThere && sameAs(fresh) !== sameAs(was)) throw invalid('That stands there already.')
+    const end = fresh === null ? withItsOwn(lines, place) : place.to
+    const next = tidied(lines.toSpliced(place.from, end - place.from, ...(fresh === null ? [] : [fresh])))
+    return this.#put(note, text, next, null, fresh === null ? changesOf(text, next) : [{ under, was, now: fresh }]).ids
+  }
+
+  /** One entry more of the user: the newest first, as the bot writes them, and in the todo list at the end of its goal. */
+  #add(note: Note, lines: readonly string[], under: string, entry: string): string[] {
+    const sections = sectionsOf(lines)
+    const there = under
+      ? sections.find(({ head, title }) => head !== null && plain(title) === plain(under))
+      : sections[0]
+    if (there?.entries.some((one) => plain(textOf(lines, one)) === plain(entry))) return []
+    const text = lines.join('\n')
+    const added = { under: there?.title ?? under, was: null, now: entry }
+    if (!there) {
+      const head = `# ${inLine(under, 120)}`
+      const next = tidied([...lines, '', head, entry])
+      return this.#put(note, text, next, null, [{ under: '', was: null, now: head }, added]).ids
+    }
+    const at = (note.kind === 'todo' ? there.entries.at(-1)?.to : there.entries[0]?.from) ?? (there.head ?? -1) + 1
+    return this.#put(note, text, withMore(lines, at, entry), null, [added]).ids
+  }
+
+  /** Whether an entry that stands nowhere any more got other words, and did not go. */
+  #isReworded(name: string, entry: string): boolean {
+    const row = this.#history
+      .noteChanges({ note: name })
+      .find(({ was }) => was !== null && sameAs(was) === sameAs(entry))
+    return Boolean(row?.now)
+  }
+
+  /**
+   * The user takes back what became of some entries: each is again what it was, and where it was. That is a change of theirs
+   * like any other, so nothing of what was kept goes by it. Returns the ids of what became of them by that.
+   */
+  undo(ids: readonly string[]): string[] {
+    const rows = this.#history.noteChangesOf(ids)
+    const did = [...Map.groupBy(rows, (row) => row.note)].flatMap(([name, some]) => {
+      const note = noteOf(name)
+      const text = this.#textOf(note)
+      const back =
+        note.kind === 'plan'
+          ? planBack(text, some)
+          : entriesBack(note, text, some, (entry) => this.#isReworded(name, entry))
+      if (back.changes.length === 0) {
+        if (back.isAnother) throw invalid(ANOTHER)
+        return []
+      }
+      const from = new Map(
+        some.flatMap(({ was, about }) => (was === null ? [] : [[sameAs(was), about?.was ?? UNKNOWN]])),
+      )
+      return this.#put(note, text, back.text, null, back.changes, from).ids
+    })
+    return did
+  }
+
+  /**
+   * What became of the notes in the last 30 days and can be taken back as they are now, the newest first. Of the todo list and
+   * the plans, which the bot words anew in many of its turns, only what it took out before it was done.
+   */
+  lately(): Lately[] {
+    const rows = this.#history.noteChangesToShow(this.#now() - KEPT_MS)
+    const there = new Map<string, Set<string>>()
+    /** The same short step can be one of two goals. */
+    const keyIn = (note: string, { under, text }: Entry) => `${note === 'todo' ? under : ''}\n${sameAs(text)}`
+    const stands = (note: string, entry: Entry): boolean => {
+      const all = there.get(note) ?? new Set(entriesOf(this.#textOf(noteOf(note))).map((one) => keyIn(note, one)))
+      there.set(note, all)
+      return all.has(keyIn(note, entry))
+    }
+    const isBack = ({ note, under, was, now, about }: NoteChangeRow): boolean => {
+      if (about?.whole) return was !== null && this.#textOf(noteOf(note)) === (now ?? '')
+      if (note.startsWith('plans/')) return false
+      if (now === null) return was !== null && !stands(note, { under, text: was })
+      // A heading comes and goes with its entries, and what an Undo brought back is no news.
+      if (HEADING.test(now) || (was === null && about?.undo))
+        return note === 'todo' && was !== null && stands(note, { under, text: now })
+      return stands(note, { under, text: now }) && (was === null || !stands(note, { under, text: was }))
+    }
+    const as = (row: NoteChangeRow, along: readonly NoteChangeRow[] = []): Lately => ({
+      ...{ ids: [row, ...along].map(({ id }) => id), at: row.at, byUser: row.turnId === null, note: row.note },
+      ...{ under: row.under, was: row.was, now: row.now, steps: along.length },
+    })
+    const all = [...Map.groupBy(rows, ({ at, turnId, note }) => `${at} ${turnId} ${note}`).values()].flatMap(
+      (written) => {
+        const some = written.filter(isBack).toReversed()
+        const goals = some.filter(({ note, was, now }) => note === 'todo' && now === null && HEADING.test(was ?? ''))
+        const alongWith = new Map(
+          goals.map((goal) => {
+            const title = HEADING.exec(goal.was ?? '')?.[2]?.trim()
+            return [goal, some.filter((row) => row.now === null && row !== goal && row.under === title)]
+          }),
+        )
+        const along = new Set([...alongWith.values()].flat())
+        return some.flatMap((row) => {
+          if (along.has(row)) return []
+          const its = alongWith.get(row) ?? []
+          // What was done and then tidied away is missed by nobody.
+          const isOver = (one: NoteChangeRow) => one.note === 'todo' && one.turnId !== null && isDone(one.was ?? '')
+          if (its.length > 0 ? its.every(isOver) : isOver(row)) return []
+          // The heading of a memory comes back with what stood below it.
+          return row.note !== 'todo' && HEADING.test(row.was ?? '') ? [] : [as(row, its)]
+        })
+      },
+    )
+    return all.slice(0, LATELY)
+  }
+
+  /** Where the entries of a note are from that stand there, as far as Vecdo kept it. Only this class writes the notes. */
+  #originsOf(note: Note, text: string): Map<string, Origin> {
+    const known = this.#origins.get(note.name)
+    if (known) return known
+    const left = new Set(entriesOf(text).map((one) => sameAs(one.text)))
+    const found = new Map<string, Origin>()
+    for (const { now, about } of left.size > 0 ? this.#history.noteChanges({ note: note.name }) : []) {
+      if (now !== null && about?.now && left.delete(sameAs(now))) found.set(sameAs(now), about.now)
+      if (left.size === 0) break
+    }
+    this.#origins.set(note.name, found)
+    return found
   }
 
   // ---- What the bot reads ----
@@ -728,7 +934,8 @@ export class BotNotes {
   #write(by: OfTurn, note: Note, was: string, now: string): string {
     const changes = changesOf(was, now)
     this.#notAgain(by, note, changes, now)
-    const went = this.#put(note, was, now, by.turnId, changes)
+    this.#theirs(by, note, changes, was)
+    const { went } = this.#put(note, was, now, by, changes)
     return went
       ? ` There were ${MOST_PLANS} plans already, so "${went}" went, which you had not changed for the longest time.`
       : ''
@@ -776,14 +983,38 @@ export class BotNotes {
     }
   }
 
+  /**
+   * Throws where the bot would take out of its memory, or word anew, what the user wrote there themselves, changed or brought
+   * back, unless they wrote to it after that. Its todo list it has to keep true.
+   */
+  #theirs({ askedAt }: OfTurn, note: Note, changes: readonly NoteChange[], text: string): void {
+    if (note.kind !== 'memory') return
+    const known = this.#originsOf(note, text)
+    for (const { was } of changes) {
+      const since = was !== null && !HEADING.test(was) && known.get(sameAs(was))?.theirs
+      if (!since || (askedAt !== null && askedAt > since)) continue
+      throw invalid(
+        `Nothing was written: the owner wrote this in your ${note.what} themselves on ${personTime(since)}: ${quoted(was)}. Leave it as it stands there, unless they ask you for another one.`,
+      )
+    }
+  }
+
   // ---- The files ----
 
   /**
    * Writes a note, or deletes it when it is empty, and keeps here what went, before the file is written: an engine that ends
-   * in between has one copy too many and never one too few. Gives the name of the plan that went for a new one, where there
-   * were as many as are kept.
+   * in between has one copy too many and never one too few. `by`: the turn of the bot, `null` for the user. `back`: they
+   * take something back, and where each entry was from before. Gives the ids of what was kept, and the name of the plan that
+   * `went` for a new one, where there were as many as are kept.
    */
-  #put(note: Note, was: string, now: string, turnId: string | null, changes = changesOf(was, now)): string | null {
+  #put(
+    note: Note,
+    was: string,
+    now: string,
+    by: OfTurn | null,
+    changes: readonly NoteChange[] = changesOf(was, now),
+    back?: ReadonlyMap<string, Origin>,
+  ): { ids: string[]; went: string | null } {
     const letters = [...now].length
     // One that is too long already, like a file that somebody put there, may become shorter bit by bit.
     if (letters > note.most && letters >= [...was].length)
@@ -791,21 +1022,39 @@ export class BotNotes {
         `${note.kind === 'plan' ? 'A plan' : `The ${note.what}`} can have ${note.most} letters at most, and this has ${letters}. Shorten it.`,
       )
     // What is in the place of a plan that goes is removed also where nothing could be read of it, like a link.
-    if (now === was && (now || note.kind !== 'plan')) return null
+    if (now === was && (now || note.kind !== 'plan')) return { ids: [], went: null }
     const plans =
       note.kind === 'plan' && now && !was ? this.newestPlans().filter((name) => `plans/${name}` !== note.name) : []
     const oldest = plans.length >= MOST_PLANS ? (plans.at(-1) ?? null) : null
     const at = this.#now()
-    const row = (name: string, one: NoteChange): NoteChangeRow => ({
-      ...{ id: randomUUID(), at, note: name, under: one.under, turnId },
+    const row = (name: string, one: NoteChange, about: NoteAbout | null): NoteChangeRow => ({
+      ...{ id: randomUUID(), at, note: name, under: one.under, turnId: by?.turnId ?? null, about },
       ...{ was: one.was && withoutSecrets(one.was), now: one.now && withoutSecrets(one.now) },
     })
-    const whole = (text: string): NoteChange[] => (text ? [{ under: '', was: text, now: null }] : [])
-    // Of a plan only what went is needed: its file says when it was changed, and a whole one that goes is one.
-    const its = note.kind === 'plan' ? (now ? changes.filter((one) => one.was !== null) : whole(was)) : changes
+    const whole = (name: string, before: string, after = ''): NoteChangeRow[] => {
+      const about: NoteAbout = { was: null, now: null, whole: true, ...(back && { undo: true }) }
+      return before || after ? [row(name, { under: '', was: before || null, now: after || null }, about)] : []
+    }
+    const origins = this.#originsOf(note, was)
+    const written = writtenIn(by, at, back)
+    const its = (one: NoteChange): NoteAbout => {
+      const before = one.was === null ? null : (origins.get(sameAs(one.was)) ?? null)
+      const above = one.was !== null && one.now === null && aboveOf(was, { under: one.under, text: one.was })
+      return {
+        ...{ was: before, now: one.now === null ? null : written(one.now, one.was === null, before) },
+        ...(above !== false && { above: withoutSecrets(above) }),
+        ...(back && { undo: true }),
+      }
+    }
+    const isPlan = note.kind === 'plan'
     const rows = [
-      ...its.map((one) => row(note.name, one)),
-      ...(oldest === null ? [] : whole(this.plan(oldest)).map((one) => row(`plans/${oldest}`, one))),
+      // Of a plan that the bot writes anew only what went is needed: its file says when it was changed.
+      ...(isPlan && by && now
+        ? changes.filter((one) => one.was !== null).map((one) => row(note.name, one, null))
+        : isPlan
+          ? whole(note.name, was, now)
+          : changes.map((one) => row(note.name, one, its(one)))),
+      ...(oldest === null ? [] : whole(`plans/${oldest}`, this.plan(oldest))),
     ]
     this.#history.keepNoteChanges(rows)
     try {
@@ -817,8 +1066,14 @@ export class BotNotes {
       this.#history.dropNoteChanges(rows.map(({ id }) => id))
       throw error
     }
+    this.#rev = Math.max(this.#rev + 1, at)
+    if (!isPlan) {
+      for (const { now: text, about } of rows) if (text !== null && about?.now) origins.set(sameAs(text), about.now)
+      const stand = new Set(entriesOf(now).map((one) => sameAs(one.text)))
+      for (const key of [...origins.keys()]) if (!stand.has(key)) origins.delete(key)
+    }
     if (at - this.#tidied > DAY_MS) this.tidy()
-    return oldest
+    return { ids: rows.map(({ id }) => id), went: oldest }
   }
 
   /** Forgets what went more than 30 days ago. Of each entry that still stands it stays known when it was noted. */
@@ -827,7 +1082,9 @@ export class BotNotes {
     const from = this.#tidied - KEPT_MS
     const keyOf = (name: string, text: string) => `${name}\n${sameAs(text)}`
     const timeless = new Set(
-      ['memory', 'todo'].flatMap((name) => entriesOf(this.#textOf(noteOf(name))).map(({ text }) => keyOf(name, text))),
+      ['memory', 'todo', ORDERS].flatMap((name) =>
+        entriesOf(this.#textOf(noteOf(name))).map(({ text }) => keyOf(name, text)),
+      ),
     )
     // The newest first, so that each entry has the last time at which it was written.
     for (const { id, at, note, was, now } of this.#history.noteChanges({})) {

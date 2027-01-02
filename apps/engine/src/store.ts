@@ -1348,6 +1348,22 @@ export class Store {
     return this.#db.select().from(botNoteChanges).where(some).orderBy(desc(botNoteChanges.at), desc(sql`rowid`)).all()
   }
 
+  /** Some of them, in the order in which they were written down. */
+  noteChangesOf(ids: readonly string[]): NoteChangeRow[] {
+    const some = inArray(botNoteChanges.id, [...ids])
+    return this.#db.select().from(botNoteChanges).where(some).orderBy(sql`rowid`).all()
+  }
+
+  /**
+   * What the user may want to see of it since a time, the newest first: all that became of the memory and of what they wrote
+   * themselves, and of the todo list and the plans, which the bot words anew all the time, only what went.
+   */
+  noteChangesToShow(since: number): NoteChangeRow[] {
+    const some = or(eq(botNoteChanges.note, 'memory'), isNull(botNoteChanges.turnId), isNull(botNoteChanges.now))
+    const those = and(gte(botNoteChanges.at, since), some)
+    return this.#db.select().from(botNoteChanges).where(those).orderBy(desc(botNoteChanges.at), desc(sql`rowid`)).all()
+  }
+
   dropNoteChanges(ids: readonly string[]): void {
     if (ids.length > 0)
       this.#db
@@ -5423,6 +5439,25 @@ export class Store {
     const all = last()
     const words = all.some(({ onPhone }) => onPhone) ? [...last(isNull(phone)), ...last(isNotNull(phone))] : all
     return words.toSorted((a, b) => a.seq - b.seq)
+  }
+
+  /**
+   * What the user wrote in a chat between two times, the oldest first. By its turns, so that in a chat of years nothing else
+   * is read for it.
+   */
+  ownerWordsBetween(chatId: string, from: number, to: number): { seq: number; at: number; text: string }[] {
+    const during = and(
+      ...[eq(turns.chatId, chatId), lt(turns.createdAt, to)],
+      or(isNull(turns.endedAt), gte(turns.endedAt, from)),
+    )
+    const some = this.#db.select({ id: turns.id }).from(turns).where(during)
+    const those = and(inArray(events.turnId, some), this.#byUser(), gte(events.at, from), lt(events.at, to))
+    const rows = this.#db.select().from(events).where(those).orderBy(asc(events.seq)).all()
+    return rows.flatMap(({ event, at, seq }) =>
+      (event.type === 'turn.started' || event.type === 'message.added') && isOwners(event)
+        ? [{ seq, at, text: event.text }]
+        : [],
+    )
   }
 
   /**
