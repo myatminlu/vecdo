@@ -1,7 +1,10 @@
 import type { ReactNode } from 'react'
 import iconDisclosure from '../assets/icon-disclosure.svg'
 import { Icon } from '../parts/parts.tsx'
+import { useHoverCard } from '../parts/useHoverCard.ts'
 import { openInPlace } from '../task/at-end.ts'
+import { MeaningCard } from './Meaning.tsx'
+import type { Meaning } from './meanings.ts'
 import styles from './SideHead.module.css'
 import { openPart, type SidePart, useSideView } from './side-view.ts'
 
@@ -10,30 +13,38 @@ export function SideHead({
   part,
   mark,
   name,
+  meaning = null,
   children,
 }: {
   part: SidePart
   mark: ReactNode
   name: string
+  /** What it means, in a card while the pointer or the keys rest on it. Once it is open, what stands in it says that. */
+  meaning?: Meaning<ReactNode> | null
   /** How much is in it, which it says also while it is folded. */
   children?: ReactNode
 }) {
   const open = useSideView().open.includes(part)
+  const hover = useHoverCard<HTMLButtonElement>(meaning !== null && !open)
   return (
     <h3 className={styles.heading}>
       <button
         type="button"
         className={styles.fold}
         aria-expanded={open}
-        onClick={({ currentTarget }) =>
+        aria-describedby={hover.shown ? hover.card.id : undefined}
+        {...hover.line}
+        onClick={({ currentTarget }) => {
+          hover.hide()
           openInPlace(currentTarget.closest('section'), !open, (is) => openPart(part, is))
-        }
+        }}
       >
         <span className={styles.mark}>{mark}</span>
         <span className={styles.name}>{name}</span>
         {children}
         <Arrow />
       </button>
+      {hover.shown && meaning && <MeaningCard {...{ name, meaning, hover }} />}
     </h3>
   )
 }

@@ -355,6 +355,8 @@ What waits for the same stands in one frame, which says it once. The newest is f
 
 The name of a column folds it, and the arrow keys go from card to card. In a narrow window one other column stands beside **Needs you**. Cards are not dragged: where one stands is what Vecdo found out, and no place on the Board allows anything.
 
+Beside the chat of Vecdo Bot the same columns stand as a list, one below the other, with your goals under them. Rest the pointer on **Watching**, **Done** or **Goals** there, or come to it with Tab, and a card says what its marks and numbers mean. Once you open one, its first line says the same.
+
 At the right end stands the chat of [Vecdo Bot](#vecdo-bot), once that is on: you write to it and read its answers while the tasks stay in sight. It is the same chat as on its page, and what you began to write in one place is there in the other. The arrow in its head folds it to its name, which Vecdo remembers, a press on the name opens it, and you can drag its edge. The chat of a task comes in beside it, and each message box says to whom it writes; where there is no room for both it lies over the bot until you close it. **Open chat** (⇧⌘↩) gives the bot its page, with its goals and all tasks beside the chat. In a narrow window it is folded until you open it, and lies over the other column then, until Esc.
 
 What was decided, and what was done without asking, is no task and is not on it: that is on the page of the [Decision Box](#what-needs-you).
