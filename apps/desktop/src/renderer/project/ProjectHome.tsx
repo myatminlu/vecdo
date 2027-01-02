@@ -1,5 +1,5 @@
 import type { EngineClient } from '@vecdo/client'
-import { type Account, FULL_PERMISSION, hasFullPermission, type Project } from '@vecdo/protocol'
+import { type Account, FULL_PERMISSION, hasFullPermission, latestOf, type Project } from '@vecdo/protocol'
 import { type ReactNode, useContext, useRef, useState } from 'react'
 import { shortPath } from '../../shared/paths.ts'
 import { PutAwayRow } from '../archive/PutAwayRow.tsx'
@@ -18,6 +18,7 @@ import { leftLine, markOf, standsWords } from '../parts/task-marks.ts'
 import { PermissionHere } from '../permission/FullPermission.tsx'
 import { Lead, SELECT_LINE, SelectBox, usePlace } from '../selection/Selection.tsx'
 import { hiddenWords, isAway } from '../shell/hiding.ts'
+import { useIsOpen } from '../shell/open-task.ts'
 import { isUnreadChat, type Task } from '../shell/plan.ts'
 import { timeOfDay } from '../task/transcript.ts'
 import { ConnectGit } from './ConnectGit.tsx'
@@ -73,7 +74,7 @@ export function ProjectHome({
   onSettings: () => void
 }) {
   const permission = useContext(PermissionHere)
-  const place = usePlace('project')
+  const place = usePlace('project', { beside: true })
   const putAway = putAwayOf(tasks)
   // One that needs the user again stands by its day, and only there.
   const hidden = putAway.filter(({ is, task }) => is === 'hidden' && isAway(task))
@@ -230,6 +231,7 @@ function DayRow({
   const { workspace, chat } = task
   const left = leftLine(chat)
   const unread = isUnreadChat(chat, false)
+  const isOpen = useIsOpen(workspace.id)
   return (
     <div className={`${styles.line} ${SELECT_LINE}`}>
       <SelectBox id={workspace.id} title={chat.title} />
@@ -238,6 +240,7 @@ function DayRow({
         data-card
         data-select={workspace.id}
         className={`${styles.row} ${unread ? styles.unreadRow : ''}`}
+        aria-current={isOpen || undefined}
         title={[chat.title, standsWords(chat), account?.label].filter(Boolean).join('\n')}
         onClick={onOpen}
         onContextMenu={(event) => {
@@ -265,7 +268,7 @@ function DayRow({
         {unread && <Dot colour="var(--status-running)" size={7} label="Unread" />}
         {/* A copy of a folder has its branch only in Vecdo's own history, which the user never uses. */}
         {workspace.branch && !workspace.copy && <span className={styles.branch}>{workspace.branch}</span>}
-        <span className={styles.time}>{timeOfDay(chat.updatedAt)}</span>
+        <span className={styles.time}>{timeOfDay(latestOf(chat))}</span>
       </button>
     </div>
   )

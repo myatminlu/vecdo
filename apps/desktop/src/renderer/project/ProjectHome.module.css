@@ -102,6 +102,12 @@
   background: color-mix(in srgb, var(--bg-control) 60%, transparent);
 }
 
+/* Its chat is open beside this page. */
+.row[aria-current] {
+  background: var(--bg-control);
+  box-shadow: inset 0 0 0 1px var(--line-focus);
+}
+
 .row:focus-visible {
   outline: 2px solid var(--line-focus);
   outline-offset: -2px;

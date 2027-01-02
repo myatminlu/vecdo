@@ -332,8 +332,9 @@ test('the sidebar has the bot below New conversation and its mark on its tasks, 
   const sidebar = (of: EngineData) =>
     createElement(app.Sidebar, {
       data: listsOf(undefined, withoutBot(of), tasks, sideOf(of, false)).sidebar,
-      ...{ tasks, route: { kind: 'new', projectId: null }, macOS: true, seeingChatId: null },
+      ...{ tasks, route: { kind: 'new', projectId: null }, macOS: true, seeing: [] },
       onRoute: (route: unknown) => routes.push(route),
+      onOpenBeside: () => {},
       ...{ onMarkAllRead: () => {}, onAddProject: () => {}, onSearch: () => {}, onKeepIdea: () => {} },
       ...{ onHide: () => {}, taskActions: () => [], projectActions: () => [], onShowProject: () => {} },
     } as Parameters<typeof app.Sidebar>[0])
@@ -378,8 +379,9 @@ test('a task in the Decision Box has its menu there, where it is handed over, an
   const holder = await draw(
     createElement(app.Sidebar, {
       data: listsOf(undefined, withoutBot(data), [waits], sideOf(data, false)).sidebar,
-      ...{ tasks: [waits], route: { kind: 'new', projectId: null }, macOS: true, seeingChatId: null },
-      onRoute: () => done.push('opened'),
+      ...{ tasks: [waits], route: { kind: 'new', projectId: null }, macOS: true, seeing: [] },
+      onRoute: () => {},
+      onOpenBeside: () => done.push('opened'),
       ...{ onMarkAllRead: () => {}, onAddProject: () => {}, onSearch: () => {}, onKeepIdea: () => {} },
       ...{ onHide: () => {}, projectActions: () => [], onShowProject: () => {} },
       taskActions: ({ workspace }: Task) => [

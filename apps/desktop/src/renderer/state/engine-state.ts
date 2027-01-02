@@ -27,6 +27,7 @@ import { useCallback, useRef, useSyncExternalStore } from 'react'
 import { bridge } from '../engine.ts'
 import { Browsed } from '../panel/browsed.ts'
 import { Feed, linesOfEach, MESSAGES, type More, NOT_READ, REST_AFTER_MS, type Read, type Shows } from './feed.ts'
+import { KnownTasks } from './linked-tasks.ts'
 import { KnownPulls } from './pulls.ts'
 
 /** What the screens show of the engine. Its changes keep it up to date, so nothing is asked twice. */
@@ -247,6 +248,8 @@ export class EngineState {
   readonly browsed = new Browsed()
   /** How the pull requests of the tasks stand, for whatever links to one. */
   readonly pulls = new KnownPulls()
+  /** The tasks by their ids, for whatever names one. */
+  readonly tasks = new KnownTasks()
 
   /** How long a chat that nothing shows is still followed. */
   readonly #restAfterMs: number
@@ -542,6 +545,7 @@ export class EngineState {
     clearTimeout(this.#gathering)
     this.#gathering = undefined
     this.pulls.take(this.#data.chats)
+    this.tasks.take(this.#data)
     for (const listener of this.#listeners) listener()
     // React draws after this, before anything else happens.
     queueMicrotask(() => {

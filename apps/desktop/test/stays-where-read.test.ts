@@ -8,8 +8,9 @@ import {
   type TurnEvent,
 } from '@vecdo/protocol'
 import { act } from 'react'
-import { afterEach, beforeAll, beforeEach, expect, onTestFinished, test } from 'vitest'
+import { afterEach, beforeAll, expect, onTestFinished, test } from 'vitest'
 import type { Task } from '../src/renderer/shell/plan.ts'
+import { drawn, isBox, laysOut, lowers } from './chat-layout.ts'
 import { account, botTask, engineOf, fillPage, openWindow, reads, settle, taskOf } from './chat-window.ts'
 import { asking } from './states.ts'
 
@@ -18,73 +19,12 @@ import { asking } from './states.ts'
 // agent worked. Here the whole window runs, in which every chat has to do the same. What a wheel, a key and the height of a
 // picture do is in at-end.test.ts.
 
-/** What the browser tells of the heights of these parts, once a frame. */
-const looks = new Map<Element, Set<() => void>>()
-/** How high the box of a chat is. */
-let high = 600
-/** A layout that only pretends: 40 letters are a line of 20 px. */
-const isBox = (one: Element) => [...one.children].some((child) => child.hasAttribute('data-copy-area'))
-const heightOf = (box: Element) =>
-  [...(box.querySelector('[data-copy-area]')?.children ?? [])].reduce(
-    (all, one) => all + 20 * (1 + Math.ceil((one.textContent ?? '').length / 40)),
-    0,
-  )
-const tops = new WeakMap<Element, number>()
-const layout: PropertyDescriptorMap & ThisType<HTMLElement> = {
-  clientHeight: {
-    get: function () {
-      return isBox(this) ? high : 0
-    },
-  },
-  scrollHeight: {
-    get: function () {
-      return isBox(this) ? heightOf(this) : 0
-    },
-  },
-  scrollTop: {
-    get: function () {
-      return Math.max(0, Math.min(tops.get(this) ?? 0, this.scrollHeight - this.clientHeight))
-    },
-    set: function (top: number) {
-      tops.set(this, Math.max(0, Math.min(top, this.scrollHeight - this.clientHeight)))
-    },
-  },
-  scrollTo: {
-    value: function (to: ScrollToOptions) {
-      this.scrollTop = to.top ?? 0
-    },
-  },
-}
-
+laysOut()
 beforeAll(async () => {
-  globalThis.ResizeObserver = class {
-    readonly changed: () => void
-    constructor(changed: () => void) {
-      this.changed = changed
-    }
-    observe(part: Element) {
-      looks.set(part, (looks.get(part) ?? new Set()).add(this.changed))
-    }
-    unobserve(part: Element) {
-      looks.get(part)?.delete(this.changed)
-    }
-    disconnect() {
-      for (const told of looks.values()) told.delete(this.changed)
-    }
-  } as unknown as typeof ResizeObserver
   fillPage()
   await import('../src/renderer/shell/Shell.tsx')
 }, 60_000)
-
-beforeEach(() => {
-  high = 600
-  for (const [name, of] of Object.entries(layout))
-    Object.defineProperty(HTMLElement.prototype, name, { ...of, configurable: true })
-})
-afterEach(() => {
-  for (const name of Object.keys(layout)) Reflect.deleteProperty(HTMLElement.prototype, name)
-  localStorage.clear()
-})
+afterEach(() => localStorage.clear())
 
 // The answers of a card are kept while the app runs, so each test has a chat of its own.
 let run = 0
@@ -125,16 +65,12 @@ async function shows(
   await window.open(chat.title)
   const box = [...window.holder.querySelectorAll<HTMLElement>('*')].find(isBox)
   if (!box) throw new Error('No chat shows')
-  /** The browser draws: it tells the heights that are others now. */
-  const frame = () =>
-    act(() => {
-      for (const [part, told] of looks)
-        if (part === box || part.parentElement === box) for (const tells of told) tells()
-    })
+  const frame = () => drawn(box)
   frame()
-  const way = () => window.holder.querySelector<HTMLElement>('button[title="Go to the latest message"]')
+  /** The button that leads to what is new, and from there to the end. */
+  const way = () => window.holder.querySelector<HTMLElement>('button[data-way]')
   return {
-    ...{ ...window, engine, box, way },
+    ...{ ...window, engine, box, way, frame },
     below: () => box.scrollHeight - box.scrollTop - box.clientHeight,
     /** The user moves the chat by so much. */
     goes: (by: number) => {
@@ -149,7 +85,11 @@ async function shows(
     },
     /** The composer, or a card over it, gets higher or lower. */
     lower: (by: number) => {
-      high -= by
+      lowers(by)
+      frame()
+    },
+    presses: () => {
+      act(() => way()?.click())
       frame()
     },
   }
@@ -160,7 +100,7 @@ const says = (words = LINES): TurnEvent => ({ type: 'text.delta', text: words })
 test.each(CHATS)(
   'in the chat of %s whoever goes up a little reads on there while its agent writes',
   async (_, task) => {
-    const { box, below, goes, comes, way } = await shows(task(), {})
+    const { box, below, goes, comes, way, presses } = await shows(task(), {})
     expect(box.scrollHeight).toBeGreaterThan(1_500)
     expect(below()).toBe(0)
     await comes(says(LINES.repeat(2)))
@@ -174,8 +114,10 @@ test.each(CHATS)(
       await comes({ type: 'tool.started', id: `step${by}`, kind: 'command', title: 'pnpm test' })
       await comes({ type: 'tool.finished', id: `step${by}`, ok: true }, says(LINES.repeat(2)))
       expect(box.scrollTop).toBe(scrollTop)
-      // There is a way back, which it goes only when they press it. From then on it follows again.
-      act(() => way()?.click())
+      // There is a way back, by where the new begins (new-line.test.ts), which it goes only when they press it. From then
+      // on it follows again.
+      if (way()?.dataset.way === 'new') presses()
+      presses()
       expect(below()).toBe(0)
       expect(way()).toBeNull()
       await comes(says(LINES.repeat(2)))
@@ -217,15 +159,21 @@ test.each(CHATS)(
 )
 
 test.each(CHATS)('in the chat of %s what comes meanwhile is a number on the way back', async (_, task) => {
-  const { goes, comes, way, below } = await shows(task(), { works: false })
+  const { goes, comes, way, below, frame } = await shows(task(), { works: false })
   goes(-20)
   // Nothing came and the end is near: nobody needs a way there.
   expect(way()).toBeNull()
   await comes({ type: 'notice', text: 'GitHub says that it is green.' })
-  expect(way()?.textContent).toContain('1 new')
-  await comes({ type: 'notice', text: 'And that it was merged.' })
-  expect(way()?.textContent).toContain('2 new')
+  // That is nothing to read, but it is not in sight either.
+  expect([way()?.textContent, way()?.ariaLabel]).toEqual(['Latest', 'Go to the latest message'])
+  const begins = { type: 'turn.started', accountId: account.id, model: 'opus', effort: null, byBot: true } as const
+  await comes({ ...begins, text: 'Look once more' }, says('It is fine.'))
+  expect(way()?.textContent).toBe('1 new')
+  await comes({ ...begins, text: 'And at the letters' }, says('These too.'), { type: 'turn.finished' })
+  expect([way()?.textContent, way()?.ariaLabel]).toEqual(['2 new', 'Go to the first of 2 new messages'])
   goes(below())
+  await settle()
+  frame()
   expect(way()).toBeNull()
   goes(-400)
   expect(way()?.textContent).toBe('Latest')
@@ -252,7 +200,8 @@ test.each(CHATS)(
         answers: { 'turn.start': () => promise },
       })
       const press = (words: string) => {
-        const all = [...holder.querySelectorAll('button')]
+        // The page that waits under the chat has buttons of the same names.
+        const all = [...holder.querySelectorAll('button')].filter((one) => !one.closest('[inert]'))
         const button = all.find((one) => [one.textContent ?? '', one.ariaLabel].some((says) => says?.startsWith(words)))
         if (!button) throw new Error(`There is no "${words}"`)
         reads()

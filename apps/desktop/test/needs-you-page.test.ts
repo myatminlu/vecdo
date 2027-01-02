@@ -401,8 +401,12 @@ test('an answer that does not go is told in its task, and over all pages once th
   expect(page.section('The shop').textContent).not.toContain('has ended')
 
   await page.press('Allow once', page.section('The shop'))
+  // Its chat comes in over the page, in a window that has no room for both.
   await page.press('The stock', page.section('The stock'))
-  expect(page.holder.querySelector('[data-needs]')).toBeNull()
+  expect([page.beside(), page.section('The shop').closest('[inert]') !== null]).toEqual([
+    'The chat of “The stock”',
+    true,
+  ])
   await refuse()
   expect(document.body.textContent).toContain(
     'Your answer in “The shop” did not go. The turn of this decision has ended',

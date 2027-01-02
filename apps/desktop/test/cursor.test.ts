@@ -602,7 +602,7 @@ test('what is left closes with Escape alone, and Enter there sends once with the
 })
 
 test('what is left hears no key that is for Search', async () => {
-  const { engine } = await atZero()
+  const { engine, beside } = await atZero()
   const later = stopsClock()
   await press('Enter')
   await settle(600)
@@ -614,7 +614,7 @@ test('what is left hears no key that is for Search', async () => {
   await fills(document.activeElement, 'Shop')
   await press('Enter')
   expect([dialog('Search'), engine.turns()]).toEqual([null, []])
-  expect(shown()).toContain('Shop')
+  expect([shown(), beside()]).toEqual([expect.stringContaining('Prices'), 'The chat of “Shop”'])
 })
 
 test('what is left opens only where Send was pressed, and not once more when the box is back', async () => {
@@ -772,7 +772,7 @@ test.each([
 )
 
 test('Return that ends a word picks nothing in Search, nor in the menu of the models', async () => {
-  const { models } = await writing('Prices')
+  const { models, beside } = await writing('Prices')
   await press('k', { metaKey: true })
   await fills(document.activeElement, 'Shop')
   await press('Enter', { isComposing: true })
@@ -780,7 +780,10 @@ test('Return that ends a word picks nothing in Search, nor in the menu of the mo
   expect(shown()).toContain('Prices')
   await press('Enter')
   expect(dialog('Search')).toBeNull()
-  expect(shown()).toContain('Shop')
+  expect(beside()).toBe('The chat of “Shop”')
+  await press('Escape')
+  expect(beside()).toBeNull()
+  reads()
 
   /** Ends a word with Return and drops the next one with Escape, and says in which field that was. */
   const composes = async () => {

@@ -15,6 +15,7 @@ import { BotApp, INSTEAD, PLACES, withoutFiles } from '../src/bot-app.ts'
 import { type IdeaAddition, sumOf } from '../src/idea-additions.ts'
 import { type Because, NotInTheirPlace } from '../src/in-their-place.ts'
 import { APP, type Does, REQUESTS } from '../src/in-their-place-table.ts'
+import { withoutSecrets } from '../src/masking.ts'
 import { BotRefused } from '../src/vecdo-bot.ts'
 import { BOT_TOOLS, CARD_TOOL } from '../src/vecdo-bot-words.ts'
 import { temporaryFolder } from './helpers.ts'
@@ -48,6 +49,8 @@ const NO_TOOL: Does[] = [
   ...(['bot.cards', 'bot.leaveCard'] as const),
   // Of an app by itself, once after an update. When the user wants it on or off, that is `settings.set`.
   ...(['permission.begin', 'permission.told'] as const),
+  // Their app says that they do something in it. Nobody else can say that, and nobody wants it of the bot.
+  'user.here',
 ]
 /** What only the user does: a sign-in, a password, a key and its budget, a device, their own terminal and the last way back. */
 const THEIRS: Does[] = [
@@ -157,7 +160,7 @@ function tools({
   return {
     ...{ app, did, looked, said, folder },
     does: (request: string, params: unknown) => app.do(TURN, { request, params }, task),
-    look: (request: string, params: unknown, more: { fields?: string[]; find?: string } = {}) =>
+    look: (request: string, params: unknown, more: { fields?: string[]; find?: string; from?: number } = {}) =>
       app.look(TURN, { request, params, fields: [], find: '', ...more }, task),
     open: (place: string, which = '') => app.open(TURN, place, which, task),
   }
@@ -444,6 +447,30 @@ test('what is read is quoted, short, without secrets, and only what was asked fo
   expect(read).toContain('9000 letters in all')
   expect(await tools({ reads: settings }).look('settings.get', {}, { find: 'review' })).toContain('{"review":true}')
   expect(await tools({ reads: [] }).look('project.list', {})).toBe('There is nothing.')
+})
+
+test('a long text is read on to its end, and no cut lets a part of a password through', async () => {
+  const key = `sk-ant-api03-${'a1B2'.repeat(20)}`
+  // The first part ends in the middle of the key, half of which looks like nothing any more.
+  const text = `${'Ask me first. '.repeat(426)}${key} ${'Then do it. '.repeat(900)}The end.`
+  expect(text.indexOf(key)).toBeLessThan(6_000)
+  expect(text.indexOf(key) + key.length).toBeGreaterThan(6_000)
+  const { look } = tools({ reads: { rules: text, short: 'All of it' } })
+  const parts: string[] = []
+  for (let from: number | undefined = 0; from !== undefined; ) {
+    const said = await look('context.read', { name: 'rules.md' }, { from })
+    expect(said).not.toContain('a1B2')
+    const { rules, short } = JSON.parse(said.replace(/^> /, '')) as { rules: string; short: string }
+    expect(short).toBe('All of it')
+    const [, part = '', next] = /^…?(.*?)(?:… \(\d+ letters in all: read on with from (\d+)\))?$/s.exec(rules) ?? []
+    parts.push(part)
+    from = next ? Number(next) : undefined
+  }
+  expect(parts).toHaveLength(3)
+  expect(parts.join('')).toBe(withoutSecrets(text))
+  expect(await look('context.read', { name: 'rules.md' }, { from: 50_000 })).toMatch(
+    /letters in all, which end before that/,
+  )
 })
 
 test('a file with passwords is not read, whatever way it is named', async () => {

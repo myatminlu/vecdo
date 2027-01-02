@@ -62,7 +62,8 @@ test('the tasks, ideas and words of the user are there as they were, and none of
       VALUES ('${idea}', 'A shop', '[]', '[]', '[]', 1, 1);
   `)
   const task = store.getWorkspace(workspace ?? '')
-  expect(task).toMatchObject({ name: 'old', hiddenAt: null })
+  // It is called as the user saw it all along, by its chat, and found by the name with which it was made too.
+  expect(task).toMatchObject({ name: 'Old', formerName: 'old', hiddenAt: null })
   expect(isOutOfSight(task, store.getChat(chat ?? ''))).toBe(false)
   expect(store.listIdeas()).toMatchObject([{ id: idea, text: 'A shop' }])
   expect(store.additionsTo(idea ?? '')).toEqual([])

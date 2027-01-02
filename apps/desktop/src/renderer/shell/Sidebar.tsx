@@ -1,4 +1,4 @@
-import { ago, type Chat, FAMILY_NAMES, type Project, stateOf, type Workspace } from '@vecdo/protocol'
+import { ago, type Chat, FAMILY_NAMES, latestOf, type Project, stateOf, type Workspace } from '@vecdo/protocol'
 import { memo, type ReactNode, useRef, useState } from 'react'
 import { lastName } from '../../shared/paths.ts'
 import { Logo } from '../appearance/Brand.tsx'
@@ -44,6 +44,7 @@ import { Lead, SELECT_LINE, SelectBox, usePlace } from '../selection/Selection.t
 import { type SidebarData, useEveryMinute } from '../state/same.ts'
 import { hiddenWords, seenOf, visibilityFilter } from './hiding.ts'
 import { type BoxEntry, boxOf, familyQuestions, foldedBox, type Member } from './lead.ts'
+import { useOpenTask } from './open-task.ts'
 import { NotListedContext } from './Pause.tsx'
 import {
   boxCount,
@@ -118,9 +119,10 @@ export const Sidebar = memo(function Sidebar({
   tasks,
   route,
   macOS,
-  seeingChatId = null,
+  seeing = [],
   onMarkAllRead,
   onRoute,
+  onOpenBeside,
   onAddProject,
   onSearch,
   onKeepIdea,
@@ -141,10 +143,12 @@ export const Sidebar = memo(function Sidebar({
   route: Route
   macOS: boolean
   /** The chat currently visible in front so it is not shown as unread while read state syncs. */
-  seeingChatId?: string | null
+  seeing?: readonly string[]
   /** Marks all supplied unread tasks as read. */
   onMarkAllRead?: (tasks: readonly Task[]) => void
   onRoute: (route: Route) => void
+  /** Shows the chat of a task beside the page, which stays: for the Decision Box. The list of tasks opens its page. */
+  onOpenBeside: (workspaceId: string) => void
   /** Opens the ways to add a project under the button. */
   onAddProject: (anchor: HTMLElement) => void
   onSearch: () => void
@@ -189,7 +193,7 @@ export const Sidebar = memo(function Sidebar({
   const rowMenu = useRowMenu(264, 'right')
   // The Decision Box is a list of its own: it has tasks that the filters of the other one leave out, so that "Select all"
   // and a range in one of them never take what stands in the other. The one of all tasks is the last, which counts first.
-  const boxPlace = usePlace('decisions')
+  const boxPlace = usePlace('decisions', { beside: true })
   const place = usePlace('sidebar')
   const openMenu = (key: string, rows: MenuRow[], anchor: HTMLElement) => {
     if (rows.length > 0) rowMenu.open(key, rows, anchor)
@@ -236,13 +240,13 @@ export const Sidebar = memo(function Sidebar({
   // every question, like for a project.
   const inSidebar = filteredTasks(unfiltered, view)
   const byProject = view.group === 'project'
-  const projects = sidebarProjects(listed, inSidebar, view, data.chats, seeingChatId)
+  const projects = sidebarProjects(listed, inSidebar, view, data.chats, seeing)
   const groups = byProject ? [] : taskGroups(inSidebar, view)
   /** The one project whose tasks are listed, when only one is chosen: it needs no name under each task. */
   const onlyProject = view.projects.length === 1 ? (listed.find(({ id }) => id === view.projects[0]) ?? null) : null
-  const scopedUnread = unreadTasksOf(inSidebar, seeingChatId, view.projects, view)
+  const scopedUnread = unreadTasksOf(inSidebar, seeing, view.projects, view)
   /** The unread tasks that the filters leave out, which "Mark all read" does not touch. */
-  const otherUnread = isFiltered(view) ? unreadTasksOf(unfiltered, seeingChatId).length - scopedUnread.length : 0
+  const otherUnread = isFiltered(view) ? unreadTasksOf(unfiltered, seeing).length - scopedUnread.length : 0
   const listedNow = view.unreadOnly
     ? scopedUnread
     : byProject
@@ -291,6 +295,7 @@ export const Sidebar = memo(function Sidebar({
   const openIdeas = ideasOf(data.ideas).open.length
   const onAutomations = route.kind === 'automations' || route.kind === 'automation'
   const selected = route.kind === 'task' ? route.workspaceId : null
+  const beside = useOpenTask()
   const shownProject = route.kind === 'project' ? route.projectId : null
 
   const fold = (projectId: string) => {
@@ -303,6 +308,7 @@ export const Sidebar = memo(function Sidebar({
   /** A task in the Decision Box: what it is, and what it needs under that. */
   const boxRow = ({ task, task: { workspace, chat }, need, updatedAt, left }: BoxEntry) => {
     const asked = left === undefined ? undefined : stateOf(chat).asks
+    const isOpen = selected === workspace.id || beside === workspace.id
     return (
       <div key={workspace.id} className={`${styles.boxRow} ${SELECT_LINE}`}>
         <SelectBox id={workspace.id} title={chat.title} />
@@ -310,8 +316,9 @@ export const Sidebar = memo(function Sidebar({
           type="button"
           data-select={workspace.id}
           title={[chat.title, need, hiddenWords(task)].filter(Boolean).join('\n')}
-          className={`${styles.boxItem} ${selected === workspace.id ? styles.selected : ''}`}
-          onClick={() => onRoute({ kind: 'task', workspaceId: workspace.id })}
+          className={`${styles.boxItem} ${isOpen ? styles.selected : ''}`}
+          aria-current={isOpen || undefined}
+          onClick={() => onOpenBeside(workspace.id)}
           // The same menu as in the list below, like to hand the task to Vecdo Bot.
           onContextMenu={(event) => {
             event.preventDefault()
@@ -659,7 +666,7 @@ export const Sidebar = memo(function Sidebar({
                     open={!closed.has(id)}
                     selected={selected}
                     shown={shownProject === id}
-                    seeingChatId={seeingChatId}
+                    seeing={seeing}
                     drag={sortable.handle(id)}
                     questionsIn={(lead, members) => familyQuestions(lead, members, data.waiting, data.chats).length}
                     led={led}
@@ -698,7 +705,7 @@ export const Sidebar = memo(function Sidebar({
                         : (data.projects.find(({ id }) => id === task.workspace.projectId)?.name ?? null)
                     }
                     selected={selected === task.workspace.id}
-                    unread={isUnreadChat(task.chat, task.chat.id === seeingChatId)}
+                    unread={isUnreadChat(task.chat, seeing.includes(task.chat.id))}
                     led={led.has(task.workspace.id)}
                     until={taskUntil(task.workspace)}
                     colour={colourOf(task.chat)}
@@ -788,7 +795,7 @@ function ProjectRows({
   open,
   selected,
   shown,
-  seeingChatId,
+  seeing,
   drag,
   questionsIn,
   led,
@@ -806,7 +813,7 @@ function ProjectRows({
   /** Its page is shown. */
   shown: boolean
   /** The chat currently shown in front. */
-  seeingChatId: string | null
+  seeing: readonly string[]
   /** Pressing its header and moving drags it to another place. */
   drag: { onPointerDown: (event: React.PointerEvent) => void }
   /** How many questions wait in a main chat and in its tasks. */
@@ -905,7 +912,7 @@ function ProjectRows({
                   task={task}
                   project={null}
                   selected={selected === task.workspace.id}
-                  unread={isUnreadChat(task.chat, task.chat.id === seeingChatId)}
+                  unread={isUnreadChat(task.chat, seeing.includes(task.chat.id))}
                   waiting={own.length > 0 ? questionsIn(task.workspace.id, own) : 0}
                   led={led.has(task.workspace.id)}
                   until={taskUntil(task.workspace)}
@@ -917,7 +924,7 @@ function ProjectRows({
                 {own.length > 0 && (
                   <div className={styles.members}>
                     {own.map(({ task: member, number }) => {
-                      const memberUnread = isUnreadChat(member.chat, member.chat.id === seeingChatId)
+                      const memberUnread = isUnreadChat(member.chat, seeing.includes(member.chat.id))
                       const memberReadDone = saysDone(markOf(member.chat)) && !memberUnread
                       return (
                         <div key={member.workspace.id} className={`${styles.memberLine} ${SELECT_LINE}`}>
@@ -946,7 +953,7 @@ function ProjectRows({
                               {memberUnread && <span className={styles.unreadDot} role="img" aria-label="Unread" />}
                               <HiddenMark words={hiddenWords(member)} />
                               <NotesMark chat={member.chat} />
-                              {ago(member.chat.updatedAt)}
+                              {ago(latestOf(member.chat))}
                             </span>
                           </button>
                         </div>
@@ -1051,7 +1058,7 @@ function TaskRow({
               <HiddenMark words={hiddenWords(task)} />
               <NotesMark chat={chat} />
               {workspace.automationId && <RunMark />}
-              {ago(chat.updatedAt)}
+              {ago(latestOf(chat))}
             </span>
           </span>
           {left ? (

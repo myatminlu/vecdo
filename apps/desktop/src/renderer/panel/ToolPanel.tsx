@@ -96,7 +96,7 @@ export function ToolPanel({
   tasks,
   revealed = null,
   whole = false,
-  onWhole = () => {},
+  onWhole,
   news = null,
   byUser = true,
 }: {
@@ -132,9 +132,10 @@ export function ToolPanel({
   revealed?: { repository: string | null; path: string; at: number } | null
   /** In a main chat: its tasks and its plans and designs, for the tab Tasks. Elsewhere there is no such tab. */
   tasks?: { count: number; view: ReactNode }
-  /** It lies over the whole window, the chat under it. */
-  whole?: boolean
-  onWhole?: (whole: boolean) => void
+  /** It lies over the whole window, the chat under it, or only over its own `chat`, where nothing fits beside that. */
+  whole?: boolean | 'chat'
+  /** Lays it there and back. None where it stands beside its chat and nothing may lie over the chat beside that. */
+  onWhole?: ((whole: boolean) => void) | undefined
   /** What the chat under it has that the user has not seen, like a new answer, on Back to the chat, and its words. */
   news?: { icon: ReactNode; label: string } | null
   /** The user opened it as it came. Else it came with the page of its task, beside which it was open already. */
@@ -446,30 +447,38 @@ export function ToolPanel({
           </button>
         )}
         {/* One button both ways, so that the keys stay on it. */}
-        <button
-          type="button"
-          className={whole ? styles.back : styles.addTab}
-          data-whole-toggle
-          data-shortcut="⇧⌘↩"
-          aria-label={
-            whole
-              ? news
-                ? `Back to the chat, ${news.label.toLowerCase()}`
-                : 'Back to the chat'
-              : 'Over the whole window'
-          }
-          title={whole ? `Back to the chat (Esc, ${wholeKeys})` : `Over the whole window (${wholeKeys})`}
-          onClick={() => onWhole(!whole)}
-        >
-          <Icon src={whole ? iconCollapse : iconExpand} size={14} />
-          {whole && (
-            <>
-              <span>Back to the chat</span>
-              {news?.icon}
-              <kbd className={styles.key}>Esc</kbd>
-            </>
-          )}
-        </button>
+        {onWhole && (
+          <button
+            type="button"
+            className={whole ? styles.back : styles.addTab}
+            data-whole-toggle
+            data-shortcut={whole === 'chat' ? undefined : '⇧⌘↩'}
+            aria-label={
+              whole
+                ? news
+                  ? `Back to the chat, ${news.label.toLowerCase()}`
+                  : 'Back to the chat'
+                : 'Over the whole window'
+            }
+            title={
+              whole === 'chat'
+                ? 'Back to the chat (Esc)'
+                : whole
+                  ? `Back to the chat (Esc, ${wholeKeys})`
+                  : `Over the whole window (${wholeKeys})`
+            }
+            onClick={() => onWhole(!whole)}
+          >
+            <Icon src={whole ? iconCollapse : iconExpand} size={14} />
+            {whole && (
+              <>
+                <span>Back to the chat</span>
+                {news?.icon}
+                <kbd className={styles.key}>Esc</kbd>
+              </>
+            )}
+          </button>
+        )}
       </div>
       {menu !== null && order.includes(menu) && (
         <TabMenu

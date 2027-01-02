@@ -32,7 +32,7 @@ import {
 import { docsTold } from './docs-offer.ts'
 import { gitEnv, gitProgram, unguardedGit } from './guard.ts'
 import { inPieces, OnceAtATime } from './in-pieces.ts'
-import { computerPlace, instructions, type Notes, type Rules } from './instructions.ts'
+import { type BotRules, computerPlace, instructions, type Notes, type Rules } from './instructions.ts'
 import { withoutSecrets } from './masking.ts'
 import { notCommitted } from './not-committed.ts'
 import { isOwnFolder, makeOwnFolder, readOwn, writeOwn } from './own-files.ts'
@@ -678,10 +678,25 @@ export class Context {
     return read(join(this.#root, 'style.md'), this.#root).trim()
   }
 
-  /** What counts in every project, for Vecdo Bot: the rules of the user, how to talk to them and what they like. */
-  rulesForAll(): { all: string; style: string; likes: string[] } {
+  /**
+   * All that the user wrote down for agents, for Vecdo Bot, which writes to the tasks of every project and answers them:
+   * also the rules of each project, in full. From the disk each time, so that a change counts from its next turn.
+   */
+  rulesForBot(): BotRules {
     const { likes = [] } = this.#likes()
-    return { all: read(join(this.#root, 'rules.md'), this.#root).trim(), style: this.style(), likes }
+    const all = this.#store.listProjects().map((project) => ({ project, text: this.#rulesOf(project) }))
+    return {
+      ...{ all: this.#rulesOf(null), style: this.style(), likes },
+      computer: all.find(({ project }) => project.computer)?.text ?? '',
+      projects: all.flatMap(({ project: { id, name, computer }, text }) =>
+        text && !computer ? [{ id, name, text }] : [],
+      ),
+    }
+  }
+
+  /** What the user wrote down for the agents of a project, or for those of every one. */
+  #rulesOf(project: Project | null): string {
+    return read(join(project ? this.#folderOf(project) : this.#root, 'rules.md'), this.#root).trim()
   }
 
   /** How the user likes to work, and what was noticed once, when agents look for more. */
@@ -696,9 +711,9 @@ export class Context {
 
   #rules(project: Project): Rules {
     return {
-      all: read(join(this.#root, 'rules.md'), this.#root).trim(),
-      project: read(join(this.#folderOf(project), 'rules.md'), this.#root).trim(),
-      style: read(join(this.#root, 'style.md'), this.#root).trim(),
+      all: this.#rulesOf(null),
+      project: this.#rulesOf(project),
+      style: this.style(),
       ...this.#likes(),
     }
   }

@@ -25,13 +25,14 @@ const TOGETHER_MS = 1_500
 
 /**
  * Shows notifications of the system for what happens in the engine, and does what the user picks in them. `needs`: how many
- * tasks need them, the number of the Decision Box, which the icon of the app has too, so that the two never differ.
+ * tasks need them, the number of the Decision Box, which the icon of the app has too, so that the two never differ. `go`
+ * with `whole`: to the page itself, also where a part of it shows already, like the chat of Vecdo Bot on the Board.
  */
 export function useNotifications(
   state: EngineState,
   data: EngineData,
   needs: number,
-  go: (route: Route) => void,
+  go: (route: Route, whole?: boolean) => void,
 ): void {
   const prefs = useNotePrefs()
   const latest = useRef({ data, prefs, go })
@@ -108,9 +109,10 @@ export function useNotifications(
     return bridge.onNote((response) => {
       const { data: now, prefs: wanted, go: open } = latest.current
       const place = placeOf(response.id, now.chats)
-      // What it is about is on the card, which opens again for that. What came out of a goal the chat has.
-      if (place?.kind === 'bot' && !response.id.startsWith('bot:goals:')) openAway()
-      const show = () => place && open(place.kind === 'accounts' ? { kind: 'accounts', adding: false } : place)
+      // What it is about stands beside the chat of the bot, where it opens. What came out of a goal the chat has.
+      const away = place?.kind === 'bot' && !response.id.startsWith('bot:goals:')
+      if (away) openAway()
+      const show = () => place && open(place.kind === 'accounts' ? { kind: 'accounts', adding: false } : place, away)
       const answer = answerOf(response, now.waiting, wanted)
       if (!answer) return show()
       // Its card says that this answer is on its way, too, and sends no other one.

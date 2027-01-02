@@ -20,7 +20,7 @@ export const PART_EVENTS = 3_000
 /** After these the words of an agent are a message of their own. Of any other event it is not said, so none ends there. */
 const ENDS_WORDS = new Set<TurnEvent['type']>([
   ...(['turn.started', 'message.added', 'tool.started', 'thinking', 'decision.answered'] as const),
-  ...(['check.started', 'review.started', 'notice', 'artifact', 'file.shown'] as const),
+  ...(['check.started', 'review.started', 'notice', 'artifact', 'file.shown', 'answer.begins'] as const),
   ...(['turn.failed', 'turn.stopped', 'turn.paused'] as const),
 ])
 
@@ -71,7 +71,8 @@ export class PartStart {
     this.#words = null
     if (words) {
       this.#messages++
-      if (this.#isEnough(words)) return words.seq
+      // Whom an answer is for stands right before it, and belongs to it.
+      if (this.#isEnough(words)) return type === 'answer.begins' ? event.seq : words.seq
     }
     if (!isBegun) return null
     this.#messages++

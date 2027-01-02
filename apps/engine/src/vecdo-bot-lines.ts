@@ -1,10 +1,14 @@
+import { withoutTaskLinks } from '@vecdo/protocol'
 import { withoutSecrets } from './masking.ts'
 
 // Small words of what the engine tells Vecdo Bot (vecdo-bot-board.ts, managing.ts) and the user for it (cards.ts).
 
-/** A text of someone else in one line, short, without secrets, so that a name can never look like a part of Vecdo. */
+/**
+ * A text of someone else in one line, short, without secrets, and with the tasks in it by their names alone, so that a
+ * name can never look like a part of Vecdo.
+ */
 export function inLine(text: string, most: number): string {
-  const line = withoutSecrets(text).replace(/\s+/g, ' ').trim()
+  const line = withoutTaskLinks(withoutSecrets(text)).replace(/\s+/g, ' ').trim()
   return line.length > most ? `${begin(line, most - 1)}…` : line
 }
 
@@ -35,6 +39,32 @@ export function withoutUnseen(text: string): string {
   }
 }
 
+/** What stands in a name in the place of a mark that is more than a letter where the name is told, see `asName`. */
+const INSTEAD: Readonly<Record<string, string>> = {
+  ...{ '"': "'", '[': '(', ']': ')', '<': '‹', '>': '›', '|': '/', '\\': '/', '*': '', '`': '' },
+}
+/** The names that were read, because the tasks are listed all the time. */
+const names = new Map<string, string>()
+
+/**
+ * The name of a task in one line of plain words. Agents write most names, and other agents read them and write them again:
+ * so none ends the quotes around it, becomes a link, code or a part of a table there, or hides something.
+ */
+export function asName(text: string): string {
+  const known = names.get(text)
+  if (known !== undefined) return known
+  const plain = withoutTaskLinks(withoutUnseen(text))
+    .replace(/["[\]<>|\\*`]/g, (mark) => INSTEAD[mark] ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (names.size >= 5_000) names.clear()
+  names.set(text, plain)
+  return plain
+}
+
+/** The name of a new task, from what it is given or from the first line of what it is asked. */
+export const newName = (text: string, most = 60): string => begin(asName(text.split('\n')[0] ?? ''), most).trim()
+
 /** A name as the eye reads it, to compare it with another: also without the joiners that its script needs. */
 export const asSeen = (name: string): string =>
   withoutUnseen(name)
@@ -57,3 +87,15 @@ export const lowerFirst = (text: string): string =>
 
 /** How the bot names a task: the start of the id of its chat, which is enough to find it and costs few tokens. */
 export const shortId = (id: string): string => id.slice(0, 8)
+
+/**
+ * A day with its time as people say it, like "2026-12-28 4:05 PM", as a program does: "2026-12-28T16:05". Anything else
+ * stays as it is. The bot tells the owner times that way, so it also writes them so where Vecdo reads one.
+ */
+export function in24Hours(text: string): string {
+  const said = /^(\d{4}-\d{2}-\d{2})(?:T|\s+)(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\.?$/i.exec(text.trim())
+  const [, day, hour, minute = '00', half = ''] = said ?? []
+  const hours = Number(hour)
+  if (!day || hours < 1 || hours > 12) return text
+  return `${day}T${String((hours % 12) + (half.toLowerCase() === 'p' ? 12 : 0)).padStart(2, '0')}:${minute}`
+}

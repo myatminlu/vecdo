@@ -10,6 +10,7 @@ import { markOf, standsWords } from '../parts/task-marks.ts'
 import page from '../project/ProjectHome.module.css'
 import { Lead, SELECT_LINE, SelectBox } from '../selection/Selection.tsx'
 import { hiddenWords } from '../shell/hiding.ts'
+import { useIsOpen } from '../shell/open-task.ts'
 import { isUnreadChat } from '../shell/plan.ts'
 import styles from './PutAwayRow.module.css'
 import type { PutAway } from './plan.ts'
@@ -51,6 +52,7 @@ export function PutAwayRow({
   const hidden = is === 'hidden'
   const kind = hiddenWords(task) ?? 'Archived'
   const unread = hidden && isUnreadChat(chat)
+  const isOpen = useIsOpen(workspace.id)
   /** A copy of a folder has its branch only in Vecdo's own history, which the user never uses. */
   const branch = workspace.copy ? '' : workspace.branch
   const since = `${hidden ? 'Hidden' : 'Archived'} ${atTime(at)}`
@@ -74,6 +76,7 @@ export function PutAwayRow({
           data-card
           data-select={workspace.id}
           className={`${page.row} ${unread ? page.unreadRow : ''}`}
+          aria-current={isOpen || undefined}
           title={`${chat.title}\n${since}`}
           aria-label={[chat.title, project, branch, since, hidden && standsWords(chat), unread && 'Unread']
             .filter(Boolean)

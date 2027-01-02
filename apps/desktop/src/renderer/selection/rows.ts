@@ -1,14 +1,15 @@
 // The rows of tasks as they stand on the page. A row is the button that opens its task, with `data-select` and the id of
 // the task, and beside it, in the same line, stands its box. In which order tasks stand and which of them the screen shows
 // is read from the page itself, so that it is so for every layout: a column that is folded or that a narrow window leaves
-// out is there and shows nothing.
+// out is there and shows nothing, and neither does what lies under a chat or another page.
 
 const ROW = '[data-select]'
 const BOX = '[data-select-box]'
 /** What a range stays in: a column of the Board, else the whole place. */
 const LIST = '[data-column]'
 
-const shows = (element: Element): boolean => element.checkVisibility?.() ?? true
+const shows = (element: Element): boolean =>
+  element.closest('[inert]') === null && (element.checkVisibility?.() ?? true)
 
 const idOf = (row: HTMLElement): string => row.dataset.select ?? ''
 

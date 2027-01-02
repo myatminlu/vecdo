@@ -137,7 +137,7 @@ test('every task stands once under whose turn it is, and what a group has in com
   ])
   expect(shows()).toEqual({
     needs: [
-      ...['Needs you3', 'An agent waits: Colours', 'Questions: Footer', 'To merge: Carts'],
+      ...['Needs you3', 'An agent waits: Colours', 'To merge: Carts', 'Questions: Footer'],
       // The number above leaves it out, so it has its own.
       'Stopped by a problem1: Search',
     ],

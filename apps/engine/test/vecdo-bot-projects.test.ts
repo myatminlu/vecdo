@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { type ChatEvent, PERMISSION, type Project } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { hasMinimumGuard } from '../src/guard.ts'
-import { clock } from '../src/vecdo-bot-board.ts'
+import { clock, personTime } from '../src/vecdo-bot-board.ts'
 import { collect, writeDatabase } from './helpers.ts'
 import {
   another,
@@ -464,9 +464,9 @@ test('the owner asks it to lead a whole project until a time: one card says that
   expect(cardsOf(chat.events)).toMatchObject([{ projectIds: [project.id], workspaceIds: [theirs.workspaceId], until }])
   const [card] = cardsOf(chat.events)
   expect(card?.text).toContain(
-    `until ${clock(until)}? The whole project "${project.name}", "Theirs". Nothing is handed`,
+    `until ${personTime(until)}? The whole project "${project.name}", "Theirs". Nothing is handed`,
   )
-  expect(said).toContain(`It says until ${clock(until)}`)
+  expect(said).toContain(`It says until ${personTime(until)}`)
   expect([await led(), (await now())?.handedAt]).toEqual([[], null])
   await handProject(true, until)
   expect(await led()).toEqual(['Mine'])

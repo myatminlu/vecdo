@@ -654,6 +654,7 @@ export class Decider {
       const topic = DeciderTopic.safeParse(item.topic).data ?? 'other'
       const evidence = item.evidence.map(({ claim, source }) => ({ claim, source, checked: found(input.cwd, source) }))
       const named = point === null ? null : (points[point - 1] ?? null)
+      const pull = point === null ? undefined : asks[point - 1]?.pull
       const leave = item.leave ?? this.#keptMerge(ended, topic, merges) ?? (chooses.has(n) ? CHOOSES : null)
       let left = mode === 'on' ? this.#leftToUser(topic, item.confidence, evidence, sure, leave) : null
       let unsure = left !== null && !this.#isTheirs(topic, leave)
@@ -671,7 +672,8 @@ export class Decider {
         unsure = before.unsure === true
       }
       const why = unsure ? { unsure } : {}
-      return { ...item, topic, evidence, leftToUser: left, ...why, user: null, agreed: null, point: named }
+      const about = pull ? { pull } : {}
+      return { ...item, topic, evidence, leftToUser: left, ...why, user: null, agreed: null, point: named, ...about }
     })
     // What it would do itself and is big is questioned first, all together. Thinking deeply, all of it.
     let council: DeciderCouncil | null = null

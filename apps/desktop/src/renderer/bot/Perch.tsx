@@ -9,6 +9,9 @@ const KEY = 'vecdo.botPlace'
 const LEANS = 1.2
 const LEANS_MOST = 16
 
+/** So far to both sides of the middle of the edge there is no room for it beside a button that stands there. */
+const MIDDLE = 0.25
+
 const within = (value: number, least: number, most: number) => Math.min(most, Math.max(least, value))
 
 /** Where the user put it on this computer: 0 is the left end of the box, 1 the right one, where it sits at first. */
@@ -20,11 +23,12 @@ function keptPlace(): number {
 /**
  * The edge of the message box, on which the character of Vecdo Bot sits once its chat has something to read, as the
  * owner chose on 2026-12-23. The user drags it to one side or the other, and there it stays. While they read higher up
- * it `hides` behind the box, so that it sits over no words.
+ * it `hides` behind the box, so that it sits over no words. It gives way too where a button stands in the `middle`.
  */
-export function Perch({ hides, children }: { hides: boolean; children: ReactNode }) {
+export function Perch({ hides, middle, children }: { hides: boolean; middle: boolean; children: ReactNode }) {
   const [place, setPlace] = useState(keptPlace)
   const [held, setHeld] = useState(false)
+  const isInWay = middle && !held && Math.abs(place - 0.5) < MIDDLE
 
   const press = (event: PointerEvent<HTMLDivElement>) => {
     const seat = event.currentTarget
@@ -68,7 +72,7 @@ export function Perch({ hides, children }: { hides: boolean; children: ReactNode
         className={styles.seat}
         style={{ '--place': place } as CSSProperties}
         data-held={held || undefined}
-        data-hides={hides || undefined}
+        data-hides={hides || isInWay || undefined}
         onPointerDown={press}
       >
         {children}

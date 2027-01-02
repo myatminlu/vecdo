@@ -1,5 +1,5 @@
 import type { About, BotSettings, Manages, Quote, Reference, ReplyTo, StandsOpens, VecdoBot } from '@vecdo/protocol'
-import { BOT_DEFAULTS, EFFORT_NAMES, stateOf, workOf } from '@vecdo/protocol'
+import { BOT_DEFAULTS, CONTINUE, EFFORT_NAMES, notAnswered, workOf } from '@vecdo/protocol'
 import {
   type CSSProperties,
   type ReactNode,
@@ -14,6 +14,7 @@ import {
 } from 'react'
 import { isLow } from '../accounts/plan.ts'
 import { lessMotion } from '../appearance/prefs.ts'
+import { showPart } from '../board/SideHead.tsx'
 import { openPart, useSideView } from '../board/side-view.ts'
 import { uploadsOf } from '../composer/attachments.ts'
 import { Composer, type Picker } from '../composer/Composer.tsx'
@@ -30,10 +31,12 @@ import { PanelEdge } from '../panel/PanelEdge.tsx'
 import { attachmentTab, NO_PAGES, openPage, showPage } from '../panel/pages.ts'
 import { keepPanelWidth, keptPanelWidth, panelMost, panelWidth } from '../panel/tools.ts'
 import { useWindowWidth } from '../panel/width.ts'
+import { isInFront } from '../parts/pane.ts'
 import { accountColour, Button } from '../parts/parts.tsx'
 import { useSteady } from '../parts/steady.ts'
 import { tasksOf } from '../shell/plan.ts'
 import { shortcutOf, taskKeyOf } from '../shell/shortcuts.ts'
+import { Under } from '../shell/under.ts'
 import { type EngineData, type EngineState, useChat } from '../state/engine-state.ts'
 import { useProblemOf } from '../task/answering.ts'
 import { useAtEnd, wayBackShows } from '../task/at-end.ts'
@@ -41,17 +44,17 @@ import { DecisionCard } from '../task/DecisionCard.tsx'
 import { Earlier, KeepsPlace, nearsStart } from '../task/Earlier.tsx'
 import { type ChatPreview, OpenPreview } from '../task/file-preview.ts'
 import { foldsNow, isFolded, setFolds, settled, useFolds, withFold } from '../task/fold.ts'
-import { LatestTab } from '../task/LatestTab.tsx'
-import { answeredSince, useAllKept } from '../task/left-answers.ts'
 import { useNames } from '../task/names.ts'
 import { sendingBlocks } from '../task/on-its-way.ts'
 import { Locator } from '../task/paths.ts'
-import { replyToOf, showLater, shownLater } from '../task/replies.ts'
+import { onShowLater, replyToOf, showLater, shownLater } from '../task/replies.ts'
 import { pageOfQuestion, type ShownFor, type ShownPage, shownFor } from '../task/shown.ts'
 import type { SendsYes } from '../task/steps-card.ts'
 import { blocksAfter, knownOf, transcript } from '../task/transcript.ts'
-import { freshSince } from '../task/wakes.ts'
-import { AwayCard } from './AwayCard.tsx'
+import { useNewPart } from '../task/useNewPart.ts'
+import { type Way, WayButton } from '../task/WayButton.tsx'
+import { freshSince, withWakesFolded } from '../task/wakes.ts'
+import { AwayPart } from './AwayPart.tsx'
 import { Board } from './Board.tsx'
 import { BotConversation } from './BotConversation.tsx'
 import { BotCharacter } from './BotMood.tsx'
@@ -75,13 +78,14 @@ import { openSetUp } from './setting-up.ts'
 import { SET_UP } from './setup.ts'
 import { useBotMentions } from './useBotMentions.ts'
 import { useComputer } from './useComputer.ts'
-import { useBeginsAt, useWhileAway } from './useWhileAway.ts'
+import { isSoon, useAskedAway } from './useWhileAway.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 const openLink = (url: string) => (bridge ? void bridge.open(url) : void window.open(url, '_blank', 'noopener'))
 
-/** How wide the page must be for the tasks beside the chat. */
+/** How wide the page must be for the tasks beside the chat, and beside it where the chat of a task came in as well. */
 const BESIDE_FROM = 760
+export const BESIDE_LEAST = 684
 
 /** How large its character is in the empty chat, and then on the message box. */
 const CHARACTER_PX = 112
@@ -100,6 +104,8 @@ interface PageProps {
   /** Whether the tasks show, and whether there is room for them beside the chat. Else they lie over the chat. */
   board: boolean
   room: boolean
+  /** From which width of the page there is. */
+  roomFrom?: number
   onRoom: (room: boolean) => void
   /** Shows the tasks or puts them away, `null` for as there is room. */
   onBoard?: (board: boolean | null) => void
@@ -110,6 +116,8 @@ interface PageProps {
   /** What is opened beside the chat, as tabs after the tasks, like the page of a question. */
   pages?: BotPages
   onPages?: (change: (pages: BotPages) => BotPages) => void
+  /** Where only the chat shows, like on the Board: what else opens beside it, like the page of a question. */
+  onTab?: (tab: BotTab) => void
   /** The tabs lie over the whole window, the chat under them, and what that has that the user has not seen. */
   whole?: boolean
   onWhole?: (whole: boolean) => void
@@ -135,7 +143,7 @@ interface PageProps {
  * for its question opens beside the chat, as in the chat of the task.
  */
 export function BotPage(props: PageProps) {
-  const { state, bot, board, room, onRoom, data, onOpenTask, onOpenProject, onSettings } = props
+  const { state, bot, board, room, roomFrom = BESIDE_FROM, onRoom, data, onOpenTask, onOpenProject, onSettings } = props
   const { pages = NO_PAGES, onPages, onBoard, whole = false, onWhole = () => {}, news = null } = props
   const { list = null, onOpenBoard, boardHas } = props
   const { client } = state
@@ -154,7 +162,7 @@ export function BotPage(props: PageProps) {
   const connecting = useContext(Connecting)
   const picker =
     settings &&
-    botPicker({ bot, accounts: data.accounts, settings }, choose, {
+    botPicker({ bot, accounts: data.accounts, chats: data.chats, settings }, choose, {
       // One order for every menu of models, whichever of them it was changed in.
       onOrder: (order, chosen) =>
         void client
@@ -182,13 +190,13 @@ export function BotPage(props: PageProps) {
     if (!box) return
     const look = () => {
       setWide(box.clientWidth)
-      told.current(box.clientWidth >= BESIDE_FROM)
+      told.current(box.clientWidth >= roomFrom)
     }
     look()
     const watch = new ResizeObserver(look)
     watch.observe(box)
     return () => watch.disconnect()
-  }, [chatId])
+  }, [chatId, roomFrom])
   // The tabs are as wide as the panel of a task, and the user drags the same edge.
   const [chosenWidth, setChosenWidth] = useState(keptPanelWidth)
   const [resizing, setResizing] = useState(false)
@@ -199,6 +207,7 @@ export function BotPage(props: PageProps) {
   }
   const tabs = pages.list.length > 0
   const open = (tab: BotTab) => {
+    if (props.onTab) return props.onTab(tab)
     onPages?.((now) => openPage(now, tab))
     if (!board) onBoard?.(true)
   }
@@ -211,24 +220,35 @@ export function BotPage(props: PageProps) {
   }, [])
   // How this computer is, measured only while the user sees it: over all tasks, or in its tab.
   const tabShown = pages.list.find(({ name }) => name === pages.shown) ?? null
-  const seesTasks = chatId !== null && board && !tabShown
+  // Under another chat nobody sees them.
+  const under = useContext(Under)
+  const seesTasks = chatId !== null && board && !tabShown && !under
   const seesOwn = useSideView().open.includes('bot') && seesTasks
   const computerNow = useComputer(state.client, 'computer.now', seesTasks && onPages !== undefined)
-  const computerLook = useComputer(state.client, 'computer.look', board && tabShown?.kind === 'computer')
+  const computerLook = useComputer(state.client, 'computer.look', board && tabShown?.kind === 'computer' && !under)
   /** The tabs lie over the chat: over the whole window, or in a narrow one, where nothing of it is left to see. */
   const covered = board && tabs && (whole || !room)
   /** Puts away what stands beside the chat, or over it in a narrow window. The message box has the keys then. */
   const close = () => {
     onBoard?.(room ? false : null)
-    requestAnimationFrame(() => focusComposer(false))
+    requestAnimationFrame(() => focusComposer(false, page.current))
   }
-  /** Shows what needs the user beside the chat, with the keys on the first of it. */
-  const see = () => {
-    openPart('needs', true)
+  /** The list of all parts shows beside the chat, in a narrow window over it. */
+  const showParts = () => {
     if (tabShown) onPages?.((now) => showPage(now, null))
     if (!board) onBoard?.(true)
-    requestAnimationFrame(() => page.current && showNeeds(page.current))
   }
+  /** Shows what needs the user there, with the keys on the first of it. */
+  const see = () => {
+    openPart('needs', true)
+    showParts()
+    requestAnimationFrame(() => showPart(page.current?.querySelector<HTMLElement>('[data-part="needs"]') ?? null))
+  }
+  const askedAway = useAskedAway()
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once for each time that they asked for it
+  useEffect(() => {
+    if (isSoon(askedAway)) showParts()
+  }, [askedAway, room])
   /** What happens in the chat: when that is under the tabs it comes back first, because nothing there takes the keys. */
   const inChat = (then: () => void) => {
     if (!covered) return then()
@@ -244,7 +264,7 @@ export function BotPage(props: PageProps) {
     // While the bot is off there is nobody to write to, and its settings turn it on.
     else if (opens.kind === 'settings' || !bot.on) onSettings()
     // In a narrow window the goals lie over the message box.
-    else if (room) inChat(() => focusComposer(false))
+    else if (room) inChat(() => focusComposer(false, page.current))
     else close()
   }
   // The keys stay in reach: from the chat, which goes under the tabs, they go to the button that brings it back.
@@ -345,6 +365,13 @@ export function BotPage(props: PageProps) {
                       onBoard={onOpenBoard}
                       boardHas={boardHas}
                     />
+                    <AwayPart
+                      client={client}
+                      bot={bot}
+                      workspaces={workspaces}
+                      onOpenTask={onOpenTask}
+                      onSee={props.onSeeLog}
+                    />
                     <Board
                       bot={bot}
                       places={agentsAt(bot.board.brakes.agents, data.chats)}
@@ -370,19 +397,6 @@ export function BotPage(props: PageProps) {
 
 const NO_NOTES: string[] = []
 
-/** The keys go to the first task that needs the user, and all of these light up for a moment, so that the eye finds them. */
-function showNeeds(page: HTMLElement) {
-  const part = page.querySelector<HTMLElement>('[data-part="needs"]')
-  if (!part) return
-  part.scrollIntoView?.({ block: 'nearest' })
-  const first = part.querySelector<HTMLElement>('[data-card]') ?? part.querySelector<HTMLElement>('button')
-  first?.focus()
-  const { lit } = styles
-  if (!lit) return
-  part.classList.add(lit)
-  part.addEventListener('animationend', () => part.classList.remove(lit), { once: true })
-}
-
 function BotChat({
   state,
   data,
@@ -395,7 +409,6 @@ function BotChat({
   onOpenSkill,
   onOpenProject,
   onSettings,
-  onSeeLog,
   onNote,
   notes,
   onSee,
@@ -442,13 +455,27 @@ function BotChat({
   const pressOnce = usePressOnce()
   const [problem, setProblem] = useState<string | null>(null)
   const refused = useProblemOf({ id: chatId, title: chat?.title ?? 'Vecdo Bot' }, setProblem, onNote)
+  const root = useRef<HTMLDivElement>(null)
   const { end, up } = useAtEnd(blocks.at(-1)?.key)
-  /** What came since the user reads further up. */
-  const fresh = up ? freshSince(blocks, up.since) : 0
 
   const nameOf = useNames(data.allAccounts)
   const last = chat?.lastTurn ?? null
   const running = last?.status === 'running'
+  const readNow = useMemo(() => {
+    // What stands behind the line of its quiet wake-ups is no news.
+    const standing = new Set(withWakesFolded(blocks).shown.map(({ key }) => key))
+    return { blocks: withSending, events, start, running, stands: (key: string) => standing.has(key) }
+  }, [blocks, withSending, events, start, running])
+  /** What is new to the user here, with the line above it. */
+  const news = useNewPart({
+    ...{ chat: chat ?? null, shown: readNow, sends: sending.length > 0, up, end },
+    readBack: ({ seq }) => state.earlier(chatId, 'all', { seq: seq + 1 }),
+  })
+  const way: Way | null = news.way
+    ? { to: 'new', ...news.way }
+    : wayBackShows(up, up ? freshSince(blocks, up.since) : 0, running)
+      ? { to: 'end', count: news.fresh }
+      : null
   const worker = data.allAccounts.find(({ id }) => id === last?.accountId)
   const colour = worker ? accountColour(worker) : 'var(--status-running)'
   const since = running ? last.createdAt : null
@@ -513,22 +540,21 @@ function BotChat({
   // it is before what is read of it.
   // biome-ignore lint/correctness/useExhaustiveDependencies: once, when the chat is there
   useEffect(() => {
-    const later = shownLater()
-    if (read.opened && later?.chatId === chatId && later.seq <= start)
-      void state.earlier(chatId, 'all', { seq: later.seq })
+    const look = () => {
+      const later = shownLater()
+      if (read.opened && later?.chatId === chatId && later.seq <= start)
+        void state.earlier(chatId, 'all', { seq: later.seq })
+    }
+    look()
+    return onShowLater(look)
   }, [chatId, read.opened])
-  const answers = useAllKept()
-  // What they answered or skipped was asked in words: that they merge a pull request they say at GitHub, and not here.
-  const happened = useWhileAway(client, bot, (workspaceId, at) =>
-    chats.some(
-      (one) =>
-        one.workspaceId === workspaceId && stateOf(one).waitsFor !== 'pull' && answeredSince(answers, one.id, at),
-    ),
-  )
-  const card = useRef<HTMLElement>(null)
-  useBeginsAt(end, card, { ...happened, ready: blocks.length > 0 || chat?.lastSeq === 0 })
-  const nothing = withSending.length === 0 && events.length === 0 && chat?.lastSeq === 0
-  const empty = nothing && !happened.away
+  /** What the last turn left without an answer, where it was cut off: the chat marks it, and Continue goes on with it. */
+  const cutIn = last && last.status !== 'running' && last.status !== 'finished' ? last.id : null
+  const waiting = useMemo(() => {
+    const own = cutIn === null ? [] : known.filter(({ turnId }) => turnId === cutIn)
+    return new Set(notAnswered(own).map(({ seq }) => String(seq)))
+  }, [cutIn, known])
+  const empty = withSending.length === 0 && events.length === 0 && chat?.lastSeq === 0
 
   const toLatest = () => end.toEnd(lessMotion() ? 'auto' : 'smooth')
   const stop = useSteady(() => {
@@ -559,7 +585,6 @@ function BotChat({
     const sent = end.sending()
     await client.write(params)
     sent()
-    happened.fold(true)
   }
   const send = () => {
     const message = outgoing(text)
@@ -569,16 +594,17 @@ function BotChat({
     setProblem(null)
     if (!pressOnce()) return
     end.follow()
-    const { folded, fold } = happened
-    fold(true)
-    const went = sendAway(draftKey, { text, reply, about: null, to: null }, async (id) => {
+    void sendAway(draftKey, { text, reply, about: null, to: null }, async (id) => {
       // A choice that was just made counts for this message already.
       await choosing.current
       await say(id, message, null, reply && replyToOf(reply, chatId))
     })
-    // Not sent: they still see all of what happened.
-    void went.then((sent) => sent || folded || fold(false))
   }
+  const goOn = useSteady(() => {
+    if (!pressOnce()) return
+    setProblem(null)
+    say(crypto.randomUUID(), outgoing(CONTINUE)).catch((error: unknown) => setProblem(messageOf(error)))
+  })
   const answer = async (words: string): Promise<boolean> => {
     if (!decision) return false
     setProblem(null)
@@ -600,11 +626,11 @@ function BotChat({
       const { running, stop, latest, inChat } = keys.current
       const inWords = hasWords(document.activeElement)
       const key = taskKeyOf(shortcutOf(event, mac), { running, folded: false, inWords })
-      if (!key) return
+      if (!key || !isInFront(root.current)) return
       event.preventDefault()
       if (key === 'stop') stop()
       else if (key === 'latest') inChat(latest)
-      else inChat(() => focusComposer(false))
+      else inChat(() => focusComposer(false, root.current))
     }
     window.addEventListener('keydown', press, true)
     return () => window.removeEventListener('keydown', press, true)
@@ -633,13 +659,11 @@ function BotChat({
   /** Begins a reply to a message of the chat. The words that are typed already stay. */
   const beginReply = useSteady((quote: Quote) => {
     setReply(quote)
-    requestAnimationFrame(() => focusComposer(false))
+    requestAnimationFrame(() => focusComposer(false, root.current))
   })
   /** Reads the chat back to a quoted message that is not read yet, which then shows. */
   const readQuote = useSteady((quote: Quote) => {
-    if (quote.chatId !== chatId || quote.seq > start) return
-    showLater(quote)
-    void state.earlier(chatId, 'all', { seq: quote.seq })
+    if (quote.chatId === chatId && quote.seq <= start) showLater(quote)
   })
   /** Sends the answers given in a card of what was left to the user, as one message with the id of the card. */
   const answerLeft = useSteady((words: string, id: string) => say(id, wordsOnly(words)))
@@ -672,7 +696,7 @@ function BotChat({
   }
 
   return (
-    <div className={styles.chat}>
+    <div ref={root} className={styles.chat}>
       {words && (
         <div className={styles.banner} role="status" data-bot="stopped">
           <span className={styles.bannerStrong}>{words.strong}</span>
@@ -725,7 +749,8 @@ function BotChat({
               onStop={stop}
               folder={null}
               computer
-              onContinue={null}
+              onContinue={bot.on && waiting.size > 0 ? goOn : null}
+              waiting={waiting}
               readAttachment={readAttachment}
               onOpenTask={openTask}
               onAnswers={answerLeft}
@@ -738,19 +763,9 @@ function BotChat({
               onQuote={readQuote}
               onYes={bot.on ? sayYes : undefined}
               onJump={followNoMore}
+              newLine={news.inChat}
             />
           </KeepsPlace>
-          {happened.away && (
-            <AwayCard
-              ref={card}
-              away={happened.away}
-              folded={happened.folded}
-              onFold={happened.fold}
-              onGotIt={happened.gotIt}
-              onOpenTask={onOpenTask}
-              onSee={onSeeLog}
-            />
-          )}
           {readProblem && <p className={styles.problem}>{readProblem}</p>}
         </div>
       )}
@@ -758,13 +773,11 @@ function BotChat({
       <div className={styles.dock}>
         {!empty && (
           // Over the end it sits over no words, and further up it would.
-          <Perch hides={up !== null && up.end !== 'shows'}>
+          <Perch hides={up !== null && up.end !== 'shows'} middle={way !== null}>
             <Listener size={PERCH_PX} words={text} on={bot.on} />
           </Perch>
         )}
-        {wayBackShows(up, fresh, running) && !empty && (
-          <LatestTab fresh={fresh} working={running} waiting={false} colour={colour} onClick={toLatest} />
-        )}
+        {way && !empty && <WayButton {...{ way, working: running, colour, onNew: news.go, onEnd: news.toEnd }} />}
         {decision && asker && (
           <DecisionCard
             key={decision.id}
@@ -797,6 +810,7 @@ function BotChat({
               text={text}
               onText={setText}
               draftKey={draftKey}
+              whose="Vecdo Bot"
               placeholder={
                 running
                   ? 'Tell it more while it works'

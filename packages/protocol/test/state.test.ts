@@ -3,6 +3,7 @@ import {
   type Chat,
   type FinishedTask,
   isOutOfSight,
+  latestOf,
   notesIn,
   PULL_NAMES,
   PullIs,
@@ -33,6 +34,24 @@ test('what the engine says of a task counts, whatever its status is', () => {
   const state: TaskState = { is: 'watches', waitsFor: 'checks', what: 'Checks run on #12', detail: null, at: 9 }
   expect(stateOf(chat('finished', { state }))).toBe(state)
   expect(taskIs({ status: 'finished', state })).toBe('watches')
+})
+
+test('what last happened in a task is the newest of what the engine knows, so that every list has one time for it', () => {
+  const state = (at: number, more: Partial<TaskState> = {}): Partial<Stood> => ({
+    state: { ...{ is: 'watches', what: null, detail: null, at }, ...more },
+  })
+  const rests = { since: 30, jobs: 1, seq: 4, todo: null }
+  // Its agent answered and only waits for a command: that came after its turn and its last question had begun.
+  expect(latestOf(chat('running', { updatedAt: 20, rests, ...state(30) }))).toBe(30)
+  // It asks what it asked before, in an answer that is newer.
+  const asks = { ...rests, todo: { text: 'Allow the dialog', count: 1, at: 10 } }
+  expect(latestOf(chat('running', { updatedAt: 20, rests: asks, ...state(10, { is: 'needs' }) }))).toBe(30)
+  // An agent has worked since 10, and somebody answered it at 20.
+  expect(latestOf(chat('running', { updatedAt: 20, ...state(10, { is: 'works' }) }))).toBe(20)
+  // Its pull request went in after its turn had ended.
+  expect(latestOf(chat('finished', { updatedAt: 20, ...state(40, { is: 'done' }) }))).toBe(40)
+  // An archived task, of which the engine says no state.
+  expect(latestOf(chat('finished', { updatedAt: 20 }))).toBe(20)
 })
 
 test('where the engine says nothing, like of an archived task, its status says what it can', () => {

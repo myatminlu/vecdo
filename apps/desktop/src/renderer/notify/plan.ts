@@ -15,6 +15,7 @@ import {
   type VecdoBot,
   type WaitsFor,
   wholeCents,
+  withoutTaskLinks,
 } from '@vecdo/protocol'
 import type { Note, NoteResponse } from '../../shared/notes.ts'
 import { asideTitle } from '../bot/aside.ts'
@@ -75,7 +76,7 @@ const BUTTONS = 5
 const BODY = 180
 
 const short = (text: string, most = BODY) => {
-  const line = text.replace(/\s+/g, ' ').trim()
+  const line = withoutTaskLinks(text).replace(/\s+/g, ' ').trim()
   return line.length <= most ? line : `${line.slice(0, most - 1)}…`
 }
 

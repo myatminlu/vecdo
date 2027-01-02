@@ -1,4 +1,4 @@
-import { ago, atTime, type Decision, needsForPull, stateOf } from '@vecdo/protocol'
+import { ago, type Decision, latestOf, needsForPull, stateOf } from '@vecdo/protocol'
 import {
   type ReactNode,
   type RefObject,
@@ -21,7 +21,8 @@ import { markOf, NAME_OF_MARK, standsWords } from '../parts/task-marks.ts'
 import { isSecondHalf, useMeant } from '../parts/useMeant.ts'
 import { hiddenWords } from '../shell/hiding.ts'
 import { familyQuestions, type Member, membersOf } from '../shell/lead.ts'
-import type { Task } from '../shell/plan.ts'
+import { useIsOpen } from '../shell/open-task.ts'
+import { latestWords, type Task } from '../shell/plan.ts'
 import { type EngineData, type EngineState, useChat } from '../state/engine-state.ts'
 import type { Read } from '../state/feed.ts'
 import { useProblemOf } from '../task/answering.ts'
@@ -42,9 +43,6 @@ import styles from './NeedsYou.module.css'
 import { cardsOf, firstWords, goesWith, type LeftBlock, type Placed, saidBefore, sinceWords } from './needs-you.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
-
-/** A time as a tooltip says it, like "Dec 31, 3:45 pm". */
-const sinceOf = (at: number) => `Since ${atTime(at).replace(/^(?:at|on) /, '')}`
 
 /** What was read of a chat, as its events and as the blocks that the chat shows. */
 function useSaid({ start, before, events }: Read) {
@@ -125,6 +123,7 @@ function TaskAsks({ entry, group, ...page }: PageOfTasks & ChatOfTask & Omit<Pla
   const { task, need, left, updatedAt } = entry
   const { workspace, chat } = task
   const section = useRef<HTMLElement>(null)
+  const isOpen = useIsOpen(workspace.id)
   const [changes, setChanges] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
   const refused = useProblemOf(chat, setProblem, onNote)
@@ -199,6 +198,7 @@ function TaskAsks({ entry, group, ...page }: PageOfTasks & ChatOfTask & Omit<Pla
             ref={name}
             type="button"
             className={styles.title}
+            aria-current={isOpen || undefined}
             title={[chat.title, project?.name, 'Open its chat'].filter(Boolean).join('\n')}
             onClick={() => onOpen(workspace.id)}
           >
@@ -208,7 +208,7 @@ function TaskAsks({ entry, group, ...page }: PageOfTasks & ChatOfTask & Omit<Pla
         {project && <span className={styles.project}>{project.name}</span>}
         {/* One that the user hid is here only because it needs them. */}
         <HiddenMark words={hiddenWords(task)} />
-        <span className={styles.time} title={sinceOf(updatedAt)}>
+        <span className={styles.time} title={latestWords(updatedAt)}>
           {ago(updatedAt)}
         </span>
         {onPutAway && asks && (
@@ -278,6 +278,10 @@ function TaskAsks({ entry, group, ...page }: PageOfTasks & ChatOfTask & Omit<Pla
                 onPage={lookHere}
                 goesOn={block.open && goesOn?.turnId === block.turnId ? goesOn : null}
                 stays={block.open && stays?.turnId === block.turnId ? stays : null}
+                at={block.at ?? null}
+                over={block.over}
+                elsewhere={block.elsewhere ?? null}
+                pulls={chat.pulls}
                 onHold={hold}
               />
             ))}
@@ -566,7 +570,7 @@ function PageOver({
 function TaskLine({ entry, blocks, asked, onAnswers, ...page }: PageOfTasks & ChatOfTask & Omit<Placed, 'open'>) {
   const { workspace, chat } = entry.task
   const { data, onOpen } = page
-  const { at } = stateOf(chat)
+  const at = latestOf(chat)
   const project = data.projects.find(({ id }) => id === workspace.projectId)
   const name = useKeysBack(page, workspace.id)
   return (
@@ -585,7 +589,7 @@ function TaskLine({ entry, blocks, asked, onAnswers, ...page }: PageOfTasks & Ch
         <span className={styles.since}>{sinceWords(chat)}</span>
         {project && <span className={styles.project}>{project.name}</span>}
         <HiddenMark words={hiddenWords(entry.task)} />
-        <span className={styles.time} title={sinceOf(at)}>
+        <span className={styles.time} title={latestWords(at)}>
           {ago(at)}
         </span>
       </div>

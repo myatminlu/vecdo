@@ -682,7 +682,7 @@ export async function startEngine(
   // Vecdo Bot, off until the user turns it on (vecdo-bot.ts).
   const vecdoBot: VecdoBot = new VecdoBot({
     ...{ store, workspaces, runner, pauses, computer, released, skills, notes: join(dataDir, 'context') },
-    rules: () => context.rulesForAll(),
+    rules: () => context.rulesForBot(),
     ...{ pulls, stateOf: (chat) => states.of(chat) },
     looked: async (now) => {
       await settledAsks.look(now)

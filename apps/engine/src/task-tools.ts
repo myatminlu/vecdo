@@ -81,7 +81,7 @@ import {
 import { asTheUserLet } from './turn-git.ts'
 import type { VecdoBot } from './vecdo-bot.ts'
 import { clock } from './vecdo-bot-board.ts'
-import { shortId } from './vecdo-bot-lines.ts'
+import { asName, newName, shortId } from './vecdo-bot-lines.ts'
 import { isOwners, ownersWords } from './vecdo-bot-owner.ts'
 import { accessOf, agentsMore, botRules, closedFor, goesOnWith, keySplitOff } from './vecdo-bot-rules.ts'
 import type { Wakes } from './wakes.ts'
@@ -520,6 +520,8 @@ interface Plan {
   model: string
   effort: Effort | null
   name: string
+  /** Who splits it off gave it this name and tells the user of it by that, so its own agent gives it no other one. */
+  named: boolean
   create: Params<'workspace.create'>
   modelName: string
 }
@@ -977,7 +979,7 @@ export class TaskTools {
     const effort = asked.effort ? parseEffort(asked.effort) : split ? split.effort : kept
     this.#store.startableAccount(account.id)
     if (effort && known && !known.efforts.includes(effort)) throw new Refused(`${known.name} has no effort "${effort}"`)
-    const name = (asked.name || asked.task.split('\n')[0] || '').slice(0, 60).trim()
+    const name = newName(asked.name || asked.task)
     // "this": where this task is, to go on with its work in a fresh chat.
     const here = this.#store.getWorkspace(this.#store.getChat(caller.turn.chatId).workspaceId)
     const from = asked.from === 'this' ? here.branch : asked.from || null
@@ -987,7 +989,8 @@ export class TaskTools {
       ...{ from, leadChatId: caller.turn.chatId },
     })
     if (!create.success) throw new Refused(`This does not work as a task: ${create.error.issues[0]?.message}`)
-    return { project, account, model, effort, name, create: create.data, modelName: known?.name ?? model }
+    const named = asked.name.trim() !== ''
+    return { project, account, model, effort, name, named, create: create.data, modelName: known?.name ?? model }
   }
 
   /**
@@ -1061,7 +1064,7 @@ export class TaskTools {
   }
 
   async #begin(caller: Caller, plan: Plan, text: string): Promise<string> {
-    const { account, model, effort, name, create, modelName, project } = plan
+    const { account, model, effort, name, named, create, modelName, project } = plan
     this.#stillWorks(caller)
     const free = this.#isLed(caller) ? this.#bot.reserve(1, 1) : null
     let branch: string
@@ -1071,7 +1074,7 @@ export class TaskTools {
       branch = workspace.branch
       try {
         this.#stillWorks(caller)
-        this.#store.createChat({ id: chatId, workspaceId: workspace.id, title: name })
+        this.#store.createChat({ id: chatId, workspaceId: workspace.id, title: name }, null, named)
         this.#gate?.spreads(caller.turn.chatId, chatId)
         if (free) this.#bot.noteAction('start', `A task of it started "${name}" in ${project.name}.`, chatId)
         if (account.kind === 'key')
@@ -1719,21 +1722,25 @@ export class TaskTools {
     })
   }
 
-  /** By id, name or branch. A name is looked for in the caller's project first. */
+  /**
+   * By id, name or branch, also by the name that it was made with. A name is looked for in the caller's project first. Of
+   * two with the same one none is taken for the other.
+   */
   #task(caller: Caller, which: string): Task {
     if (!which) throw new Refused('Say which task: its id, name or branch.')
     const all = this.#tasks()
     const byId = all.find(({ chat, workspace }) => chat.id === which || workspace.id === which)
     if (byId) return byId
     const named = (tasks: Task[]) =>
-      tasks.filter(({ workspace }) => [workspace.name, workspace.branch].some((n) => same(n, which)))
+      tasks.filter(({ workspace: { name, formerName = name, branch } }) =>
+        [name, formerName, branch].some((one) => same(one, asName(which))),
+      )
     const here = named(all.filter(({ workspace }) => workspace.projectId === caller.projectId))
     const found = here.length > 0 ? here : named(all)
     if (found.length === 1 && found[0]) return found[0]
     if (found.length === 0) throw new Refused(`There is no task "${which}". list_tasks shows them.`)
-    throw new Refused(
-      `Several tasks are called "${which}": ${found.map(({ chat }) => chat.id).join(', ')}. Use the id.`,
-    )
+    const each = found.map(({ chat, workspace }) => `${chat.id} "${workspace.name}"`)
+    throw new Refused(`Several tasks are or were called "${which}": ${each.join(', ')}. Use the id.`)
   }
 
   /** Another task than the one that asks. */

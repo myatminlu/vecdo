@@ -18,7 +18,7 @@ import {
   WITHOUT_TELEMETRY,
 } from '@vecdo/protocol'
 import type { Store } from './store.ts'
-import { clock } from './vecdo-bot-board.ts'
+import { personTime } from './vecdo-bot-board.ts'
 import { inLine } from './vecdo-bot-lines.ts'
 
 // What `vecdo` in a terminal asks that only an app grants, as the owner chose on 2026-12-19: the terminal waits, the app
@@ -272,7 +272,7 @@ export function settingInWords(key: string, value: unknown): string[] {
 }
 
 /** Until when something would be handed to Vecdo Bot, after what it is. */
-const untilWords = (until: unknown): string => (typeof until === 'number' ? ` until ${clock(until)}` : '')
+const untilWords = (until: unknown): string => (typeof until === 'number' ? ` until ${personTime(until)}` : '')
 
 /** The task of a chat, as the user sees it in the sidebar. */
 function taskOf(store: Store, chatId: unknown): string {

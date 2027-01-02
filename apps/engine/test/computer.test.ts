@@ -243,6 +243,22 @@ test('Windows: programs, ports in any language, and the battery', () => {
   expect(windowsBatteryIn('')).toBeNull()
 })
 
+test('Windows: who began after a program did not start it, also with the number of the one that did', () => {
+  const lines = [
+    ...[`${AT}`, '4 0 0 0 0 System', '300 4 0 0 86000000 smss.exe'],
+    // What started these two ended a day ago, and its number went to a server of a task a minute ago.
+    ...['500 900 0 0 85999000 csrss.exe', '510 900 0 0 85999000 winlogon.exe', '900 77 0 0 60000 node.exe'],
+    // What that server starts is its own, also in the same moment, and so is one of which Windows does not say when.
+    ...['901 900 0 0 59000 cmd.exe', '902 900 0 0 60000 conhost.exe', '903 900 0 0 0 git.exe'],
+  ]
+  const seen = windowsProgramsIn(lines.join('\r\n'))
+  expect(seen?.all.map(({ id, parent }) => [id, parent])).toEqual([
+    ...[[4, 0] as const, [300, 4] as const],
+    ...[[500, 0] as const, [510, 0] as const, [900, 77] as const],
+    ...[[901, 900] as const, [902, 900] as const, [903, 900] as const],
+  ])
+})
+
 test('Docker: its containers with whose they are, also when it does not say in time what they take', () => {
   const task = randomUUID()
   const listed = `["shop-db","${task}",""]\n["redis","","/work/shop/infra"]\nbroken\n`
