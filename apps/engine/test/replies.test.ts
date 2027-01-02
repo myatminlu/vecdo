@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { type ChatEvent, MOST_QUOTED, type Params } from '@vecdo/protocol'
+import { type ChatEvent, MOST_QUOTED, type Params, startAgain } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { isPartOf } from '../src/replies.ts'
 import { Store } from '../src/store.ts'
@@ -71,6 +71,28 @@ test('a reply brings the message that it is about, from the database, to the age
   await reply('Yes', { seq: events.find(isEnd)?.seq ?? 0 })
   await ended(events, 4)
   expect(quotes(events)[2]).toMatchObject({ seq: answer, who: 'agent', text })
+})
+
+test('"Start again" in the line about what a task had left running is a reply to that, and a yes to nothing', async () => {
+  const { id, events, reply, inputs, store } = await answered('Look at http://localhost:5173')
+  const { lastTurn } = store.getChat(id)
+  if (!lastTurn) throw new Error('The task has a turn')
+  const text = 'Vecdo stopped node on port 5173, because nobody had used it for 30 minutes.'
+  const server = { name: 'node', ports: [5173], ended: true, id: 'program 7 100' }
+  store.append(lastTurn, { type: 'notice', text, programs: [server] })
+  store.append(lastTurn, { type: 'notice', text: 'A file changed.' })
+  await vi.waitFor(() => expect(events.at(-1)?.event).toMatchObject({ text: 'A file changed.' }), PATIENTLY)
+  const seq = seqOf(events, (event) => event.type === 'notice' && event.text === text)
+  // What the button sends.
+  await reply(startAgain(1), { seq })
+  await ended(events, 2)
+  // No step of Vecdo is in it, to which a "yes" would be an answer.
+  expect(quotes(events)).toEqual([{ chatId: id, seq, who: 'vecdo', at: expect.any(Number), text }])
+  expect(inputs.at(-1)?.text).toMatch(
+    /\(The user replies to a message of Vecdo, from [^\n]*\)\n> Vecdo stopped node on port 5173, because nobody had used it for 30 minutes\.\n\nStart this program again\.$/,
+  )
+  // Any other line of Vecdo says nothing that one could answer.
+  await expect(reply('Why?', { seq: seq + 1 })).rejects.toThrow('not in this chat')
 })
 
 test('a command that ran unread while the agent spoke does not cut its answer in two', async () => {

@@ -466,8 +466,18 @@ export function workingForBot(store: Store): string[] {
   return store.chatsInTurn().flatMap((chat) => (led.has(chat.id) && works(chat) ? [chat.id] : []))
 }
 
-/** How many more agents work when a message starts a chat: none where it keeps its place already. */
+/** How many more agents work when a message starts a chat: none where it has a turn, which the message goes to. */
 export const agentsMore = (store: Store, chatId: string): number => (workingForBot(store).includes(chatId) ? 0 : 1)
+
+/**
+ * Those of them that count where the user allows only so many at once, as the owner asked on 2027-01-01: not one that does
+ * nothing now but wait (`Store.isIdle`), for which others work meanwhile. One that has something to do again counts, also
+ * while it waits for its place (bot-places.ts), so that nothing new begins in front of it.
+ */
+export const atWorkForBot = (store: Store): Chat[] =>
+  workingForBot(store)
+    .map((id) => store.getChat(id))
+    .filter(({ lastTurn }) => lastTurn === null || !store.isIdle(lastTurn.id))
 
 /**
  * Whether as many agents of Vecdo Bot work now as the user allows, so that a task that it leads goes on by itself
@@ -476,7 +486,7 @@ export const agentsMore = (store: Store, chatId: string): number => (workingForB
  */
 export function isFull(store: Store, chatId: string): boolean {
   const { agents } = botSettings(store.getSettings())
-  return agents !== null && store.ledByBot(chatId) && workingForBot(store).length >= agents
+  return agents !== null && store.ledByBot(chatId) && atWorkForBot(store).length >= agents
 }
 
 /**

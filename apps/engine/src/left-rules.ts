@@ -1,7 +1,7 @@
-import type { LeftProgram, TurnEvent } from '@vecdo/protocol'
-import { nameOf, SAME_MS } from './computer.ts'
+import { type LeftProgram, leftWords, SAME_START_MS, type TurnEvent } from '@vecdo/protocol'
+import { nameOf } from './computer.ts'
 import { EMULATOR, type Programs, type Running } from './computer-look.ts'
-import { andList, leftRunning } from './instructions.ts'
+import { leftRunning } from './instructions.ts'
 import { isKnownInside } from './missing-service.ts'
 import type { Around, Marked, Marks } from './program-marks.ts'
 
@@ -84,11 +84,15 @@ const fileName = ({ file }: Pick<Running, 'file'>) => file.replace(/^.*\//s, '')
  */
 export function markOf(one: Pick<Running, 'id' | 'started'>, marks: Seen['marks']): Marked | null {
   const is = marks.get(one.id)
-  return is && !is.over && Math.abs(is.started - one.started) <= SAME_MS ? is : null
+  return is && !is.over && Math.abs(is.started - one.started) <= SAME_START_MS ? is : null
 }
 
 /** The trees of the tasks of this Vecdo, but what the engine itself still leads to, like an agent that works. */
-export function treesOf({ programs, marks }: Seen, chatOf: Marks['chatOf'], engine: number): Tree[] {
+export function treesOf(
+  { programs, marks }: Pick<Seen, 'programs' | 'marks'>,
+  chatOf: Marks['chatOf'],
+  engine: number,
+): Tree[] {
   const running = programs.all.filter(({ id }) => marks.get(id)?.over !== true)
   const byId = new Map(running.map((one) => [one.id, one]))
   const started = Map.groupBy(running, ({ parent }) => parent)
@@ -162,12 +166,16 @@ export interface Work {
   isFromTurn(started: number): boolean
 }
 
-/** Why a tree is not stopped as it is, `null` when nothing in it speaks against that. */
+/**
+ * Why a tree is not stopped as it is, `null` when nothing in it speaks against that. `byHand`: the user ends it themselves,
+ * so it says nothing that its agent was told to keep it, but all else that this would hide.
+ */
 export function whyItStays(
   tree: Tree,
   { marks, around }: Seen,
   chatOf: Marks['chatOf'],
   { isPlace, isFromTurn }: Work,
+  byHand = false,
 ): Stays | null {
   // Somebody else began it, with a mark that it got somehow.
   if (!isFromTurn(tree.top.started)) return 'foreign'
@@ -181,7 +189,7 @@ export function whyItStays(
     if (is.bySystem) return 'system'
     if (is.terminal) return 'terminal'
     if (around.windows.has(one.id)) return 'window'
-    if (is.keep) return 'kept'
+    if (is.keep && !byHand) return 'kept'
     if (MACHINE.test(fileName(one)) && !EMULATOR.test(one.file)) return 'machine'
     if (one === tree.top && ADB.test(fileName(one))) return 'machine'
     // Of another chat, or of another Vecdo, but of one that the task itself started, like for a test.
@@ -251,21 +259,13 @@ export function namedIn(tree: Tree, { listens }: Around): Named[] {
   })
 }
 
-const inWord = ({ name, ports }: Named): string =>
-  ports.length === 0 ? name : `${name} on port${ports.length === 1 ? '' : 's'} ${andList(ports.map(String))}`
-
-/** Programs in words, like "node on port 5173 and postgres on port 5433". Alike ones once, with how many they are. */
-export const inWords = (all: readonly Named[]): string =>
-  andList(
-    [...Map.groupBy(all.map(inWord), (one) => one)].map(([one, { length }]) =>
-      length > 1 ? `${length} × ${one}` : one,
-    ),
-  )
-
 /** What an agent is told of what it had left running, from the events of its last turn: of each the last that was said. */
 export function leftSince(events: readonly TurnEvent[]): string {
   const said = events.flatMap((event) => (event.type === 'notice' && event.programs) || [])
-  const last = [...new Map(said.map((one) => [inWord(one), one.ended]))]
-  const of = (is: boolean) => andList(last.filter(([, ended]) => ended === is).map(([one]) => one))
-  return leftRunning(of(true), of(false))
+  const last = [...new Map(said.map((one) => [leftWords([one]), one])).values()]
+  return leftRunning({
+    stopped: leftWords(last.filter(({ ended, byUser }) => ended && !byUser)),
+    byUser: leftWords(last.filter(({ ended, byUser }) => ended && byUser)),
+    there: leftWords(last.filter(({ ended }) => !ended)),
+  })
 }

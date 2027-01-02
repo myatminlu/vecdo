@@ -130,6 +130,7 @@ const PROGRAM_NAMES = new Set([
  */
 const READS_COMMANDS = new Set([
   ...['open-here.ts', 'policy.ts', 'shell.ts', 'databases.ts', 'secret-paths.ts', 'full-permission.ts'],
+  'heavy-commands.ts', // which of them wait for their turn, because they use much of the computer
   ...['powershell.ts', 'tried.ts', 'step-names.ts', 'goes-where.ts', 'shell-values.ts'],
   ...['lists-here.ts', 'over-there.ts', 'shell-sums.ts', 'script-loads.ts'],
   ...['line-files.ts', 'line-gets.ts', 'line-names.ts', 'line-reader-words.ts', 'line-shown.ts', 'line-there.ts'],

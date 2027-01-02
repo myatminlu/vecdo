@@ -716,6 +716,13 @@ When your answer ends while a command that you started in the background still r
 - When the user has to do something outside Vecdo, like allow a dialog of the system, type a password, sign in in the browser or plug in a device, start a watcher: a command in the background that ends as soon as it is done, like a loop that checks the keychain, a file, a process or a port every two seconds and gives up after a while. Tell the user what to do, also as the first point of "decide" in the status at the end, as { "text": "…", "waits": true }, because Vecdo shows the task as waiting for them only then, and end your answer. A command that only waits for something else, like a CI run, needs nothing under "decide". Do not ask them to tell you when they are done: you go on by yourself when the watcher ends, and then check the result.
 - Before you end, stop what you do not want to wait for, like a server that you started for a test, unless the user wants it to keep running.`
 
+/**
+ * That tests and builds wait for their turn (heavy-commands.ts), for the agent of every CLI: one that takes the wait for a
+ * command that hangs would begin it once more, or look for a way around it.
+ */
+const TURNS = `# Tests and builds take turns
+Tests, type checks, linters and builds that you run may wait before they begin, until this computer has room for them beside those of the other tasks. Vecdo lets each begin when it is its turn, and that wait counts toward no time limit that you gave the command. So when one seems to do nothing at first, let it: do not start it a second time, and do not hide it in a script or detach it to get past the wait, which makes this computer slow for all. Run them one after the other, not several at once.`
+
 /** The folders with the notes, as the agent sees them. */
 export interface Notes {
   project: string
@@ -793,7 +800,7 @@ export function instructions(
     const parts = [
       ...[workAnywhere(full), SHOW_FIRST, SHOW_HERE, guard(full), led && ledNote(full), free, keeps],
       aboutComputer(computer, full),
-      ...[notes && aboutNotes(notes), rules.noticed && aboutLearning(rules.noticed), END, RULES],
+      ...[TURNS, notes && aboutNotes(notes), rules.noticed && aboutLearning(rules.noticed), END, RULES],
     ]
     return [...parts, ...sections(rules)].filter(Boolean).join('\n\n')
   }
@@ -808,7 +815,7 @@ export function instructions(
     ...[led && ledNote(full), unasked && unaskedNote(full), free, keeps],
     // A copy of a folder without git has no branch and no main.
     ...[folder ? aboutFolder(folder) : aboutBranchAndMain(main), aboutRepositories(repositories)],
-    ...[aboutChecks(checks), notes && aboutNotes(notes), rules.noticed && aboutLearning(rules.noticed), END],
+    ...[aboutChecks(checks), TURNS, notes && aboutNotes(notes), rules.noticed && aboutLearning(rules.noticed), END],
     ...[docs && aboutDocs(docs), RULES],
   ]
   return [...parts, ...sections(rules)].filter(Boolean).join('\n\n')
@@ -1409,10 +1416,12 @@ export const notRead = (texts: string[]) =>
   )
 
 /** What became of what an agent had left running, each in words like "node on port 5173" or empty (left-behind.ts). */
-export function leftRunning(stopped: string, there: string): string {
+export function leftRunning({ stopped, byUser, there }: { stopped: string; byUser: string; there: string }): string {
   const parts = [
     stopped &&
       `Vecdo has stopped what you had left running, because nobody used it any more: ${stopped}. Start it again only when you need it.`,
+    byUser &&
+      `The user has stopped this, which you had left running: ${byUser}. Start it again only when they ask for it.`,
     there && `This from your work still runs: ${there}. Stop it when nobody needs it any more.`,
   ].filter(Boolean)
   return parts.length > 0 ? note(parts.join(' ')) : ''

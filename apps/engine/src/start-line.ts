@@ -1,6 +1,6 @@
 import { computerSays, type Lined } from '@vecdo/protocol'
 import type { Crowded } from './check-queue.ts'
-import type { Computer } from './computer.ts'
+import { type Computer, hasMemoryFor } from './computer.ts'
 
 // Tasks that go on by themselves start one after the other. On 2026-12-26 a Mac was started again, and all of its 20
 // tasks went on in the same second: their tools and tests brought its load to 98 on 18 cores, and it got hot. The same
@@ -29,6 +29,17 @@ const LOOK_MS = 5_000
 const ROOM_MS = 10 * 60_000
 /** How old what was seen of the computer may be to say whether there is room. */
 const SEEN_MS = 30_000
+/** Of what is busy a look sees one second, and tests rest between two files: so long it has to be calm since it was not. */
+const CALM_MS = 30_000
+/**
+ * What one more agent takes: 80 to 185 MB while it reads and thinks, as measured on 2027-01-02, and the programs that it
+ * starts at first. Its tests and builds wait for room of their own (check-queue.ts).
+ */
+const TAKES = 2 ** 30
+/** For so long after an agent began, what it takes is not all in what was measured. */
+const BEGINS_MS = 2 * 60_000
+/** So much of the disk has to be free. Each task has a folder of its own, 0.4 GB for this repository, and builds there. */
+const DISK = 5e9
 /** Measuring takes a second. For so long something new waits for that at most, and so soon the line looks again. */
 const KNOWN_MS = 10_000
 const SOON_MS = 500
@@ -53,24 +64,41 @@ export interface Room {
   patienceMs: number
 }
 
+/** How many agents work now, and how many of them began within so long a time. */
+export type Agents = (withinMs: number) => { working: number; begun: number }
+
 /**
  * Whether this computer has room for one more agent, by all that Vecdo measures of it: how busy the processors are, how
- * many programs wait for one, whether the memory is short and whether it is so hot that the system slows it down. The
- * same words tell the user that it is very busy (`computerSays`). Nothing begins before it was measured a moment ago, but
- * what it does not say, or cannot be measured in a while, holds nothing back.
+ * many programs wait for one, whether it is so hot that the system slows it down, and whether the memory and the disk
+ * have enough left. The same words tell the user that it is very busy (`computerSays`).
+ *
+ * How busy and how hot it is passes, so that holds the first one too. What the apps of the user hold of the memory and of
+ * the disk may stay for hours, also on a small computer, so where no other agent works, one begins all the same. Nothing
+ * begins before it was measured a moment ago, but what it does not say, or cannot be measured in a while, holds nothing
+ * back.
  */
 export function roomIn(
   computer: Pick<Computer, 'looks' | 'now' | 'recent'>,
-  crowded: Crowded = () => false,
-  patienceMs = ROOM_MS,
+  {
+    crowded = () => false,
+    agents = () => ({ working: 0, begun: 0 }),
+    patienceMs = ROOM_MS,
+  }: { crowded?: Crowded | undefined; agents?: Agents | undefined; patienceMs?: number | undefined } = {},
 ): Room {
+  let fullAt = Number.NEGATIVE_INFINITY
   const look = () => {
     const seen = computer.recent(SEEN_MS)
     // Measuring takes a second, so this look asks for the next one, only while something waits.
     if (computer.looks) computer.now().catch((error) => console.error('The computer could not be looked at', error))
+    // That is how it was in the last minute, and not in one second.
     if (crowded(0)) return 'full'
     if (seen === null) return computer.looks ? 'unknown' : 'free'
-    return computerSays(seen).level === 'over' ? 'full' : 'free'
+    const { memory, disk } = seen
+    const { working, begun } = agents(BEGINS_MS)
+    const isStrained = computerSays({ ...seen, memory: { ...memory, short: false } }).level === 'over'
+    const fits = !memory.short && hasMemoryFor(TAKES * (begun + 1), memory) && (disk === null || disk.free >= DISK)
+    if (isStrained || (working > 0 && !fits)) fullAt = performance.now()
+    return performance.now() - fullAt < CALM_MS ? 'full' : 'free'
   }
   return { look, patienceMs }
 }

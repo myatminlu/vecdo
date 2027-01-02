@@ -55,6 +55,7 @@ import type { Ideas } from './ideas.ts'
 import type { Importer } from './importer.ts'
 import type { Because, InTheirPlace } from './in-their-place.ts'
 import type { LateAsks } from './late-asks.ts'
+import type { LeftBehind } from './left-behind.ts'
 import type { LetDo } from './let-do.ts'
 import { may, needOf, refusal } from './levels.ts'
 import type { LocalSetup } from './local-setup.ts'
@@ -127,6 +128,7 @@ interface Parts {
   marked: MarkedByUser
   docs: DocsOffers
   computer: Computer
+  leftBehind: LeftBehind
   pauses: Pauses
   ideas: Ideas
   preferences: Preferences
@@ -292,6 +294,7 @@ class Connection implements Viewer, Speaker {
       switching,
       many,
       computer,
+      leftBehind,
       pauses,
       ideas,
       preferences,
@@ -601,6 +604,9 @@ class Connection implements Viewer, Speaker {
       'pause.resume': (params) => pauses.resume(params),
       'computer.now': () => computer.now(),
       'computer.look': () => computer.look(),
+      'leftRunning.stop': async ({ ids, data }) => ({
+        programs: await leftBehind.stop(ids, { data: data === true, byBot: socket === NO_SOCKET }),
+      }),
       'bot.get': () => vecdoBot.get(),
       'bot.switch': (params) => vecdoBot.switch(params),
       'bot.stop': (params) => vecdoBot.stop(params),

@@ -1,7 +1,6 @@
-import type { TurnEvent } from '@vecdo/protocol'
+import { leftHint, leftWords, startAgain, type TurnEvent } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import {
-  inWords,
   isOfProject,
   isShared,
   leftSince,
@@ -34,8 +33,8 @@ const computer = () => {
     if (!tree || others.length > 0) throw new Error(`There are ${trees().length}`)
     return tree
   }
-  const why = (): Stays | null =>
-    whyItStays(only(), it.seen(), chatOf, { isPlace: (folder) => folder.startsWith('/work/'), isFromTurn })
+  const work = { isPlace: (folder: string) => folder.startsWith('/work/'), isFromTurn }
+  const why = (byHand = false): Stays | null => whyItStays(only(), it.seen(), chatOf, work, byHand)
   return { it, leaves, trees, only, why }
 }
 const idsOf = ({ all }: Tree) => all.map(({ id }) => id)
@@ -147,6 +146,23 @@ test.each<[string, string, Partial<One>, Stays | null]>([
     expect(trees().map(idsOf)).toEqual([[top, one]])
   }
   expect(why()).toBe(stays)
+  // For the user who ends it by hand all of that is the same, but for what its agent was told to keep.
+  expect(why(true)).toBe(stays === 'kept' ? null : stays)
+})
+
+test.each<[string, Partial<One>, Stays | null]>([
+  ['nothing else', { listens: [5173] }, null],
+  ['nobody who can connect to it', {}, 'job'],
+  ['data that is only in the memory', { listens: [8888] }, 'data'],
+  ['a terminal before which somebody sits', { listens: [80], terminal: true }, 'terminal'],
+  ['somebody else as whom it runs', { listens: [80], own: false }, 'guest'],
+  ['another chat that had it started', { listens: [80], mark: OTHER }, 'guest'],
+  ['a folder in which no task works', { listens: [80], folder: '/dev/shop' }, 'elsewhere'],
+])('by hand what its agent was told to keep has this behind it: %s', (_, more, stays) => {
+  const { leaves, why } = computer()
+  leaves('/usr/bin/node', { parent: leaves('/usr/bin/node', { keep: true }), keep: true, ...more })
+  expect(why()).toBe('kept')
+  expect(why(true)).toBe(stays)
 })
 
 test('only what servers of databases are called says that one has data, never what is only called alike', () => {
@@ -321,6 +337,9 @@ test('what is connected to something itself may be at work while it waits for an
   const server = other.leaves('/opt/homebrew/bin/node', { listens: [5173] })
   other.it.use(server, other.it.start('/usr/bin/curl'))
   expect(reaches(other.only(), other.it.seen())).toBe(false)
+  // Nor does a database that somebody else asks.
+  other.it.byFile.push({ to: other.it.start('/opt/pg/bin/postgres'), by: other.it.start('/opt/pg/bin/psql') })
+  expect(reaches(other.only(), other.it.seen())).toBe(false)
 })
 
 test('adb, which holds every emulator, uses one only while somebody uses adb', () => {
@@ -381,15 +400,21 @@ test('what it is called: what serves with its ports, and of the names that an ag
 })
 
 test('in words', () => {
-  expect(inWords([{ name: 'node', ports: [3000, 5173] }])).toBe('node on ports 3000 and 5173')
+  expect(leftWords([{ name: 'node', ports: [3000, 5173] }])).toBe('node on ports 3000 and 5173')
   const browser = { name: 'a browser without a window', ports: [] }
-  expect(inWords([{ name: 'node', ports: [5173] }, browser, browser])).toBe(
-    'node on port 5173 and 2 × a browser without a window',
-  )
+  const all = [{ name: 'node', ports: [5173] }, browser, browser, { name: 'go', ports: [80, 81, 82] }]
+  expect(leftWords(all)).toBe('node on port 5173, 2 × a browser without a window and go on ports 80, 81 and 82')
+  expect(leftWords([])).toBe('')
+  // What the user asks for with one press, and what they can do where there is no button.
+  expect([1, 2].map(startAgain)).toEqual(['Start this program again.', 'Start these programs again.'])
+  const [gone, there] = [true, false].map((ended) => ({ name: 'node', ports: [], ended }))
+  if (!gone || !there) throw new Error('There are two')
+  expect(leftHint([gone])).toBe('Write here when you need it again, and its agent starts it.')
+  expect(leftHint([gone, there])).toBe('Write here when its agent should stop it.')
 })
 
 test('an agent hears what became of what it had left, of each the last that was said', () => {
-  const said = (programs: { name: string; ports: number[]; ended: boolean }[]): TurnEvent => ({
+  const said = (programs: { name: string; ports: number[]; ended: boolean; byUser?: boolean }[]): TurnEvent => ({
     ...{ type: 'notice', text: 'Something of Vecdo', programs },
   })
   const [server, database] = [
@@ -404,4 +429,8 @@ test('an agent hears what became of what it had left, of each the last that was 
   expect(both).not.toContain('still runs')
   const there = leftSince([said([{ ...server, ended: true }]), said([{ ...database, ended: false }])])
   expect(there).toContain('This from your work still runs: the container shop-db on port 5433.')
+  // What the user stopped it hears once, and who did it.
+  const byHand = leftSince([said([{ ...server, ended: true, byUser: true }])])
+  expect(byHand).toContain('The user has stopped this, which you had left running: node on port 5173.')
+  expect(byHand).not.toContain('Vecdo has stopped')
 })

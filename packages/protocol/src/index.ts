@@ -14,6 +14,7 @@ import { WentOn } from './goes-on.ts'
 import { NotYet } from './holding.ts'
 import { LeftOption, LeftToYou } from './left.ts'
 import { DidStep, DoneBy, LeftStep } from './left-out.ts'
+import { LeftSettings } from './left-running.ts'
 import { DAILY_DAY_RE, MemoryDay } from './memory.ts'
 import { TIME_OF_DAY } from './schedule.ts'
 import { needsForPull, PULL_NAMES, type TaskIs, TaskPull, TaskState } from './state.ts'
@@ -360,8 +361,11 @@ export const Tokens = z.object({
 })
 export type Tokens = z.infer<typeof Tokens>
 
-/** A command that an agent runs in the background, with what it said it does, and since when it runs. */
-export const Job = z.object({ id: z.string(), title: z.string(), since: z.int() })
+/**
+ * A command that an agent runs in the background, with what it said it does, and since when it runs. `works`: it is an
+ * agent that its CLI started itself, which works like the one of the chat.
+ */
+export const Job = z.object({ id: z.string(), title: z.string(), since: z.int(), works: z.literal(true).optional() })
 export type Job = z.infer<typeof Job>
 
 /** A pull request that is over, by its name in the chat of a task, like "#12". */
@@ -3011,8 +3015,10 @@ export const BotSettings = z.object({
    */
   keysAtLimit: z.boolean().optional(),
   /**
-   * How many agents of its tasks work at once at most, also those that wait for the user. `null`, as Vecdo begins: no
-   * number, as the owner asked on 2026-12-26. Each starts when this computer has room for it (`Lined`).
+   * How many agents of its tasks work at once at most. Since 2027-01-01, as the owner asked, one that only waits does not
+   * count: for the user, or for a command in the background that does nothing itself, like one that looks whether a check
+   * on GitHub has ended. `null`, as Vecdo begins: no number, as the owner asked on 2026-12-26. Each starts when this
+   * computer has room for it (`Lined`).
    */
   agents: z.int().min(1).max(30).nullable(),
   /** Percent of every login that is kept for the user: below it the bot and its tasks start nothing new there. */
@@ -3201,6 +3207,8 @@ export const Settings = z.object({
   voice: VoiceSettings.optional(),
   /** Whether Vecdo opens Docker by itself, and closes it again. Older engines do neither and do not say it. */
   docker: DockerSettings.optional(),
+  /** Whether Vecdo ends by itself what tasks left running. Older engines do not and do not say it. */
+  leftRunning: LeftSettings.optional(),
 })
 export type Settings = z.infer<typeof Settings>
 
@@ -4123,6 +4131,22 @@ export const Lined = z.object({
 })
 export type Lined = z.infer<typeof Lined>
 
+/**
+ * A command of an agent that works which has not begun yet, because something else goes first. Nobody has to do anything
+ * about it: it begins by itself. Only for showing it.
+ */
+export const Held = z.object({
+  /** What of the command needs its turn, in a word or two, like "vitest" or "pnpm build". `null` for any command. */
+  what: z.string().nullable(),
+  since: z.int(),
+  /**
+   * `turn`: other tests, builds and checks run, as many as the computer has room for. `computer`: it is very busy, hot or
+   * short of memory. `agents`: as many agents of Vecdo Bot work as the user allowed at once.
+   */
+  waitsFor: z.enum(['turn', 'computer', 'agents']),
+})
+export type Held = z.infer<typeof Held>
+
 export const Chat = z.object({
   id: Id,
   workspaceId: Id,
@@ -4151,6 +4175,8 @@ export const Chat = z.object({
   rests: Rests.nullable().optional(),
   /** While it waits for its turn to go on by itself. Older engines do not say it. */
   lined: Lined.optional(),
+  /** While a command of its agent waits for its turn: the one that has waited the longest. Older engines do not say it. */
+  held: Held.optional().catch(undefined),
   /**
    * While the agent of its last turn works that began with Full access, so without the data guard. What holds an agent is
    * chosen when its turn begins: it goes on that way until its answer ends, also where Full access is off by now, and one
@@ -5090,9 +5116,9 @@ export type BotLeftOut = z.infer<typeof BotLeftOut>
 /** `of`: `null` where no number holds it. */
 const Used = z.object({ used: z.int().min(0), of: z.int().min(0).nullable() })
 /**
- * The agents that have a place. `chatIds`: in which chats, without those that are just about to begin. In some of them an
- * agent only waits, like for a command in the background, and keeps its place all the same, so how many work is said by how
- * these stand (`Chat.state`) and never by `used`. Older engines do not say them.
+ * The agents that have a place. `chatIds`: in which chats, without those that are just about to begin. One that only waits
+ * has none, but while its tests or its build run in the background, or somebody looks at what it asks before the user does.
+ * So how many work is said by how these stand (`Chat.state`) and never by `used`. Older engines do not say them.
  */
 const UsedByAgents = Used.extend({ chatIds: z.array(Id).optional().catch(undefined) })
 
@@ -5434,6 +5460,7 @@ export const methods = {
         voice: VoiceSettings.partial().optional(),
         fullAccess: FullAccess.partial().optional(),
         docker: DockerSettings.partial().optional(),
+        leftRunning: LeftSettings.partial().optional(),
       }),
     result: Settings,
   },
@@ -6210,6 +6237,16 @@ export const methods = {
    */
   'computer.now': { params: z.object({}), result: ComputerNow },
   'computer.look': { params: z.object({}), result: ComputerLook },
+  /**
+   * The user stops what the work of a task left running, by the `id` of a `LeftProgram`, whatever the clock says and
+   * whoever uses it. `data`: also where its data may be gone then, which is refused without this. The chat of each says
+   * it. Refused too where it does not run any more, where somebody else has a part in it, and while the system does not
+   * say what runs.
+   */
+  'leftRunning.stop': {
+    params: z.object({ ids: z.array(z.string().min(1).max(200)).min(1).max(50), data: z.boolean().optional() }),
+    result: z.object({ programs: z.array(LeftProgram) }),
+  },
   /** Vecdo Bot with its board. An engine from before it answers that it does not know this. */
   'bot.get': { params: z.object({}), result: VecdoBot },
   /**
@@ -6868,6 +6905,7 @@ export * from './holding.ts'
 export * from './leading.ts'
 export * from './left.ts'
 export * from './left-out.ts'
+export * from './left-running.ts'
 export * from './memory.ts'
 export * from './not-answered.ts'
 export * from './part.ts'

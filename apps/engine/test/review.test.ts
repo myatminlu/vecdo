@@ -395,6 +395,8 @@ test('reviews are on at first, and only a login can review', async () => {
     voice: VOICE_DEFAULTS,
     // Docker that is closed is opened when work needs it, and stays open, as the owner asked on 2026-12-29.
     docker: { opens: true, closes: false },
+    // What the work of a task left running ends once nobody uses it, as the owner chose on 2027-01-02.
+    leftRunning: { ends: true },
   })
   const key = await client.request('account.add', {
     ...{ id: randomUUID(), family: 'claude', label: 'Key' },

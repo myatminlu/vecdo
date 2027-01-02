@@ -365,7 +365,7 @@ export function VecdoBotPage({
             detail={
               own.agents === null
                 ? `No number: each starts as soon as this computer has room for it. Now ${agentsNow}.`
-                : `More wait in its todo list until one ends, also one that only waits. Now ${agentsNow}. Empty the field for no number.`
+                : `More wait in its todo list until one ends. One that only waits does not count, unless its tests or its build run. Now ${agentsNow}. Empty the field for no number.`
             }
             control={
               <NumberField
