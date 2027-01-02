@@ -99,7 +99,9 @@ export const INSTEAD: Partial<Record<Does, readonly string[]>> = {
   'chat.search': ['search_history'],
   'computer.now': [COMPUTER_TOOL],
   'computer.look': [COMPUTER_TOOL],
-  'bot.note': ['write_memory', 'write_todo', 'write_plan'],
+  // Only these know what the bot has read of them, without which it takes nothing out.
+  'bot.notes': ['read_notes'],
+  'bot.note': ['change_notes', 'write_memory', 'write_todo', 'write_plan'],
   'app.open': ['open_in_vecdo'],
   'task.withKey': ['new_task'],
 }

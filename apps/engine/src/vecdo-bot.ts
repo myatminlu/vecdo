@@ -5,6 +5,7 @@ import {
   BOT_DEFAULTS,
   type BotAction,
   type BotAway,
+  type BotBoard,
   type BotGoal,
   type BotNote,
   type BotSettings,
@@ -56,6 +57,7 @@ import {
 import { type Authority, isScript, triedBefore } from './authority.ts'
 import { BotAfter, JUST_MERGED_MS } from './bot-after.ts'
 import { BotGoals, type GoalsKnown, STEP_LETTERS } from './bot-goals.ts'
+import { BotNotes, type NoteEdit, noteNamed, type OfTurn } from './bot-notes.ts'
 import { BotRounds, byTask, type OpenThing, openText } from './bot-rounds.ts'
 import { BotWaits, waitsText, waitWords } from './bot-waits.ts'
 import type { Cards } from './cards.ts'
@@ -78,7 +80,6 @@ import { BOT, type Round, ToAndFro } from './to-and-fro.ts'
 import {
   authorityText,
   BOT_LIMITS,
-  BotNotes,
   boardText,
   clock,
   commandText,
@@ -297,7 +298,7 @@ export class VecdoBot implements BotWakes {
     delays?: Partial<BotDelays> | undefined
     now?: (() => number) | undefined
   }) {
-    this.notes = new BotNotes(parts.notes)
+    this.notes = new BotNotes(parts.notes, parts.store, () => this.#now())
     this.#store = parts.store
     this.#workspaces = parts.workspaces
     this.#runner = parts.runner
@@ -364,6 +365,7 @@ export class VecdoBot implements BotWakes {
     this.#last = now
     this.#awakeSince = now
     forgetLog(this.#store, now - LOG_MS)
+    this.notes.tidy()
     this.#store.forgetWords(now - WORDS_MS)
     this.#store.onChange((change) => this.#heardChange(change))
     this.#lists = this.#store.listAside(1).length > 0
@@ -1106,7 +1108,7 @@ export class VecdoBot implements BotWakes {
     const turn = start(
       { ...params, accountId: account.id, model, effort },
       // The runner puts the files of the message and then its words after it.
-      this.#state(ready, account, named, said.text),
+      this.#state(params.id, ready, account, named, said.text),
     )
     this.#tellInstead(turn, last, worker)
     this.#begins(turn.id, said)
@@ -1349,7 +1351,7 @@ export class VecdoBot implements BotWakes {
         },
         'vecdo',
         // What happened comes last, as the words of this turn, which the chat keeps.
-        this.#state([], account, NOBODY_WRITES, said.text),
+        this.#state(turnId, [], account, NOBODY_WRITES, said.text),
         [],
         woke,
       )
@@ -1600,11 +1602,30 @@ export class VecdoBot implements BotWakes {
     this.#touch()
   }
 
+  /** What it reads of its own notes: one of them, what has some words, or which there are (bot-notes.ts). */
+  readNotes(turnId: string, { note, find, from }: { note: string; find: string; from: number }): string {
+    if (find) return this.notes.find(turnId, find, note && noteNamed(note))
+    if (!note) return this.notes.index()
+    return this.notes.read(turnId, noteNamed(note), from, (todo) => this.#todoSays(this.get().board)(todo))
+  }
+
+  /** It changes entries of a note, or writes it anew (`text`). Returns what it hears of it. */
+  writes(turnId: string, which: string, how: { text: string } | { changes: readonly NoteEdit[] }): string {
+    const name = noteNamed(which)
+    const by: OfTurn = {
+      turnId,
+      askedAt: this.#store.eventsOf(turnId).findLast(({ event }) => isOwners(event))?.at ?? null,
+    }
+    const said = 'text' in how ? this.notes.rewrite(by, name, how.text) : this.notes.change(by, name, how.changes)
+    if (name !== 'todo') return said
+    return `${said} The owner sees it, with how each step really stands. ${this.#wroteTodo(turnId)}`.trim()
+  }
+
   /**
    * It wrote its todo list, in this turn. Where they wrote nothing in it, that may be for what stood before it again. What
    * it should hear of it at once, `''` for nothing.
    */
-  wroteTodo(turnId: string): string {
+  #wroteTodo(turnId: string): string {
     const { todo } = this.notes
     const now = this.#now()
     const wordsOf = (id: string) => this.#store.readTurn(id).filter(isOwners)
@@ -2021,16 +2042,17 @@ export class VecdoBot implements BotWakes {
   // ---- What it reads ----
 
   /**
-   * All that the bot reads before its turn, each part within its limit. `ready`: what happened, when its user writes.
-   * `ends`: how it ends, like with what the user chose in their message. `said`: what tasks said (`#untrusted`).
+   * All that the bot reads before its turn, each part within its limit. `turnId`: that turn, in which it knows then what
+   * it has read of its notes. `ready`: what happened, when its user writes. `ends`: how it ends, like with what the user
+   * chose in their message. `said`: what tasks said (`#untrusted`).
    */
-  #state(ready: Ready[], account: Account, ends: string, said: string): string {
+  #state(turnId: string, ready: Ready[], account: Account, ends: string, said: string): string {
     const bot = this.get()
     const { board } = bot
     const holding = this.holding()
     const { keysAtLimit } = botSettings(this.#store.getSettings())
-    const { board: boardTokens, memory, todo, said: words, news } = BOT_LIMITS
-    const all = [...listed(board), ...(board.lined ?? [])]
+    const { board: boardTokens, said: words, news } = BOT_LIMITS
+    const { memory, todo } = this.notes.told(turnId, this.#todoSays(board))
     const happened = ready.length > 0 ? cutTo(newsText(ready), news) : ''
     const computer = this.#computer.recent(2 * this.#delays.measuredMs)
     const state = stateText({
@@ -2048,13 +2070,17 @@ export class VecdoBot implements BotWakes {
         .filter(Boolean)
         .join('\n'),
       board: boardText(board, boardTokens),
-      memory: cutTo(this.notes.memory, memory),
-      todo: cutTo(todoText(this.notes.todo, all, this.#goalsForBot(board.goals)), todo),
-      plans: this.notes.plans(),
+      ...{ memory, todo, plans: this.notes.newestPlans() },
       said: this.#said(words),
       untrusted: said,
     })
     return `${state}\n\n${ends}`
+  }
+
+  /** Its todo list as it reads it, with how each step stands on a board. */
+  #todoSays(board: BotBoard): (todo: string) => string {
+    const all = [...listed(board), ...(board.lined ?? [])]
+    return (todo) => todoText(todo, all, this.#goalsForBot(board.goals))
   }
 
   /** What the user handed to it all at once, as a whole or only for a time. The other tasks that it leads stand on the board. */

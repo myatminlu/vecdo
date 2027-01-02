@@ -189,6 +189,7 @@ import {
   botCards,
   botCarried,
   botLog,
+  botNoteChanges,
   CARRIED_SURE,
   chats,
   costs,
@@ -243,6 +244,8 @@ export type StoredDevice = Device & { introduction: string | null }
 export type StoredProof = typeof proofs.$inferSelect
 /** What the user allowed again and again, as the engine counts it (learned.ts). */
 export type LearnedRow = typeof learned.$inferSelect
+/** What became of an entry in a note of Vecdo Bot, and when. */
+export type NoteChangeRow = typeof botNoteChanges.$inferSelect
 
 /** The phone of the user that a message was written on. */
 export type OfPhone = Pick<Device, 'id' | 'name'>
@@ -1258,6 +1261,37 @@ export class Store {
       .delete(botLog)
       .where(and(lt(botLog.at, before), notInArray(botLog.id, keeps)))
       .run()
+  }
+
+  /** Keeps what becomes of entries in the notes of Vecdo Bot, before the notes are written (bot-notes.ts). */
+  keepNoteChanges(rows: readonly NoteChangeRow[]): void {
+    if (rows.length > 0)
+      this.#db
+        .insert(botNoteChanges)
+        .values([...rows])
+        .run()
+  }
+
+  /** What became of them, the newest first: of all notes or of one, and since a time. */
+  noteChanges({ note, since }: { note?: string; since?: number }): NoteChangeRow[] {
+    const some = and(
+      note === undefined ? undefined : eq(botNoteChanges.note, note),
+      since === undefined ? undefined : gte(botNoteChanges.at, since),
+    )
+    return this.#db.select().from(botNoteChanges).where(some).orderBy(desc(botNoteChanges.at), desc(sql`rowid`)).all()
+  }
+
+  dropNoteChanges(ids: readonly string[]): void {
+    if (ids.length > 0)
+      this.#db
+        .delete(botNoteChanges)
+        .where(inArray(botNoteChanges.id, [...ids]))
+        .run()
+  }
+
+  /** Forgets what an entry said before, and not when it was written. */
+  emptyNoteChange(id: string): void {
+    this.#db.update(botNoteChanges).set({ was: null }).where(eq(botNoteChanges.id, id)).run()
   }
 
   /**
