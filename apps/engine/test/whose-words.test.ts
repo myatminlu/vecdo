@@ -1,3 +1,5 @@
+import { getHeapStatistics, setFlagsFromString } from 'node:v8'
+import { runInNewContext } from 'node:vm'
 import { type LeftItem, leftText } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import {
@@ -450,4 +452,21 @@ test('below a card of the Decider they had read that, and the answer above it wi
       { ...left, asked: true },
     ])?.text,
   ).toBe(before.text)
+})
+
+test('what is kept of a long chat to compare with is not much longer than what was written there', () => {
+  setFlagsFromString('--expose_gc')
+  const collect = runInNewContext('gc') as () => void
+  const used = () => {
+    collect()
+    return getHeapStatistics().used_heap_size
+  }
+  const words = 'နောက်ဆုံး အဖြေကို ရေးပြီးပါပြီ။ The list is there. '
+  const before = byAgents(Array.from({ length: 300 }, (_, n) => `${n} ${words.repeat(60)}`))
+  const letters = before.reduce((all, { text }) => all + text.length, 0)
+  const from = used()
+  expect(whose('ok', before).own).toBe('ok')
+  // Once it took 40 bytes for each letter, so that a few chats of some days had the engine at hundreds of megabytes.
+  expect((used() - from) / letters).toBeLessThan(8)
+  expect(before).toHaveLength(300)
 })

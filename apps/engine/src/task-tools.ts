@@ -1399,9 +1399,9 @@ export class TaskTools {
     await this.#decisions.keepEnv(caller.turn, [...folders, project.path, ...project.repositories])
     this.#runner.beginsOutside(caller.turn)
     // What it changes in git is what the user let it do: no turn puts it back (turn-git.ts).
-    const { output, code, stopped } = await asTheUserLet(folders, () =>
-      runOutside(command, path, ended, within, noHooks === undefined ? process.env : withoutHooks(noHooks)),
-    )
+    const marks = this.#runner.marksFor(caller.turn.chatId)
+    const env = { ...(noHooks === undefined ? process.env : withoutHooks(noHooks)), ...marks }
+    const { output, code, stopped } = await asTheUserLet(folders, () => runOutside(command, path, ended, within, env))
     const isWell = code === 0 && !stopped
     this.#store.endAside(used, endOf(command, isWell))
     this.#store.endPassed(caller.turn, command, endOf(command, isWell))

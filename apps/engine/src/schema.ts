@@ -97,6 +97,7 @@ const PASSED_BY = [
   'read',
   'looks',
   'own',
+  'left',
 ] as const
 
 /** One row per setting that was changed. */
@@ -322,7 +323,9 @@ export const turns = sqliteTable(
     byDecider: integer('by_decider', { mode: 'boolean' }).notNull().default(false),
   },
   (t) => [
-    index('turn_chat').on(t.chatId),
+    // With the time, so that the last turn of a chat is found without reading and sorting all of them: every list of
+    // chats asks for it, and timers ask for these lists.
+    index('turn_chat').on(t.chatId, t.createdAt),
     index('turn_created').on(t.createdAt),
     // Two turns at once would write to the same agent session.
     uniqueIndex('turn_one_running_per_chat').on(t.chatId).where(sql`${t.status} = 'running'`),

@@ -165,9 +165,14 @@ function writtenSince(file: string, start: number): string {
 
 /**
  * Stops the engine and with it every running task. Returns whether there was one. One that does not end by itself in
- * `killAfterMs` is ended for sure: the next one goes on with its tasks as after a crash.
+ * `killAfterMs` is ended for sure: the next one goes on with its tasks as after a crash. `forGood`: no other one is
+ * started right after it, so what the tasks left running and nobody uses ends too.
  */
-export async function stopEngine(device?: Proves, killAfterMs = KILL_AFTER_MS): Promise<boolean> {
+export async function stopEngine(
+  device?: Proves,
+  killAfterMs = KILL_AFTER_MS,
+  { forGood = false } = {},
+): Promise<boolean> {
   const info = readInfo()
   // Only a connection proves that the number in the file still belongs to the engine, also one that refuses this client.
   const client = await connect(device).catch((error) => error as Error)
@@ -175,7 +180,7 @@ export async function stopEngine(device?: Proves, killAfterMs = KILL_AFTER_MS): 
   // Politely, which also works on Windows, where SIGTERM ends a process at once. An engine of before only knows SIGTERM.
   const asked =
     client instanceof EngineClient &&
-    (await client.request('engine.quit', {}).then(
+    (await client.request('engine.quit', forGood ? { forGood } : {}).then(
       () => true,
       () => false,
     ))

@@ -86,6 +86,8 @@ import {
   wasCancelled,
 } from './install.ts'
 import { LateAsks } from './late-asks.ts'
+import { LeftBehind, type LeftTimes } from './left-behind.ts'
+import { LeftContainers } from './left-containers.ts'
 import { LeftSteps } from './left-steps.ts'
 import { LetDo } from './let-do.ts'
 import { LimitWatch } from './limit-watch.ts'
@@ -111,6 +113,7 @@ import { foundProgram, realPath, systemProgram, withLongPaths, withoutModulesOfP
 import { byTurns, setupFiles } from './policy.ts'
 import { Preferences } from './preferences.ts'
 import { execFile } from './processes.ts'
+import type { MarkEyes } from './program-marks.ts'
 import { type DockerHands, ProjectServices, type ServiceTimes } from './project-services.ts'
 import type { Lookup } from './public-address.ts'
 import { followPath } from './registered-path.ts'
@@ -156,7 +159,8 @@ export interface Engine extends EngineInfo {
   dataDir: string
   /** Where the user's phones call. `null` when it opened no door for them. */
   phoneUrl: string | null
-  close(): Promise<void>
+  /** `forGood`: no other engine goes on right after it, so what the tasks left running and nobody uses ends with it. */
+  close(how?: { forGood?: boolean }): Promise<void>
   /** What its end waits for now, for the log of one that does not end. `null` before it closes. */
   closingAt(): string | null
   /**
@@ -233,7 +237,7 @@ interface Options {
   /** How the engine starts with the user's session. Not set up in tests. */
   service?: Service
   /** What `engine.quit` does: the program of the engine ends. Only the engine closes in tests. */
-  quit?: () => void
+  quit?: (forGood: boolean) => void
   /**
    * Bring in the MCP servers of the CLIs by itself: at the start, for a new login and now and then. Not in tests, which
    * look at the servers that were found.
@@ -263,6 +267,16 @@ interface Options {
    */
   computer?: ComputerEyes
   computerGapMs?: number
+  /**
+   * How it sees and ends what tasks left running (left-behind.ts), with a clock and times that are others in tests.
+   * Without it, and on Windows, nothing is marked, looked at or stopped. `null`: this system needs none.
+   */
+  leftBehind?: {
+    eyes: MarkEyes | null
+    now?: () => number
+    wait?: (ms: number) => Promise<unknown>
+    times?: Partial<LeftTimes>
+  }
   /**
    * How it opens Docker and starts the containers of a project when a check or a task needs them (project-services.ts),
    * with a clock and times that are others in tests. Without it nothing is opened or started.
@@ -585,6 +599,7 @@ export async function startEngine(
     hub,
     guard,
     docker,
+    marksFor: (chatId) => leftBehind.marksFor(chatId),
     logDir,
     dataDir,
     ...options,
@@ -1242,11 +1257,27 @@ export async function startEngine(
     talk: (parts) => new Talk({ ...parts, tools: voiceTools, style: context.style() }),
     ...options.voice,
   })
-  // The shells of a task end before its folders go, and so do its containers that see them. A deleted task takes its
-  // notes and the files of its chats along, once its folders have gone.
+  // What the work of tasks left running, like a server that an agent started with `nohup`, which ends with nothing else.
+  const { leftBehind: looks, computer: eyes, services: docked } = options
+  const leftContainers =
+    looks?.eyes && eyes && docked && docker
+      ? new LeftContainers({
+          ...{ docker, folder: join(dataDir, 'docker', 'started'), computer: eyes },
+          used: (ports) => docked.hands.used(ports),
+          // The one that worked last, also of a task that is deleted: one without a turn could not say what became of them.
+          chatOf: (task) => store.endsOfTurns(task)?.[1].chatId ?? null,
+        })
+      : null
+  const leftBehind = new LeftBehind({
+    ...{ eyes: null, ...looks, computer: eyes ?? null, more: leftContainers ? [leftContainers] : [], store, dataDir },
+    stateOf: (chat) => states.of(chat),
+    shows: (chatId) => server.shows(chatId),
+  })
+  // The shells of a task end before its folders go, and so do its containers that see them and what else works in them. A
+  // deleted task takes its notes and the files of its chats along, once its folders have gone.
   workspaces.useLeaving(
     async (workspace) => {
-      await Promise.all([terminals.closeTask(workspace.id), docker?.leave(workspace.id)])
+      await Promise.all([terminals.closeTask(workspace.id), docker?.leave(workspace.id), leftBehind.leaves(workspace)])
     },
     (workspace) => {
       attachments.forget(store.attachmentsOf(workspace.id))
@@ -1337,7 +1368,7 @@ export async function startEngine(
     look: (path: string) => lookAt(path, { store, dataDir }),
     finder: new FileFinder(store, workspaces),
     // Not before the engine is there, which a client cannot ask before it has started anyway.
-    quit: () => (options.quit ? options.quit() : void engine?.close()),
+    quit: (forGood: boolean) => (options.quit ? options.quit(forGood) : void engine?.close({ forGood })),
     diagnostics: (ask: DiagnosticsAsk) =>
       collectDiagnostics(
         {
@@ -1369,6 +1400,7 @@ export async function startEngine(
   store.onEvent((event) => states.heard(event))
   // The last, because it writes into the chat of the turn that ended.
   store.onEvent((event) => leftSteps.heard(event))
+  store.onEvent((event) => leftBehind.heard(event))
   store.onChange((change) => {
     if (change.kind === 'settings') goingOn.refresh()
   })
@@ -1387,6 +1419,7 @@ export async function startEngine(
   // After all that says which task goes on by itself.
   states.onChange(() => vecdoBot.changed())
   states.begin()
+  leftBehind.begin()
   lateAsks.begin()
   const isAway = (chatId: string): boolean => {
     const chat = store.findChat(chatId)
@@ -1501,7 +1534,7 @@ export async function startEngine(
     phoneUrl: phoneDoor?.url ?? null,
     pauseAccount: (accountId) => pauses.pauseAccount(accountId),
     closingAt: () => closingAt,
-    async close() {
+    async close({ forGood = false } = {}) {
       const end = (what: string, ended: unknown) => {
         closingAt = what
         return ended
@@ -1541,6 +1574,7 @@ export async function startEngine(
       await end('the Decider', decider.close())
       services?.end()
       await end('the agents', runner.close())
+      await end('what tasks left running', leftBehind.close(forGood))
       await end('an installer', Promise.allSettled([...installing.values()].map(({ work }) => work)))
       docker?.closeAll()
       goingOn.close()

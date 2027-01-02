@@ -447,6 +447,143 @@ export function escapeCheckScript(): string {
 }
 
 /**
+ * What says of itself that somebody chooses with it, like in a list, a switch or a calendar that a page made itself, and
+ * what is drawn on, like a plan whose corners are set with clicks.
+ */
+const CHOICES = [
+  ...['option', 'listbox', 'combobox', 'radio', 'checkbox', 'switch', 'menuitemradio', 'menuitemcheckbox'],
+  ...['slider', 'spinbutton', 'gridcell'],
+]
+  .map((role) => `[role="${role}"]`)
+  .concat('[aria-pressed]', 'canvas')
+  .join(', ')
+/** What somebody writes or chooses in. */
+const FIELDS = 'input, select, textarea, [contenteditable]:not([contenteditable="false"])'
+
+/**
+ * Notes once something was typed, chosen or dropped in the page, by whoever, for `restScript`. That counts until the next
+ * page comes, also when the field is empty again or gone, like in a form of several steps: what was written there then
+ * stands in the page alone. An editor of its own says only `beforeinput` or `paste`, and what a script or a part of the
+ * page chose counts too, although no hand did it.
+ *
+ * It also compares what the fields say while a script of an agent runs (`filledScript`), which may fill them in without
+ * any event, press the button, and find them empty again. None of that leaves the page.
+ */
+export function typedWatchScript(): string {
+  return `(() => {
+  const sym = Symbol.for('vecdo.typed')
+  if (globalThis[sym]) return
+  const FIELDS = ${JSON.stringify(FIELDS)}
+  const isTicked = (field) => field.type === 'checkbox' || field.type === 'radio'
+  const says = (field) => {
+    if (isTicked(field)) return field.checked
+    return field.options ? [...field.options].map((option) => option.selected).join() : (field.value ?? field.innerHTML)
+  }
+  // One that came with the script says itself what was in it at first, but a list.
+  const first = (field) => {
+    if (isTicked(field)) return field.defaultChecked
+    return field.options ? says(field) : (field.defaultValue ?? '')
+  }
+  // Also in the parts that the page keeps apart.
+  const all = (root, found = []) => {
+    for (const one of root.querySelectorAll('*')) {
+      if (one.matches(FIELDS)) found.push(one)
+      if (one.shadowRoot) all(one.shadowRoot, found)
+    }
+    return found
+  }
+  const typed = (globalThis[sym] = {
+    any: false,
+    said: null,
+    keep: () => void (typed.said = new Map(all(document).map((field) => [field, says(field)]))),
+    compare: (fields = all(document)) => {
+      const isOther = (field) => says(field) !== (typed.said.get(field) ?? first(field))
+      typed.any ||= [...typed.said.keys(), ...fields].some(isOther)
+    },
+  })
+  const note = () => void (typed.any = true)
+  const chooses = (e) => void (e.composedPath().some((one) => one.matches?.(${JSON.stringify(CHOICES)})) && note())
+  const sends = (e) => {
+    if (!typed.said || typed.any) return
+    const roots = e.composedPath().filter((one) => one.querySelectorAll && !one.matches)
+    typed.compare(roots.flatMap((root) => [...root.querySelectorAll(FIELDS)]))
+  }
+  const hear = (names, heard) => names.forEach((name) => window.addEventListener(name, heard, { capture: true, passive: true }))
+  hear(['beforeinput', 'input', 'change', 'paste', 'cut', 'drop'], note)
+  hear(['click', 'keydown'], chooses)
+  hear(['pointerdown', 'mousedown', 'click', 'keydown', 'keypress', 'keyup', 'submit'], sends)
+})()`
+}
+
+/**
+ * Run before a script of an agent and `after` it, in the same page: what it filled in counts as typed. Of one that never
+ * ends nobody knows that, so then something may have been typed.
+ */
+export function filledScript(after: boolean): string {
+  return `((after) => {
+  const typed = globalThis[Symbol.for('vecdo.typed')]
+  if (!typed) return
+  if (!after) {
+    if (typed.said) typed.any = true
+    return typed.keep()
+  }
+  if (typed.said) typed.compare()
+  typed.said = null
+})(${after})`
+}
+
+/**
+ * What a page says before it rests (page-rest.ts): whether anybody pressed something in it, which Chromium knows also of
+ * its frames, whether something was typed or chosen in it, and where it is scrolled to. Where nobody watched what was
+ * typed, or a script of an agent still runs, something may have been.
+ */
+export function restScript(): string {
+  return `(() => {
+  const typed = globalThis[Symbol.for('vecdo.typed')]
+  return {
+    pressed: navigator.userActivation.hasBeenActive,
+    holds: !typed || typed.any || typed.said !== null,
+    x: window.scrollX,
+    y: window.scrollY,
+  }
+})()`
+}
+
+/**
+ * Whether a page says that something in it would be lost, as it says it to a browser that is about to leave it: like work
+ * that it did not save yet or an upload that still goes on. It is asked last, because a page may also end its work then
+ * or save a draft, as when it is left.
+ */
+export function leaveScript(): string {
+  return `(() => {
+  const leaving = document.createEvent('BeforeUnloadEvent')
+  leaving.initEvent('beforeunload', false, true)
+  window.dispatchEvent(leaving)
+  return leaving.defaultPrevented || Boolean(leaving.returnValue)
+})()`
+}
+
+/**
+ * Scrolls a page that loaded again to where it was, as it grows, like one that first fetches what it shows: for some
+ * seconds, and not once somebody, or the page itself, went elsewhere.
+ */
+export function scrollBackScript({ x, y }: { x: number; y: number }): string {
+  return `(() => {
+  const [left, top] = [${Number(x)}, ${Number(y)}]
+  const until = performance.now() + 3000
+  let at = { x: 0, y: 0 }
+  const scroll = () => {
+    if (window.scrollX !== at.x || window.scrollY !== at.y) return
+    window.scrollTo({ left, top, behavior: 'instant' })
+    at = { x: window.scrollX, y: window.scrollY }
+    const there = Math.abs(at.x - left) < 1 && Math.abs(at.y - top) < 1
+    if (!there && performance.now() < until) setTimeout(scroll, 50)
+  }
+  scroll()
+})()`
+}
+
+/**
  * Self-contained Escape monitor injected at the start of embedded HTML artifacts (`vecdo-page://`). Keeps zero mutable
  * state on `window`/`globalThis` and notifies the parent window only when a plain Escape goes unused.
  */

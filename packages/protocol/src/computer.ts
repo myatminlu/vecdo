@@ -61,6 +61,13 @@ export const ComputerLeft = ComputerTask.extend({
 })
 export type ComputerLeft = z.infer<typeof ComputerLeft>
 
+/**
+ * Something that the work of a task left running, like a server: what it is called, its ports, and whether Vecdo stopped
+ * it. `ended: false`: it still runs, because it did not end, or because Vecdo left it.
+ */
+export const LeftProgram = z.object({ name: z.string(), ports: z.array(z.int()), ended: z.boolean() })
+export type LeftProgram = z.infer<typeof LeftProgram>
+
 /** The task that started something, `null` where nobody says it. */
 const StartedBy = z.object({ workspaceId: z.uuid(), name: z.string() }).nullable()
 

@@ -118,7 +118,12 @@ export class Browsed {
     const kept = new Set(tabs)
     for (const tab of this.#tabs) if (!kept.has(tab)) this.#set(tab, false)
     for (const task of this.#pages.keys()) if (!kept.has(task)) this.closeExtras(task)
-    return tabs.flatMap((task) => [task, ...this.pages(task).extra])
+    return this.tabsOf(tabs)
+  }
+
+  /** All tabs of these tasks. */
+  tabsOf(tasks: readonly string[]): string[] {
+    return tasks.flatMap((task) => [task, ...this.pages(task).extra])
   }
 
   #set(tab: string, dot: boolean): void {

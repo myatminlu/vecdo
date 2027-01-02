@@ -184,6 +184,7 @@ import {
   writtenMeanwhile,
 } from './instructions.ts'
 import { KeyBudget, leavesKey, type Over, type Spender, type Wants } from './key-budget.ts'
+import { leftSince } from './left-rules.ts'
 import { type LeftSteps, stepsForAgent, stepsRepliedTo } from './left-steps.ts'
 import type { LinesRead } from './lines-read.ts'
 import type { LocalSetup } from './local-setup.ts'
@@ -610,6 +611,8 @@ export class Runner {
   readonly #checking = new Map<string, Promise<Account>>()
   /** The sign-ins that run now, which end with the engine. */
   readonly signIns: SignIns
+  /** What the programs of a chat get in their environment, by which Vecdo knows what it left running (left-behind.ts). */
+  readonly marksFor: (chatId: string) => Record<string, string>
   readonly #titles: boolean
   #bot: { instructions(): string } | null = null
   #steps: Pick<LeftSteps, 'open' | 'meant'> | null = null
@@ -677,6 +680,7 @@ export class Runner {
     network?: Network
     /** Docker for the agents and checks in the guard, through a socket of Vecdo for each task. */
     docker?: DockerFilter | null | undefined
+    marksFor?: ((chatId: string) => Record<string, string>) | undefined
     attachments: Attachments
     logDir: string
     /** The data of Vecdo, which a folder added to a message must not hold. */
@@ -711,6 +715,7 @@ export class Runner {
     this.#guard = parts.guard
     this.#network = parts.network ?? null
     this.#docker = parts.docker ?? null
+    this.marksFor = parts.marksFor ?? (() => ({}))
     this.#attachments = parts.attachments
     this.#delivery = new Delivery(parts)
     this.#logDir = parts.logDir
@@ -1263,7 +1268,7 @@ export class Runner {
     )
     const input = {
       ...{ model: params.model, effort: params.effort ?? null, cwd, writable, readOnly, unguarded, key: null },
-      ...{ led, onlyHub: bot, docker: readOnly ? null : this.#dockerOf(turn) },
+      ...{ led, onlyHub: bot, docker: readOnly ? null : this.#dockerOf(turn), marks: this.marksFor(params.chatId) },
       ...{ instructions: '', withoutConversation: '', skills: this.#skills.folders(cwd) },
       hub: { url: `${this.#hub.url}/mcp`, token },
       // Like Figma, which lets only certain apps sign in: the CLIs on its list connect themselves.
@@ -1918,6 +1923,7 @@ export class Runner {
         (session && isBehind ? wentOnWithoutYou(known + 1) : '') +
         (undone ? UNDONE : lastTurn ? cutOff(isBehind ? 'The' : 'Your', lastTurn, events, full) : '') +
         (unread.length > 0 ? notRead(unread) : '') +
+        leftSince(events) +
         (rules ? rulesChanged(rules) : '') +
         (late.length > 0 ? late.join('') + (sameWords ? SAME_WORDS : '') + COMES_NOW : '')
       )
@@ -3517,6 +3523,7 @@ export class Runner {
       // It may run the tests and builds, which write what git ignores. The code stays closed, also with Full access.
       ...{ cwd, writable: await this.#workspaces.scratch(workspaceId).catch(() => []), readOnly: true },
       ...{ unguarded: false, skills: this.#skills.folders(cwd), hub: null, direct: [] },
+      marks: this.marksFor(turn.chatId),
       useTool: async () => REVIEWER_LOOKS,
       ask: async () => NO_QUESTIONS,
       permit: onlyLooking(cwd, REVIEWER_LOOKS.message, this.#store.getChat(turn.chatId).createdAt),
@@ -3639,7 +3646,10 @@ export class Runner {
         // computer. A script of the project that starts one gets it through the filter of Docker of the task.
         const result: CheckResult = await (container
           ? runInContainer({ repository: path, sha, image: image ?? '', command, signal: stop, timeoutMs: LOCAL_CI_MS })
-          : runCheck(command, path, guard, writable, stop, LOCAL_CI_MS)
+          : runCheck(command, path, guard, writable, stop, {
+              timeoutMs: LOCAL_CI_MS,
+              marks: this.marksFor(turn.chatId),
+            })
         ).catch((error: unknown) => ({ ok: false, seconds: 0, output: (error as Error).message }))
         const lack = result.ok ? null : await this.#lackOf(turn, running, shown, result, closed)
         running.check = null
@@ -3912,7 +3922,9 @@ export class Runner {
         let lack: Lack | null = null
         try {
           const { guard, closed } = await this.#guardOfChecks(turn, path)
-          result = await runCheck(check.command, path, guard, [path, gitCommonDir(path)], running.check.signal)
+          const marks = this.marksFor(turn.chatId)
+          const { signal } = running.check
+          result = await runCheck(check.command, path, guard, [path, gitCommonDir(path)], signal, { marks })
           // Cut off, as the user wants no more checks, it neither passed nor failed.
           if (running.stoppedBy === 'enough') return failed
           // Packages come from no service of the project, and are not installed once more with one.

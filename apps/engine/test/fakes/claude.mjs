@@ -5,6 +5,7 @@ import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 
 import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
+import { fileURLToPath } from 'node:url'
 import { askedFor, callHub, hubTools, skillsIn } from './agent-tools.mjs'
 import { signIn, signOut } from './sign-in.mjs'
 
@@ -765,9 +766,9 @@ for await (const line of createInterface({ input: process.stdin })) {
     end('ok')
   } else if (request.startsWith('leave ')) {
     // "leave <answers|breaks> <file>": a program that it started in a session of its own, like a server with `setsid`,
-    // holds its output and runs on. It "answers" and ends as always, or "breaks" off in the middle.
+    // holds its output and runs on until the file is gone. It "answers" and ends as always, or "breaks" off in the middle.
     const [, how, file] = request.split(' ')
-    const holder = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+    const holder = spawn(process.execPath, [fileURLToPath(new URL('runs-on.mjs', import.meta.url)), file], {
       stdio: ['ignore', 'inherit', 'inherit'],
       detached: true,
     })

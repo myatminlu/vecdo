@@ -32,7 +32,8 @@ export async function didSomething({ store, workspaces }: DidParts, turn: Turn, 
   if (events.some(({ type }) => type === 'followup') || asksIn(lastWords(events)).length > 0) return true
   const isWork = ({ at, turnId, category }: { at: number; turnId: string | null; category: string }) =>
     turnId === id && at >= since && category !== 'spend' && category !== 'question'
-  if (store.listPassed({ chatId, limit: 50 }).passed.some(isWork)) return true
+  // But not what Vecdo itself stopped there, which its agent had left running (left-behind.ts).
+  if (store.listPassed({ chatId, limit: 50 }).passed.some((one) => one.by !== 'left' && isWork(one))) return true
   const wanted = store.listDecisions({ chatId }).some((decision) => {
     const { status, answer, answeredAt, createdAt, aside } = decision
     // Also what it did not get: an agent that only answers them wants no step.
