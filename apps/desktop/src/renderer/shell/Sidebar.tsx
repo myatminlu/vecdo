@@ -1,4 +1,4 @@
-import { ago, type Chat, FAMILY_NAMES, type Project, stateOf, type Workspace } from '@vecdo/protocol'
+import { ago, type Chat, FAMILY_NAMES, latestOf, type Project, stateOf, type Workspace } from '@vecdo/protocol'
 import { memo, type ReactNode, useRef, useState } from 'react'
 import { lastName } from '../../shared/paths.ts'
 import { Logo } from '../appearance/Brand.tsx'
@@ -952,7 +952,7 @@ function ProjectRows({
                               {memberUnread && <span className={styles.unreadDot} role="img" aria-label="Unread" />}
                               <HiddenMark words={hiddenWords(member)} />
                               <NotesMark chat={member.chat} />
-                              {ago(member.chat.updatedAt)}
+                              {ago(latestOf(member.chat))}
                             </span>
                           </button>
                         </div>
@@ -1057,7 +1057,7 @@ function TaskRow({
               <HiddenMark words={hiddenWords(task)} />
               <NotesMark chat={chat} />
               {workspace.automationId && <RunMark />}
-              {ago(chat.updatedAt)}
+              {ago(latestOf(chat))}
             </span>
           </span>
           {left ? (

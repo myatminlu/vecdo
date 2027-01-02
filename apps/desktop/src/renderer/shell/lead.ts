@@ -1,4 +1,4 @@
-import { type Chat, type Decision, stateOf } from '@vecdo/protocol'
+import { type Chat, type Decision, latestOf, stateOf } from '@vecdo/protocol'
 import { holdsUp, leftLine } from '../parts/task-marks.ts'
 import type { SidebarData } from '../state/same.ts'
 import { isAway } from './hiding.ts'
@@ -71,7 +71,7 @@ export interface BoxEntry {
   need: string
   /** The one question of a task of a main chat with the name of that task, for the Board, which does not number them. */
   named?: string
-  /** Since when, for the order of the Decision Box. */
+  /** When something last happened in it, as in every list (`latestOf`). The newest is first. */
   updatedAt: number
   /**
    * How many things it asks where no agent waits for them, like at the end of an answer, so that it comes after those that
@@ -106,7 +106,7 @@ export function decisionBoxOf(tasks: Task[], chats: Chat[], waiting: Decision[])
   }
   const entries: BoxEntry[] = alone
     .filter(({ workspace }) => !byLead.has(workspace.id))
-    .map((task) => ({ task, need: task.chat.waitingFor?.title ?? '', updatedAt: task.chat.updatedAt }))
+    .map((task) => ({ task, need: task.chat.waitingFor?.title ?? '', updatedAt: latestOf(task.chat) }))
   for (const [leadId, waits] of byLead) {
     const main = tasks.find(({ workspace }) => workspace.id === leadId)
     if (!main) continue
@@ -124,7 +124,7 @@ export function decisionBoxOf(tasks: Task[], chats: Chat[], waiting: Decision[])
           : `${count} questions`
     const by = count === 1 ? first?.member : null
     const named = by && first ? { named: `${by.task.chat.title}: ${first.decision.title}` } : {}
-    const updatedAt = Math.max(main.chat.updatedAt, ...waits.map(({ chat }) => chat.updatedAt))
+    const updatedAt = Math.max(...[main, ...waits].map(({ chat }) => latestOf(chat)))
     entries.push({ task: main, need, ...named, updatedAt })
   }
   const there = new Set(entries.map(({ task }) => task.workspace.id))
@@ -132,8 +132,9 @@ export function decisionBoxOf(tasks: Task[], chats: Chat[], waiting: Decision[])
   for (const task of tasks) {
     const { workspace, chat } = task
     if (chat.status === 'waiting' || workspace.archivedAt !== null || there.has(workspace.id)) continue
-    const { is, at: updatedAt, asks } = stateOf(chat)
+    const { is, asks } = stateOf(chat)
     if (is !== 'needs') continue
+    const updatedAt = latestOf(chat)
     const { text: need = '', more = 0 } = leftLine(chat) ?? {}
     if (holdsUp(chat)) entries.push({ task, need: more > 0 ? `${need} · ${more} more` : need, updatedAt })
     else left.push({ task, need, updatedAt, left: asks?.count ?? 1 })

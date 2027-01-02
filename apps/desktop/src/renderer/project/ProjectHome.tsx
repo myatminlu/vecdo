@@ -1,5 +1,5 @@
 import type { EngineClient } from '@vecdo/client'
-import { type Account, FULL_PERMISSION, hasFullPermission, type Project } from '@vecdo/protocol'
+import { type Account, FULL_PERMISSION, hasFullPermission, latestOf, type Project } from '@vecdo/protocol'
 import { type ReactNode, useContext, useRef, useState } from 'react'
 import { shortPath } from '../../shared/paths.ts'
 import { PutAwayRow } from '../archive/PutAwayRow.tsx'
@@ -268,7 +268,7 @@ function DayRow({
         {unread && <Dot colour="var(--status-running)" size={7} label="Unread" />}
         {/* A copy of a folder has its branch only in Vecdo's own history, which the user never uses. */}
         {workspace.branch && !workspace.copy && <span className={styles.branch}>{workspace.branch}</span>}
-        <span className={styles.time}>{timeOfDay(chat.updatedAt)}</span>
+        <span className={styles.time}>{timeOfDay(latestOf(chat))}</span>
       </button>
     </div>
   )

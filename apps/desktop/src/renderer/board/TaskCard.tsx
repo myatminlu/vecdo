@@ -12,7 +12,7 @@ import { hiddenWords } from '../shell/hiding.ts'
 import { useIsOpen } from '../shell/open-task.ts'
 import { isUnreadChat } from '../shell/plan.ts'
 import { cardBeside } from './keys.ts'
-import { type BoardCard, cardWords, choicesOf, sinceWords } from './plan.ts'
+import { type BoardCard, cardWords, choicesOf, timeWords } from './plan.ts'
 import styles from './TaskCard.module.css'
 import type { CardFacts } from './useCards.tsx'
 
@@ -74,7 +74,7 @@ export function TaskCard({
           <HiddenMark words={hiddenWords(task)} />
           {led && <BotMark led />}
           {unread && <Dot colour="var(--status-running)" size={7} />}
-          <span className={styles.time} title={sinceWords(at)}>
+          <span className={styles.time} title={timeWords(card)}>
             {ago(at)}
           </span>
         </span>
