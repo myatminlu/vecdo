@@ -28,7 +28,7 @@ import type { LogPart } from '../decisions/plan.ts'
 import { bridge } from '../engine.ts'
 import { usageAge, usageLeft } from '../new-conversation/plan.ts'
 import { PanelEdge } from '../panel/PanelEdge.tsx'
-import { attachmentTab, NO_PAGES, openPage, showPage } from '../panel/pages.ts'
+import { attachmentTab, closePage, NO_PAGES, openPage, showPage } from '../panel/pages.ts'
 import { keepPanelWidth, keptPanelWidth, LIST_WIDTH_KEY, panelMost, panelWidth } from '../panel/tools.ts'
 import { useWindowWidth } from '../panel/width.ts'
 import { isInFront } from '../parts/pane.ts'
@@ -70,10 +70,13 @@ import { FirstMessages, firstMessages } from './FirstMessages.tsx'
 import { GoalCards } from './GoalCards.tsx'
 import { cursorPoint, type Point } from './gaze.ts'
 import { handedRows } from './hand-overs.ts'
+import { MemoryPane } from './memory/MemoryPane.tsx'
+import { MemoryRow } from './memory/MemoryRow.tsx'
+import { beginsAnew } from './memory/steps.ts'
 import { goneIn } from './mentions.ts'
 import { type Needs, NeedsLine } from './NeedsLine.tsx'
 import { Perch } from './Perch.tsx'
-import { type BotPages, type BotTab, COMPUTER, listWidth, tabOfPage } from './panel.ts'
+import { type BotPages, type BotTab, COMPUTER, listWidth, MEMORY, tabOfPage } from './panel.ts'
 import { agentsAt, askerName, botQuestions, haltedWords, ledByBot, stoppedWords } from './plan.ts'
 import { openSetUp } from './setting-up.ts'
 import { SET_UP } from './setup.ts'
@@ -265,6 +268,15 @@ export function BotPage(props: PageProps) {
     else onBoard?.(null)
     requestAnimationFrame(then)
   }
+  const openMemory = () => {
+    beginsAnew('panel')
+    open(MEMORY)
+  }
+  /** Esc in the first view of what it remembers: its tab goes, and the keys are on the line that opened it. */
+  const closeMemory = () => {
+    onPages?.((now) => closePage(now, MEMORY.name))
+    requestAnimationFrame(() => page.current?.querySelector<HTMLElement>('[data-part="memory"] button')?.focus())
+  }
   /** Opens where the user does what a goal needs of them. Nothing is done by that. */
   const onOpens = (opens: StandsOpens) => {
     if (opens.kind === 'task') onOpenTask(opens.workspaceId)
@@ -381,6 +393,7 @@ export function BotPage(props: PageProps) {
                       onOpenTask={onOpenTask}
                       onSee={props.onSeeLog}
                     />
+                    {bot.notes && onPages && <MemoryRow count={bot.notes.count} onOpen={openMemory} />}
                     <Board
                       bot={bot}
                       places={agentsAt(bot.board.brakes.agents, data.chats)}
@@ -401,6 +414,16 @@ export function BotPage(props: PageProps) {
                     ends={settings?.leftRunning?.ends}
                     onOpenTask={onOpenTask}
                     onStop={stopLeft}
+                  />
+                }
+                memory={
+                  <MemoryPane
+                    client={client}
+                    bot={bot}
+                    where="panel"
+                    // Over the chat Esc brings that back, as from every other tab.
+                    onClose={room && !whole ? closeMemory : undefined}
+                    onShow={({ chatId, seq, at }) => inChat(() => showLater({ chatId, seq, at }))}
                   />
                 }
               />

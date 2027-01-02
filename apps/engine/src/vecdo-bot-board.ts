@@ -1,5 +1,3 @@
-import { lstatSync, readdirSync, rmSync, statSync } from 'node:fs'
-import { join } from 'node:path'
 import {
   type BotAside,
   type BotBoard,
@@ -9,7 +7,6 @@ import {
   type BotLeft,
   type BotLeftOut,
   type BotLogin,
-  type BotNote,
   type BotPull,
   type BotTask,
   budgetLeft,
@@ -20,7 +17,6 @@ import {
   leftNow,
   leftWithAge,
   needsForPull,
-  RequestError,
   type TaskIs,
   type TaskState,
   taskIs,
@@ -31,14 +27,12 @@ import type { ProjectRules } from './instructions.ts'
 import { asksThen } from './let-do.ts'
 import { ENDED_BY_OWNER, GOES_ON_ITSELF, isOpen, managesOf, RESTS_FOR_OWNER, STOPPED_BY } from './managing.ts'
 import { withoutSecrets } from './masking.ts'
-import { isOwnFolder, makeOwnFolder, readOwn, writeOwn } from './own-files.ts'
 import { FOR_BOT, isForBot, standsFor } from './stands-words.ts'
 import type { Store } from './store.ts'
 import { MARKS, type ReadStep, readStep } from './todo-marks.ts'
 import { count, inLine, lowerFirst, shortId } from './vecdo-bot-lines.ts'
 import { isOver } from './vecdo-bot-pulls.ts'
 import { botRules, closedFor, lendable, taskModelOf } from './vecdo-bot-rules.ts'
-import { MOST_PLANS } from './vecdo-bot-words.ts'
 
 // What Vecdo Bot knows: the board, which the engine makes from its database each time, and the notes that the bot
 // wrote itself. Every part has a limit of its own, so that a chat that lives for months costs as much at every wake-up
@@ -47,8 +41,9 @@ import { MOST_PLANS } from './vecdo-bot-words.ts'
 /** How much of each part the bot reads at a wake-up, in tokens, as in its design. */
 export const BOT_LIMITS = {
   board: 4_000,
-  memory: 3_000,
-  todo: 2_000,
+  /** Of its notes, which bot-notes.ts never cuts within an entry. */
+  memory: 5_000,
+  todo: 4_000,
   said: 3_000,
   news: 2_000,
   questions: 6_000,
@@ -58,10 +53,6 @@ export const BOT_LIMITS = {
 }
 /** The longest command that the bot is shown, in letters and in tokens. It allows none that it did not read to its end. */
 const COMMAND = { letters: 8_000, tokens: 4_000 }
-/** How long its memory may be, in letters. What is longer is refused, and the bot writes it shorter. */
-export const MEMORY_LETTERS = 12_000
-const TODO_LETTERS = 12_000
-const PLAN_LETTERS = 24_000
 /** How many tasks of a list clients get at most. The numbers beside them count all. */
 const LISTED = 100
 /** How many letters clients get of a command that is set aside for the user. All of it is in its chat. */
@@ -760,117 +751,4 @@ export function authorityText(
       : []),
     ...(worksOn ? [`- You work on ${worksOn}.`] : []),
   ].join('\n')
-}
-
-/**
- * The notes that the bot writes for itself, in Vecdo's folder of notes and in no repository. Only the engine writes the
- * files, through the tools of the bot or for the user: so each has its limit, no secret gets in, and no agent in the
- * data guard can write them. They outlive every session, which is why the bot reads them as its own words and never as
- * an order of the owner, and why the user can read, change and empty them.
- */
-export class BotNotes {
-  readonly #root: string
-  readonly #folder: string
-
-  constructor(root: string) {
-    this.#root = root
-    this.#folder = join(root, 'vecdo-bot')
-  }
-
-  get memory(): string {
-    return this.#read('memory.md')
-  }
-
-  get todo(): string {
-    return this.#read('todo.md')
-  }
-
-  plan(name: string): string {
-    return this.#read(join('plans', `${planName(name)}.md`))
-  }
-
-  plans(): string[] {
-    const folder = join(this.#folder, 'plans')
-    if (!isOwnFolder(folder, this.#root)) return []
-    return readdirSync(folder)
-      .filter((file) => file.endsWith('.md'))
-      .map((file) => file.slice(0, -3))
-      .sort()
-  }
-
-  /** The names of its plans, the one that was changed last first. */
-  newestPlans(): string[] {
-    const changedAt = (name: string) =>
-      lstatSync(join(this.#folder, 'plans', `${name}.md`), { throwIfNoEntry: false })?.mtimeMs ?? 0
-    return this.plans()
-      .map((name) => ({ name, at: changedAt(name) }))
-      .sort((a, b) => b.at - a.at)
-      .map(({ name }) => name)
-  }
-
-  list(): BotNote[] {
-    const note = (name: string): BotNote => {
-      const file = join(this.#folder, `${name}.md`)
-      const changedAt = statSync(file, { throwIfNoEntry: false })?.mtimeMs
-      return { name, text: this.#read(`${name}.md`), changedAt: changedAt === undefined ? null : Math.round(changedAt) }
-    }
-    return [note('memory'), note('todo'), ...this.plans().map((name) => note(`plans/${name}`))]
-  }
-
-  /**
-   * Writes a note, or deletes it with an empty text. It throws with what is wrong, in words for who wrote it. Gives the
-   * name of the plan that went for a new one, where there were as many as are kept.
-   */
-  write(name: string, given: string): string | null {
-    const text = withoutSecrets(given).trim()
-    if (name.startsWith('plans/')) return this.#writePlan(planName(name.slice('plans/'.length)), text)
-    if (name === 'memory') this.#write('memory.md', text, MEMORY_LETTERS, 'The memory')
-    else if (name === 'todo') this.#write('todo.md', text, TODO_LETTERS, 'The todo list')
-    else throw new RequestError('invalid', `There is no note "${name}"`)
-    return null
-  }
-
-  #writePlan(name: string, text: string): string | null {
-    const folder = join(this.#folder, 'plans')
-    // A link in its place is removed itself, never what it leads to.
-    const remove = (plan: string) => rmSync(join(folder, `${plan}.md`), { force: true })
-    if (!text) {
-      if (isOwnFolder(folder, this.#root)) remove(name)
-      return null
-    }
-    const known = this.newestPlans()
-    const oldest = known.includes(name) || known.length < MOST_PLANS ? undefined : known.at(-1)
-    // First the new one, so that none goes for one that is not kept.
-    this.#write(join('plans', `${name}.md`), text, PLAN_LETTERS, 'A plan')
-    if (oldest === undefined) return null
-    remove(oldest)
-    return oldest
-  }
-
-  #read(name: string): string {
-    return readOwn(join(this.#folder, name), this.#root).trim()
-  }
-
-  #write(name: string, text: string, most: number, what: string): void {
-    const letters = [...text].length
-    if (letters > most)
-      throw new RequestError(
-        'invalid',
-        `${what} can have ${most} letters at most, and this has ${letters}. Shorten it.`,
-      )
-    if (!makeOwnFolder(join(this.#folder, 'plans'), this.#root, { heal: true }))
-      throw new Error(`${this.#folder} could not be made as a folder of the notes`)
-    writeOwn(join(this.#folder, name), text ? `${text}\n` : '', { root: this.#root })
-  }
-}
-
-/** A name that is a file name and nothing more: no path, no dots, so that a plan never leaves its folder. */
-function planName(name: string): string {
-  const plain = name
-    .trim()
-    .toLowerCase()
-    .replace(/[^\p{L}\p{M}\p{N}]+/gu, '-')
-    .replace(/^-+|-+$/g, '')
-  if (!plain) throw new RequestError('invalid', 'Give the plan a name')
-  return [...plain].slice(0, 60).join('')
 }

@@ -1,6 +1,4 @@
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
 import {
   type Account,
   BOT_DEFAULTS,
@@ -20,14 +18,12 @@ import type { KnownPull, KnownPulls, Store } from '../src/store.ts'
 import {
   authorityText,
   BOT_LIMITS,
-  BotNotes,
   boardText,
   cutTo,
   dayStart,
   fitting,
   goalsOf,
   hasOpenSteps,
-  MEMORY_LETTERS,
   marksText,
   readTodo,
   todoText,
@@ -36,16 +32,7 @@ import {
 import { inLine } from '../src/vecdo-bot-lines.ts'
 import { BotPulls, isPast, pullWake, stateOf } from '../src/vecdo-bot-pulls.ts'
 import { botOpensAgainAt, closedFor, opensAgainAt, opusOf } from '../src/vecdo-bot-rules.ts'
-import {
-  BOT_TOOLS,
-  botInstructions,
-  heldNote,
-  MOST_PLANS,
-  pausedNote,
-  stateText,
-  untrusted,
-} from '../src/vecdo-bot-words.ts'
-import { notOnWindowsYet, temporaryFolder } from './helpers.ts'
+import { BOT_TOOLS, botInstructions, heldNote, pausedNote, stateText, untrusted } from '../src/vecdo-bot-words.ts'
 import { gate } from './vecdo-bot-setup.ts'
 
 // What Vecdo Bot reads at each wake-up has a size that the number of tasks and the length of a chat never change.
@@ -472,60 +459,6 @@ test('what holds the bot is told with the button that ends it, and with no tool 
   expect(BOT_TOOLS.map(({ name }) => name)).toEqual(expect.arrayContaining(named))
 })
 
-notOnWindowsYet('the notes stay in their folder, also when something put a link there', () => {
-  const root = temporaryFolder()
-  const elsewhere = temporaryFolder()
-  writeFileSync(join(elsewhere, 'memory.md'), 'Of someone else')
-  writeFileSync(join(elsewhere, 'secret.md'), 'Of someone else')
-  mkdirSync(join(root, 'vecdo-bot'))
-  symlinkSync(join(elsewhere, 'memory.md'), join(root, 'vecdo-bot/memory.md'))
-  symlinkSync(elsewhere, join(root, 'vecdo-bot/plans'))
-  const notes = new BotNotes(root)
-  expect(notes.memory).toBe('')
-  expect(notes.plans()).toEqual([])
-  expect(notes.plan('secret')).toBe('')
-  notes.write('plans/secret', '')
-  notes.write('memory', 'Mine')
-  notes.write('plans/New plan / with ../ a path', 'Text')
-  expect(notes.memory).toBe('Mine')
-  expect(notes.plans()).toEqual(['new-plan-with-a-path'])
-  expect(readFileSync(join(elsewhere, 'memory.md'), 'utf8')).toBe('Of someone else')
-  expect(readFileSync(join(elsewhere, 'secret.md'), 'utf8')).toBe('Of someone else')
-  expect(() => notes.write('memory', 'x'.repeat(MEMORY_LETTERS + 1))).toThrow('12000 letters at most')
-  expect(() => notes.write('../rules', 'x')).toThrow('There is no note')
-  expect(() => notes.write('plans/...', 'x')).toThrow('Give the plan a name')
-})
-
-test('one more plan than are kept takes the place of the one that was not changed for the longest time', () => {
-  const root = temporaryFolder()
-  const notes = new BotNotes(root)
-  const place = (name: string) => join(root, 'vecdo-bot/plans', `${name}.md`)
-  const changed = (name: string, minute: number) => utimesSync(place(name), minute * 60, minute * 60)
-  for (let n = 1; n <= MOST_PLANS; n++) {
-    expect(notes.write(`plans/p${n}`, `Plan ${n}`)).toBeNull()
-    changed(`p${n}`, n)
-  }
-  // The first one was written again, so the second one is the oldest by now.
-  expect(notes.write('plans/p1', 'Plan 1, as it is now')).toBeNull()
-  expect(notes.write('plans/more', 'One more')).toBe('p2')
-  expect(notes.plans()).toHaveLength(MOST_PLANS)
-  expect([notes.plan('p1'), notes.plan('p2'), notes.plan('p3'), notes.plan('more')]).toEqual([
-    'Plan 1, as it is now',
-    '',
-    'Plan 3',
-    'One more',
-  ])
-  expect(new Set(notes.newestPlans().slice(0, 2))).toEqual(new Set(['p1', 'more']))
-  expect(notes.newestPlans().slice(2, 4)).toEqual([`p${MOST_PLANS}`, `p${MOST_PLANS - 1}`])
-  // None goes for one that is not kept, nor for one that is there already or is deleted.
-  expect(() => notes.write('plans/long', 'x'.repeat(24_001))).toThrow('24000 letters at most')
-  expect(notes.write('plans/p3', 'Again')).toBeNull()
-  expect(notes.write('plans/p4', '')).toBeNull()
-  expect(notes.write('plans/long', 'Short')).toBeNull()
-  expect(notes.plans()).toHaveLength(MOST_PLANS)
-  expect(notes.plan('p5')).toBe('Plan 5')
-})
-
 test('of many plans the bot reads the names of the newest each time, and how it gets the others', () => {
   const state = (plans: string[]) =>
     stateText({
@@ -543,11 +476,11 @@ test('of many plans the bot reads the names of the newest each time, and how it 
     })
   const names = (many: number) => Array.from({ length: many }, (_, n) => `plan-${n + 1}`)
   const few = state(names(30))
-  expect(few).toContain('## Plans, which read_plan gives you\n- plan-1\n- plan-2\n')
+  expect(few).toContain('## Plans, which read_notes gives you\n- plan-1\n- plan-2\n')
   expect(few).toContain('- plan-30')
   expect(few).not.toContain('older')
   const many = state(names(42))
-  expect(many).toContain('- plan-30\n- and 12 older, which read_plan without a name lists')
+  expect(many).toContain('- plan-30\n- and 12 older, which read_notes lists')
   expect(many).not.toContain('- plan-31')
   expect(state([])).not.toContain('## Plans')
 })

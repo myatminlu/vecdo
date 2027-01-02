@@ -21,6 +21,7 @@ import type { Attachments } from './attachments.ts'
 import type { Authority } from './authority.ts'
 import { automationsText } from './automation-words.ts'
 import type { BotApp } from './bot-app.ts'
+import type { NoteEdit } from './bot-notes.ts'
 import { AT_ONCE, openText } from './bot-rounds.ts'
 import { FURTHEST_MS, type WaitAsked, waitWords } from './bot-waits.ts'
 import type { Cards } from './cards.ts'
@@ -67,15 +68,7 @@ import {
   taskModelOf,
 } from './vecdo-bot-rules.ts'
 import type { BotSwitches } from './vecdo-bot-switch.ts'
-import {
-  ANSWER_TOOL,
-  BOT_TOOLS,
-  CARD_TOOL,
-  COMPUTER_TOOL,
-  MOST_PLANS,
-  pausedNote,
-  untrusted,
-} from './vecdo-bot-words.ts'
+import { ANSWER_TOOL, BOT_TOOLS, CARD_TOOL, COMPUTER_TOOL, pausedNote, untrusted } from './vecdo-bot-words.ts'
 import { isOwners, mayAsk, ownWords, phoneOf } from './whose-words.ts'
 import type { Workspaces } from './workspaces.ts'
 
@@ -333,27 +326,18 @@ export class BotTools {
         })
       case 'suggest_answer':
         return this.#suggest(caller.turn, this.#own(text('task')), text('answer'), text('why'))
+      case 'read_notes': {
+        const from = typeof args.from === 'number' ? args.from : 0
+        return this.#bot.readNotes(caller.turn.id, { note: text('note'), find: text('find'), from })
+      }
+      case 'change_notes':
+        return this.#bot.writes(caller.turn.id, text('note'), { changes: editsIn(args.changes) })
       case 'write_memory':
-        this.#bot.notes.write('memory', text('text'))
-        return 'Kept. You read it at every turn.'
+        return this.#bot.writes(caller.turn.id, 'memory', { text: text('text') })
       case 'write_todo':
-        this.#bot.notes.write('todo', text('text'))
-        return `Kept. The owner sees it, with how each step really stands. ${this.#bot.wroteTodo(caller.turn.id)}`.trim()
-      case 'write_plan': {
-        const went = this.#bot.notes.write(`plans/${text('name')}`, text('text'))
-        if (!text('text')) return `Deleted the plan "${text('name')}".`
-        return `Kept the plan "${text('name')}".${went ? ` There were ${MOST_PLANS} already, so "${went}" went, which you had not changed for the longest time.` : ''}`
-      }
-      case 'read_plan': {
-        const found = text('name') && this.#bot.notes.plan(text('name'))
-        if (found) return found
-        const plans = this.#bot.notes.newestPlans()
-        const all =
-          plans.length > 0
-            ? `You have these, the one that you changed last first: ${plans.join(', ')}.`
-            : 'You have no plans.'
-        return text('name') ? `There is no plan "${text('name')}". ${all}` : all
-      }
+        return this.#bot.writes(caller.turn.id, 'todo', { text: text('text') })
+      case 'write_plan':
+        return this.#bot.writes(caller.turn.id, `plans/${text('name')}`, { text: text('text') })
     }
     throw new BotRefused(`You have no tool ${name}.`)
   }
@@ -1608,6 +1592,16 @@ const numbersIn = (given: unknown): number[] | null => (Array.isArray(given) ? g
 /** A list of names as a tool got it, all of it: what is too much is refused where it is used, never left out. */
 const listed = (given: unknown): string[] =>
   (Array.isArray(given) ? given : []).filter((one): one is string => typeof one === 'string')
+
+/** What it changes in a note, as the tool got it. Without `new` nobody can tell whether the old words are to go. */
+function editsIn(given: unknown): NoteEdit[] {
+  return (Array.isArray(given) ? given : []).map((one: unknown) => {
+    const { old, new: fresh, under } = (typeof one === 'object' && one !== null ? one : {}) as Record<string, unknown>
+    if (typeof fresh !== 'string')
+      throw new BotRefused('Say in new of each change what is to stand there, or "" where the old words go.')
+    return { old: typeof old === 'string' ? old : '', new: fresh, under: typeof under === 'string' ? under : '' }
+  })
+}
 
 /** What tasks, pages and the history say, marked as content. */
 const asContent = (text: string) =>

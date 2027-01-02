@@ -38,7 +38,6 @@ import {
   loginWord,
   lookedAfter,
   lookOf,
-  noteName,
   problemHere,
   pullHint,
   pullPlace,
@@ -609,11 +608,6 @@ test('its log has a name for every kind, also for one of a newer engine, and its
   expect(daySummary(kinds)).toBe('2 wake-ups · 1 task started · 1 answer suggested')
   const answers = ['answer', 'allow', 'script', 'deny', 'prepared', 'left', 'wake'].map((kind) => ({ kind }))
   expect(daySummary(answers)).toBe('4 answers · 2 left to you · 1 wake-up')
-  expect([noteName('memory'), noteName('todo'), noteName('plans/shop.md')]).toEqual([
-    'Memory',
-    'Todo list',
-    'Plan: shop',
-  ])
   expect([typedNumber(' 12 ', 1, 20), typedNumber('99', 1, 20), typedNumber('0', 1, 20)]).toEqual([12, 20, 1])
   expect([
     typedNumber('', 1, 20),
