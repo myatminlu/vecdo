@@ -1049,7 +1049,7 @@ export class BotTools {
         works.set(lastTurn.accountId, (works.get(lastTurn.accountId) ?? 0) + 1)
     }
     const share = (account: Account) =>
-      (leftNow(account, usable(account)).left ?? 0) / ((works.get(account.id) ?? 0) + 1)
+      (leftNow(account, usable(account)).careful ?? 0) / ((works.get(account.id) ?? 0) + 1)
     const [best] = fit.toSorted(
       (a, b) => Number(b.family === BOT_FAMILY) - Number(a.family === BOT_FAMILY) || share(b) - share(a),
     )

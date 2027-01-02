@@ -1,7 +1,7 @@
 import type { EngineClient } from '@vecdo/client'
 import { type Chat, CONTINUE, type McpServer, mayContinue, type ReplyTo } from '@vecdo/protocol'
 import type { Choice } from '../composer/choice.ts'
-import { usageLeft } from '../new-conversation/plan.ts'
+import { isEmpty } from '../new-conversation/plan.ts'
 import type { HoldsAsks, SignsIn } from './LeftCard.tsx'
 import { signInProblem } from './left.ts'
 
@@ -47,8 +47,7 @@ export async function sendAnswer(
 function withAccount(chat: Pick<Chat, 'id' | 'lastTurn'>, { next, where }: AnswersWith) {
   if (!next) throw new Error('Sign in to an account first.')
   const { account, model, effort } = next
-  const left = usageLeft(account, model)
-  if (chat.lastTurn?.status !== 'running' && left !== null && left <= 0)
+  if (chat.lastTurn?.status !== 'running' && isEmpty(account, model))
     throw new Error(`Nothing is left on ${account.label} now. Choose another account ${where}, then Try again.`)
   return { chatId: chat.id, accountId: account.id, model, effort }
 }

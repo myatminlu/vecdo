@@ -24,6 +24,7 @@ import {
   type DirectServer,
   inGuard,
   type Permission,
+  type SaidLimit,
   type SkillSource,
   type TurnInput,
 } from '../adapter.ts'
@@ -40,7 +41,7 @@ import { type Json, RpcProcess } from '../rpc-process.ts'
 import { withoutShell, withoutWay } from '../shell.ts'
 import { skillsOf } from '../skills.ts'
 import { CodexSignIn } from './codex-sign-in.ts'
-import { kindOf, kindOfStatus } from './failures.ts'
+import { kindOf, kindOfStatus, limitsProblemOf } from './failures.ts'
 import { onlyReads, textsOf } from './servers.ts'
 import { skillOfFile, skillRoots } from './skill-use.ts'
 import { TextBlocks } from './text.ts'
@@ -163,7 +164,7 @@ export class CodexAdapter implements AgentAdapter {
     }
   }
 
-  async check(account: Account): Promise<AccountInfo> {
+  async check(account: Account, _key: string | null = null, { limits = true } = {}): Promise<AccountInfo> {
     const server = new AppServer(this.#command(), homedir(), account)
     const timer = setTimeout(() => server.process.kill(), CHECK_TIMEOUT_MS)
     const listening = server.listen(() => {})
@@ -173,9 +174,12 @@ export class CodexAdapter implements AgentAdapter {
       if (!login) return { signedIn: false, email: null, plan: null, models: [], limits: [] }
       const [models, usage] = await Promise.all([
         server.call('model/list', {}),
-        server.call('account/rateLimits/read', {}).catch(() => null), // an API key has no limits
+        limits ? server.call('account/rateLimits/read', {}).catch((error: Error) => error) : null,
       ])
-      return codexInfo(login, models, usage)
+      const info = codexInfo(login, models, usage instanceof Error ? null : usage) // an API key has no limits
+      return usage instanceof Error && info.limitsAt === null
+        ? { ...info, limitsProblem: limitsProblemOf({ text: usage.message }) }
+        : info
     } finally {
       clearTimeout(timer)
       await server.process.finish(2_000)
@@ -540,6 +544,8 @@ async function* follow(
     .listen((line, message) => {
       if (!message.method?.endsWith('/delta')) input.log(line) // the full text follows in one piece
       tokens.read(message)
+      const said = codexLimitsIn(message)
+      if (said.length > 0) input.limitsSaid?.(said)
       if (message.method === 'mcpServer/startupStatus/updated') heardSignIn(message.params ?? {}, input)
       const result = codexResult(message)
       if (result) input.ended?.(result.tool, result.ok, result.printed)
@@ -878,6 +884,20 @@ export function codexInfo(login: Json, models: Json, usage: Json): AccountInfo {
       minutes: w.windowDurationMins ?? null,
     })),
   }
+}
+
+/**
+ * How full the limits are, which Codex says while an agent works (`account/rateLimits/updated`, 0.177.4). Only those of
+ * every model: a limit of a model of its own has another id. What it leaves out says nothing.
+ */
+export function codexLimitsIn({ method, params }: Json): SaidLimit[] {
+  const limits = method === 'account/rateLimits/updated' ? params?.rateLimits : null
+  if (!limits || (limits.limitId != null && limits.limitId !== 'codex')) return []
+  return [limits.primary, limits.secondary].flatMap((w: Json) =>
+    typeof w?.usedPercent === 'number' && w.windowDurationMins && w.resetsAt
+      ? [{ period: periodOf(w.windowDurationMins), usedPercent: w.usedPercent, resetsAt: w.resetsAt * 1_000 }]
+      : [],
+  )
 }
 
 function periodOf(minutes: number | null): LimitWindow['period'] {

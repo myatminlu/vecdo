@@ -14,6 +14,7 @@ import {
   isUsedUp,
   leftNow,
   leftOfBudget,
+  leftWithAge,
   methods,
   type Params,
   type Project,
@@ -849,13 +850,9 @@ export class TaskTools {
         const models = account.info?.models ?? []
         const standard = models.find((model) => model.isDefault) ?? models[0]
         const kind = account.kind === 'key' ? 'API key, costs money' : 'account'
-        const { left: percent, sure } = leftNow(account, standard?.id ?? null)
+        const known = leftWithAge(leftNow(account, standard?.id ?? null))
         const budget = leftOfBudget(account)
-        const left = budget
-          ? `, ${budget} left of its budget for this month`
-          : percent === null
-            ? ''
-            : `, ${sure ? '' : 'at the last check '}${Math.round(percent)}% left`
+        const left = budget ? `, ${budget} left of its budget for this month` : known === null ? '' : `, ${known}`
         const paused = isPaused(account)
           ? ', paused by the user: nothing starts on it by itself, and you cannot start anything on it'
           : ''

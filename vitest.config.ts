@@ -71,7 +71,12 @@ export default defineConfig({
     include: ['{apps,packages}/*/test/**/*.test.ts', 'scripts/*.test.ts'],
     // The probes of the re-reviews of the freedom fixes say what they found in the paths of macOS and Linux, which
     // Windows writes otherwise; its own tests judge its commands.
-    exclude: [...configDefaults.exclude, ...(process.platform === 'win32' ? ['apps/engine/test/probes/**'] : [])],
+    // The app for phones is installed on its own, so its tests run on their own: `vitest run --root apps/phone`.
+    exclude: [
+      ...configDefaults.exclude,
+      'apps/phone/**',
+      ...(process.platform === 'win32' ? ['apps/engine/test/probes/**'] : []),
+    ],
     sequence: { sequencer: Parts },
     setupFiles: ['apps/engine/test/setup.ts'],
     // No test asks the internet whether it is there: those of the tries after an error bring their own answer. And a

@@ -235,7 +235,7 @@ export async function setup({
   bot = {} as Partial<BotSettings>,
   settings = {} as Partial<Settings>,
   delays = {} as Partial<BotDelays>,
-  wakes = {} as Partial<WakeDelays>,
+  wakes = {} as Partial<WakeDelays> & { now?: () => number },
   guard = ((command: string[]) => command) as (command: string[]) => string[],
   githubCommand = undefined as string[] | undefined,
   goOnRetryMs = 60_000,

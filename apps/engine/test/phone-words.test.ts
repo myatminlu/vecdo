@@ -930,6 +930,7 @@ const READS: Record<string, string> = {
   'automations.ts': 'are not there',
   'bot-rounds.ts': 'are not there',
   'decider.ts': 'are not there: it never thinks about the chat of the bot',
+  'follow-ups.ts': 'are not there',
   'going-on.ts': 'are not there',
   'late-asks.ts': 'are not there',
   'left-steps.ts': 'are not there: a yes to what it showed is judged in their-words.ts',

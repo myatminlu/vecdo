@@ -1,4 +1,14 @@
-import type { Account, AccountInfo, AgentEvent, Decision, DeviceCode, Effort, SignInState } from '@vecdo/protocol'
+import type {
+  Account,
+  AccountInfo,
+  Agent,
+  AgentEvent,
+  Decision,
+  DeviceCode,
+  Effort,
+  LimitWindow,
+  SignInState,
+} from '@vecdo/protocol'
 import { fullAccessGuard, type Guard, throughProxy, withDocker, withReadable } from './guard.ts'
 import type { Dialect } from './shell.ts'
 import type { SkillFolders } from './skills.ts'
@@ -134,9 +144,17 @@ export interface TurnInput {
    * before the event that says so. Also one of an agent that the CLI started itself, which shows nowhere else.
    */
   ended?(tool: string, ok: boolean, printed: string): void
+  /**
+   * How full the limits of every model are now, as the provider said with an answer to this agent: it costs no question
+   * of its own. Only limits that count everything, never one of a model alone.
+   */
+  limitsSaid?(limits: SaidLimit[]): void
   /** Keeps what the CLI said, word for word, for finding mistakes in an adapter. */
   log(line: string): void
 }
+
+/** One limit of a login as the provider says it beside an answer. */
+export type SaidLimit = Pick<LimitWindow, 'period' | 'usedPercent' | 'resetsAt'>
 
 export interface AgentRun {
   /** Ends after `turn.finished` or `turn.failed`. */
@@ -227,6 +245,18 @@ export interface AgentAdapter {
   updatesBesideRunning?(): boolean
   /** Uses this program as the CLI from now on. `null` looks for it again. */
   useCli?(path: string | null): void
+  /**
+   * Whether the CLI may tell its maker how it is used and what went wrong in it. Every program of it that starts from now
+   * on goes by it, and one that runs already as it began.
+   */
+  useTelemetry?(on: boolean): void
+  /**
+   * What every program of the CLI gets, whoever starts it: also its installer and its updater, which the engine runs itself
+   * (install.ts), and what asks it for its version.
+   */
+  ownEnv?(): Record<string, string>
+  /** Which variables of the engine itself turn its telemetry off already, `null` when none does (`Agent.telemetryOff`). */
+  telemetryOff?(): NonNullable<Agent['telemetryOff']> | null
   /**
    * What in the CLI's own folder of the user, that of its first login, would start programs or give it instructions later,
    * outside the guard, like its settings with their hooks and servers. Nothing in a turn of any account may make or change
@@ -335,8 +365,11 @@ export interface AgentAdapter {
    */
   userSecrets?(): string[]
   run(input: TurnInput): AgentRun
-  /** Asks the CLI about the login. Must not use anything of the plan. */
-  check(account: Account, keyCommand: string | null): Promise<AccountInfo>
+  /**
+   * Asks the CLI about the login. Must not use anything of the plan. `limits`: `false` while the provider wants to be left
+   * alone with the question how much is left (`LimitsProblem.retryAt`), which is then not asked.
+   */
+  check(account: Account, keyCommand: string | null, options?: { limits?: boolean }): Promise<AccountInfo>
   /**
    * Runs the sign-in of the CLI, which opens the browser. Ends when the user is done, or when `signal` stops it, like
    * when the engine ends: then nothing of it may keep running.

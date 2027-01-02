@@ -1371,6 +1371,7 @@ test('claude: in which folder each command runs is known, also after a cd', asyn
   const { chat, workspace } = await newChat(client)
   const events = await collect(client, chat.id)
   const { path } = workspace
+  mkdirSync(join(path, 'docs'))
   const lines = [
     ['cd docs', path],
     ['make', join(path, 'docs')],

@@ -78,6 +78,9 @@ export function periodName({ period, minutes, model }: LimitWindow): string {
   return model ? `${name} · ${model}` : name
 }
 
+/** In the place of what is left, while nobody knows it: what it was stands below, with its age. */
+export const NOT_SURE = 'Not sure'
+
 /**
  * One limit of an account as Limit / Row draws it. `at`: when the CLI said it. After a reset that nobody has asked about
  * since, or when it could not be asked for a while, like without the internet, it only says what it was.
@@ -87,7 +90,7 @@ export function limitRow(window: LimitWindow, now = Date.now(), at: number | nul
   const reset = window.resetsAt !== null && window.resetsAt <= now
   if (at !== null && ((reset && at < (window.resetsAt ?? 0)) || now - at > LIMITS_FRESH_MS)) {
     const was = `${Math.round(left)}% ${ago(at, now)} ago`
-    return { name: periodName(window), left: 'Not sure', word: '', low: false, ticks: meter(0), happens: was, when: '' }
+    return { name: periodName(window), left: NOT_SURE, word: '', low: false, ticks: meter(0), happens: was, when: '' }
   }
   const out = runsOutAt(window, now)
   const known = window.resetsAt !== null && window.minutes !== null && window.resetsAt > now

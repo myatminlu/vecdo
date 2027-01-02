@@ -26,6 +26,7 @@ import {
   type Effort,
   efforts,
   type Job,
+  type LimitsProblem,
   type LimitWindow,
   RequestError,
   type SignInState,
@@ -40,6 +41,7 @@ import {
   contextUpdated,
   type DirectServer,
   inGuard,
+  type SaidLimit,
   type SkillSource,
   type TurnInput,
 } from '../adapter.ts'
@@ -66,7 +68,7 @@ import { secretInToolInput } from '../secret-paths.ts'
 import { type Dialect, withoutWay } from '../shell.ts'
 import type { SkillFolders } from '../skills.ts'
 import { mayLeave } from '../steps.ts'
-import { kindOf } from './failures.ts'
+import { kindOf, limitsProblemOf } from './failures.ts'
 import { onlyReads, readJson, serversOf } from './servers.ts'
 import { TextBlocks } from './text.ts'
 
@@ -182,6 +184,8 @@ export class ClaudeAdapter implements AgentAdapter {
   readonly #options: Options
   /** The program the user has chosen, `null` to look for it. */
   #chosen: string | null = null
+  /** Whether it may send Anthropic its telemetry (`Settings.claudeTelemetry`). */
+  #telemetry = true
   /** The sign-ins that run now, by account, for the user who goes on with a code. */
   readonly #signingIn = new Map<string, LoginCode>()
   /** The accounts whose user asked for a code and is not signed in yet: Try again asks for one at once. */
@@ -300,7 +304,7 @@ export class ClaudeAdapter implements AgentAdapter {
           // The agents that this one starts work with the model of the chat, unless it or their own file names another.
           // The built-in Explore keeps the model that Claude Code gives it, which this setting does not reach.
           env: {
-            ...env(input.account),
+            ...this.#env(input.account),
             ...envOf(input),
             // Claude Code puts a cmd.exe around each command of PowerShell, which writes what it says into a file. In
             // the guard that cmd.exe breaks off when it is done with a `>`, so every command came back as failed, with
@@ -315,7 +319,8 @@ export class ClaudeAdapter implements AgentAdapter {
         },
       )
       // A conversation also counts what it has cost before, so the cost of this run starts from there.
-      if (input.key || known) process.send(COST_SO_FAR)
+      if (input.key) process.send(COST_SO_FAR)
+      else if (known) process.send(SESSION_COST)
       if (!input.onlyHub) process.send({ type: 'control_request', request_id: randomUUID(), request: SAYS_WHERE })
       // With an id the CLI says what becomes of a message. So it shows early whether it does that, and the run waits while
       // the message is in its queue.
@@ -366,19 +371,27 @@ export class ClaudeAdapter implements AgentAdapter {
     }
   }
 
-  async check(account: Account, keyCommand: string | null): Promise<AccountInfo> {
+  async check(account: Account, keyCommand: string | null, { limits = true } = {}): Promise<AccountInfo> {
     const command = [
       ...this.#command(),
       '-p',
       ...['--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'],
       ...['--no-session-persistence', '--setting-sources', 'project', '--strict-mcp-config'],
       ...['--settings', JSON.stringify({ ...SAFE, ...CHECKING, ...keySetting(keyCommand) })],
+      // Only there the CLI says why it has no limits (`UsageRefusal`). It writes none of it into a file.
+      '--debug-to-stderr',
     ]
-    const process = new AgentProcess(command, { cwd: this.#checkFolder(), env: env(account) })
-    const timer = setTimeout(() => process.kill(), CHECK_TIMEOUT_MS)
+    const process = new AgentProcess(command, { cwd: this.#checkFolder(), env: this.#env(account) })
+    const refusal = new UsageRefusal()
+    process.hear((said, from) => from === 'stderr' && refusal.read(said))
+    let late = false
+    const timer = setTimeout(() => {
+      late = true
+      process.kill()
+    }, CHECK_TIMEOUT_MS)
     // biome-ignore lint/suspicious/noExplicitAny: the format belongs to the CLI and changes between versions
     const answers = new Map<string, any>()
-    const questions = ['initialize', 'get_usage', 'get_settings']
+    const questions = ['initialize', ...(limits ? ['get_usage'] : []), 'get_settings']
     for (const subtype of questions)
       process.send({ type: 'control_request', request_id: subtype, request: { subtype } })
     for await (const line of process.lines) {
@@ -389,8 +402,13 @@ export class ClaudeAdapter implements AgentAdapter {
       if (answers.size === questions.length) await process.finish(2_000)
     }
     clearTimeout(timer)
-    if (!answers.get('initialize')) throw process.ended('Claude did not answer')
-    return claudeInfo(answers.get('initialize'), answers.get('get_usage'), answers.get('get_settings'))
+    if (!answers.get('initialize')) {
+      process.stderr = refusal.words
+      throw process.ended('Claude did not answer')
+    }
+    const info = claudeInfo(answers.get('initialize'), answers.get('get_usage'), answers.get('get_settings'))
+    if (!limits || !info.signedIn || info.limitsAt !== null) return info
+    return { ...info, limitsProblem: refusal.problem(late && !answers.has('get_usage')) }
   }
 
   /**
@@ -402,7 +420,7 @@ export class ClaudeAdapter implements AgentAdapter {
     const asked = this.#codeAsked.has(account.id)
     const byCode = new LoginCode({ name: AGENT_NAMES.claude, pageIn: codePageIn, open, asked })
     // Its own page did not work for this user: a browser that does nothing leaves them with the one that shows a code.
-    const own = env(account, asked ? { BROWSER: systemProgram('true') } : {})
+    const own = this.#env(account, asked ? { BROWSER: systemProgram('true') } : {})
     this.#signingIn.set(account.id, byCode)
     try {
       const end = await runLogin([...this.#command(), 'auth', 'login'], own, signal, loginTimeoutMs, byCode)
@@ -435,7 +453,7 @@ export class ClaudeAdapter implements AgentAdapter {
   }
 
   async signOut(account: Account): Promise<void> {
-    await runLogin([...this.#command(), 'auth', 'logout'], env(account), undefined, SIGN_OUT_MS)
+    await runLogin([...this.#command(), 'auth', 'logout'], this.#env(account), undefined, SIGN_OUT_MS)
   }
 
   /**
@@ -532,7 +550,7 @@ export class ClaudeAdapter implements AgentAdapter {
       ...['--no-session-persistence', '--setting-sources', 'project', '--strict-mcp-config'],
       ...['--settings', JSON.stringify({ ...SAFE, ...CHECKING }), '--mcp-config', JSON.stringify(config)],
     ]
-    return new AgentProcess(command, { cwd: this.#checkFolder(), env: env(account) })
+    return new AgentProcess(command, { cwd: this.#checkFolder(), env: this.#env(account) })
   }
 
   /**
@@ -598,11 +616,44 @@ export class ClaudeAdapter implements AgentAdapter {
   }
 
   detect() {
-    return detectCli('claude', this.#chosen, WINDOWS_PLACES)
+    return detectCli('claude', this.#chosen, WINDOWS_PLACES, undefined, this.ownEnv())
   }
 
   useCli(path: string | null): void {
     this.#chosen = path
+  }
+
+  useTelemetry(on: boolean): void {
+    this.#telemetry = on
+  }
+
+  ownEnv(): Record<string, string> {
+    return this.#telemetry ? {} : NO_TELEMETRY
+  }
+
+  telemetryOff() {
+    const metrics = process.env.DISABLE_TELEMETRY
+      ? 'DISABLE_TELEMETRY'
+      : IS_ON.test(process.env.DO_NOT_TRACK ?? '')
+        ? 'DO_NOT_TRACK'
+        : null
+    const errors = process.env.DISABLE_ERROR_REPORTING ? 'DISABLE_ERROR_REPORTING' : null
+    return metrics || errors ? { metrics, errors } : null
+  }
+
+  /** The environment of every Claude Code of a login that Vecdo starts, whatever for: nothing here starts one without it. */
+  #env(account: Account, more: Record<string, string> = {}): Record<string, string | undefined> {
+    return cleanEnv({
+      // On Windows commands may also go through PowerShell, which needs no Git Bash.
+      ...(ON_WINDOWS ? { CLAUDE_CODE_USE_POWERSHELL_TOOL: '1' } : {}),
+      // Naming the default folder would make the CLI look for a different login.
+      ...(account.home ? { CLAUDE_CONFIG_DIR: account.home } : {}),
+      // Each account would remember other things about the same project.
+      CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
+      DISABLE_AUTOUPDATER: '1',
+      ...this.ownEnv(),
+      ...more,
+    })
   }
 
   /** The settings, instructions and servers of a project that Claude Code follows in its folder (`keepUnmade`). */
@@ -783,6 +834,12 @@ export class ClaudeAdapter implements AgentAdapter {
 }
 
 const COST_SO_FAR = { type: 'control_request', request_id: 'cost', request: { subtype: 'get_usage' } }
+/**
+ * The same for a login. "get_usage" makes the CLI ask Anthropic for the limits of the plan, each time in a new process,
+ * and with many tasks that was often enough for Anthropic to refuse the question for everybody (429, 2026-12-31). This one
+ * the CLI answers itself, in words (2.1.358). One that does not know it is asked as before.
+ */
+const SESSION_COST = { type: 'control_request', request_id: 'cost', request: { subtype: 'get_session_cost' } }
 
 /** The start of a conversation is enough for its folder and title, and the files can be large. */
 const START_BYTES = 128 * 1024
@@ -1260,6 +1317,11 @@ async function* follow(
     }
     shell.read(line)
     yield* usage.read(line)
+    if (!input.key) {
+      const said = limitsIn(line)
+      if (said.length > 0) input.limitsSaid?.(said)
+      if (isUnknownCost(line)) process.send(COST_SO_FAR)
+    }
     if (costs) {
       yield* costs.read(line)
       // After every answer of the model that used a tool.
@@ -1353,6 +1415,7 @@ export class UsageMeter {
   }
 
   read(line: string): AgentEvent[] {
+    if (this.#total === null && line.startsWith('{"type":"control_response"')) this.#total = costInWords(line)
     if (!line.includes('"total_cost_usd"')) return []
     const message = JSON.parse(line)
     if (message.type !== 'result') {
@@ -1374,6 +1437,89 @@ export class UsageMeter {
       output: count(used.output_tokens),
     }
     return [{ type: 'usage', tokens, usd }]
+  }
+}
+
+/** What a conversation has cost so far, from the words that answer `SESSION_COST`: "Estimated cost:  $0.0041". */
+function costInWords(line: string): number | null {
+  const { response } = JSON.parse(line)
+  if (response?.request_id !== SESSION_COST.request_id) return null
+  const [, usd] =
+    /^\s*(?:Estimated|Total) cost:\s*\$([\d,]+(?:\.\d+)?)/m.exec(String(response.response?.text ?? '')) ?? []
+  return usd === undefined ? null : Number(usd.replaceAll(',', ''))
+}
+
+/** The answer of a CLI that does not know `SESSION_COST`. To `COST_SO_FAR` it has what it costs, or nothing knows it. */
+function isUnknownCost(line: string): boolean {
+  if (!line.startsWith('{"type":"control_response"') || !line.includes('get_session_cost')) return false
+  const { response } = JSON.parse(line)
+  return response?.request_id === SESSION_COST.request_id && response.subtype === 'error'
+}
+
+/** The windows of Anthropic that count every model, by their names beside an answer. */
+const SAID_WINDOWS: Record<string, LimitWindow['period']> = { five_hour: 'session', seven_day: 'week' }
+
+/**
+ * How full the limits are, which Anthropic says with each answer of the model and the CLI passes on when it changes
+ * (`rate_limit_event`, 2.1.358). Those of one model are left out: nothing there says of which model they are.
+ */
+export function limitsIn(line: string): SaidLimit[] {
+  if (!line.startsWith('{"type":"rate_limit_event"')) return []
+  const windows = JSON.parse(line).rate_limit_info?.unifiedWindows
+  if (!windows || typeof windows !== 'object') return []
+  return Object.entries(SAID_WINDOWS).flatMap(([name, period]) => {
+    const { utilization, resetsAt } = windows[name] ?? {}
+    if (typeof utilization !== 'number' || !(utilization >= 0)) return []
+    if (!Number.isSafeInteger(resetsAt) || resetsAt <= 0) return []
+    return [{ period, usedPercent: Math.round(utilization * 1_000) / 10, resetsAt: resetsAt * 1_000 }]
+  })
+}
+
+/**
+ * Why Claude Code has no limits of a login. Its answer to "get_usage" does not say it: when Anthropic refuses the
+ * question, the CLI answers with the figures that it had before, as if nothing was (measured with 2.1.358 on 2027-01-01
+ * against a pretended Anthropic). Only what it says for finding mistakes names the error, and for how long it will not ask
+ * again. That holds for its own process alone, so Vecdo has to keep it. Only these numbers are read, nothing is kept.
+ */
+export class UsageRefusal {
+  #rest = ''
+  #status: number | null = null
+  #waitMs: number | null = null
+  #error = ''
+  #words = ''
+
+  /** What it said to people, without all that is for finding mistakes. */
+  get words(): string {
+    return this.#words.slice(-2_000)
+  }
+
+  read(said: string): void {
+    const lines = (this.#rest + said).split('\n')
+    this.#rest = lines.pop() ?? ''
+    for (const line of lines) this.#line(line)
+  }
+
+  #line(line: string): void {
+    if (!/^\d{4}-\d{2}-\d{2}T\S+ \[[A-Z]+\]/.test(line)) {
+      if (line.trim() && !/^\s/.test(line)) this.#words += `${line}\n`
+      return
+    }
+    const wait = /fetchUtilization: (\d{3}) remembered .*not asking again for (\d+)s/.exec(line)
+    if (wait) {
+      this.#status = Number(wait[1])
+      this.#waitMs = Number(wait[2]) * 1_000
+      return
+    }
+    if (!/usage data|\/api\/oauth\/usage/.test(line)) return
+    const status = /status(?: code |=)(\d{3})/.exec(line)
+    if (status) this.#status = Number(status[1])
+    else this.#error = line
+  }
+
+  /** `late`: the CLI did not answer in time. */
+  problem(late: boolean, now = Date.now()): LimitsProblem {
+    if (this.#rest) this.read('\n')
+    return limitsProblemOf({ status: this.#status, text: this.#error, waitMs: this.#waitMs, late }, now)
   }
 }
 
@@ -1973,18 +2119,14 @@ function claudeSettings(account: Pick<Account, 'home'>): string[] {
   ]
 }
 
-function env(account: Account, more: Record<string, string> = {}): Record<string, string | undefined> {
-  return cleanEnv({
-    // On Windows commands may also go through PowerShell, which needs no Git Bash.
-    ...(ON_WINDOWS ? { CLAUDE_CODE_USE_POWERSHELL_TOOL: '1' } : {}),
-    // Naming the default folder would make the CLI look for a different login.
-    ...(account.home ? { CLAUDE_CONFIG_DIR: account.home } : {}),
-    // Each account would remember other things about the same project.
-    CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
-    DISABLE_AUTOUPDATER: '1',
-    ...more,
-  })
-}
+/**
+ * What turns off the metrics and the error reports of Claude Code. Any value but an empty one does, also `0`, so they are
+ * left out while telemetry is on. Not CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, which turns off more than that.
+ */
+const NO_TELEMETRY = { DISABLE_TELEMETRY: '1', DISABLE_ERROR_REPORTING: '1' }
+
+/** When DO_NOT_TRACK counts for Claude Code, which reads it as yes or no, unlike the two above (tried with 2.1.358). */
+const IS_ON = /^(1|true|yes|on)$/i
 
 /** What Claude Code asks with once it takes a code (2.1.358). An older one does not, and then only the browser counts. */
 const ASKS_FOR_CODE = /paste code here/i

@@ -218,12 +218,12 @@ async function setup({
    * Keeps a chat busy with a message of the user until what this returns is called. So what happens meanwhile is told
    * there only after that, however slow the computer is.
    */
-  const busy = async (chat: Chat) => {
+  const busy = async (chat: Chat, text = 'Think') => {
     let release = () => {}
     const answering = plan.answering
     plan.answersAfter = new Promise<void>((resolve) => (release = resolve))
     onTestFinished(() => release())
-    await start(chat, 'Think')
+    await start(chat, text)
     await vi.waitFor(() => expect(plan.answering).toBe(answering + 1), PATIENTLY)
     plan.answersAfter = null
     return release
@@ -232,22 +232,28 @@ async function setup({
 }
 
 test('five tasks that finish close together wake their lead once, with what Vecdo knows of each', async () => {
-  // The time in which what finished is gathered is longer here, and longer still on Windows, where the runners of the
-  // CI needed more than three seconds between the first and the last of five agents.
-  const finishedMs = process.platform === 'win32' ? 8000 : 3000
-  const { task, start, say, wakes, woken, plan } = await setup({ delays: { finishedMs } })
+  // Close together, however slow the computer is: from the first that finishes on, the clock of the queue goes only as
+  // far as the test says. Where every core was taken, five agents took longer than its time, and the lead was woken twice.
+  const finishedMs = 250
+  let at: number | null = null
+  const { task, say, busy, wakes, woken } = await setup({ delays: { finishedMs, now: () => at ?? Date.now() } })
   const lead = await task('Lead')
   await say(lead, 'Split the work')
   const children = await Promise.all(['One', 'Two', 'Three', 'Four', 'Five'].map((name) => task(name, lead.id)))
-  // Close together, however busy the computer is: all five work before the first of them answers. Starting five
-  // agents alone took longer than that time where every core was taken, and the lead was woken twice.
-  let answer = () => {}
-  plan.answersAfter = new Promise<void>((resolve) => (answer = resolve))
-  onTestFinished(() => answer())
-  await Promise.all(children.map((child, n) => start(child, `The answer of task ${n + 1}`)))
-  await vi.waitFor(() => expect(plan.answering).toBe(children.length), PATIENTLY)
-  answer()
+  const answers: (() => void)[] = []
+  for (const [n, child] of children.entries()) answers.push(await busy(child, `The answer of task ${n + 1}`))
+  const first = Date.now()
+  for (const [n, child] of children.entries()) {
+    at = first + n * 10
+    answers[n]?.()
+    await vi.waitFor(() => expect(child.events.some(isEnd)).toBe(true), PATIENTLY)
+  }
+  await settled()
+  expect(wakes(lead)).toEqual([])
+  // Once the first of them is due, the others, which are not yet, are told with it.
+  at = first + finishedMs
   await woken(lead, 1)
+  at = null
   await settled()
   const [wake, ...more] = wakes(lead)
   expect(more).toEqual([])

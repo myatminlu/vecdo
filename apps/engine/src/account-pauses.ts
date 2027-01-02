@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { type Account, CONTINUE, FAMILY_NAMES, isPaused, leftNow, percentLeft, type Turn } from '@vecdo/protocol'
+import { type Account, CONTINUE, carefulLeft, FAMILY_NAMES, isPaused, leftNow, type Turn } from '@vecdo/protocol'
 import type { Pauses } from './pauses.ts'
 import type { Runner } from './runner.ts'
 import type { Store } from './store.ts'
@@ -212,7 +212,7 @@ export function inPlaceOf(store: Store, chatId: string, paused: Account, model: 
     .map((account) => ({
       account,
       known: leftNow(account, model).sure,
-      share: percentLeft(account.info?.limits ?? [], model) / ((moved.get(account.id) ?? 0) + 1),
+      share: carefulLeft(account.info, model) / ((moved.get(account.id) ?? 0) + 1),
     }))
     .toSorted((a, b) => Number(b.known) - Number(a.known) || b.share - a.share)
     .map(({ account }) => account)

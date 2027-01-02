@@ -45,6 +45,7 @@ import { areHarmless } from './repository-settings.ts'
 import { backupOf, type KeptRow, type Store } from './store.ts'
 import { bytesInWords } from './trash.ts'
 import { refsWayIsOwn, stashEntry, vecdoChanges, writeRefs } from './turn-git.ts'
+import { Gates, linesOf, rename, unname } from './unnamed.ts'
 
 const exec = promisify(execFile)
 
@@ -661,6 +662,9 @@ export class Backups {
     others: Promise.resolve(),
     env: Promise.resolve(),
   }
+  /** Who uses a repository here now, by its name (`alone`). */
+  readonly #gates = new Gates()
+  #unnamed: (name: string) => void = () => {}
   /** The env files that could not be kept at the start of a turn, by its id, each as it was then and why. */
   readonly #unkept = new Map<string, { path: string; was: string; why: string }[]>()
 
@@ -672,7 +676,11 @@ export class Backups {
    * Keeps all branches, where the folder stands (`stoodOn`), and its files as they are now, also the ones that were never
    * committed. Returns the tree of the files. `whole`: see `currentTree`.
    */
-  async save(kept: Kept, name: string, { whole = false }: { whole?: boolean } = {}): Promise<string> {
+  save(kept: Kept, name: string, how: { whole?: boolean } = {}): Promise<string> {
+    return this.#gates.using(kept.backup, () => this.#save(kept, name, how))
+  }
+
+  async #save(kept: Kept, name: string, { whole = false }: { whole?: boolean }): Promise<string> {
     const backup = await this.#repository(kept)
     const { path } = kept
     const tree = await currentTree(path, this.#indexOf(kept), { keep: kept.plain, whole })
@@ -721,7 +729,11 @@ export class Backups {
    * Puts the branch and the files of the folder back to what `save` has kept under this name. `there`: the folder is on
    * the commit already that it was on then, wherever that is, and gets only the files.
    */
-  async restore(kept: Kept, name: string, there = false): Promise<void> {
+  restore(kept: Kept, name: string, there = false): Promise<void> {
+    return this.#gates.using(kept.backup, () => this.#restore(kept, name, there))
+  }
+
+  async #restore(kept: Kept, name: string, there: boolean): Promise<void> {
     const { path } = kept
     const backup = await this.#repository(kept)
     try {
@@ -775,7 +787,11 @@ export class Backups {
    * Brings the commits of what `save` kept under this name into `repository` when git has cleaned them up there, like
    * those of a branch that was deleted since, so that the branch can start there again.
    */
-  async bring(kept: Kept, name: string, repository: string): Promise<void> {
+  bring(kept: Kept, name: string, repository: string): Promise<void> {
+    return this.#gates.using(kept.backup, () => this.#bringBack(kept, name, repository))
+  }
+
+  async #bringBack(kept: Kept, name: string, repository: string): Promise<void> {
     const head = await this.headOf(kept, name)
     if (!head) return
     const { own } = (await this.stoodOn(kept, name)) ?? { own: null }
@@ -792,7 +808,11 @@ export class Backups {
    * The files of the folder as `save` kept them under this name, as a tree that the folder itself can compare with,
    * `null` when nothing was kept or git has cleaned it up there.
    */
-  async treeOf(kept: Kept, name: string): Promise<string | null> {
+  treeOf(kept: Kept, name: string): Promise<string | null> {
+    return this.#gates.using(kept.backup, () => this.#treeOf(kept, name))
+  }
+
+  async #treeOf(kept: Kept, name: string): Promise<string | null> {
     const backup = join(this.#root, `${kept.backup}.git`)
     if (!existsSync(backup)) return null
     const tree = await git(backup, ['rev-parse', '--verify', '--quiet', `${refOf(kept, name)}^{tree}`]).catch(
@@ -818,16 +838,80 @@ export class Backups {
    */
   changedIn(kept: Kept, name: string, since?: string): Promise<string> {
     const ref = refOf(kept, name)
-    return gitWith(this.folderOf(kept.backup), ['diff-tree', '-r', '-z', '--no-renames', since ?? `${ref}^`, ref], '')
+    const args = ['diff-tree', '-r', '-z', '--no-renames', since ?? `${ref}^`, ref]
+    return this.#gates.using(kept.backup, () => gitWith(this.folderOf(kept.backup), args, ''))
   }
 
-  /** Forgets what was kept of a task that is deleted. Its commits go when git cleans up. */
-  async forget(kept: Kept): Promise<void> {
+  /**
+   * Forgets what was kept of a folder of a task that is deleted: from now on nothing of it can be put back. What is in
+   * these copies goes from the disk right after that, in the background, so that nobody waits for it (`Eraser`).
+   * `branch`: the one that Vecdo made for the task, when it is gone from the repository of the user too.
+   */
+  async forget(kept: Kept, branch: string | null = null): Promise<void> {
     forgetTree(this.#indexOf(kept))
-    const backup = join(this.#root, `${kept.backup}.git`)
-    if (!existsSync(backup)) return
-    const refs = await git(backup, ['for-each-ref', '--format=%(refname)', `refs/vecdo/${kept.workspaceId}/`])
-    for (const ref of refs.split('\n').filter(Boolean)) await git(backup, ['update-ref', '-d', ref])
+    const names = [...copiesOf(kept.workspaceId), ...(branch === null ? [] : [`${BRANCHES}${branch}`])]
+    await this.#unname(kept.backup, names)
+  }
+
+  /**
+   * What was kept of a folder that a task has left, like when it went to another project. Nothing of it is put back any
+   * more, but the task is still there and nobody deleted it, so it stays on the disk until somebody does: a task can go
+   * elsewhere without the user, and an agent must not make copies go that way.
+   */
+  async leave({ backup, workspaceId, ...kept }: Kept): Promise<void> {
+    forgetTree(this.#indexOf(kept))
+    const repository = this.folderOf(backup)
+    if (!existsSync(repository)) return
+    const [from, left] = copiesOf(workspaceId)
+    await this.#gates.using(backup, () => rename(repository, from, `${left}${randomUUID()}/`))
+  }
+
+  /**
+   * Forgets what a repository still has of tasks that the user deleted, by `wasDeleted`: of those that had left it
+   * before, and of one whose end the engine did not come to. What of no task is known stays.
+   */
+  async forgetDeleted(name: string, wasDeleted: (workspaceId: string) => boolean): Promise<void> {
+    const listed = linesOf(
+      await gitWith(this.folderOf(name), ['for-each-ref', '--format=%(refname)', 'refs/vecdo/'], ''),
+    )
+    const tasks = new Set(
+      listed
+        .filter((ref) => !ref.startsWith(KEPT_REFS))
+        .map((ref) => ref.slice((ref.startsWith(LEFT_REFS) ? LEFT_REFS : COPIES).length).split('/', 1)[0] ?? ''),
+    )
+    const gone = [...tasks].filter((id) => id !== '' && wasDeleted(id))
+    if (gone.length > 0)
+      await this.#unname(
+        name,
+        gone.flatMap((id) => copiesOf(id)),
+      )
+  }
+
+  /** Takes names away in a repository here. What only they led to goes from the disk later. */
+  async #unname(name: string, refs: readonly string[], soon = true): Promise<void> {
+    const repository = this.folderOf(name)
+    if (!existsSync(repository)) return
+    if ((await this.#gates.using(name, () => unname(repository, refs))) && soon) this.#unnamed(name)
+  }
+
+  /** What hears that something lost its name in a repository here. */
+  useEraser(unnamed: (name: string) => void): void {
+    this.#unnamed = unnamed
+  }
+
+  /** The repositories here, by the names that `folderOf` takes. */
+  repositories(): string[] {
+    return (existsSync(this.#root) ? readdirSync(this.#root) : [])
+      .filter((name) => name.endsWith('.git') && lstatSync(join(this.#root, name)).isDirectory())
+      .map((name) => basename(name, '.git'))
+  }
+
+  /**
+   * Runs `work` while nobody else uses this repository here: no copy, no Undo and nothing that is kept. For what takes
+   * objects from it. What it does there is short, because a message of the user may wait for it.
+   */
+  alone<T>(name: string, work: () => Promise<T>): Promise<T> {
+    return this.#alone(() => this.#gates.alone(name, work))
   }
 
   /** Where all that was kept of a project is, which goes as a whole when Vecdo forgets the project. */
@@ -1265,15 +1349,10 @@ export class Backups {
       for (const name of existsSync(folder) ? readdirSync(folder) : []) {
         if (!known.has(name)) await removeTree(join(folder, name))
       }
-      for (const name of existsSync(this.#root) ? readdirSync(this.#root) : []) {
-        if (!name.endsWith('.git') || !lstatSync(join(this.#root, name)).isDirectory()) continue
-        const repository = join(this.#root, name)
-        const refs = await git(repository, ['for-each-ref', '--format=%(refname)', KEPT_REFS]).catch(() => '')
-        for (const ref of refs.split('\n').filter(Boolean)) {
-          if (!known.has(ref.slice(KEPT_REFS.length).split('/')[0] ?? '')) {
-            await git(repository, ['update-ref', '-d', ref]).catch(() => {})
-          }
-        }
+      for (const name of this.repositories()) {
+        const refs = await git(this.folderOf(name), ['for-each-ref', '--format=%(refname)', KEPT_REFS]).catch(() => '')
+        const unknown = linesOf(refs).filter((ref) => !known.has(ref.slice(KEPT_REFS.length).split('/')[0] ?? ''))
+        if (unknown.length > 0) await this.#unname(name, unknown, false).catch(() => {})
       }
     }, 'all')
   }
@@ -1400,7 +1479,10 @@ export class Backups {
     }
   }
 
-  /** Removes what a backup holds: its folder, and its commits in the copy of the repository, which go when git cleans up. */
+  /**
+   * Removes what a backup holds: its folder, and the names of its commits in the copy of the repository. What only they
+   * led to goes from the disk when Vecdo looks there the next time, and not at once, as this may be often.
+   */
   async #discard(row: KeptRow): Promise<void> {
     await removeTree(this.#folderOf(row.id))
     if (row.kind === 'database') {
@@ -1410,10 +1492,7 @@ export class Backups {
     }
     const items = row.items as Partial<BranchItems>
     const name = items.repository?.backup ?? null
-    const repository = name ? join(this.#root, `${name}.git`) : null
-    if (!repository || !existsSync(repository)) return
-    const refs = await git(repository, ['for-each-ref', '--format=%(refname)', `${KEPT_REFS}${row.id}/`])
-    for (const ref of refs.split('\n').filter(Boolean)) await git(repository, ['update-ref', '-d', ref])
+    if (name) await this.#unname(name, [`${KEPT_REFS}${row.id}/`], false)
   }
 
   /**
@@ -2154,7 +2233,7 @@ export class Backups {
   }
 
   /** The index of `currentTree` for a folder of a task, which stays for a copy of a folder without git. */
-  #indexOf(kept: Kept): string {
+  #indexOf(kept: Pick<Kept, 'scratch'>): string {
     return join(this.#root, `${kept.scratch}.index`)
   }
 
@@ -2180,7 +2259,13 @@ export class Backups {
   }
 }
 
-const refOf = (kept: Kept, name: string) => `refs/vecdo/${kept.workspaceId}/${name}`
+/** The names of the copies of tasks: `refs/vecdo/<task>/<turn>`. */
+const COPIES = 'refs/vecdo/'
+const refOf = (kept: Kept, name: string) => `${COPIES}${kept.workspaceId}/${name}`
+/** The names of those that a task left behind (`Backups.leave`). */
+const LEFT_REFS = `${COPIES}left/`
+/** What the names of all copies of a task begin with: of those that can be put back, and of those that it left behind. */
+const copiesOf = (workspaceId: string): [string, string] => [`${COPIES}${workspaceId}/`, `${LEFT_REFS}${workspaceId}/`]
 
 /**
  * How a commit of `save` says where the folder stood: on a branch, by its full name, or on none. And where the branch of the

@@ -1,5 +1,6 @@
 import {
   type Account,
+  ago,
   type BotSettings,
   isBotModel,
   isPaused,
@@ -55,6 +56,10 @@ export function opusOf({ info }: Account): Model | undefined {
   return models.find(({ older }) => !older) ?? models[0]
 }
 
+/** Like "27%", or "27% 42m ago" where its agent has not said it since. */
+export const leftText = ({ left, old }: Pick<Stands, 'left' | 'old'>, now = Date.now()): string =>
+  `${Math.round(left ?? 0)}%${old === null ? '' : ` ${ago(old, now)} ago`}`
+
 /** How an account stands now, for what the bot can do with it. */
 export interface Stands {
   /** Nobody is signed in to it any more, or somebody else is. */
@@ -62,6 +67,10 @@ export interface Stands {
   paused: boolean
   /** Percent. `null` while its agent has not said it. */
   left: number | null
+  /** What is left at least, where its agent said that long ago: by this the engine decides (`careful` of `leftNow`). */
+  careful: number | null
+  /** When that was, while it is too long ago to be what is left now. */
+  old: number | null
   /** When it has something again, while nothing is left and its agent says when. */
   again: number | null
 }
@@ -71,11 +80,13 @@ export function standsOf(account: Account, now = Date.now()): Stands {
   const { family, info } = account
   const usual = info?.models.find(({ isDefault }) => isDefault)
   const model = ((family === 'claude' ? opusOf(account) : undefined) ?? usual)?.id ?? null
-  const { left } = leftNow(account, model, now)
+  const { left, careful, sure, at } = leftNow(account, model, now)
   return {
     out: !info?.signedIn || loginChanged(account) !== null,
     paused: isPaused(account, now),
     left,
+    careful,
+    old: sure ? null : at,
     again: left === 0 ? leftAgainAt(info?.limits ?? [], model, now) : null,
   }
 }
@@ -119,8 +130,9 @@ export function workerOf(
     const wanted = worksOn?.accountId === account.id ? worksOn : null
     const listed = account.info?.models.find(({ id }) => id === wanted?.model)
     const model = (listed ?? opusOf(account))?.id
-    const { left } = leftNow(account, model ?? null, now)
-    if (!model || (left === null ? keep > 0 : left <= 0 || left < keep)) return []
+    // By the same figure as the engine, which an old one only makes less (`closedFor`).
+    const { left: said, careful: left } = leftNow(account, model ?? null, now)
+    if (!model || (said !== null && said <= 0) || (left === null ? keep > 0 : left < keep)) return []
     const effort = wanted?.effort && listed?.efforts.includes(wanted.effort) ? wanted.effort : null
     return [{ choice: { account, model, effort }, isChosen: wanted !== null, left: left ?? 0 }]
   })
@@ -295,8 +307,8 @@ export function hintOf(
     return { stops: true, text: `${none} The bot itself works only with an Opus of Claude.` }
   }
   const open = own.flatMap((account) => {
-    const { paused, left, again } = standsOf(account, now)
-    return paused ? [] : [{ left, again, name: account.label }]
+    const { paused, left, careful, again } = standsOf(account, now)
+    return paused ? [] : [{ left, careful, again, name: account.label }]
   })
   if (open.length === 0) {
     const does = signedIn.every(isPausedNow) ? 'connect' : 'tick'
@@ -318,7 +330,7 @@ export function hintOf(
         : `It can begin once ${one(open)} has something left again.`,
     }
   }
-  if (something.some(({ left }) => left === null || left >= keep)) return insteadOf(draft, accounts, now)
+  if (something.some(({ careful }) => careful === null || careful >= keep)) return insteadOf(draft, accounts, now)
   const until = `until ${one(something)} has more left than the ${keep}% that stay for you`
   return { stops: false, text: `It answers you, but starts nothing new ${until}.` }
 }
