@@ -104,6 +104,18 @@ export function nameOf(file: string): string {
 /** The app that a file belongs to, the outermost: "Google Chrome" also for its helpers. */
 const appIn = (file: string) => /\/([^/]+)\.app(?:\/|$)/.exec(file)?.[1]
 
+/** By what a client names what a task left running (`LeftProgram`): what it is, and when it began. */
+const inTwo = (id: string): [string, number] => {
+  const at = id.lastIndexOf(' ')
+  return [id.slice(0, at), Number(id.slice(at + 1))]
+}
+
+/** Whether two of these ids name the same, by looks that may say a little differently when it began. */
+export function isSameLeft(one: string, other: string): boolean {
+  const [[key, began], [otherKey, otherBegan]] = [inTwo(one), inTwo(other)]
+  return key === otherKey && Math.abs(began - otherBegan) <= SAME_MS
+}
+
 /**
  * How many processors each program kept busy between two looks, with the programs that it started and that ended
  * meanwhile: what those had used already at the first look is in the sum of the one that started them, and is taken off.

@@ -2093,11 +2093,6 @@ test('by hand a server goes before its database, and Vecdo Bot does it only as t
   task.ends()
   await pass(2 * MINUTE)
   const ids = ((await behind.list()).get(task.id) ?? []).flatMap(({ id = '' }) => id)
-  // Before that Vecdo says what an id is, also where the system says a little later that it began.
-  const [one = ''] = ids
-  const later = one.replace(/\d+$/, (at) => String(Number(at) + 400))
-  for (const id of [one, later]) expect([...(await behind.list([id])).values()]).toMatchObject([[{ name: 'node' }]])
-  expect(await behind.list(['program 1 1'])).toEqual(new Map())
   const over = behind.stop(ids, { byBot: true })
   await pass(5_000)
   await over

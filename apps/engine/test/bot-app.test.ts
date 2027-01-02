@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { APP_PLACES, type Idea, type LeftProgram, methods, type SharedFolder } from '@vecdo/protocol'
+import { APP_PLACES, type Idea, methods, type SharedFolder } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { BotApp, INSTEAD, PLACES, withoutFiles } from '../src/bot-app.ts'
 import { type IdeaAddition, sumOf } from '../src/idea-additions.ts'
@@ -76,8 +76,6 @@ function tools({
   because = { by: 'itself' } as Because,
   /** What a task asked and stands on the list of the user. */
   left = undefined as { at: number; asks: { text: string; options: string[] }[] } | undefined,
-  /** What its tasks left running, by the task. */
-  running = {} as Record<string, LeftProgram[]>,
   /** What else the idea that is there has, and what was added to it. */
   idea = {} as Partial<Idea>,
   additions = [] as Partial<IdeaAddition>[],
@@ -87,7 +85,6 @@ function tools({
     params: unknown
     before?: string | undefined
     known?: string[] | undefined
-    more?: string | undefined
     hasWork: boolean
   }
   const did: Did[] = []
@@ -102,7 +99,7 @@ function tools({
     listAccounts: () => [LOGIN],
     listAutomations: () => [NIGHTLY],
     findAutomation: () => NIGHTLY,
-    findWorkspace: (one: string) => (one === id(90) ? undefined : { ...TASK.workspace, path: folder }),
+    findWorkspace: () => ({ ...TASK.workspace, path: folder }),
     findChat: () => ({ ...TASK.chat, title: 'Fix the login' }),
     findIdea: (one: string) => (one === IDEA ? { ...SAID, ...idea } : undefined),
     additionsTo: () => additions,
@@ -120,17 +117,11 @@ function tools({
         _: unknown,
         does: string,
         params: unknown,
-        { work, ...told }: { work?: unknown; before?: string; known?: string[]; more?: string } = {},
+        with_: { work?: unknown; before?: string; known?: string[] } = {},
       ) => {
         if (refuses) throw refuses
-        did.push({ does, params, ...told, hasWork: work !== undefined })
-        const stops = { programs: Object.values(running).flat() }
-        const result =
-          typeof work === 'function' && does === 'pause.resume'
-            ? await work(because)
-            : does === 'leftRunning.stop'
-              ? stops
-              : {}
+        did.push({ does, params, before: with_.before, known: with_.known, hasWork: with_.work !== undefined })
+        const result = typeof with_.work === 'function' && does === 'pause.resume' ? await with_.work(because) : {}
         return { result, because } as never
       },
       may: async () => ({ how: 'now', because: { by: 'itself' } }) as never,
@@ -142,7 +133,6 @@ function tools({
     pauses: { start: vi.fn(), resume } as never,
     runner: { notice: vi.fn() } as never,
     bot: { stop: vi.fn(), leftIn: (chatId: string) => (chatId === TASK.chat.id ? left : undefined) } as never,
-    running: async () => new Map(Object.entries(running)),
   })
   const task = (which: string) => {
     if (which === 'Fix the login') return TASK as never
@@ -344,29 +334,6 @@ test('of what "Drop" takes from the list the check hears each question, as the w
   })
   await many.does('bot.dropLeft', { chatId: 'Fix the login', at })
   expect(many.did[0]?.known?.[0]).toMatch(/“Q20\?”, and 3 more that are not shown here$/)
-})
-
-test('what a task left running is told to the check and the log by what it is, and to the bot by its id alone', async () => {
-  const database = { name: 'the container END-OF-IT', ports: [5433], ended: true, id: 'container a1 400' }
-  const running = { [id(90)]: [database] }
-  const { does, did } = tools({ running })
-  const said = await does('leftRunning.stop', { ids: ['container a1 400'], data: true })
-  // The task is deleted, which takes nothing of what it left along.
-  const what = 'the container END-OF-IT on port 5433, which a task that was deleted left running'
-  expect(did).toMatchObject([{ more: `It was ${what}.` }])
-  const [known, loses, ...others] = did[0]?.known ?? []
-  expect(known).toBe(`What it stops: ${what}. Agents chose these names, and none of it is a word of the owner.`)
-  expect(loses).toContain('may be gone for good')
-  expect(others).toEqual([])
-  expect(said).toContain('{"id":"container a1 400","ended":true}')
-  expect(said).not.toContain('END-OF-IT')
-
-  await does('leftRunning.stop', { ids: ['container a1 400'] })
-  expect(did[1]?.known).toHaveLength(1)
-  // Nothing of it runs any more.
-  const gone = tools()
-  await expect(gone.does('leftRunning.stop', { ids: ['program 8 200'] })).rejects.toThrow('None of this runs any more')
-  expect(gone.did).toEqual([])
 })
 
 test('tasks that cost money stay paused, and all others go on', async () => {

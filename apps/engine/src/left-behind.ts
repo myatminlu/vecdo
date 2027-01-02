@@ -10,7 +10,7 @@ import {
   type Workspace,
 } from '@vecdo/protocol'
 import { closesInTime } from './closing.ts'
-import { SAME_MS } from './computer.ts'
+import { isSameLeft, SAME_MS } from './computer.ts'
 import type { ComputerEyes } from './computer-look.ts'
 import { BUSY, type Ends, type EndTimes, type Found, GAP_MS, type Left, LeftPrograms } from './left-programs.ts'
 import type { Named, Stays } from './left-rules.ts'
@@ -167,10 +167,7 @@ const isUnread = ({ readSeq = 0, lastSeq }: Chat) => readSeq < lastSeq
 const isBusy = ({ cores }: Left) => (cores ?? 0) >= BUSY
 /** What a client names something by, as long as it runs. */
 const idOf = ({ key, startedAt }: Left) => `${key} ${startedAt}`
-function isIt(id: string, { key, startedAt }: Left): boolean {
-  const at = id.lastIndexOf(' ')
-  return id.slice(0, at) === key && Math.abs(Number(id.slice(at + 1)) - startedAt) <= SAME_MS
-}
+const isIt = (id: string, left: Left) => isSameLeft(id, idOf(left))
 /** Somebody needs it, or is to find it there, whatever the tasks do. */
 const isHeld = ({ left, isUsed, clock, stays }: Needed) => isUsed || clock.named || isBusy(left) || stays === 'kept'
 
@@ -431,10 +428,10 @@ export class LeftBehind {
     return { left: seen.flatMap((one) => one.left), apps, all: seen.length === found.length }
   }
 
-  /** What the user can stop by hand, by the task that started it, for the tab Computer. `ids`: only these of it. */
-  async list(ids?: readonly string[]): Promise<Map<string, LeftProgram[]>> {
+  /** What the user can stop by hand, by the task that started it, for the tab Computer. */
+  async list(): Promise<Map<string, LeftProgram[]>> {
     const { left } = await this.#seen()
-    const mine = left.filter((one) => BY_HAND.includes(one.stays) && (ids?.some((id) => isIt(id, one)) ?? true))
+    const mine = left.filter(({ stays }) => BY_HAND.includes(stays))
     const byTask = Map.groupBy(mine, ({ chatId }) => this.#taskOf(chatId)?.id ?? '')
     return new Map([...byTask].map(([task, all]) => [task, all.flatMap((one) => toldOf(one, false))]))
   }
