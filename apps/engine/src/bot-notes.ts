@@ -367,11 +367,11 @@ function changeIn(note: Note, text: string, edit: NoteEdit): Changed {
   const touched = linesOf(text.slice(begins, ends))
   const knows = touched.filter((_, at) => (at > 0 || isBare(before)) && (at < touched.length - 1 || !after.trim()))
   if (fresh) return { text: inPlace(text, { begins, from, to }, edit), did: 'changed', along: 0, knows }
-  if (!isBare(`${before}${after}`)) {
-    // Only some words of a line go, and no two spaces stay where they stood.
-    const rest = before.endsWith(' ') || !before ? text.slice(to).replace(/^ +/, '') : text.slice(to)
-    return { text: `${text.slice(0, from)}${rest}`, did: 'changed', along: 0, knows }
-  }
+  // A model that names an entry by its first words means all of it, and another one means just these words: nobody guesses.
+  if (!isBare(`${before}${after}`))
+    throw invalid(
+      `${quoted(old)} is only a part of ${quoted(text.slice(begins, ends).trim())}. For the whole entry to go, give all of its words in old. For only these to go, say in new what stands there then.`,
+    )
   const lines = linesOf(text)
   const first = linesOf(text.slice(0, begins)).length - 1
   const its = { from: first, to: first + touched.length }
@@ -955,5 +955,7 @@ const shortName = ({ name, kind }: Note): string => (kind === 'plan' ? name.slic
 /** How full a note is, once there is little room left. */
 function fullness({ what, most }: Note, text: string): string {
   const letters = [...text].length
-  return letters < most * NEARLY ? '' : ` Your ${what} has ${letters} of ${most} letters: take out what is over.`
+  return letters < most * NEARLY
+    ? ''
+    : ` Your ${what} has ${letters} of ${most} letters: take out what is no longer so.`
 }

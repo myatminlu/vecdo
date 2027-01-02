@@ -1080,7 +1080,7 @@ export const BOT_TOOLS: Tool[] = [
     description: `Changes entries of one of your notes and leaves the rest of it as it is. All of the changes are made, or none. Each is one of three:
 - something more: new, and under which heading. The heading is made where there is none.
 - something else: old, and new for what stands there then.
-- something that goes: old, and new empty. A heading takes along all that is below it, and an entry what belongs to it.`,
+- something that goes: old with all of its words, and new empty. A heading takes along all that is below it, and an entry what belongs to it.`,
     inputSchema: object(
       {
         note: NOTE,

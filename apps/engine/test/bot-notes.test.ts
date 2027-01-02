@@ -262,15 +262,9 @@ test.each<[what: string, edits: Partial<NoteEdit>[], now: string, said: string]>
     'Kept your memory: 1 taken out (with 1 line below it).',
   ],
   [
-    'only a part of an entry',
-    [{ old: ', in Burmese' }],
-    MEMORY.replace(', in Burmese', ''),
-    'Kept your memory: 1 changed.',
-  ],
-  [
     'only the first words of an entry',
-    [{ old: 'Short ' }],
-    MEMORY.replace('Short answers', 'answers'),
+    [{ old: 'Short answers', new: 'Answers' }],
+    MEMORY.replace('Short answers', 'Answers'),
     'Kept your memory: 1 changed.',
   ],
   [
@@ -340,6 +334,16 @@ test.each<[what: string, edits: Partial<NoteEdit>[], why: string]>([
   ['words that stand nowhere', [{ old: 'The shop runs on port 4200.', new: 'x' }], 'does not stand in your memory'],
   ['words that stand there twice', [{ old: 'The ', new: 'A ' }], '"The" stands 2 times in your memory'],
   ['something more without a heading', [{ new: 'x' }], 'Say in under below which heading of your memory it goes'],
+  [
+    'an entry by its first words, which would leave the rest of it there',
+    [{ old: 'Short answers' }],
+    '"Short answers" is only a part of "- Short answers, in Burmese.". For the whole entry to go, give all of its words',
+  ],
+  [
+    'the last words of an entry',
+    [{ old: 'at night.' }],
+    '"at night." is only a part of "- The mail goes out at night."',
+  ],
   ['nothing at all', [{}], 'Say in new what to write, or in old what goes.'],
   ['no change', [], 'Say in changes what to change.'],
   ['a heading that is there', [{ new: '# Facts\n- x' }], 'There is a heading "Facts" already.'],
@@ -480,10 +484,11 @@ test('whatever the bot does with its notes, no line goes that it was not shown, 
       const named = did > 2 ? edits.flatMap(({ old = '' }) => solid(old)) : []
       const lost = [...before].filter(([one, those]) => those.length > (after.get(one)?.length ?? 0))
       expect(lost.flatMap(([one]) => (named.includes(one) || shown.includes(one) ? [] : one))).toEqual([])
-      // One change in the middle of an entry leaves every other letter as it was.
+      // One change in the middle of an entry leaves every other letter as it was, also the spaces beside it.
       const [{ old = '', new: fresh = '' } = {}] = edits
-      if (did > 2 && edits.length === 1 && fresh && old && line.indexOf(old) > 6 && notes.memory !== was)
-        expect(notes.memory).toBe(was.replace(old, fresh))
+      const its = old.trim()
+      if (did > 2 && edits.length === 1 && fresh && its && line.indexOf(its) > 6 && notes.memory !== was)
+        expect(notes.memory).toBe(was.replace(its, fresh))
       // What the bot wrote itself it knows, like all of a note that it gave whole.
       shown += `\n${now.filter((one) => !lines.includes(one)).join('\n')}`
     }
@@ -652,7 +657,7 @@ test('what is too long is refused and not cut, and the bot hears how full a note
   expect(() => change('memory', { new: 'က'.repeat(MEMORY_LETTERS), under: 'Facts' })).toThrow('12000 letters at most')
   expect(textOf('memory')).toBe(MEMORY)
   expect(change('memory', { new: 'x'.repeat(10_000), under: 'Facts' })).toBe(
-    `Kept your memory: 1 added. Your memory has ${MEMORY.length + 10_003} of 12000 letters: take out what is over.`,
+    `Kept your memory: 1 added. Your memory has ${MEMORY.length + 10_003} of 12000 letters: take out what is no longer so.`,
   )
   expect(() => notes.write('plans/long', 'x'.repeat(24_001))).toThrow('A plan can have 24000 letters at most')
   // One that is too long already, like a file that somebody put there, can be made shorter bit by bit.
