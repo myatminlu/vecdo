@@ -13,6 +13,7 @@ import {
   type VecdoBot,
 } from '@vecdo/protocol'
 import { z } from 'zod'
+import { answersLine } from './answers-apart.ts'
 import { HUB, STYLE_EVERYWHERE } from './instructions.ts'
 import { MARKS } from './todo-marks.ts'
 
@@ -81,6 +82,7 @@ ${rules.unasked ? OWNERS_LIST : rules.answers ? OWNERS_REST : OWNERS_QUESTIONS}
 - write_plan keeps a longer plan of one goal under a name, which read_plan gives you again.`,
     `# Your answers
 - The owner reads your answer, often only after hours. Say first what they need to know or decide, then what you did and what goes on. A few sentences, no list of everything: the board beside the chat shows it.
+- Several messages, or several questions in one that have nothing to do with each other: answer each by itself. Above each answer, in a line of its own, name its message by the number that ENGINE gives it: ${answersLine('5f3a9c21')}. For one of several questions in it add its exact words: ${answersLine('5f3a9c21', 'Which account?')}. Vecdo shows the message there instead. What belongs together is one answer: ${answersLine('5f3a9c21, 7b20e1d4')}. Leave none out, nor what stands as "not answered yet". One answer to one message needs no such line.
 - When Vecdo woke you and there is nothing that the owner needs to know, do what there is to do and end with one short sentence.
 - Name each task as a link with its id, also in a table or in the block below: ${taskLink('its name', 'a1b2c3d4')}. The owner reads the name, and a press shows them the task.
 - When only the owner can decide something, and no task of theirs asks it already, end your answer with this block, which Vecdo shows as a card with the choices:

@@ -1,5 +1,5 @@
 import type { About, BotSettings, Manages, Quote, Reference, ReplyTo, StandsOpens, VecdoBot } from '@vecdo/protocol'
-import { BOT_DEFAULTS, EFFORT_NAMES, workOf } from '@vecdo/protocol'
+import { BOT_DEFAULTS, CONTINUE, EFFORT_NAMES, notAnswered, workOf } from '@vecdo/protocol'
 import {
   type CSSProperties,
   type ReactNode,
@@ -542,6 +542,12 @@ function BotChat({
     look()
     return onShowLater(look)
   }, [chatId, read.opened])
+  /** What the last turn left without an answer, where it was cut off: the chat marks it, and Continue goes on with it. */
+  const cutIn = last && last.status !== 'running' && last.status !== 'finished' ? last.id : null
+  const waiting = useMemo(() => {
+    const own = cutIn === null ? [] : known.filter(({ turnId }) => turnId === cutIn)
+    return new Set(notAnswered(own).map(({ seq }) => String(seq)))
+  }, [cutIn, known])
   const answers = useAllKept()
   const happened = useWhileAway(client, bot, (workspaceId, at) =>
     chats.some((one) => one.workspaceId === workspaceId && answeredSince(answers, one.id, at)),
@@ -600,6 +606,11 @@ function BotChat({
     // Not sent: they still see all of what happened.
     void went.then((sent) => sent || folded || fold(false))
   }
+  const goOn = useSteady(() => {
+    if (!pressOnce()) return
+    setProblem(null)
+    say(crypto.randomUUID(), outgoing(CONTINUE)).catch((error: unknown) => setProblem(messageOf(error)))
+  })
   const answer = async (words: string): Promise<boolean> => {
     if (!decision) return false
     setProblem(null)
@@ -744,7 +755,8 @@ function BotChat({
               onStop={stop}
               folder={null}
               computer
-              onContinue={null}
+              onContinue={bot.on && waiting.size > 0 ? goOn : null}
+              waiting={waiting}
               readAttachment={readAttachment}
               onOpenTask={openTask}
               onAnswers={answerLeft}

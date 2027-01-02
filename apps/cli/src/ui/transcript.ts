@@ -160,6 +160,9 @@ export class Transcript extends Container {
       case 'thinking':
         this.#add(new Text(quiet(thoughtLine(event.text)), 3, 0))
         break
+      case 'answer.begins':
+        if (!event.alone) this.#add(new Text(quiet(event.to.map(replyLine).join('\n')), 3, 0))
+        break
       case 'text.delta':
         if (this.#text) {
           this.#text.text += event.text

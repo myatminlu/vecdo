@@ -56,7 +56,7 @@ test('it answers the user in a new session each time, with Opus on a ticked logi
     expect(input?.instructions).toMatch(/^You are Vecdo Bot\. /)
   }
   expect(first?.text).toMatch(/^\(Written by Vecdo at /)
-  expect(first?.text).toMatch(/# OWNER: writes to you now\nBuild me a shop$/)
+  expect(first?.text).toMatch(/# ENGINE: this is message [0-9a-f]{8}\n\n# OWNER: writes to you now\nBuild me a shop$/)
   // What was said before comes along word for word, because the session is new.
   expect(second?.text).toMatch(/OWNER \([^)]*\): Build me a shop\nYOU: I will split it\./)
   // The chat keeps what the user wrote, not what Vecdo put in front of it.
@@ -761,7 +761,7 @@ test('what the bot of these tests repeats of a message is no message, so a wake-
     ...{ id: randomUUID(), chatId: chat.id, accountId: idOf('Saya'), model: 'sonnet', text: 'And the footer' },
   })
   await woken(1)
-  expect(textOf(chat.events)).toContain('Heard: # OWNER: writes to you now')
+  expect(textOf(chat.events)).toMatch(/Heard: # ENGINE: this is message [0-9a-f]{8}\n\n# OWNER: writes to you now/)
   // The user is about to write, and something else happens just before.
   plan.owner = ['For them.']
   await start(id, 'Once more')

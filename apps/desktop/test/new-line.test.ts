@@ -551,11 +551,11 @@ test('From above they have not come to the line before they can read all of it',
   const { opens, goes, at, shows } = await open(TASK)
   await opens()
   await goes(-1e6)
-  // The chat is 600 px high and faint in its last 32 px, and the line 40 px high here.
-  await goes((at() ?? 0) - 548)
-  expect([at(), shows()]).toEqual([548, ['new', '3 new', 'down']])
+  // The chat is 600 px high with the button over its last 44 px, and the line 40 px high here.
+  await goes((at() ?? 0) - 530)
+  expect([at(), shows()]).toEqual([530, ['new', '3 new', 'down']])
   await goes(20)
-  expect([at(), shows()]).toEqual([528, ['end', 'Latest', 'down']])
+  expect([at(), shows()]).toEqual([510, ['end', 'Latest', 'down']])
 })
 
 test('What comes in the moment after the press does not take them back to the end', async () => {

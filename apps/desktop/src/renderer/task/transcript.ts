@@ -168,6 +168,8 @@ export type Block =
       text: string
       /** When it began. */
       at?: number
+      /** It begins an answer to these messages of the user alone, one of several of its turn. None: there was only one thing. */
+      to?: Quote[]
       card?: { id: string; apart: boolean; replyId?: string }
       handedOver?: HandedOver
     }
@@ -428,6 +430,8 @@ export function transcript(events: ChatEvent[]): Block[] {
   let merging: Extract<Block, { type: 'merge' }>[] = []
   /** What the agent of the running turn said last, whose status ends its answer. */
   let said: Extract<Block, { type: 'text' }> | null = null
+  /** For which messages of the user its next words are, until they come. */
+  let to: Quote[] | null = null
   /** Where the list of what this turn handed over shows now: with an answer, or as a card of its own. */
   let handed: Extract<Block, { type: 'text' | 'delivered' }> | null = null
   /** The skills that the answer of the turn has used, by their names. */
@@ -520,6 +524,7 @@ export function transcript(events: ChatEvent[]): Block[] {
     switch (event.type) {
       case 'turn.started':
         said = null
+        to = null
         handed = null
         unread = []
         done = []
@@ -582,13 +587,17 @@ export function transcript(events: ChatEvent[]): Block[] {
         }
         break
       }
+      case 'answer.begins':
+        to = event.alone ? [] : event.to
+        break
       case 'text.delta': {
         const block = last()
-        if (block?.type === 'text') {
+        if (block?.type === 'text' && !to) {
           block.text += event.text
           said = block
         } else if (event.text.trim()) {
-          said = { type: 'text', key, text: event.text, at }
+          said = { type: 'text', key, text: event.text, at, ...(to ? { to } : {}) }
+          to = null
           blocks.push(said)
         }
         break

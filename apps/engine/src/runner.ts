@@ -53,6 +53,7 @@ import {
 } from '@vecdo/protocol'
 import type { AgentAdapter, AgentRun, Permission, Question, SaidLimit, TurnInput } from './adapter.ts'
 import { limitsProblemOf } from './adapters/failures.ts'
+import { AnswersApart, answerBegins, numberOf } from './answers-apart.ts'
 import { asidesOfTask, isAsideOutside, settleRan, waitsElsewhere, waitsOutside } from './around-aside.ts'
 import { asksBefore } from './asks.ts'
 import { type Attachments, type Kept, textChips } from './attachments.ts'
@@ -1445,7 +1446,7 @@ export class Runner {
    * that they pasted can stand where Vecdo says what they chose. The signs in the words name nothing by themselves.
    */
   #toBot(
-    { text, about = null }: Params<'turn.start'>,
+    { id, text, about = null }: Params<'turn.start'>,
     files: Kept[],
     folders: SharedFolder[],
     by: TurnBy,
@@ -1456,7 +1457,7 @@ export class Runner {
     if (by !== 'user') return words
     const added = filesText(files, folders, (id) => this.#attachments.read(id))
     const writes = phone === null ? OWNER_WRITES : OWNER_WRITES_ON_PHONE
-    return added + (quote ? this.#repliedInBot(quote) : '') + writes + words
+    return added + (quote ? this.#repliedInBot(quote) : '') + numberOf(id) + writes + words
   }
 
   #repliedInBot(quote: Quote): string {
@@ -4519,9 +4520,19 @@ export class Runner {
     // And the values that the task has as secrets already, wherever the agent writes one again, as they are now.
     const known = () => this.#taskSecrets.known(turn.chatId)
     const masker = new ChatMasker(keep, known)
+    // Vecdo Bot says itself which of several messages it answers now, in a line that is no word of its answer.
+    const apart = this.#isBot(turn.chatId) ? new AnswersApart() : null
+    const writes = (text: string) => {
+      for (const said of apart?.push(text) ?? [text]) {
+        const event = typeof said === 'string' ? said && { type: 'text.delta' as const, text: said } : said
+        const stored = event && ('numbers' in event ? answerBegins(this.#store, turn, event) : event)
+        if (stored) this.#store.append(turn, stored)
+      }
+    }
     const shownAll = () => {
-      const text = masker.flush()
-      if (text) this.#store.append(turn, { type: 'text.delta', text })
+      writes(masker.flush())
+      const rest = apart?.flush()
+      if (rest) this.#store.append(turn, { type: 'text.delta', text: rest })
     }
     // What the chat says once a command has run well, like data of a database here that it deletes without a question:
     // never before, as the review of #167 asked, so that a command that fails, or that the guard blocks, claims nothing.
@@ -4699,8 +4710,7 @@ export class Runner {
         // A password or a key in what the agent writes is kept and hidden before it is stored, as the owner decided
         // on 2026-12-10 (5a). Words that wait for the end of their line go before anything else, so the order holds.
         if (event.type === 'text.delta') {
-          const text = masker.push(event.text)
-          if (text) this.#store.append(turn, { type: 'text.delta', text })
+          writes(masker.push(event.text))
           continue
         }
         shownAll()

@@ -25,6 +25,7 @@ import {
   looksAround,
   type Manages,
   MOST_HANDED_MS,
+  notAnswered,
   type Params,
   type Project,
   RESUME_ALL,
@@ -202,6 +203,10 @@ interface Said {
   byBot: boolean
   part: string
 }
+
+/** What the last words say of a message that its turn left without an answer, with the number by which it answers that. */
+const leftOf = (id: string, waits: ReadonlySet<string>): string[] =>
+  waits.has(id) ? [`message ${shortId(id)}, not answered yet`] : []
 
 /** Words of more than one line in what the bot reads again. */
 const indented = (text: string) => text.replace(/\r\n?|\n/g, '\n  ')
@@ -2092,8 +2097,13 @@ export class VecdoBot implements BotWakes {
     const turns = this.#store.lastTurns(chatId, SAID_TURNS, until)
     const parts: Said[] = []
     let used = 0
+    /** Whether it has come to the end of a turn since the one that is looked at, so that what was left there is no news. */
+    let wentOn = false
     for (const turn of turns) {
-      const events = this.#store.readTurn(turn.id)
+      const all = this.#store.eventsOf(turn.id)
+      const events = all.map(({ event }) => event)
+      const waits = new Set(wentOn ? [] : notAnswered(all).map(({ id }) => id))
+      wentOn ||= turn.status === 'finished'
       const [started] = events
       const words = [
         ...(started?.type === 'turn.started' && !started.byVecdo && !started.byTask ? [started] : []),
@@ -2105,7 +2115,11 @@ export class VecdoBot implements BotWakes {
       const part = [
         ...words.flatMap((message) => [
           // Later lines stand in, so that none that was pasted begins like a heading of Vecdo.
-          `OWNER (${clock(turn.createdAt)}${mayAsk(message) ? '' : ', on their phone'}): ${indented(message.text)}`,
+          `OWNER (${[
+            clock(turn.createdAt),
+            ...(mayAsk(message) ? [] : ['on their phone']),
+            ...leftOf(message.type === 'message.added' ? message.id : turn.id, waits),
+          ].join(', ')}): ${indented(message.text)}`,
           ...ownerRepliedTo(message.quote),
           ...namedShort(this.#named(message)),
           ...addedShort(message),

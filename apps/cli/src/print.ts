@@ -886,6 +886,10 @@ export class Transcript {
           `\n${event.about ? `${dim(describeAbout(event.about))}\n` : ''}${event.quote ? `${dim(replyLine(event.quote))}\n` : ''}${event.byDecider ? `${dim('The Decider, in your place:')}\n` : ''}${event.byVecdo ? `${dim('Vecdo, while you were away:')}\n` : ''}${event.fromPhone ? `${dim(FROM_PHONE)}\n` : ''}${bold(`> ${event.text}`)}\n${dim([this.#name(event.accountId), event.model, event.effort].filter(Boolean).join(', '))}\n`,
         )
         break
+      // One of several answers of Vecdo Bot, each for its own message.
+      case 'answer.begins':
+        if (!event.alone) this.#line(`\n${dim(event.to.map(replyLine).join('\n'))}`)
+        break
       case 'text.delta':
         this.#said += event.text
         this.#showSaid(false)

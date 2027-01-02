@@ -2,8 +2,11 @@ import { lessMotion } from '../appearance/prefs.ts'
 import type { AtEnd } from './at-end.ts'
 import type { Side } from './new-part.ts'
 
-/** So much at the top of a chat that was scrolled, and at its end, is too faint to read (fade.module.css). */
-const FAINT = { top: 24, end: 32 }
+/**
+ * So much at the top of a chat that was scrolled is too faint to read (fade.module.css), and at its end so much lies under
+ * the button that leads to the line, which would cover its word (`WayButton`).
+ */
+const FAINT = { top: 24, end: 44 }
 /** Further than any chat goes. */
 const BEYOND = '10000000px'
 

@@ -216,6 +216,9 @@ const isNews = (block: Block): boolean => {
 const endsAnswer = (block: Block): boolean =>
   block.type === 'member' ? block.line.kind === 'to' || block.line.kind === 'letDo' : block.type === 'user'
 
+/** Whether an answer of its own begins with this, like each of several that Vecdo Bot gives in one turn. */
+const beginsAnswer = (block: Block): boolean => block.type === 'text' && block.to !== undefined
+
 /** Whether it counts by itself, and not with the answer that it came with: such a card, and a question of a task. */
 const standsAlone = (block: Block): boolean =>
   block.type === 'member' ? block.line.kind === 'asked' : ALONE.has(block.type)
@@ -230,6 +233,7 @@ function countOf(blocks: readonly Block[]): number {
   const open = new Set<number>()
   for (const block of blocks) {
     const who = block.type === 'member' ? block.line.member : 0
+    if (beginsAnswer(block)) open.delete(who)
     if (endsAnswer(block)) open.delete(who)
     else if (standsAlone(block)) count += 1
     else if (isNews(block) && !open.has(who)) {

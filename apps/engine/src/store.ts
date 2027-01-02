@@ -7001,6 +7001,7 @@ function withoutValues(event: TurnEvent, hide: (text: string) => string): TurnEv
     case 'turn.failed':
       return { ...event, message: hide(event.message) }
     // What the user wrote. What an agent, Vecdo Bot or the Decider wrote in their place was hidden before (`Runner.start`).
+    case 'answer.begins':
     case 'turn.started':
     case 'message.added':
     case 'decision.answered':

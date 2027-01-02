@@ -199,6 +199,8 @@ const NEWS: { [T in TurnEvent['type']]: Tell<Extract<TurnEvent, { type: T }>> | 
   // What waits for them there, like a step that was left out and that only a yes in the app lets go on.
   notice: ({ left, needsYou, asks = [] }) => (left || needsYou || asks.length > 0 ? elsewhere('notice') : null),
   'session.started': null,
+  // A phone has one answer for all that was written in a turn, as the app did before it.
+  'answer.begins': null,
   thinking: null,
   'skill.used': null,
   cost: null,

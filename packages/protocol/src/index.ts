@@ -1113,6 +1113,10 @@ export const TurnEvent = z.discriminatedUnion('type', [
     folders: z.array(SharedFolder).optional(),
     chips: z.array(TextChip).optional(),
   }),
+  // What the agent says next answers these messages of the user, and not the others beside them: Vecdo Bot answers each of
+  // several by itself, as the owner asked on 2027-01-01. It only says which ones, and the engine takes their words from its
+  // database (answers-apart.ts). `alone`: there was nothing else that it could be about, so no client says it above it.
+  z.object({ type: z.literal('answer.begins'), to: z.array(Quote).min(1), alone: z.literal(true).optional() }),
   // A file that the agent showed the user, like a screenshot of the app it tested, a video or a PDF. It is kept with
   // the files of the chat, which clients read with attachment.read. `from`: the whole path of the agent's file, the
   // original, which `workspace.locate` finds for Show in Finder. Chats from before it have none.
@@ -6737,6 +6741,7 @@ export * from './leading.ts'
 export * from './left.ts'
 export * from './left-out.ts'
 export * from './memory.ts'
+export * from './not-answered.ts'
 export * from './part.ts'
 export * from './permission.ts'
 export * from './phone.ts'

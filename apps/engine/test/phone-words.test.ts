@@ -913,6 +913,7 @@ const READS: Record<string, string> = {
   'standing-order.ts': 'are no order, and the check hears them apart',
   'checker.ts': 'are heard apart from what was written in an app, in a room of their own',
   'bot-app.ts': 'open no place by themselves',
+  'answers-apart.ts': 'are quoted above the answer to them, which allows nothing',
   'vecdo-bot-switch.ts': 'do not do a switch again that was taken back',
   'passed-on.ts': 'go along to no task',
   'store.ts': 'are given with `onPhone`, hide none of the app, take back no "no" and answer no question of an agent',
