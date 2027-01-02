@@ -66,7 +66,7 @@ test('pastedTextFile builds a UTF-8 text/plain File that draftOf encodes cleanly
   expect(await file.text()).toBe('မင်္ဂလာပါ\nLine 2\nLine 3')
 
   const draft = await draftOf(file)
-  expect(draft).toMatchObject({ name: 'pasted-text.txt', mediaType: 'text/plain', preview: null })
+  expect(draft).toMatchObject({ name: 'pasted-text.txt', mediaType: 'text/plain' })
   const decoded = new TextDecoder().decode(Uint8Array.from(atob(draft.data), (c) => c.charCodeAt(0)))
   expect(decoded).toBe('မင်္ဂလာပါ\nLine 2\nLine 3')
 })

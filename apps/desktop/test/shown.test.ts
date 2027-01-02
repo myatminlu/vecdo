@@ -5,7 +5,7 @@ import { beforeEach, expect, test } from 'vitest'
 import type { Member } from '../src/renderer/shell/lead.ts'
 import { DecisionCard } from '../src/renderer/task/DecisionCard.tsx'
 import { familyLines, withFamily } from '../src/renderer/task/family.ts'
-import { keptLetters, pictureOf, ShownFiles } from '../src/renderer/task/ShownFiles.tsx'
+import { keptBytes, ShownFiles, takePicture } from '../src/renderer/task/ShownFiles.tsx'
 import {
   alsoShown,
   choicePictures,
@@ -15,6 +15,7 @@ import {
   type Shown,
   shownFor,
 } from '../src/renderer/task/shown.ts'
+import { good } from './pictures.ts'
 
 // What agents showed comes where the user decides, as the owner chose on 2026-12-10 (1a 2a 3a 4a): in the main chat with
 // the lines of its tasks, in the card of a question, on the choices that have a picture, and in the Decision Box.
@@ -314,22 +315,55 @@ test('pictures and files of a task show as a row and as cards, each opening the 
 
 test('pictures are kept up to a size, not a number, and the one used least recently goes first', async () => {
   const reads: string[] = []
+  // 30 bytes each, so two fit in 75.
   const read = async (id: string) => {
     reads.push(id)
-    return { mediaType: 'image/png', data: 'x'.repeat(40) }
+    return { mediaType: 'image/png', data: btoa('x'.repeat(30)) }
   }
-  // 62 letters each with "data:image/png;base64,", so two fit in 150.
   const [a, b, c] = ['a', 'b', 'c'].map((name) => `${name}-${crypto.randomUUID()}`) as [string, string, string]
-  await pictureOf(a, read, 150)
-  await pictureOf(b, read, 150)
-  expect(keptLetters()).toBe(124)
-  await pictureOf(a, read, 150) // used again: b is now the one used least recently
-  await pictureOf(c, read, 150)
-  expect(keptLetters()).toBe(124)
+  const take = (id: string) => takePicture(id, read, 'shot.png', 75)
+  /** A place that shows a picture, and is gone. */
+  const looksAt = async (id: string) => {
+    const picture = await take(id)
+    picture.drop()
+    return picture.address
+  }
+  const addressOfA = await looksAt(a)
+  const addressOfB = await looksAt(b)
+  expect(keptBytes()).toBe(60)
+  expect(await looksAt(a)).toBe(addressOfA) // used again: b is now the one used least recently
+  await looksAt(c)
+  expect(keptBytes()).toBe(60)
+  expect([good.has(addressOfA), good.has(addressOfB)]).toEqual([true, false])
   expect(reads).toEqual([a, b, c])
-  await pictureOf(a, read, 150)
-  await pictureOf(b, read, 150) // gone, so read again
+  await looksAt(a)
+  expect(await looksAt(b)).not.toBe(addressOfB) // gone, so read again
   expect(reads).toEqual([a, b, c, b])
+})
+
+test('a picture that is shown somewhere stays, however many others come, until its last place is gone', async () => {
+  const reads: string[] = []
+  const read = async (id: string) => {
+    reads.push(id)
+    return { mediaType: 'image/png', data: btoa('x'.repeat(30)) }
+  }
+  const ids = ['a', 'b', 'c', 'd'].map((name) => `${name}-${crypto.randomUUID()}`)
+  const take = (id: string | undefined) => takePicture(id ?? '', read, 'shot.png', 40)
+  const before = keptBytes()
+  // The same one in the chat and in the card of a question is read once.
+  const [inChat, inCard] = [await take(ids[0]), await take(ids[0])]
+  expect([inCard.address, reads]).toEqual([inChat.address, [ids[0]]])
+  const others = await Promise.all([take(ids[1]), take(ids[2]), take(ids[3])])
+  const shown = [inChat, ...others].map(({ address }) => good.has(address))
+  expect(shown).toEqual([true, true, true, true])
+  inChat.drop()
+  expect(good.has(inChat.address)).toBe(true)
+  inCard.drop()
+  expect(good.has(inChat.address)).toBe(false)
+  // What is left of the others is as much as may be kept.
+  for (const other of others) other.drop()
+  expect(others.map(({ address }) => good.has(address))).toEqual([false, false, true])
+  expect(keptBytes()).toBeLessThanOrEqual(Math.max(before, 40))
 })
 
 test('pictures are read two at a time, in the order they were asked for, also when one cannot be read', async () => {
@@ -344,14 +378,14 @@ test('pictures are read two at a time, in the order they were asked for, also wh
     return new Promise<{ mediaType: string; data: string }>((done, fail) =>
       ends.set(id, (ok) => {
         reading--
-        if (ok) done({ mediaType: 'image/png', data: 'x' })
+        if (ok) done({ mediaType: 'image/png', data: btoa('x') })
         else fail(new Error('The connection to the engine was closed'))
       }),
     )
   }
   const settle = () => new Promise((done) => setTimeout(done, 0))
   const ids = ['a', 'b', 'c', 'd', 'e'].map((name) => `${name}-${crypto.randomUUID()}`)
-  const all = Promise.allSettled(ids.map((id) => pictureOf(id, read)))
+  const all = Promise.allSettled(ids.map((id) => takePicture(id, read)))
   await settle()
   expect(asked).toEqual(ids.slice(0, 2))
   ends.get(ids[0] as string)?.(false) // a read that fails gives its place to the next one too
@@ -373,8 +407,8 @@ test('pictures are read two at a time, in the order they were asked for, also wh
   expect(most).toBe(2)
   // The places are free again.
   const later = `f-${crypto.randomUUID()}`
-  const picture = pictureOf(later, read)
+  const picture = takePicture(later, read)
   await settle()
   ends.get(later)?.(true)
-  expect(await picture).toBe('data:image/png;base64,x')
+  expect(good.get((await picture).address)).toBe('image/png')
 })

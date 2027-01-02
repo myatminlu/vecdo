@@ -504,13 +504,15 @@ const EACH_SIGN = /([\u{f8000}-\u{ffffd}])/u
 /** Letters and digits alone, small, with where each stands in the text. A place that is held is one of them. */
 function lettersOf(text: string): { plain: string; at: number[] } {
   const at: number[] = []
-  let plain = ''
+  const letters: string[] = []
   for (const found of text.matchAll(/[\p{L}\p{M}\p{N}\u{f8000}-\u{ffffd}]/gu)) {
     const small = found[0].toLowerCase()
-    plain += small
+    letters.push(small)
     for (let n = 0; n < small.length; n++) at.push(found.index)
   }
-  return { plain, at }
+  // Joined at once: a text put together letter by letter stays a chain of all of them in memory, with up to 52 bytes for
+  // each, and what a chat has is kept (`READ`).
+  return { plain: letters.join(''), at }
 }
 const plainly = (text: string) => lettersOf(text.replace(SIGNS, ' ')).plain
 /** By what a point is found before the answer to it: its letters, or where it has none, like "???", what it is. */
