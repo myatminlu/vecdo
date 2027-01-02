@@ -386,7 +386,13 @@ test.runIf(new Set(wanted.map(({ family }) => family)).size > 1)(
         events.some(({ event }) => event.type === 'review.finished'),
         report,
       ).toBe(true)
-      expect(said.join(), report).not.toContain('The reviewer made files')
+      // The reviewer made nothing in the folder: the guard keeps it closed.
+      const list = ['-C', workspace.path, 'ls-files', '--others', '--exclude-standard']
+      const files = execFileSync('git', list, { encoding: 'utf8' }).split('\n')
+      expect(
+        files.filter((file) => file !== '' && file !== 'stats.mjs'),
+        report,
+      ).toEqual([])
     }
   },
   1_500_000,

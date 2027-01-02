@@ -3406,8 +3406,8 @@ export class Runner {
       },
       ms,
     )
-    // Of a turn that ended without its reviewer, new files may be of the agent that goes on since.
-    if (!running.left) await this.#removeNew(turn, workspaceId, place.folders, before)
+    // Of a turn that ended without its reviewer, they may be of the agent that goes on since.
+    if (!running.left) await this.#removeTemporary(workspaceId, place.folders, before)
     if (running.stoppedBy) return null
     // An answer that says neither that it is fine nor what is wrong counts as no review.
     const read = result.failed === null ? readReview(result.text) : null
@@ -3698,8 +3698,8 @@ export class Runner {
       permit: onlyLooking(cwd, REVIEWER_LOOKS.message, this.#store.getChat(turn.chatId).createdAt),
       log: () => {},
     })
-    // While an agent works there too, like one that waits for this merge, a new file is its own.
-    if (folder && !this.#isWorkedOn(workspaceId)) await this.#removeNew(turn, workspaceId, [folder], before)
+    // While an agent works there too, like one that waits for this merge, they may be its own.
+    if (folder && !this.#isWorkedOn(workspaceId)) await this.#removeTemporary(workspaceId, [folder], before)
     if (signal.aborted) return stopped
     if (result.failed !== null) {
       step({ kind: 'review', state: 'failed', text: 'could not run' })
@@ -4025,25 +4025,22 @@ export class Runner {
     return withoutSecrets(this.#store.quoted(turn.chatId, all))
   }
 
-  /** Removes the files that a reviewer has made in the folders of the task, although it may only look. */
-  async #removeNew(
-    turn: Turn,
+  /**
+   * Removes what the pnpm of a reviewer left in the folders of the task when it was stopped early, by its name. All else
+   * that is new there since `before` is of somebody else and stays, like the file of a server that the task left running
+   * or one of the user: the guard lets a reviewer make nothing but that (`Workspaces.scratch`).
+   */
+  async #removeTemporary(
     workspaceId: string,
     folders: TaskFolder[],
     before: Map<string | null, Set<string>>,
   ): Promise<void> {
-    const own: string[] = []
-    for (const folder of folders) {
-      const known = before.get(folder.repository)
-      if (!known) continue
-      const now = await this.#workspaces.untracked(workspaceId, folder.repository).catch(() => [])
-      const made = now.filter((file) => !known.has(file))
-      for (const file of made) rmSync(join(folder.path, file), { force: true })
-      // Left by pnpm when it stopped early: not the reviewer's doing.
-      own.push(...made.filter((file) => !/(^|\/)_tmp_\d+_[0-9a-f]+$/.test(file)).map((file) => fileIn(folder, file)))
+    for (const { repository, path } of folders) {
+      const known = before.get(repository)
+      const now = await this.#workspaces.untracked(workspaceId, repository).catch(() => [])
+      const left = now.filter((file) => /(^|\/)_tmp_\d+_[0-9a-f]+$/.test(file) && !known?.has(file))
+      for (const file of left) rmSync(join(path, file), { force: true })
     }
-    if (own.length > 0)
-      this.#notice(turn, `The reviewer made files, although it may only look. They were removed: ${own.join(', ')}`)
   }
 
   /**
