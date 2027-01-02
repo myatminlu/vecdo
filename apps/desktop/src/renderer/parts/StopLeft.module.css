@@ -1,0 +1,38 @@
+/* A small button in a quiet line or a row, like Stop and Start again for what a task left running. */
+.press {
+  composes: meta main from "../type.module.css";
+  flex: none;
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid var(--line-card);
+  border-radius: 7px;
+  background: var(--bg-raised);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.press:disabled {
+  opacity: 0.5;
+}
+
+.press:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}
+
+/* Once more, because it cannot be undone. */
+.press[data-sure] {
+  border-color: var(--status-danger);
+  color: var(--status-danger);
+}
+
+.press:hover:enabled {
+  background: var(--bg-control);
+}
+
+.problem {
+  composes: meta from "../type.module.css";
+  flex: 1 1 100%;
+  color: var(--status-danger);
+  overflow-wrap: anywhere;
+}

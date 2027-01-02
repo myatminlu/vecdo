@@ -51,7 +51,9 @@ From `AGENTS.md`, and what the owner decided:
 | API keys with a budget (part 6) | `Account.kind`, `Account.budget`, `Account.spent`, the `cost` event |
 | Skills and tools | `skill.list`, `mcp.list`, `mcp.add`, `mcp.login`, `mcp.remove` |
 | First launch (part 10) | `agent.list`, `import.scan`, `import.chats`, `import.open`, `Chat.continues` |
-| What the work of a task left running, like a server: that Vecdo stopped it, or that it still runs | `programs` of a `notice` (`name`, `ports`, `ended`). The chat shows its words. A button that starts it again is not there yet: the owner sees it first |
+| What the work of a task left running, like a server: that Vecdo or the user stopped it, or that it still runs | `programs` of a `notice` (`name`, `ports`, `ended`, `id`, `loses`, `byUser`), whose words the chat shows. "Start again" is a reply of the user to that notice, with the words of `startAgain` |
+| "Stop" in that line and in the tab Computer, and whether any of it ends by itself | `leftRunning.stop` with the ids, which the tab has from `own` in `computer.look`, also in a row with the `count` 0, whose task left only containers or simulators, and `isSameLeft` for two of them, because a later look may say a little differently when the same thing began; `Settings.leftRunning` |
+| The charts of the tab Computer | `history` of `computer.now`, `cpu.user`, `cpu.name` and `graphics`, and `holds` of `computer.look` |
 
 ## What to add
 

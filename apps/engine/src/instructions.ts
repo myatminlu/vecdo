@@ -1396,10 +1396,12 @@ export const notRead = (texts: string[]) =>
   )
 
 /** What became of what an agent had left running, each in words like "node on port 5173" or empty (left-behind.ts). */
-export function leftRunning(stopped: string, there: string): string {
+export function leftRunning({ stopped, byUser, there }: { stopped: string; byUser: string; there: string }): string {
   const parts = [
     stopped &&
       `Vecdo has stopped what you had left running, because nobody used it any more: ${stopped}. Start it again only when you need it.`,
+    byUser &&
+      `The user has stopped this, which you had left running: ${byUser}. Start it again only when they ask for it.`,
     there && `This from your work still runs: ${there}. Stop it when nobody needs it any more.`,
   ].filter(Boolean)
   return parts.length > 0 ? note(parts.join(' ')) : ''

@@ -478,6 +478,17 @@ test('a second app waits until an accepted app says it is the user own, and what
   expect((await app.request('project.list', {}))[0]?.access).toBe('full')
 })
 
+test('that Vecdo ends what tasks left running stays off in the same way, and only an app turns it on again', async () => {
+  const { engine } = await start()
+  const terminal = await asTerminal(engine)
+  expect((await terminal.request('settings.get', {})).leftRunning).toEqual({ ends: true })
+  await terminal.request('settings.set', { leftRunning: { ends: false } })
+  const app = await connect(engine)
+  expect((await app.request('settings.get', {})).leftRunning).toEqual({ ends: false })
+  await app.request('settings.set', { leftRunning: { ends: true } })
+  expect((await app.request('settings.get', {})).leftRunning).toEqual({ ends: true })
+})
+
 test('that Vecdo opens Docker stays off, also when who turned it off counts no more, because off grants nothing', async () => {
   // An app that is removed, like one of an old computer.
   const { engine, dataDir } = await start()

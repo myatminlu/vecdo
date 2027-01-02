@@ -4,7 +4,7 @@ import type { TaskState, TurnEvent } from '@vecdo/protocol'
 import { onTestFinished, vi } from 'vitest'
 import type { Programs, Running } from '../src/computer-look.ts'
 import { LeftBehind, type LeftSource } from '../src/left-behind.ts'
-import type { Seen } from '../src/left-rules.ts'
+import { leftSince, type Seen } from '../src/left-rules.ts'
 import { type MarkEyes, type Marked, type MarkedSimulator, marksOf, TASK_MARK, type Use } from '../src/program-marks.ts'
 import { Store } from '../src/store.ts'
 import { temporaryFolder } from './helpers.ts'
@@ -88,6 +88,12 @@ export class PretendComputer implements MarkEyes {
     for (const each of this.all.values()) if (each.parent === id) each.parent = 1
   }
 
+  /** From now on a program has used a processor for so many seconds in all, and not all the time as much of one. */
+  works(id: number, seconds: () => number): void {
+    const one = this.all.get(id)
+    if (one) Object.defineProperty(one, 'cores', { get: () => (seconds() * 1_000) / (Date.now() - one.started) })
+  }
+
   /** Somebody connects to a program. */
   use(to: number, by: number): void {
     this.uses.push({ to, by })
@@ -147,7 +153,7 @@ export class PretendComputer implements MarkEyes {
     this.booted = this.booted.filter(({ id }) => id !== simulator)
   }
 
-  signal = (id: number, signal: 'SIGTERM'): void => {
+  signal = (id: number, signal: 'SIGTERM' | 'SIGKILL'): void => {
     const before = this.beforeSignal
     this.beforeSignal = null
     before?.()
@@ -214,6 +220,8 @@ export function setup({ more = [] as LeftSource[] } = {}) {
       told: () =>
         store.readEvents(chatId, 0, 1_000).flatMap(({ event }) => (event.type === 'notice' ? [event.text] : [])),
       isRead: () => store.getChat(chatId).readSeq === store.getChat(chatId).lastSeq,
+      /** What its agent hears of that with the next message. */
+      heard: () => leftSince(store.readEvents(chatId, 0, 1_000).map(({ event }) => event)),
     }
   }
 

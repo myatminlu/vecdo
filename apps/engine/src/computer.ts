@@ -3,11 +3,17 @@ import {
   type ComputerApp,
   type ComputerLeft,
   type ComputerLook,
+  type ComputerMoment,
   type ComputerNow,
   type ComputerSimulator,
   type ComputerTask,
   type ComputerUse,
+  isMachine,
+  type LeftProgram,
+  leftInTwo,
+  percentOf,
   RequestError,
+  SAME_START_MS,
   type Workspace,
 } from '@vecdo/protocol'
 import {
@@ -27,10 +33,11 @@ import type { Store } from './store.ts'
 import { inLine } from './vecdo-bot-lines.ts'
 
 // How this computer is and what uses it, for the board of Vecdo Bot, its tab Computer and its tool `look_at_computer`,
-// as the owner asked on 2026-12-23. The engine looks only when somebody asks, and says what it saw a moment ago again,
-// so that several windows cost no more than one. It only reads: nothing here ends a program or changes one, also not
-// what a finished task left behind, which `left-behind.ts` looks after. Whose a program is, it takes from the folder that
-// the program works in, never from what an agent says.
+// as the owner asked on 2026-12-23. The engine looks only when somebody asks, or while an agent, a check or a heavy
+// command waits to begin (`roomIn`, `besideIn`), and says what it saw a moment ago again, so that several windows cost no
+// more than one. It only reads: nothing here ends a program or changes one, also not what a finished task left behind,
+// which `left-behind.ts` looks after. Whose a program is, it takes from the folder that the program works in, and of what
+// was left first from what `left-behind.ts` has proven, never from what an agent says.
 
 /** What was seen this recently is said again. */
 const NOW_FRESH_MS = 2_000
@@ -40,10 +47,12 @@ const GAP_MS = 1_000
 const GAP_MOST_MS = 45_000
 /** Whether the internet is there is asked this often at most. */
 const ONLINE_MS = 30_000
+/** What tasks left running is not waited for longer, like while Docker does not answer. */
+const OWN_MS = 10_000
+/** What was measured is kept this long, for the charts of the tab Computer. Nothing is measured for them alone. */
+const KEPT_MS = 10 * 60_000
 /** How far up the programs that started a program are followed. */
 const FAR = 40
-/** Two looks say when a program started to the second. One that differs more is another program with the same id. */
-export const SAME_MS = 3_000
 /** How many are named: those that use the processors the most and those that use the memory the most, so many of each. */
 const MOST_TASKS = 25
 const MOST_APPS = 14
@@ -62,6 +71,9 @@ export interface TaskHere {
   works: boolean
 }
 
+/** What the user can stop of what tasks left running, by the task that surely started it (left-behind.ts). */
+type Own = ReadonlyMap<string, readonly LeftProgram[]>
+
 /** All that the system said of the programs, for `whoUses`. */
 export interface Seen {
   /** Two looks at them, one after the other. `null`: only one came, which does not say how busy they are. */
@@ -70,6 +82,8 @@ export interface Seen {
   cores: number
   ports: Map<number, number[]> | null
   tasks: TaskHere[]
+  /** `null`, or none: nobody can tell now, which is not that there is nothing. */
+  own?: Own | null
   /** The id of the program of the engine. */
   engine: number
 }
@@ -111,7 +125,7 @@ export function busyBetween(before: Programs, now: Programs, cores: number): Map
   if (seconds <= 0) return null
   const [was, is] = [before, now].map(({ all }) => new Map(all.map((one) => [one.id, one]))) as [ById, ById]
   const isSame = (one: Running, later: Running | undefined): later is Running =>
-    later !== undefined && Math.abs(one.started - later.started) <= SAME_MS
+    later !== undefined && Math.abs(one.started - later.started) <= SAME_START_MS
   const done = new Map<number, number>()
   for (const one of before.all) {
     if (isSame(one, is.get(one.id))) continue
@@ -128,7 +142,7 @@ export function busyBetween(before: Programs, now: Programs, cores: number): Map
         const ended = known ? Number(one.ended) - Number(first.ended) - (done.get(one.id) ?? 0) : 0
         used = one.used - first.used + Math.max(0, ended)
         // One that began since used all of it in between. An older one that the first look did not see says nothing yet.
-      } else if (one.started >= before.at - SAME_MS) used = one.used + (one.ended ?? 0)
+      } else if (one.started >= before.at - SAME_START_MS) used = one.used + (one.ended ?? 0)
       return [one.id, Math.min(cores, Math.max(0, used / seconds))]
     }),
   )
@@ -136,10 +150,12 @@ export function busyBetween(before: Programs, now: Programs, cores: number): Map
 
 type ById = Map<number, Running>
 
-/** Who uses the computer: the programs in the folders of tasks by task, the others by app. */
-export function whoUses({ before, now, cores, ports, tasks, engine }: Seen): {
+/** Who uses the computer: the programs of tasks by task, the others by app. */
+export function whoUses({ before, now, cores, ports, tasks, own = null, engine }: Seen): {
   tasks: ComputerTask[] | null
   apps: ComputerApp[]
+  /** The memory of all of them, also of those that are not named. */
+  holds: NonNullable<ComputerLook['holds']>
   left: ComputerLeft[] | null
   emulators: ComputerSimulator[]
   /** How many simulators of Apple run. */
@@ -159,8 +175,13 @@ export function whoUses({ before, now, cores, ports, tasks, engine }: Seen): {
       chain.push(up)
     return chain
   }
-  const taskAt = tasksByFolder(tasks)
+  const [taskAt, leftBy] = [tasksByFolder(tasks), tasksByLeft(tasks, own)]
   const taskOf = (chain: Taking[]): TaskHere | null => {
+    // Who surely started it counts first, also where it works in a temporary folder or in that of another task.
+    for (const one of chain) {
+      const task = leftBy(one)
+      if (task) return task
+    }
     for (const { folder } of chain) {
       const task = folder && taskAt(folder)
       if (task) return task
@@ -201,10 +222,19 @@ export function whoUses({ before, now, cores, ports, tasks, engine }: Seen): {
     const alone = !starter || starter.id === 1 || /(^|\/)systemd$/.test(starter.file)
     if (alone && one.id !== engine && !task.works && now.at - one.started >= SETTLES_MS) add(leftIn, task, one)
   }
+  const ownOf = ({ workspace }: TaskHere) => own?.get(workspace.id) ?? []
+  const beganAt = ({ id = '' }: LeftProgram) => leftInTwo(id)[1]
+  // A container or a simulator is none of these programs, so a task that left nothing else would have no row.
+  for (const task of tasks) {
+    const isLeft = ownOf(task).some((one) => isMachine(one) && now.at - beganAt(one) >= SETTLES_MS)
+    if (isLeft && !task.works && !leftIn.has(task)) leftIn.set(task, [])
+  }
 
   const rowOf = ({ workspace: { id, name }, project }: TaskHere) => ({ workspaceId: id, name, project })
   const leftOf = ([task, group]: [TaskHere, Taking[]]): ComputerLeft => {
-    return { ...rowOf(task), ...useOf(group), since: Math.round(Math.min(...group.map(({ started }) => started))) }
+    const its = [...ownOf(task)]
+    const since = Math.round(Math.min(...group.map(({ started }) => started), ...its.map(beganAt)))
+    return { ...rowOf(task), ...useOf(group), since, ...(own ? { own: its } : {}) }
   }
   return {
     tasks: now.placed
@@ -217,6 +247,10 @@ export function whoUses({ before, now, cores, ports, tasks, engine }: Seen): {
       [...inApps].map(([name, group]) => ({ name, ...useOf(group) })),
       MOST_APPS,
     ),
+    holds: {
+      tasks: now.placed ? memoryOf([...inTasks.values()].flat()) : null,
+      others: memoryOf([...inApps.values()].flat()),
+    },
     // Windows says no folder of a program, so what an ended agent left there is not known.
     left: now.placed && !isWindows ? [...leftIn].map(leftOf).toSorted((a, b) => a.since - b.since) : null,
     emulators,
@@ -256,6 +290,22 @@ function tasksByFolder(tasks: TaskHere[]): (folder: string) => TaskHere | null {
       if (task) return task
     }
     return null
+  }
+}
+
+/** Finds the task that left a program running, by its number and the moment when it began. */
+function tasksByLeft(tasks: TaskHere[], own: Own | null): (one: Running) => TaskHere | null {
+  const known = new Map<string, { task: TaskHere; began: number }>()
+  for (const task of tasks) {
+    for (const { id = '' } of own?.get(task.workspace.id) ?? []) {
+      const [key, began] = leftInTwo(id)
+      known.set(key, { task, began })
+    }
+  }
+  if (known.size === 0) return () => null
+  return ({ id, started }) => {
+    const is = known.get(`program ${id}`)
+    return is && Math.abs(is.began - started) <= SAME_START_MS ? is.task : null
   }
 }
 
@@ -300,12 +350,16 @@ export class Computer {
   /** Vecdo's own folder, whose disk counts. */
   readonly #folder: string
   readonly #online: () => Promise<boolean>
+  readonly #own: () => Promise<Own>
+  readonly #ownMs: number
   readonly #gapMs: number
   readonly #clock: () => number
   /** What the processors and the programs had done at the last look. */
   #worked: (ReturnType<ComputerEyes['worked']> & { at: number }) | null = null
   #ran: Programs | null = null
   #last: ComputerNow | null = null
+  /** What was measured lately, the oldest first. */
+  #history: ComputerMoment[] = []
   #lastLook: ComputerLook | null = null
   #measuring: Promise<ComputerNow> | null = null
   #looking: Promise<ComputerLook> | null = null
@@ -317,7 +371,10 @@ export class Computer {
     store: Pick<Store, 'listProjects' | 'listWorkspaces' | 'listChats'>
     folder: string
     online: () => Promise<boolean>
-    /** How far apart two looks have to be. Shorter in tests. */
+    /** What the user can stop of what tasks left running, by their ids (left-behind.ts). */
+    own?: (() => Promise<Own>) | undefined
+    /** How long that is waited for, and how far apart two looks have to be. Shorter in tests. */
+    ownMs?: number | undefined
     gapMs?: number | undefined
     now?: (() => number) | undefined
   }) {
@@ -325,6 +382,8 @@ export class Computer {
     this.#store = parts.store
     this.#folder = parts.folder
     this.#online = parts.online
+    this.#own = parts.own ?? (async () => new Map())
+    this.#ownMs = parts.ownMs ?? OWN_MS
     this.#gapMs = parts.gapMs ?? GAP_MS
     this.#clock = parts.now ?? Date.now
   }
@@ -376,17 +435,24 @@ export class Computer {
   }
 
   async #measure(eyes: ComputerEyes): Promise<ComputerNow> {
-    const [cpu, memory, disk, heat] = await Promise.all([
+    const [cpu, memory, disk, heat, graphics] = await Promise.all([
       this.#busy(eyes),
       eyes.memory(),
       eyes.disk(this.#folder),
       eyes.heat(),
+      eyes.graphics(),
     ])
-    this.#last = { at: this.#clock(), system: eyes.system, cpu, memory, disk, heat }
+    const at = this.#clock()
+    const { user } = cpu
+    const moment = { at, user, system: cpu.busy - user, memory: memory.used, graphics }
+    // What was measured before the clock was set back would stand in the time to come.
+    const lately = this.#history.filter((one) => one.at < at && at - one.at <= KEPT_MS)
+    this.#history = [...lately, moment]
+    this.#last = { at, system: eyes.system, cpu, memory, disk, heat, graphics, history: this.#history }
     return this.#last
   }
 
-  async #busy(eyes: ComputerEyes): Promise<ComputerNow['cpu']> {
+  async #busy(eyes: ComputerEyes): Promise<ComputerNow['cpu'] & { user: number }> {
     const look = () => ({ ...eyes.worked(), at: this.#clock() })
     let before = this.#worked
     if (!before || !this.#compares(before.at, this.#clock())) {
@@ -396,8 +462,13 @@ export class Computer {
     const after = look()
     this.#worked = after
     const total = after.total - before.total
-    const busy = total > 0 ? 100 * (1 - (after.idle - before.idle) / total) : 0
-    return { cores: after.cores, busy: Math.min(100, Math.max(0, busy)), load: after.load }
+    const percent = (of: number) => (total > 0 ? percentOf(of, total) : 0)
+    const busy = percent(total - (after.idle - before.idle))
+    const name = plainly(after.name, 60)
+    return {
+      ...{ cores: after.cores, busy, user: Math.min(busy, percent(after.user - before.user)), load: after.load },
+      ...(name ? { name } : {}),
+    }
   }
 
   async #lookAt(eyes: ComputerEyes): Promise<ComputerLook> {
@@ -417,13 +488,14 @@ export class Computer {
       const some = seen && runs(seen.all)
       return some ? ask() : some === false ? [] : null
     }
-    const [now, seen, ports, battery, graphics, online, simulators, containers] = await Promise.all([
+    const own = Promise.race([this.#own(), sleep(this.#ownMs, null, { ref: false })]).catch(() => null)
+    const [now, seen, ports, battery, online, left, simulators, containers] = await Promise.all([
       this.now(),
       twice(),
       eyes.ports(),
       eyes.battery(),
-      eyes.graphics(),
       this.#isOnline(),
+      own,
       where(
         (all) => all.some(({ file }) => SIMULATOR.test(file)),
         () => eyes.simulators(),
@@ -436,12 +508,12 @@ export class Computer {
     this.#ran = seen?.now ?? null
     const { cores } = now.cpu
     const tasks = this.#tasks(now.at)
-    const used = seen && whoUses({ ...seen, cores, ports, tasks, engine: process.pid })
+    const used = seen && whoUses({ ...seen, cores, ports, tasks, own: left, engine: process.pid })
     this.#lastLook = {
       ...now,
       ...{ tookMs: Math.round(performance.now() - started), upMs: Math.round(eyes.upMs()) },
-      ...{ battery, online, graphics },
-      ...{ tasks: used?.tasks ?? null, apps: used?.apps ?? null, left: used?.left ?? null },
+      ...{ battery, online, graphics: now.graphics ?? null },
+      ...{ tasks: used?.tasks ?? null, apps: used?.apps ?? null, holds: used?.holds ?? null, left: used?.left ?? null },
       simulators: used && [...applesOf(simulators ?? [], used), ...used.emulators],
       docker: {
         // On Linux containers run beside the other programs, without a machine of their own.

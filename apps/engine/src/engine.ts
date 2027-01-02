@@ -665,6 +665,7 @@ export async function startEngine(
       const reached = await Promise.all((hosts.length > 0 ? hosts : [null]).map((host) => online(host)))
       return reached.includes(true)
     },
+    own: () => leftBehind.list(),
   })
   const room = roomIn(computer, {
     ...{ crowded: options.checkQueue?.crowded, patienceMs: options.roomMs },
@@ -1373,6 +1374,7 @@ export async function startEngine(
       marked,
       docs,
       computer,
+      leftBehind,
       pauses,
       ideas,
       preferences,
@@ -1428,7 +1430,10 @@ export async function startEngine(
   store.onEvent((event) => leftSteps.heard(event))
   store.onEvent((event) => leftBehind.heard(event))
   store.onChange((change) => {
-    if (change.kind === 'settings') goingOn.refresh()
+    if (change.kind !== 'settings') return
+    goingOn.refresh()
+    // It may have been turned on just now.
+    leftBehind.begin()
   })
   pauses.onPaused((chatIds) => goingOn.paused(chatIds))
   enough.begin()

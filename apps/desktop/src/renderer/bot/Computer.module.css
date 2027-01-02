@@ -46,42 +46,18 @@
   font-weight: 600;
 }
 
-.part[data-tone="warn"],
-.value[data-tone="warn"] {
+.part[data-tone="warn"] {
   color: var(--status-waiting);
 }
 
-.part[data-tone="bad"],
-.value[data-tone="bad"] {
+.part[data-tone="bad"] {
   color: var(--status-danger);
-}
-
-.meter {
-  display: block;
-  height: 3px;
-  border-radius: 2px;
-  overflow: hidden;
-  background: var(--bg-control);
-}
-
-.full {
-  display: block;
-  height: 100%;
-  border-radius: 2px;
-  background: var(--status-done);
-}
-
-.full[data-tone="warn"] {
-  background: var(--status-waiting);
-}
-
-.full[data-tone="bad"] {
-  background: var(--status-danger);
 }
 
 /* The tab Computer. Over the whole window it stays in the middle, like the tasks. */
 .view {
   composes: scrollFade from "../fade.module.css";
+  container: computer / inline-size;
   flex: 1;
   min-width: 0;
   min-height: 0;
@@ -101,10 +77,10 @@
 .inside {
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  max-width: 720px;
+  gap: 12px;
+  max-width: 760px;
   margin: 0 auto;
-  padding: 14px 16px 24px;
+  padding: 12px 16px 20px;
 }
 
 .alone {
@@ -116,11 +92,10 @@
 .says {
   composes: ui main from "../type.module.css";
   margin: 0;
-  padding: 10px 12px;
+  padding: 5px 11px;
   border: 1px solid var(--line-waiting);
-  border-radius: 10px;
+  border-radius: 9px;
   background: color-mix(in srgb, var(--status-waiting) 7%, transparent);
-  line-height: 22px;
 }
 
 .says[data-level="free"] {
@@ -132,45 +107,21 @@
   font-weight: 600;
 }
 
-.tiles {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(98px, 1fr));
-  gap: 8px;
-}
-
-.tile {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-  padding: 9px 11px 10px;
-  border: 1px solid var(--line-card);
-  border-radius: 10px;
-  background: var(--bg-raised);
-}
-
-.tileName {
-  composes: meta quiet from "../type.module.css";
-}
-
-.value {
-  color: var(--text-main);
-  font: 600 17px / 24px var(--font-ui);
-  font-variant-numeric: tabular-nums;
-}
-
-.note {
-  composes: meta soft from "../type.module.css";
-}
-
-.tile .meter {
-  margin-top: auto;
-}
-
 .hint {
   composes: meta quiet from "../type.module.css";
   margin: 0;
-  padding: 6px 6px 0;
+  padding: 5px 6px 0;
+}
+
+/* What there is none of says so beside its heading. */
+.inside [data-empty] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.inside [data-empty] > * {
+  padding-block: 0;
 }
 
 .heading {
@@ -178,15 +129,15 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 24px;
-  padding: 0 6px 4px;
+  min-height: 22px;
+  padding: 0 6px 2px;
   font-size: 11px;
   letter-spacing: 0.02em;
 }
 
 /* The switch of the settings, as small as the heading that it stands in. */
 .switch {
-  margin-left: auto;
+  flex: none;
 }
 
 .switch label {
@@ -195,12 +146,13 @@
   font-size: 11px;
 }
 
-/* What it is, and two numbers under their heads. */
+/* What it is, how much of the computer it takes, and two numbers under their heads, which stand beside the heading. */
 .columns {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 76px 76px;
-  gap: 10px;
-  padding: 0 6px 2px;
+  grid-template-columns: minmax(0, 1fr) 72px 68px 62px;
+  align-items: center;
+  gap: 0 10px;
+  padding-right: 6px;
 }
 
 .sort {
@@ -229,7 +181,7 @@
   align-items: center;
   gap: 10px;
   width: 100%;
-  padding: 6px;
+  padding: 4px 6px;
   border: none;
   border-radius: 7px;
   background: transparent;
@@ -238,7 +190,80 @@
 
 .use {
   composes: plain;
-  grid-template-columns: minmax(0, 1fr) 76px 76px;
+  grid-template-columns: minmax(0, 1fr) 72px 68px 62px;
+}
+
+/* Of the whole computer, in the colours that tasks and apps have in the memory. */
+.share {
+  height: 5px;
+  border-radius: 3px;
+  overflow: hidden;
+  background: var(--chart-track);
+}
+
+.share span {
+  display: block;
+  min-width: 2px;
+  height: 100%;
+  border-radius: 0 3px 3px 0;
+  background: var(--chart-system);
+  transition: width 0.4s;
+}
+
+.share[data-of="apps"] span {
+  background: var(--chart-user);
+}
+
+:root[data-motion="less"] .share span {
+  transition: none;
+}
+
+@container computer (max-width: 528px) {
+  .columns,
+  .use {
+    grid-template-columns: minmax(0, 1fr) 68px 62px;
+  }
+
+  .columns [data-bar],
+  .use [data-bar] {
+    display: none;
+  }
+}
+
+/* The heading has a line of its own there. */
+@container computer (max-width: 440px) {
+  .columns .heading {
+    grid-column: 1 / -1;
+  }
+
+  .columns .sort:first-of-type {
+    grid-column: 2;
+  }
+}
+
+/* A row with what can be done with it after it, and under both why that failed. */
+.withPress {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 6px;
+  padding-right: 6px;
+}
+
+.withPress > .plain {
+  flex: 1 1 0;
+  width: auto;
+  min-width: 60%;
+}
+
+/* Also on a line of its own, where a long one goes, it stands at the right, where the short one before it was. */
+.withPress > button {
+  margin-left: auto;
+}
+
+/* With nothing after it, it ends where all other rows do. */
+.withPress > .plain:last-child {
+  margin-right: -6px;
 }
 
 .more {
@@ -272,10 +297,12 @@ button.plain:focus-visible,
 
 .whoName {
   composes: uiMedium main cut from "../type.module.css";
+  line-height: 18px;
 }
 
 .about {
   composes: meta quiet cut from "../type.module.css";
+  line-height: 16px;
 }
 
 .number {

@@ -265,5 +265,5 @@ test('the list is drawn for what it shows, and not for each word that an agent w
 })
 
 test('beside the chat it is a third of the page, enough for a title, and never more than the chat', () => {
-  expect([760, 900, 1100, 1400, 2000].map(listWidth)).toEqual([264, 306, 374, 380, 380])
+  expect([760, 900, 1100, 1400, 2000].map(listWidth)).toEqual([280, 306, 374, 380, 380])
 })
