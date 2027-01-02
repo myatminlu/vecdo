@@ -4,6 +4,7 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeAll, expect, test, vi } from 'vitest'
 import { beginsAnew, keepView, START, type Where } from '../src/renderer/bot/memory/steps.ts'
+import { MEANT_MS } from '../src/renderer/voice/presses.ts'
 import {
   ANOTHER,
   DAY,
@@ -19,7 +20,7 @@ import {
   said,
   stands,
 } from './bot-memory-of.ts'
-import { fillPage, reads } from './chat-window.ts'
+import { fillPage, reads, stopsClock } from './chat-window.ts'
 
 // What Vecdo Bot remembers, as the user reads and changes it: the kinds, a list, one of it, and the way back with the keys,
 // over an engine that does with the notes what the real one does. The steps without a window are in
@@ -361,6 +362,32 @@ test('a new one is written in its list, shows once it is saved, and Undo takes i
   expect(rows()).toHaveLength(ALL.kinds.find(({ id }) => id === 'facts')?.entries.length ?? 0)
 })
 
+test('a new one for a project goes to that project, also where its list went while they wrote', async () => {
+  const { engine, row, press, button, type, field, meanwhile } = await open()
+  await press(row('Shop'))
+  await press(button('Add'))
+  await type('Its pictures are in the folder art')
+  await meanwhile({ kinds: ALL.kinds.filter(({ is }) => is !== 'project') })
+  expect(field()?.value).toBe('Its pictures are in the folder art')
+  await press(button('Save'))
+  expect(engine.asked[0]?.params).toMatchObject({ note: 'memory', under: 'Shop (p1)', was: null })
+})
+
+test('an Enter that is still held down goes into no field that it only opened', async () => {
+  const { row, press, button, key, keys } = await open()
+  await press(row('Facts'))
+  for (const opens of ['Add', 'Edit']) {
+    if (opens === 'Edit') await press(row('Node 26'))
+    button(opens).focus()
+    await key('Enter')
+    expect(keys()).toBe('words')
+    expect([await key('Enter', { repeat: true }), await key('Enter', { repeat: true })]).toEqual([false, false])
+    // Pressed anew it is meant for the field, however long they hold it.
+    expect([await key('Enter'), await key('Enter', { repeat: true })]).toEqual([true, true])
+    await press(button('Cancel'))
+  }
+})
+
 test('what the user wants the bot to go by is theirs alone, and says that it allows nothing', async () => {
   const { engine, holder, row, press, button, type, field, foot, has } = await open()
   await press(row('Your orders'))
@@ -389,16 +416,20 @@ test('what was forgotten is gone at once, and one press brings it back to its pl
 })
 
 test('a double click on Forget takes one and not the one that comes into its place', async () => {
+  const passes = stopsClock()
   const { engine, all$, row, press } = await open()
   await press(row('Facts'))
   const first = () => all$('[aria-label^="Forget “"]')[0] as HTMLElement
+  passes(MEANT_MS + 1)
   await press(first())
   expect(first().getAttribute('aria-label')).toBe('Forget “Node 26 is needed”')
   await press(first(), 2)
   expect(engine.asked).toHaveLength(1)
   // Nor does a press that comes before they could read what stands there now.
+  passes(MEANT_MS - 1)
   await act(async () => first().click())
   expect(engine.asked).toHaveLength(1)
+  passes(2)
   await press(first())
   expect(engine.asked).toHaveLength(2)
 })
@@ -729,6 +760,16 @@ test('what changed lately says who did what, and each of it can be taken back', 
   await press(button('Undo: forgotten “The bank is closed”'))
   expect(engine.asked).toEqual([{ method: 'bot.undoNote', params: { ids: ['a', 'b'] } }])
   expect([foot(), keys()]).toEqual(['It is as it was before.Undo', 'bar'])
+})
+
+test('of a long entry it shows what became another one in it', async () => {
+  const long = `${'All that belongs to the pages of the shop. '.repeat(20)}Its server is at port `
+  const { all$, row, press } = await open(
+    memory({ ...ALL, lately: [lately({ was: `${long}4010`, now: `${long}4200` })] }),
+  )
+  await press(row('Changed lately'))
+  const [was, now] = all$('li del, li del + span').map(({ textContent }) => textContent)
+  expect([was, now]).toEqual(['…the shop. Its server is at port 4010', '…the shop. Its server is at port 4200'])
 })
 
 // ---- In the settings ----

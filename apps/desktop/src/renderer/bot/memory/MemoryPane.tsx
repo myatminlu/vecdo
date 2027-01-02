@@ -203,10 +203,16 @@ export function MemoryPane({
   const takeBack = (bar: Done) =>
     void ask({ method: 'bot.undoNote', params: { ids: bar.ids } }, () => undid(view, bar), bar)
 
+  /** Where Enter went down last. */
+  const entered = useRef<EventTarget | null>(null)
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     const { target } = event
-    // A key that is held down is meant for what had the keys when it went down.
-    if (event.repeat && event.key === 'Enter' && target instanceof HTMLButtonElement) return event.preventDefault()
+    if (event.key === 'Enter') {
+      // While it is held down it is meant for that alone, and a button hears it once: not for the field that came with it.
+      if (event.repeat && (target !== entered.current || target instanceof HTMLButtonElement))
+        return event.preventDefault()
+      entered.current = target
+    }
     const isOther = event.metaKey || event.ctrlKey || event.altKey || event.shiftKey
     if (event.key !== 'Escape' || isOther || event.defaultPrevented || composing(event)) return
     const step = writes ? stopsWriting(view) : back(view)
@@ -417,7 +423,10 @@ export function MemoryPane({
           <MemoryList
             {...{ memory, kind: place.kind, now }}
             onOpen={openRow}
-            onAdd={() => go(opens(view, { is: 'new', kind: place.kind }))}
+            onAdd={() => {
+              const under = memory.kinds.find(({ id }) => id === place.kind)?.under ?? ''
+              go(opens(view, { is: 'new', kind: place.kind, under }))
+            }}
             onForget={(row) => forget({ is: 'one', row })}
           />
         )

@@ -10,7 +10,7 @@ import { rowTime, timeInWords } from '../../parts/row-time.ts'
 import { useMeant } from '../../parts/useMeant.ts'
 import { Markdown } from '../../task/Markdown.tsx'
 import styles from './Memory.module.css'
-import { aboutOf, EXAMPLES, planName, type Row, stampOf, TODO, wordsOf } from './memory.ts'
+import { aboutOf, EXAMPLES, goalOf, planName, type Row, stampOf, TODO, wordsOf } from './memory.ts'
 
 const MAC = (bridge?.platform ?? 'darwin') === 'darwin'
 
@@ -66,7 +66,7 @@ export function MemoryOne({
   onForget: () => void
   onShow: (said: NoteSaid) => void
 }) {
-  const { kind, entry, at, steps } = row
+  const { kind, entry, steps } = row
   const words = wordsOf(entry)
   const { head, line } = aboutOf(kind, entry)
   const { said } = entry
@@ -77,7 +77,7 @@ export function MemoryOne({
         {words}
       </p>
       <p className={styles.stamp}>{stampOf(kind, entry, now)}</p>
-      {isStep && <p className={styles.stamp}>A step of “{memory.todo[at ?? -1]?.goal?.words ?? entry.under}”</p>}
+      {isStep && <p className={styles.stamp}>A step of “{goalOf(memory, row)}”</p>}
       {steps !== undefined && steps > 0 && (
         <p className={styles.stamp}>{steps === 1 ? 'With one step' : `With ${steps} steps`}</p>
       )}

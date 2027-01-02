@@ -735,6 +735,28 @@ test('what the bot writes onto its list because of a phone goes on only while th
   expect(refusals).toBe(1 + names.length)
 })
 
+test('what they write on the phone lets the bot change nothing in its notes that they wrote there themselves', async () => {
+  const world = await open()
+  const { client, line } = world
+  const entry = { note: 'memory', under: 'Facts', was: null, now: 'The shop runs on port 4100.' }
+  await client().request('bot.changeNote', entry)
+  const facts = async () => {
+    const { kinds } = await client().request('bot.memory', {})
+    return kinds.find(({ id }) => id === 'facts')?.entries.map(({ words, by }) => [words, by])
+  }
+  const changes = (one: object) => tool('change_notes', { note: 'memory', changes: [one] })
+  const words = 'The shop is at port 4200 now'
+  const moves = changes({ old: '4100', new: '4200' })
+  expect(await onPhone(world, line, words, moves)).toContain('the owner wrote this in your memory themselves')
+  // Something new it notes as always, with their words behind it.
+  await onPhone(world, line, 'And they like tea', changes({ new: 'They like tea.', under: 'Facts' }))
+  const tea = ['They like tea.', 'said']
+  expect(await facts()).toEqual([tea, ['The shop runs on port 4100.', 'user']])
+  // The same words in the app are enough.
+  await write(world, words, moves)
+  expect(await facts()).toEqual([tea, ['The shop runs on port 4200.', 'said']])
+})
+
 test('from the phone the bot goes around no main chat that manages its tasks, but stops one of them', async () => {
   const world = await open()
   const { client, plan, task, has, start, line, chatNamed } = world
@@ -957,7 +979,7 @@ const READS: Record<string, string> = {
   'task-tools.ts': 'are shown as theirs',
   'to-and-fro.ts': 'count as a sign of life',
   'vecdo-bot.ts':
-    'are told to the bot as from a phone, count as a sign of life, and bring onto its list what is theirs only while that phone is',
+    'are told to the bot as from a phone, count as a sign of life, bring onto its list what is theirs only while that phone is, and let it change nothing in its notes that they wrote there themselves',
 }
 
 test('every module that reads the words of the user says what those from a phone are there', () => {

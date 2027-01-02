@@ -4,10 +4,12 @@ import {
   aboutGoals,
   aboutOf,
   besidesOf,
+  differAt,
   foundIn,
   foundRows,
   fromOf,
   fromWords,
+  goalOf,
   groupsOf,
   hasKind,
   kindName,
@@ -16,6 +18,7 @@ import {
   listOf,
   marked,
   noteOf,
+  pieceAt,
   pieceOf,
   planName,
   rowAt,
@@ -89,25 +92,38 @@ test('of a goal "2 of 3" counts the goals, and of a step those of its goal', () 
   expect(shop && words(besidesOf(all, shop))).toEqual(['Shop', 'Mail'])
   expect(form && words(besidesOf(all, form))).toEqual(['Form', 'Pay'])
   expect(mailWords && words(besidesOf(all, mailWords))).toEqual(['Words'])
+  // Once the goal above it went it counts among its own as before, and of one that went no other goal is told as its own.
+  const less = memory({ todo: [goal('Mail', [['Words', false]])] })
+  expect(mailWords && words(besidesOf(less, mailWords))).toEqual(['Words'])
+  expect(form && besidesOf(less, form)).toEqual([])
+  expect([mailWords, form].map((step) => step && goalOf(less, step))).toEqual(['Mail', 'Shop'])
   expect([noteOf('todo'), noteOf('orders'), noteOf('facts'), noteOf('project:p1')]).toEqual([
     ...['todo', 'orders', 'memory', 'memory'],
   ])
 })
 
-test('what was just written is found by its words, else where it was', () => {
+test('what was just written is found by its words, and else as what is new there and theirs', () => {
   const before = memory({ kinds: [kind('facts', [entry('A'), entry('B'), entry('C')])] })
   const [, b] = rowsOf(before, 'facts')
-  const now = memory({ kinds: [kind('facts', [entry('A'), entry('B2'), entry('C')])] })
+  const now = memory({ kinds: [kind('facts', [entry('A'), entry('B2', { by: 'user' }), entry('C')])] })
   expect(writtenAt(now, 'facts', ' B2 ', b ?? null, before)?.entry.words).toBe('B2')
-  // The engine keeps other words than were typed, like a goal in one line: then it is the one in that place.
+  // The engine keeps other words than were typed, like a goal in one line.
   expect(writtenAt(now, 'facts', 'B2\nand more', b ?? null, before)?.entry.words).toBe('B2')
+  // In "You decided" it is among theirs then, and another one stands in its place.
+  const noted = memory({ kinds: [kind('decided', [said('A'), entry('B'), entry('C'), entry('D')])] })
+  const theirs = memory({ kinds: [kind('decided', [said('A'), entry('B'), entry('C2', { by: 'user' }), entry('D')])] })
+  const c = rowsOf(noted, 'decided')[2] ?? null
+  expect(writtenAt(theirs, 'decided', 'C2\n\n\nand more', c, noted)?.entry.words).toBe('C2')
+  // What the bot wrote meanwhile is not taken for it, nor what stood there before.
+  const other = memory({ kinds: [kind('facts', [entry('A'), entry('B3'), entry('C', { by: 'user' })])] })
+  expect(writtenAt(other, 'facts', 'B2', b ?? null, before)).toBeNull()
   // Of two that say the same it is the one that is nearer to where it was, and a new one is at the top.
   const twice = memory({ kinds: [kind('facts', [entry('X'), entry('A'), entry('X')])] })
   const [first, , last] = rowsOf(twice, 'facts').map(({ key }) => key)
   expect(writtenAt(twice, 'facts', 'X', rowsOf(before, 'facts')[2] ?? null, before)?.key).toBe(last)
   expect(writtenAt(twice, 'facts', 'X', null, before)?.key).toBe(first)
   // Nobody knows where it went, like of one that is a heading now.
-  expect(writtenAt(now, 'facts', 'Gone', null, before)).toBeNull()
+  expect(writtenAt(before, 'facts', 'Gone', null, before)).toBeNull()
 })
 
 test('a name of a task in it is only its name, and keeps its link when the words around it are changed', () => {
@@ -307,6 +323,29 @@ test('of a long entry a row has the part in which it was found, and never half a
     expect(marks.test(burmese.slice(cut.length))).toBe(false)
   }
   expect(shortOf({ words: `One\n  line of ${'x'.repeat(60)}` })).toBe(`One line of ${'x'.repeat(28)}…`)
+})
+
+test('no cut goes through an emoji, however many parts it has', () => {
+  // A woman, the colour of her skin, and a computer.
+  const coder = '\u{1f469}\u{1f3fd}\u200d\u{1f4bb}'
+  const many = coder.repeat(40)
+  for (let most = 1; most <= 2 * coder.length; most++)
+    expect((pieceOf(many, [], most).length - 1) % coder.length).toBe(0)
+  expect(pieceOf(`${many}needle`, ['needle'])).toBe(`…${coder.repeat(6)}needle`)
+  expect(marked(`A ${coder}.`, ['\u{1f469}']).map(({ text }) => text)).toEqual(['A ', coder, '.'])
+})
+
+test('of a long entry that was changed the part shows in which it is another one', () => {
+  const long = `${'All that belongs to the pages of the shop. '.repeat(20)}Its server is at port `
+  const [was, now] = [`${long}4010.`, `${long}4200.`]
+  const first = differAt(was, now)
+  expect(first).toBe(long.length + 1)
+  expect([pieceAt(was, first), pieceAt(now, first)]).toEqual([
+    ...['…the shop. Its server is at port 4010.', '…the shop. Its server is at port 4200.'],
+  ])
+  // Also where more stands behind it, and where nothing that is read is another one.
+  expect(pieceAt(`${was} And more.`, differAt(was, `${was} And more.`))).toMatch(/^….+ port 4010\. And more\.$/)
+  expect([differAt(was, was), differAt('', 'New')]).toEqual([0, 0])
 })
 
 test('each goal of its list stands as the engine knows it, also where they write its name in another way', () => {

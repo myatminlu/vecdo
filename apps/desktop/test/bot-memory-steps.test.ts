@@ -74,6 +74,10 @@ const row = (kind: string, at = 0, all: BotMemory = ALL): Row => {
   return found
 }
 const one = (kind: string, at = 0, all = ALL): Extract<Place, { is: 'one' }> => ({ is: 'one', row: row(kind, at, all) })
+const fresh = (kind: string): Extract<Place, { is: 'new' }> => {
+  const { under = '' } = ALL.kinds.find(({ id }) => id === kind) ?? {}
+  return { is: 'new', kind, under }
+}
 const plan = (name = 'plans/shop'): Extract<Place, { is: 'plan' }> => ({ is: 'plan', name })
 const at = (place: Place, more: Partial<View> = {}): View => ({ ...START, place, ...more })
 /** All that they pass on the way back, and where the keys are each time. */
@@ -98,7 +102,7 @@ test('it goes on step by step, and back in the same order with the keys on what 
     ['kinds', { row: PLANS }],
   ])
   expect(wayBack(at({ is: 'lately' }))).toEqual([['kinds', { row: LATELY }]])
-  expect(wayBack(at({ is: 'new', kind: 'facts' }))).toEqual([
+  expect(wayBack(at(fresh('facts')))).toEqual([
     ['list facts', { row: ADD }],
     ['kinds', { row: 'facts' }],
   ])
@@ -168,8 +172,8 @@ test('what they typed and did not save is never lost by going away, and comes ba
 })
 
 test('what was typed is still there after going elsewhere, until they write something else or let it go', () => {
-  const writes = types(opens(START, { is: 'new', kind: 'orders' }).view, 'A long order').view
-  const typed: Left = { is: 'typed', writes: { typed: 'A long order', was: '' }, to: { is: 'new', kind: 'orders' } }
+  const writes = types(opens(START, fresh('orders')).view, 'A long order').view
+  const typed: Left = { is: 'typed', writes: { typed: 'A long order', was: '' }, to: fresh('orders') }
   // Two steps back, another list, one of it, the next one, a search, and something else that was done there.
   const list = back(writes) as Step
   const kinds = back(list.view) as Step
@@ -190,13 +194,13 @@ test('what was typed is still there after going elsewhere, until they write some
   // To save that leaves what belongs to something else, and to save the same one anew is the end of it.
   const saves = saved(types(editing.view, 'Node 27').view, ['1'], null, 'Saved.')
   expect(saves.view.left).toEqual(typed)
-  const again = types(opens(saves.view, { is: 'new', kind: 'orders' }).view, 'A short one').view
+  const again = types(opens(saves.view, fresh('orders')).view, 'A short one').view
   expect([again.left, saved(again, ['1'], null, 'Saved.').view.left]).toEqual([typed, null])
   expect(letsGo(saves.view)).toMatchObject({ view: { left: null, bar: saves.view.bar }, keys: 'all' })
 })
 
 test('what they write while they bring something back takes its place', () => {
-  const typed: Left = { is: 'typed', writes: { typed: 'x', was: '' }, to: { is: 'new', kind: 'facts' } }
+  const typed: Left = { is: 'typed', writes: { typed: 'x', was: '' }, to: fresh('facts') }
   const view = { ...types(edits(at(one('facts')), 'Port 4010').view, 'Port 4020').view, left: typed }
   expect(bringsBack(view, typed).view).toMatchObject({ place: typed.to, writes: typed.writes, left: null })
 })
@@ -206,12 +210,12 @@ test('words that are as they were leave nothing to bring back, and neither does 
     const stopped = stopsWriting(types(edits(at(one('facts')), 'Port 4010').view, typed).view)
     expect(stopped).toEqual({ view: at(one('facts')), keys: 'edit' })
   }
-  const begins = opens(at({ is: 'list', kind: 'facts' }), { is: 'new', kind: 'facts' })
+  const begins = opens(at({ is: 'list', kind: 'facts' }), fresh('facts'))
   expect(begins).toMatchObject({ view: { writes: { typed: '', was: '' } }, keys: 'words' })
   expect(stopsWriting(begins.view)).toEqual({ view: at({ is: 'list', kind: 'facts' }), keys: { row: ADD } })
   // With words in it, its list says that they are not saved.
   const stopped = stopsWriting(types(begins.view, 'A new one').view)
-  expect(stopped.view.left).toMatchObject({ is: 'typed', to: { is: 'new', kind: 'facts' } })
+  expect(stopped.view.left).toMatchObject({ is: 'typed', to: fresh('facts') })
   expect(stopped.keys).toEqual({ row: ADD })
 })
 
@@ -235,12 +239,17 @@ test('what was saved shows as it stands there now, with the way to take it back'
   expect(step.keys).toBe('edit')
   expect(step.view).toMatchObject({ place: { ...one('facts', 0, now), found: true }, writes: null })
   expect(step.view.bar).toEqual({ is: 'done', words: 'Saved.', ids: ['1', '2'], to: view.place, row: null })
+  // Where nobody can say which one it is by now, what they looked for shows, or its list, and Undo leads to it as it was.
+  const lost = saved(view, ['1'], null, 'Saved.')
+  expect(lost).toMatchObject({ view: { place: { is: 'kinds' }, find: 'port' }, keys: { row: row('facts').key } })
+  expect(lost.view.bar?.to).toEqual(view.place)
+  expect(saved({ ...view, place: one('facts') }, ['1'], null, '').view.place).toEqual({ is: 'list', kind: 'facts' })
   // What stood there so already is no change, so there is nothing to take back.
   expect(saved(view, [], row('facts', 0, now), 'Saved.').view.bar).toBeNull()
 })
 
 test('a new one shows once it is saved, and Undo leads to its list', () => {
-  const view = types(opens(START, { is: 'new', kind: 'facts' }).view, 'New').view
+  const view = types(opens(START, fresh('facts')).view, 'New').view
   const now = memory({ kinds: [kind('facts', [entry('New')])] })
   const { view: after, keys } = saved(view, ['1'], row('facts', 0, now), 'Saved.')
   expect([after.place, keys]).toEqual([one('facts', 0, now), 'edit'])
@@ -292,7 +301,7 @@ test('what was not done says why, and what they wrote stays in its field', () =>
 test('no "Saved" of an earlier one stands below what was not done, but the way back that was pressed, and their words', () => {
   const list: Place = { is: 'list', kind: 'facts' }
   const done: Done = { is: 'done', words: 'Saved.', ids: ['1'], to: list, row: null }
-  const typed: Left = { is: 'typed', writes: { typed: 'x', was: '' }, to: { is: 'new', kind: 'facts' } }
+  const typed: Left = { is: 'typed', writes: { typed: 'x', was: '' }, to: fresh('facts') }
   const view = at(list, { bar: done, left: typed })
   expect(failed(view, 'The disk is full').view).toMatchObject({ bar: null, left: typed })
   expect(failed(view, 'The disk is full', done).view).toMatchObject({ bar: done, left: typed })
@@ -302,9 +311,9 @@ test('who went on while it was done stays where they are and only reads what was
   const pressed = at(one('facts'))
   const step = forgot(pressed, one('facts'), ['1'], 'Forgotten.')
   expect(landed(pressed, pressed, step)).toBe(step)
-  const now = types(opens(pressed, { is: 'new', kind: 'decided' }).view, 'Something').view
+  const now = types(opens(pressed, fresh('decided')).view, 'Something').view
   expect(landed(now, pressed, step)).toEqual({ view: { ...now, bar: step.view.bar }, keys: null })
-  const other: Left = { is: 'typed', writes: { typed: 'x', was: '' }, to: { is: 'new', kind: 'facts' } }
+  const other: Left = { is: 'typed', writes: { typed: 'x', was: '' }, to: fresh('facts') }
   const refused = landed({ ...now, left: other }, pressed, failed(pressed, 'No.'))
   expect(refused.view).toMatchObject({ place: now.place, left: other, problem: 'No.' })
 })
@@ -344,7 +353,7 @@ test('each place keeps where they were and how far that was scrolled, until it i
 })
 
 test('opened anew it still has what they are writing there, or did not save', () => {
-  const view = types(opens(START, { is: 'new', kind: 'orders' }).view, 'Half an order').view
+  const view = types(opens(START, fresh('orders')).view, 'Half an order').view
   keepView('panel', view)
   beginsAnew('panel')
   expect(keptView('panel')).toBe(view)
@@ -375,11 +384,11 @@ test('the engine gets what they saw and what they typed, each note in its own wa
     method: 'bot.changeNote',
     params: { note: 'plans/shop', under: '', was: '# Shop\n\n1. Form', now: '# Shop' },
   })
-  expect(asksFor(ALL, { is: 'new', kind: 'project:p1' }, 'Pages in web')).toEqual({
+  expect(asksFor(ALL, fresh('project:p1'), 'Pages in web')).toEqual({
     method: 'bot.changeNote',
     params: { note: 'memory', under: 'Shop (p1)', was: null, now: 'Pages in web' },
   })
-  expect(asksFor(ALL, { is: 'new', kind: 'orders' }, 'Say it')).toEqual({
+  expect(asksFor(ALL, fresh('orders'), 'Say it')).toEqual({
     method: 'bot.order',
     params: { was: null, now: 'Say it' },
   })
@@ -448,14 +457,15 @@ test('one that is not there any more as they saw it is added below its heading, 
   expect(asksFor(now, one('orders'), 'Shorter')?.params).toEqual({ was: null, now: 'Shorter' })
   // The list of a project goes with its last entry, so the heading of what they saw is taken.
   expect(asksFor(now, one('project:p1'), 'Prices in baht')?.params).toMatchObject({ under: 'Shop (p1)', was: null })
+  // So is that of a new one which they began while there was such a list.
+  expect(asksFor(now, fresh('project:p1'), 'Pages in web')?.params).toMatchObject({ under: 'Shop (p1)', was: null })
   // What the user wrote behind it does not make it another one.
   expect(isAnother(now, one('decided'), 'QR first')).toBe(false)
   // A goal cannot be made anew so, and the engine has to say that it is not there any more.
   expect(asksFor(now, one(TODO), 'Shop 2')?.params).toEqual({
     ...{ note: 'todo', under: '', was: '# Shop', now: 'Shop 2' },
   })
-  for (const place of [{ is: 'kinds' }, { is: 'new', kind: 'facts' }] as const)
-    expect(isAnother(now, place, '')).toBe(false)
+  for (const place of [{ is: 'kinds' }, fresh('facts')] as const) expect(isAnother(now, place, '')).toBe(false)
 })
 
 test('a plan is another one once it was written anew while they write, or taken out', () => {
@@ -479,7 +489,7 @@ test('what they read then says what Save does, and only what is so', () => {
   expect(anotherWords(now, one(TODO), true)).toContain('cannot be saved here')
 
   expect(savedWords(one('orders'))).toBe('Saved. Vecdo Bot goes by it from its next answer on.')
-  expect(savedWords({ is: 'new', kind: 'orders' })).toBe(savedWords(one('orders')))
+  expect(savedWords(fresh('orders'))).toBe(savedWords(one('orders')))
   expect(savedWords(one('facts'))).toBe('Saved. Vecdo Bot reads it in its next answer.')
   expect(savedWords(plan())).toBe('Saved.')
 

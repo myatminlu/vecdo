@@ -67,19 +67,28 @@ export const rowAt = (memory: BotMemory, { kind, key }: Pick<Row, 'kind' | 'key'
   rowsOf(memory, kind).find((row) => row.key === key) ?? null
 
 /** Among which "4 of 8" counts: of a goal the goals, of a step those of its goal, and else all of its kind. */
-export function besidesOf(memory: BotMemory, { kind, at, steps }: Row): Row[] {
+export function besidesOf(memory: BotMemory, { kind, key, steps }: Row): Row[] {
   const rows = rowsOf(memory, kind)
   if (kind !== TODO) return rows
+  // Another goal may have gone or come above its own since it was opened.
+  const at = rows.find((row) => row.key === key)?.at
   return rows.filter((row) =>
     steps === undefined ? row.at === at && row.steps === undefined : row.steps !== undefined,
   )
 }
 
+/** How the goal of a step is called. */
+export const goalOf = (memory: BotMemory, step: Row): string =>
+  withoutTaskLinks(memory.todo[rowAt(memory, step)?.at ?? -1]?.goal?.words ?? step.entry.under)
+
 /** The note of an entry, as the engine calls it. */
 export const noteOf = (kind: string): 'memory' | 'todo' | 'orders' =>
   kind === TODO || kind === 'orders' ? kind : 'memory'
 
-/** What the user has just written, in the list as it is now: by its words, else where it was, or where a new one comes. */
+/**
+ * What the user has just written, in the list as it is now: by its words, or else what is there as theirs and was not before,
+ * the nearest to where it was or where a new one comes. `null`: nobody can tell which one it is.
+ */
 export function writtenAt(
   memory: BotMemory,
   kind: string,
@@ -88,11 +97,13 @@ export function writtenAt(
   before: BotMemory,
 ): Row | null {
   const rows = rowsOf(memory, kind)
-  const place = was ? rowsOf(before, kind).findIndex(({ key }) => key === was.key) : -1
+  const old = rowsOf(before, kind).map(({ key }) => key)
+  const place = was ? old.indexOf(was.key) : -1
   const near = (row: Row) => Math.abs(rows.indexOf(row) - Math.max(0, place))
   const same = rows.filter(({ entry }) => wordsOf(entry) === typed.trim() || entry.words === typed.trim())
-  const [first] = same.toSorted((a, b) => near(a) - near(b))
-  return first ?? rows[place] ?? null
+  const isNew = ({ key, entry }: Row) => entry.by === 'user' && !old.includes(key)
+  const [first] = (same.length > 0 ? same : rows.filter(isNew)).toSorted((a, b) => near(a) - near(b))
+  return first ?? null
 }
 
 // ---- Words ----
@@ -283,12 +294,13 @@ const has = (text: string, finds: readonly string[]): boolean => {
   return finds.every((find) => low.includes(find))
 }
 
-const MARK = /^\p{M}$/u
-/** Puts the next letter below the one before it, in Burmese. */
-const STACKS = '\u1039'
+/** What belongs to the letter before it: a mark, and the rest of an emoji. */
+const JOINED = /^(?:\p{M}|\p{Emoji_Modifier}|\u200d|[\udc00-\udfff])/u
+/** What joins the next one to itself: in Burmese what puts a letter below another one, and what makes one emoji of two. */
+const JOINS = new Set(['\u1039', '\u200d'])
 /** Whether a letter belongs to the one before it, so that nothing may come between them. */
 const clings = (text: string, at: number): boolean =>
-  at > 0 && at < text.length && (MARK.test(text[at] ?? '') || text[at - 1] === STACKS)
+  at > 0 && at < text.length && (JOINED.test(text.slice(at, at + 2)) || JOINS.has(text[at - 1] ?? ''))
 
 /** A piece of a text, by where it begins there. `on`: it was looked for. */
 export interface Part {
@@ -332,20 +344,31 @@ const BEFORE = 36
 /** More than any row has room for, so that a long entry is not drawn whole behind three lines. */
 const MOST_OF_ROW = 480
 
-/** What a row shows of a text: its beginning, or the part in which something was found that is not in sight there. */
+/** What a row shows of a text: its beginning, or the part in which something stands that is not in sight there. */
+export function pieceAt(text: string, first: number, most = MOST_OF_ROW): string {
+  let from = 0
+  if (first >= IN_SIGHT) {
+    const space = text.indexOf(' ', first - BEFORE)
+    from = space >= 0 && space < first ? space + 1 : first - BEFORE
+    while (clings(text, from)) from--
+  }
+  let to = Math.min(text.length, from + most)
+  while (clings(text, to)) to--
+  return `${from > 0 ? '…' : ''}${text.slice(from, to)}${to < text.length ? '…' : ''}`
+}
+
+/** The same with what they look for. */
 export function pieceOf(text: string, finds: readonly string[] = [], most = MOST_OF_ROW): string {
   const { whole, low } = searched(text)
   const places = low ? finds.map((find) => low.indexOf(find)).filter((at) => at >= 0) : []
-  const first = Math.min(...places)
-  let from = 0
-  if (places.length > 0 && first >= IN_SIGHT) {
-    const space = whole.indexOf(' ', first - BEFORE)
-    from = space >= 0 && space < first ? space + 1 : first - BEFORE
-    while (clings(whole, from)) from--
-  }
-  let to = Math.min(whole.length, from + most)
-  while (clings(whole, to)) to--
-  return `${from > 0 ? '…' : ''}${whole.slice(from, to)}${to < whole.length ? '…' : ''}`
+  return pieceAt(whole, places.length > 0 ? Math.min(...places) : 0, most)
+}
+
+/** Where two texts are not the same any more, and the beginning where they are. */
+export function differAt(was: string, now: string): number {
+  let at = 0
+  while (at < was.length && was[at] === now[at]) at++
+  return was === now ? 0 : at
 }
 
 /** Enough of an entry to tell it from the others, in the name of its button. */

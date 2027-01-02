@@ -221,6 +221,60 @@ test('one entry is added, worded anew or taken out, and all else stays to its la
   expect(notes.standing('memory').map(({ title }) => title)).toEqual(['The owner decided', 'Facts', 'Shop'])
 })
 
+test('beside a passage each entry stays one of its own, whoever adds it and whatever comes back', () => {
+  const memory = '# Facts\nThe shop opens at nine\n\nThe bakery is next door'
+  const { bot, edit, from, notes, textOf } = notesWith({ memory })
+  const words = () => notes.standing('memory').flatMap(({ entries }) => entries.map(({ text }) => text))
+  const old = ['The shop opens at nine', 'The bakery is next door']
+  const mine = edit('memory', { under: 'Facts', now: '- I have two shops.' })
+  expect(words()).toEqual(['- I have two shops.', ...old])
+  expect([from('memory', 'two shops')?.by, from('memory', 'opens at nine')]).toEqual(['user', null])
+  // So their own words alone are theirs, and the bot goes on with the passage below them.
+  bot('memory', [{ old: 'opens at nine', new: 'opens at ten' }])
+  bot('memory', [{ old: 'opens at ten', new: 'opens at nine' }])
+  notes.undo(mine)
+  expect(textOf('memory')).toBe(memory)
+  bot('memory', [{ new: 'They like tea.', under: 'Facts' }])
+  expect(words()).toEqual(['- They like tea.', ...old])
+
+  // One that goes and comes back stays apart from it as well.
+  const other = notesWith({ memory: '# Facts\n- The shop runs on port 4100.\n\nThe bakery is next door.' })
+  const gone = other.edit('memory', { under: 'Facts', was: '- The shop runs on port 4100.' })
+  other.notes.undo(gone)
+  expect(other.textOf('memory')).toBe('# Facts\n- The shop runs on port 4100.\n\nThe bakery is next door.')
+})
+
+test('what stands further in stays with what it stands below', () => {
+  const memory = '# Facts\n\n  - The shop runs on port 4100.\n  - The bakery has none.\n- The mail goes out at night.'
+  const added = '# Facts\n\n  - The shop runs on port 4100.\n  - The bakery has none.\n- I have two shops.\n- The mail'
+  const { bot, edit, notes, textOf } = notesWith({ memory })
+  const mine = edit('memory', { under: 'Facts', now: '- I have two shops.' })
+  expect(textOf('memory')).toBe(`${added} goes out at night.`)
+  notes.undo(mine)
+  expect(textOf('memory')).toBe(memory)
+  bot('memory', [{ new: 'They like tea.', under: 'Facts' }])
+  expect(textOf('memory')).toBe(`${added.replace('I have two shops', 'They like tea')} goes out at night.`)
+})
+
+test('what the user wrote with empty lines in it is theirs like any other, and can be taken back', () => {
+  const { bot, edit, from, notes, textOf, clock } = notesWith({ memory: MEMORY })
+  const now = '- The shop has a key.\n\n\n\n  Ask at the door for it.  '
+  const ids = edit('memory', { under: 'Facts', now })
+  expect(textOf('memory')).toContain('# Facts\n- The shop has a key.\n\n  Ask at the door for it.\n- The shop runs')
+  expect(from('memory', 'has a key')).toMatchObject({ by: 'user', theirs: BEGAN })
+  expect(notes.lately()[0]).toMatchObject({ byUser: true, ids })
+  // Asked twice it is there once.
+  expect(edit('memory', { under: 'Facts', now })).toEqual([])
+  clock.now += MINUTE
+  expect(() => bot('memory', [{ old: 'Ask at the door for it.', new: 'It is lost.' }])).toThrow('the owner wrote this')
+  const was = '- The shop has a key.\n\n  Ask at the door for it.'
+  const worded = edit('memory', { under: 'Facts', was, now: '- The shop has two keys.\n\n\n  Ask there.' })
+  expect(from('memory', 'two keys')).toMatchObject({ by: 'user', theirs: clock.now })
+  notes.undo(worded)
+  notes.undo(ids)
+  expect(textOf('memory')).toBe(MEMORY)
+})
+
 test('what the bot wrote anew meanwhile is not written over, and what was asked twice is done once', () => {
   const { bot, edit, textOf, notes } = notesWith({ memory: MEMORY })
   const was = '- The shop runs on port 4100.'
@@ -340,6 +394,15 @@ test('a plan with a long name is the same one by the name that it got', () => {
   for (const name of notes.plans()) expect(name).toMatch(/^a+$/)
 })
 
+test('a file that no plan is called like is none, and hides no other', () => {
+  const { notes, edit } = notesWith({ 'plans/My plan': 'By hand.', 'plans/___': 'x', 'plans/form': 'The form.' })
+  expect([notes.plans(), notes.newestPlans()]).toEqual([['form'], ['form']])
+  expect(notes.index()).toContain('- Plan "form"')
+  expect(notes.index()).not.toMatch(/My plan|___/)
+  edit('plans/form', { was: 'The form.', now: 'Mine' })
+  expect(notes.plan('form')).toBe('Mine')
+})
+
 test('a plan is changed as a whole, and only as it was seen', () => {
   const plan = 'The form.\n\nFirst the screens.'
   const { edit, textOf, notes, bot } = notesWith({ 'plans/form': plan })
@@ -409,6 +472,21 @@ test('whatever became of an entry is taken back to where it stood, and that can 
   notes.undo(last?.ids ?? [])
   expect(from('memory', 'tea')).toMatchObject({ noted, by: 'said', theirs: clock.now })
   expect(textOf('memory')).toBe(MEMORY.replace('# Facts\n', '# Facts\n- They like tea.\n'))
+})
+
+test('a heading that a first entry of the user made stays while anything else stands below it', () => {
+  const { bot, edit, notes, textOf, clock } = notesWith({ memory: MEMORY })
+  const ids = edit('memory', { under: 'Shop', now: '- It closes at six.' })
+  clock.now += MINUTE
+  bot('memory', [{ new: 'It has two doors.', under: 'Shop' }])
+  notes.undo(ids)
+  expect(textOf('memory')).toBe(`${MEMORY}\n\n# Shop\n- It has two doors.`)
+  // All of it that can be taken back is, so the same Undo says that there is no more.
+  expect(() => notes.undo(ids)).toThrow('changed since you saw it')
+  expect(textOf('memory')).toBe(`${MEMORY}\n\n# Shop\n- It has two doors.`)
+  bot('memory', [{ old: '- It has two doors.' }])
+  notes.undo(ids)
+  expect(textOf('memory')).toBe(MEMORY)
 })
 
 test('a plan comes back whole, and not over what was written there since', () => {
@@ -608,6 +686,18 @@ test('what the user wrote, changed or brought back the bot leaves as it is, unle
   notes.undo(notes.lately()[0]?.ids ?? [])
   clock.now += MINUTE
   expect(() => bot('memory', [{ old: '- The mail goes out at night.' }])).toThrow('the owner wrote this')
+})
+
+test('of two that differ only in a sign the one that the user took out stays out', () => {
+  const { bot, edit, clock, textOf } = notesWith({ memory: '# Facts\n- The tax is 15 %' })
+  edit('memory', { under: 'Facts', was: '- The tax is 15 %', now: '- The tax is 1.5 %' })
+  clock.now += MINUTE
+  expect(() => bot('memory', [{ new: 'The tax is 15 %', under: 'Facts' }])).toThrow('the owner took this out')
+  expect(textOf('memory')).toBe('# Facts\n- The tax is 1.5 %')
+  // Theirs is there already, so writing it once more is nothing that they took out.
+  expect(bot('memory', [{ new: 'The tax is 1.5 %.', under: 'Facts' }])).toContain('there')
+  bot('memory', [{ old: '1.5 %', new: '15 %' }], 'The tax is 15 % after all')
+  expect(textOf('memory')).toBe('# Facts\n- The tax is 15 %')
 })
 
 test('a step that the user took out does not come back with a tick', () => {

@@ -48,7 +48,8 @@ export function asksFor(memory: BotMemory, place: Place, typed: string | null): 
     ...(entry?.twin && { twin: entry.twin }),
   }
   if (kind === 'orders') return { method: 'bot.order', params: asked }
-  const under = entry?.under ?? memory.kinds.find(({ id }) => id === kind)?.under ?? seen?.entry.under ?? ''
+  const last = place.is === 'new' ? place.under : place.row.entry.under
+  const under = entry?.under ?? memory.kinds.find(({ id }) => id === kind)?.under ?? last
   return { method: 'bot.changeNote', params: { note: noteOf(kind), under, ...asked } }
 }
 

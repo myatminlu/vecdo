@@ -1746,14 +1746,16 @@ export class VecdoBot implements BotWakes {
   /** It changes entries of a note, or writes it anew (`text`). Returns what it hears of it. */
   writes(turnId: string, which: string, how: { text: string } | { changes: readonly NoteEdit[] }): string {
     const name = noteNamed(which)
-    const words = this.#store
-      .eventsOf(turnId)
-      .flatMap(({ chatId, seq, at, event }) => (isOwners(event) ? [{ chatId, seq, at, text: event.text }] : []))
-    const by: OfTurn = { turnId, askedAt: words.at(-1)?.at ?? null, said: words }
-    const said = 'text' in how ? this.notes.rewrite(by, name, how.text) : this.notes.change(by, name, how.changes)
+    const events = this.#store.eventsOf(turnId)
+    const said = events.flatMap(({ chatId, seq, event }) =>
+      isOwners(event) ? [{ chatId, seq, text: event.text }] : [],
+    )
+    // Words from a phone do not let it change what they wrote or took out there themselves.
+    const by: OfTurn = { turnId, askedAt: events.findLast(({ event }) => mayAsk(event))?.at ?? null, said }
+    const did = 'text' in how ? this.notes.rewrite(by, name, how.text) : this.notes.change(by, name, how.changes)
     this.#touch()
-    if (name !== 'todo') return said
-    return `${said} The owner sees it, with how each step really stands. ${this.#wroteTodo(turnId)}`.trim()
+    if (name !== 'todo') return did
+    return `${did} The owner sees it, with how each step really stands. ${this.#wroteTodo(turnId)}`.trim()
   }
 
   /**

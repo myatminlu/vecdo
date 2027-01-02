@@ -11,6 +11,7 @@ import {
   changesOf,
   type Entry,
   entriesOf,
+  entryWords,
   FURTHER_IN,
   given,
   HEADING,
@@ -23,12 +24,12 @@ import {
   type NoteAbout,
   type NoteChange,
   type Origin,
-  POINT,
   pairsIn,
   placeOf,
   placesOf,
   plain,
   REWORDED,
+  type Section,
   SIGN,
   sameAs,
   sectionsOf,
@@ -38,8 +39,9 @@ import {
   tidied,
   UNKNOWN,
   whereOf,
-  withMore,
+  withEntry,
   withoutEngine,
+  withoutEntry,
   writersOf,
 } from './note-entries.ts'
 import { isOwnFolder, makeOwnFolder, readOwn, writeOwn } from './own-files.ts'
@@ -97,6 +99,8 @@ const MISSING = 16
 /** How much of an entry a refusal quotes, and of how many. */
 const QUOTED = 100
 const QUOTES = 3
+/** And of the one that the bot may have meant, which it has to write as it stands there. */
+const NEAREST = 400
 
 type Kind = 'memory' | 'todo' | 'plan' | 'orders'
 interface Note {
@@ -255,7 +259,7 @@ const quoted = (text: string): string => `"${inLine(text, QUOTED)}"`
 /** The entry of a note that is the most like some words, for who did not write them as they stand there. */
 function nearest(text: string, words: string): string | null {
   const wanted = pairsIn(words)
-  const [best] = entriesOf(text)
+  const [best] = entriesOf(withoutEngine(text))
     .map((entry) => ({ entry, like: likeness(wanted, pairsIn(entry.text)) }))
     .toSorted((a, b) => b.like - a.like)
   return best && best.like >= REWORDED ? best.entry.text : null
@@ -269,7 +273,7 @@ function changeIn(note: Note, text: string, edit: NoteEdit): Changed {
   if (from === undefined) {
     const near = nearest(text, old)
     throw invalid(
-      `${quoted(old)} does not stand in your ${note.what}.${near ? ` The nearest there is: ${near}` : ` read_notes shows what does.`}`,
+      `${quoted(old)} does not stand in your ${note.what}.${near ? ` The nearest there is, in one line: "${inLine(near, NEAREST)}"` : ` read_notes shows what does.`}`,
     )
   }
   if (places.length > 1)
@@ -322,6 +326,18 @@ function inPlace(
   return `${text.slice(0, from)}${sign}${fresh}${text.slice(at.to)}`
 }
 
+/**
+ * The headings that the bot means by a name: the one that is called so, or those that begin so where it ends with "…", because
+ * the engine shows it a long one cut.
+ */
+function headsNamed(sections: readonly Section[], name: string): Section[] {
+  const says = (title: string) => plain(inLine(title, PLAN_LETTERS))
+  const heads = sections.filter(({ head }) => head !== null)
+  const called = heads.find(({ title }) => says(title) === says(name))
+  if (called) return [called]
+  return name.endsWith('…') ? heads.filter(({ title }) => says(title).startsWith(says(name))) : []
+}
+
 /** Something more in a note, under the heading that it names: in the memory first, because the newest counts most there. */
 function addIn(note: Note, text: string, { new: fresh, under }: NoteEdit): Changed {
   const { kind, what } = note
@@ -329,32 +345,41 @@ function addIn(note: Note, text: string, { new: fresh, under }: NoteEdit): Chang
   const added = (now: string): Changed => ({ text: now, did: 'added', along: 0, knows: [] })
   const lines = linesOf(text)
   const sections = sectionsOf(lines)
-  const named = (title: string) => sections.find((one) => one.head !== null && plain(one.title) === plain(title))
   const title = under.replace(/^\s*#{1,6}\s+/, '').trim()
-  const own = HEADING.exec(linesOf(fresh)[0] ?? '')?.[2]?.trim()
-  if (!title && own) {
-    if (named(own))
-      throw invalid(`There is a heading "${own}" already. Name it in under, and give in new only what comes below it.`)
+  const own = linesOf(fresh).flatMap((line) => HEADING.exec(line)?.[2]?.trim() ?? [])
+  if (!title && HEADING.test(linesOf(fresh)[0] ?? '')) {
+    const twice = own.find((one) => headsNamed(sections, one).length > 0)
+    if (twice)
+      throw invalid(
+        `There is a heading ${quoted(twice)} already. Name it in under, and give in new only what comes below it.`,
+      )
     return added(text ? `${text}\n\n${fresh}` : fresh)
   }
+  // What stands there would be below that one from then on, and not below the heading that it names.
+  if (title && own[0] && kind !== 'plan')
+    throw invalid(
+      `new has the heading ${quoted(own[0])} in it, because each line that begins with # is one. Give in new only what comes below ${quoted(title)}, and a heading of its own in another change, without under.`,
+    )
   const titles = sections.flatMap((one) => (one.head === null ? [] : [one.title]))
   if (!title && titles.length > 0 && kind !== 'plan')
     throw invalid(
       `Say in under below which heading of your ${what} it goes, or a new one. There are: ${titles.map((one) => `"${inLine(one, 80)}"`).join(', ')}.`,
     )
   const entry = asEntry(kind, fresh)
-  const there = title ? named(title) : kind === 'plan' ? sections.at(-1) : sections[0]
+  const named = headsNamed(sections, title)
+  if (named.length !== 1 && title.endsWith('…'))
+    throw invalid(
+      `${quoted(title)} is cut, and ${named.length === 0 ? 'no heading' : 'more than one heading'} of your ${what} begins so. Say in under all of its name.`,
+    )
+  const there = title ? named[0] : kind === 'plan' ? sections.at(-1) : sections[0]
   if (!there) return added(`${text ? `${text}\n\n` : ''}# ${title}\n${entry}`)
   const known = there.entries
     .map((one) => textOf(lines, one))
-    .find((one) => plain(sameAs(one)) === plain(sameAs(entry)))
-  if (known !== undefined && plain(known) === plain(entry)) return { text, did: 'there', along: 0, knows: [] }
+    .find((one) => entryWords(sameAs(one)) === entryWords(sameAs(entry)))
+  if (known !== undefined && entryWords(known) === entryWords(entry)) return { text, did: 'there', along: 0, knows: [] }
   if (known !== undefined) throw invalid(`It stands there already, as ${quoted(known)}. Name that in old to change it.`)
-  const [first, last] = [there.entries[0], there.entries.at(-1)]
-  const at = (kind === 'memory' ? first?.from : last?.to) ?? (there.head === null ? 0 : there.head + 1)
-  // In a plan a passage of its own stays apart from the one above it.
-  const isApart = kind === 'plan' && last !== undefined && !POINT.test(entry)
-  return added(lines.toSpliced(at, 0, ...(isApart ? [''] : []), entry).join('\n'))
+  const at = (kind === 'memory' ? there.entries[0]?.from : there.entries.at(-1)?.to) ?? (there.head ?? -1) + 1
+  return added(withEntry(lines, at, entry).join('\n'))
 }
 
 /** What the bot wrote as an entry of this note: a point in its memory, a step in its todo list. */
@@ -486,7 +511,17 @@ function entriesBack(
     }
     const stands = place && standingAt(lines, place)
     const before = was !== null && now !== null && stands !== null ? asBefore(was, now, stands) : was
-    if (place) text = tidied(lines.toSpliced(place.from, place.to - place.from, ...(before === null ? [] : [before])))
+    // What stands below a heading by now would stand below another one without it.
+    if (
+      place &&
+      before === null &&
+      sectionsOf(lines).some((one) => one.head === place.from && one.entries.length > 0)
+    ) {
+      isAnother = true
+      continue
+    }
+    if (place && before === null) text = tidied(withoutEntry(lines, place))
+    else if (place) text = tidied(lines.toSpliced(place.from, place.to - place.from, before ?? ''))
     else if (was !== null) {
       const back = putBack(kind, lines, { ...row, was })
       if (back.head) changes.push({ under: '', was: null, now: back.head })
@@ -522,7 +557,7 @@ function putBack(
   const upper = above ? there.entries.find((one) => sameAs(textOf(lines, one)) === sameAs(above)) : undefined
   // Where nobody knows its place any more it is the newest of a memory, and the last step of a goal.
   const end = above !== '' && kind === 'todo' ? there.entries.at(-1)?.to : there.entries[0]?.from
-  return { text: withMore(lines, upper?.to ?? end ?? (there.head ?? -1) + 1, was) }
+  return { text: tidied(withEntry(lines, upper?.to ?? end ?? (there.head ?? -1) + 1, was)) }
 }
 
 // ---- The notes themselves ----
@@ -563,6 +598,9 @@ function planName(name: string): string {
   if ([...said].length === PLAN_NAME && said.replace(/-$/, '') === own) return said
   return [...own].slice(0, PLAN_NAME).join('')
 }
+
+/** Whether the engine would give this name to a file. Somebody may have put one there by hand, like "My plan.md". */
+const isPlanName = (name: string): boolean => /[\p{L}\p{M}\p{N}]/u.test(name) && planName(name) === name
 
 /**
  * They stand in Vecdo's folder of notes and in no repository. Only the engine writes the files, through the tools of the bot or
@@ -619,6 +657,7 @@ export class BotNotes {
     return readdirSync(folder)
       .filter((file) => file.endsWith('.md'))
       .map((file) => file.slice(0, -3))
+      .filter(isPlanName)
       .sort()
   }
 
@@ -704,22 +743,24 @@ export class BotNotes {
       return this.#put(note, text, fresh ?? '', null).ids
     }
     const lines = linesOf(text)
-    if (was === null) return fresh === null ? [] : this.#add(note, lines, under, fresh)
+    // As it will stand there, so that what is kept of it finds it again.
+    const entry = fresh === null ? null : tidied(linesOf(fresh))
+    if (was === null) return entry === null ? [] : this.#add(note, lines, under, entry)
     const place = placeAs(lines, { under, text: was }, twin)
-    const isThere = fresh !== null && fresh !== was && placeOf(lines, { under, text: fresh }) !== null
+    const isThere = entry !== null && entry !== was && placeOf(lines, { under, text: entry }) !== null
     if (!place) {
       // Asked twice, like over another connection: it is as they wanted it.
       const isGone = placeOf(lines, { under, text: was }) === null
-      if (fresh === null ? isGone && !this.#isReworded(name, was) : isThere) return []
+      if (entry === null ? isGone && !this.#isReworded(name, was) : isThere) return []
       throw invalid(ANOTHER)
     }
-    if (isThere && sameAs(fresh) !== sameAs(was)) throw invalid('That stands there already.')
-    if (fresh === null) {
+    if (isThere && sameAs(entry) !== sameAs(was)) throw invalid('That stands there already.')
+    if (entry === null) {
       const { to, changes } = takenOut(lines, place)
-      return this.#put(note, text, tidied(lines.toSpliced(place.from, to - place.from)), null, changes).ids
+      return this.#put(note, text, tidied(withoutEntry(lines, { from: place.from, to })), null, changes).ids
     }
-    const next = tidied(lines.toSpliced(place.from, place.to - place.from, fresh))
-    const change = { under, was: standingAt(lines, place), now: fresh, line: place.from }
+    const next = tidied(lines.toSpliced(place.from, place.to - place.from, entry))
+    const change = { under, was: standingAt(lines, place), now: entry, line: place.from }
     return this.#put(note, text, next, null, [change]).ids
   }
 
@@ -728,7 +769,7 @@ export class BotNotes {
     const sections = sectionsOf(lines)
     const title = withoutSecrets(asTitle(given(under)))
     const there = title ? sections.find((one) => one.head !== null && plain(one.title) === plain(title)) : sections[0]
-    if (there?.entries.some((one) => plain(textOf(lines, one)) === plain(entry))) return []
+    if (there?.entries.some((one) => entryWords(textOf(lines, one)) === entryWords(entry))) return []
     const text = lines.join('\n')
     const added = { under: there?.title ?? title, was: null, now: entry }
     if (!there) {
@@ -737,7 +778,7 @@ export class BotNotes {
       return this.#put(note, text, next, null, [{ under: '', was: null, now: head }, added]).ids
     }
     const at = (note.kind === 'todo' ? there.entries.at(-1)?.to : there.entries[0]?.from) ?? (there.head ?? -1) + 1
-    return this.#put(note, text, withMore(lines, at, entry), null, [added]).ids
+    return this.#put(note, text, tidied(withEntry(lines, at, entry)), null, [added]).ids
   }
 
   /** Whether an entry that stands nowhere any more got other words, and did not go. */
@@ -920,7 +961,7 @@ export class BotNotes {
       const reads = (some: Lines) => () => {
         for (const { key, line } of keys.slice(some.from, some.to)) this.#reads(key, 0, line.length)
       }
-      return foundIn(text, '', has).map(({ under, entry, lines }) => ({
+      return foundIn(withoutEngine(text), '', has).map(({ under, entry, lines }) => ({
         ...{ where: `Your ${note.what}${under && `, under "${inLine(under, 80)}"`}`, entry, reads: reads(lines) },
       }))
     })
@@ -1000,7 +1041,7 @@ export class BotNotes {
       try {
         const done = changeIn(note, text, {
           ...{ old: given(edit.old), new: withoutSecrets(given(edit.new)) },
-          under: inLine(given(edit.under), 120),
+          under: inLine(given(edit.under), PLAN_LETTERS),
         })
         from = placesIn(linesOf(text), linesOf(done.text)).map((place) =>
           place === null ? null : (from[place] ?? null),
@@ -1079,10 +1120,12 @@ export class BotNotes {
     for (const { under, was, now: text } of fresh) {
       if (text === null || (was !== null && words(was) === words(text))) continue
       const isIt = (said: string | null) => said !== null && words(said) === words(text)
+      // What they wrote there themselves each sign of it says: who made 1.5 % of 15 % took out the 15 %.
+      const isTheirs = (said: string | null) => said !== null && entryWords(sameAs(said)) === entryWords(sameAs(text))
       // The same short step can be one of two goals.
       const about = rows.filter((one) => note.kind !== 'todo' || one.under === under)
-      const last = about.find((one) => isIt(one.was) || isIt(one.now))
-      if (!last || isIt(last.now) || (askedAt !== null && askedAt > last.at)) continue
+      const last = about.find((one) => isIt(one.was) || isTheirs(one.now))
+      if (!last || isTheirs(last.now) || (askedAt !== null && askedAt > last.at)) continue
       throw invalid(
         `Nothing was written: the owner took this out of your ${note.what} themselves on ${personTime(last.at)}: ${quoted(text)}. Leave it out, unless they ask you for it.`,
       )
@@ -1243,7 +1286,7 @@ export class BotNotes {
     )
     return rows.flatMap(({ note, at, under, was, now }) => {
       const what = `${now === null ? 'went from' : 'was changed in'} your ${noteOf(note).what}`
-      return foundIn(was ?? '', under, has)
+      return foundIn(withoutEngine(was ?? ''), under, has)
         .filter(({ entry }) => !standIn.get(note)?.has(sameAs(entry)))
         .map((one) => ({
           where: `Gone: this ${what} on ${clock(at)}${one.under && `, under "${inLine(one.under, 80)}"`}`,

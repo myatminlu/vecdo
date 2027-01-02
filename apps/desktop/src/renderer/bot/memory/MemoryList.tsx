@@ -14,12 +14,14 @@ import {
   DID,
   type DidIs,
   didOf,
+  differAt,
   type FromIs,
   fromOf,
   fromWords,
   hasKind,
   isTheirs,
   latelyLine,
+  pieceAt,
   pieceOf,
   planName,
   type Row,
@@ -147,16 +149,18 @@ export function MemoryLately({
     <ul ref={meant} className={styles.rows}>
       {memory.lately.map((one) => {
         const is = didOf(one)
-        const words = pieceOf(withoutTaskLinks(one.now ?? one.was ?? ''))
+        const was = one.now === null ? null : one.was && withoutTaskLinks(one.was)
+        const stands = withoutTaskLinks(one.now ?? one.was ?? '')
+        // Of a long one only a piece has room: that in which it is another one.
+        const first = was === null ? 0 : differAt(was, stands)
+        const words = pieceAt(stands, first)
         return (
           <li key={one.ids.join()} className={styles.late}>
             <span className={styles.icon} role="img" aria-label={DID[is]} title={DID[is]}>
               <Icon src={DID_ICONS[is]} size={is === 'new' ? 14 : 16} />
             </span>
             <span className={styles.lateWords} data-did={is}>
-              {one.was !== null && one.now !== null && (
-                <del className={styles.struck}>{pieceOf(withoutTaskLinks(one.was))}</del>
-              )}
+              {was !== null && <del className={styles.struck}>{pieceAt(was, first)}</del>}
               <span>{words}</span>
               <span className={styles.says}>{latelyLine(one, now)}</span>
             </span>

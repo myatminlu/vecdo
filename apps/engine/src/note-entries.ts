@@ -107,6 +107,21 @@ export const plain = (text: string): string => {
   return own.replace(/[^\p{L}\p{M}\p{N}]+/gu, '') || own
 }
 
+/** What may stand at the end of some words or not, and makes no others of them. */
+const ENDS = new Set([' ', '.', '!', '…', '၊', '။'])
+/**
+ * Words for who asks whether the same stand there already. `plain` only finds an entry again. Here each sign counts, because C++
+ * is not C and 1.5 % is not 15 %.
+ */
+export function wordsIn(text: string): string {
+  const own = text.normalize('NFC').replace(/\s+/g, ' ').trim()
+  let to = own.length
+  while (to > 0 && ENDS.has(own[to - 1] ?? '')) to--
+  return own.slice(0, to) || own
+}
+/** The same of an entry, whatever stands before its words in a list. The box of a step counts. */
+export const entryWords = (entry: string): string => wordsIn(entry.replace(/^\s*(?:[-*+•]|\d{1,3}[.)])\s+/, ''))
+
 // ---- What the engine writes among them ----
 
 export const BEHIND = ' — ENGINE: '
@@ -336,6 +351,26 @@ export const tidied = (lines: readonly string[]): string =>
     .replace(/\n{3,}/g, '\n\n')
     .trim()
 
-/** A note with something more in it before one of its lines. A passage that is no point of a list stays apart from others. */
-export const withMore = (lines: readonly string[], at: number, entry: string): string =>
-  tidied(lines.toSpliced(at, 0, ...(POINT.test(entry) ? [entry] : ['', entry, ''])))
+/** A passage is a part of what stands right above it, where that is neither its heading nor an empty line. */
+const isPassage = (line: string): boolean => line.trim() !== '' && !POINT.test(line) && !HEADING.test(line)
+const isFirst = (lines: readonly string[], at: number): boolean => at === 0 || HEADING.test(lines[at - 1] ?? '')
+
+/**
+ * The lines of a note with something more before one of them, which stays an entry of its own. What stands further in belongs to
+ * whatever is above it, also behind an empty line, so it comes after that.
+ */
+export function withEntry(lines: readonly string[], at: number, entry: string): string[] {
+  const next = lines[at] ?? ''
+  const its = sectionsOf(lines).flatMap(({ entries }) => entries.filter(({ from }) => from === at))[0]
+  if (its && FURTHER_IN.test(next)) return withEntry(lines, its.to, entry)
+  const isPoint = POINT.test(entry)
+  const [before, after] = [!isPoint && !isFirst(lines, at), !isPoint || isPassage(next)]
+  return lines.toSpliced(at, 0, ...(before ? [''] : []), entry, ...(after ? [''] : []))
+}
+
+/** The lines without some of them, and without the empty one that only kept the passage below apart from these. */
+export function withoutEntry(lines: readonly string[], { from, to }: Lines): string[] {
+  const left = lines.toSpliced(from, to - from)
+  const isLeft = isFirst(left, from) && !left[from]?.trim() && isPassage(left[from + 1] ?? '')
+  return isLeft ? left.toSpliced(from, 1) : left
+}

@@ -13,8 +13,8 @@ export type Place =
   /** One entry, as the user saw it last. `found`: opened from what they looked for, to which the way back leads. */
   | { is: 'one'; row: Row; found?: boolean }
   | { is: 'plan'; name: string; found?: boolean }
-  /** A new one that has no words yet. */
-  | { is: 'new'; kind: string }
+  /** A new one that has no words yet, below the heading that its kind had then. */
+  | { is: 'new'; kind: string; under: string }
   | { is: 'lately' }
 
 /** What they write for what shows, and the words with which they began. */
@@ -187,19 +187,21 @@ const done = (words: string, ids: string[], to: Place, row: string | null): Done
   ids.length > 0 ? { is: 'done', words, ids, to, row } : null
 
 /**
- * The engine has what they wrote. `row`: as it stands there now. No `ids`: it stood there so already. What they had written for
- * the same one before and did not save is over with it.
+ * The engine has what they wrote. `row`: as it stands there now, or `null` where nobody can tell which one it is, so that its
+ * list shows. No `ids`: it stood there so already. What they had written for the same one before and did not save is over with
+ * it.
  */
 export function saved(view: View, ids: string[], row: Row | null, words: string): Step {
   const { place } = view
   const left = view.left && placeKey(view.left.to) === placeKey(place) ? null : view.left
-  const list: Place | null = place.is === 'new' ? { is: 'list', kind: place.kind } : null
+  const list = place.is === 'plan' ? null : listOf(place)
   const to: Place = row
     ? { is: 'one', row, ...(place.is === 'one' && place.found ? { found: true } : {}) }
-    : (list ?? place)
+    : (list?.place ?? place)
+  const bar = done(words, ids, place.is === 'new' && list ? list.place : place, null)
   return {
-    view: { ...view, place: to, writes: null, problem: null, bar: done(words, ids, list ?? place, null), left },
-    keys: to.is === 'list' ? { row: ADD } : 'edit',
+    view: { ...view, place: to, writes: null, problem: null, bar, left },
+    keys: row || !list ? 'edit' : { row: list.row },
   }
 }
 

@@ -23,6 +23,7 @@ import {
   sharedBy,
   UNKNOWN,
   unticked,
+  wordsIn,
 } from './note-entries.ts'
 import { quoteFor } from './replies.ts'
 import type { Store } from './store.ts'
@@ -213,7 +214,7 @@ export class BotMemories {
   /** Whether an entry under a heading says the same already, as the user reads it. */
   #says(note: NoteName, under: string, typed: string): boolean {
     const its = this.#notes.standing(note).filter(({ title }) => plain(title) === plain(under))
-    return its.some(({ entries }) => entries.some((one) => plain(this.#shown(note, one).words) === plain(typed)))
+    return its.some(({ entries }) => entries.some((one) => wordsIn(this.#shown(note, one).words) === wordsIn(typed)))
   }
 
   // ---- How it is shown ----

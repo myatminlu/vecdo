@@ -381,6 +381,21 @@ test('the same asked twice stands there once, also where a minute has passed', (
   expect(memories.order({ was: null, now: 'Burmese' })).toEqual([])
 })
 
+test('what they add stands there already only where each sign of it is the same', () => {
+  const { memories, kind, textOf } = memoryWith({
+    memory: '# Facts\n- 2026-12-20 09:00: They write C\n- The tax is 15 %',
+  })
+  const change = (was: string | null, now: string) => memories.change({ note: 'memory', under: 'Facts', was, now })
+  expect(change(null, 'They write C++')).toHaveLength(1)
+  expect(change('- The tax is 15 %', 'The tax is 1.5 %')).toHaveLength(1)
+  expect(change(null, 'The tax is 15 %')).toHaveLength(1)
+  const words = ['The tax is 15 %', 'They write C++', 'They write C', 'The tax is 1.5 %']
+  expect(kind('facts').entries.map((one) => one.words)).toEqual(words)
+  const now = textOf('memory')
+  for (const same of ['They write C', 'They  write C.', 'The tax is 15 %!']) expect(change(null, same)).toEqual([])
+  expect(textOf('memory')).toBe(now)
+})
+
 test('of two that read the same each is changed by itself', () => {
   const { memories, all, textOf } = memoryWith({
     todo: '# Shop\n- [ ] Try it\n\n# Shop\n- [ ] Try it',
