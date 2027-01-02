@@ -70,6 +70,16 @@ const LONG = `<!doctype html><title>Long</title><body><input id="field">
 setTimeout(() => { document.body.append(Object.assign(document.createElement('div'), { style: 'height: 6000px' })) }, 200)
 if (location.pathname === '/long/unsaved') onbeforeunload = () => 'There is something that you did not save'</script>`
 
+/** An order in two steps, the first of which goes away, with a list and an editor that the page made itself. */
+const ORDER = `<!doctype html><title>Order</title>
+<form id="first"><input aria-label="Name"><select id="size" aria-label="Size"><option>S<option>M</select></form>
+<ul role="listbox"><li role="option" tabindex="0" onclick="window.colour = 'Red'">Red</li></ul>
+<div id="note" contenteditable="true" aria-label="Note"></div>
+<button onclick="first.remove()">Next</button><button onclick="window.menu = true">Menu</button><a href="/long">Long</a>
+<script>window.keys = ''
+addEventListener('keydown', ({ key }) => (window.keys += key))
+note.addEventListener('beforeinput', (event) => { event.preventDefault(); window.noted = event.data })</script>`
+
 /** A page of an agent that wants the keys, as the chat and the panel show it in a frame. */
 const WANTS_KEYS = `<!doctype html><body style="margin: 0"><input id="field" style="width: 100%; height: 100px">
 <script>setInterval(() => document.getElementById('field').focus(), 50)</script>`
@@ -78,6 +88,7 @@ const server = createServer((request, response) => {
   response.setHeader('content-type', 'text/html')
   if (request.url === '/pressed') return response.end(PRESSED)
   if (request.url.startsWith('/long')) return response.end(LONG)
+  if (request.url === '/order') return response.end(ORDER)
   if (request.url === '/wants-keys') return response.end(WANTS_KEYS)
   const page = request.url === '/green' ? PAGE('rgb(0,200,0)', 'Green') : PAGE('rgb(230,0,0)', 'Red')
   response.end(request.url === '/busy' ? page.replace('<body>', `<body>${BUSY}`) : page)
@@ -418,13 +429,37 @@ async function rests(window, base) {
   const program = (tab) => browsers.existing(tab).getOSProcessId()
   const PANEL = { x: 10, y: 10, width: 500, height: 400 }
 
+  /** What an agent does in an order of its own: the element by its name, and what it writes there, or a click on it. */
+  const order = async (tab, ...does) => {
+    const { text } = await agent(tab, { action: 'open', url: `${base}/order` })
+    for (const [name, words] of does) {
+      const ref = text
+        .split('\n')
+        .find((line) => line.includes(`"${name}"`))
+        ?.match(/\[(e\d+)\]/)?.[1]
+      const how = words === undefined ? { action: 'click' } : { action: 'type', text: words, submit: false }
+      const done = await agent(tab, name.length === 1 ? { action: 'press', key: name } : { ref, ...how })
+      if (!done.ok) check(`an agent does "${name}" in an order`, false, done.error)
+    }
+  }
+  await order('chose', ['Size', 'M'])
+  await order('step', ['Name', 'Aye'], ['Next'])
+  await order('picked', ['Red'])
+  await order('noted', ['Note', 'Ring twice'])
+  await order('pressed', ['b'])
+  await order('filled')
+  await agent('filled', { action: 'run', script: "document.querySelector('input').value = 'Aye'" })
+  await order('opened', ['Menu'])
+  await agent('opened', { action: 'run', script: "document.querySelector('input').value" })
+  await order('went', ['Name', 'Aye'], ['Long'])
+
   browsers.go('read', `${base}/red`)
   await waitForTitle(browsers, 'read', 'Red')
   for (const tab of ['read', 'unsaved']) browsers.go(tab, `${base}/long${tab === 'read' ? '' : '/unsaved'}`)
   await agent('agent', { action: 'open', url: `${base}/long` })
   await agent('typed', { action: 'open', url: `${base}/long` })
   const field = (await agent('typed', { action: 'look' })).text.match(/\[?(e\d+)\]?[^\n]*/)?.[1]
-  const typed = await agent('typed', { action: 'type', ref: field, text: 'Not sent yet', enter: false })
+  const typed = await agent('typed', { action: 'type', ref: field, text: 'Not sent yet', submit: false })
   check('an agent writes in a page', typed.ok && (await inPage('typed', 'field.value')) === 'Not sent yet', typed.error)
   browsers.place(null, null)
   await wait(400)
@@ -440,6 +475,24 @@ async function rests(window, base) {
   )
   check('one in which something is written stays', (await inPage('typed', 'field.value')) === 'Not sent yet')
   check('and one that says that something would be lost', program('unsaved') > 0)
+  for (const [what, tab, script, kept] of [
+    ['one in which an agent chose in a list', 'chose', 'size.value', 'M'],
+    ['one whose step in which an agent wrote is done and gone', 'step', 'String(document.forms.length)', '0'],
+    ['one in which a part of its own list was chosen', 'picked', 'window.colour', 'Red'],
+    ['one whose own editor took what an agent wrote', 'noted', 'window.noted', 'Ring twice'],
+    ['one that took a key of an agent', 'pressed', 'window.keys', 'b'],
+    ['one that a script of an agent filled in', 'filled', "document.querySelector('input').value", 'Aye'],
+  ]) {
+    const stands = program(tab) > 0 ? await inPage(tab, script) : 'its program has ended'
+    check(`${what} stays`, stands === kept, stands)
+  }
+  check('one in which only a menu was opened rests', program('opened') === 0)
+  const went = browsers.state('went')
+  check(
+    'and so does one that came after the one in which something was written',
+    program('went') === 0 && went.url === `${base}/long`,
+    went.url,
+  )
 
   browsers.place('read', PANEL)
   await waitForTitle(browsers, 'read', 'Long')

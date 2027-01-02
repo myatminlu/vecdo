@@ -7,7 +7,8 @@ import { isLocal, opensInBrowser, type PressedKey } from '../shared/browser.ts'
 // of the 6.1 GB of Vecdo after half a day (2027-01-02). To slow a page down gives nothing back, only its end does.
 //
 // What somebody wrote, drew, chose or sent in a page is never lost by it, and neither is the work of a task: such a page
-// stays as it is, as every page did before. Only what was pressed open in it, like a menu, is gone when it comes back.
+// stays as it is, as every page did before. Only what was pressed in it, like a menu that is open, or what a script of an
+// agent changed besides its fields, is gone when it comes back.
 
 /**
  * How long nobody has used a page that rests, while the computer was awake: half a day of work, because a page whose dev
@@ -34,7 +35,7 @@ export interface Rest {
 export interface RestSays {
   /** Somebody pressed something in it, or in a frame of it, the user or its agent. */
   pressed: boolean
-  /** Something that was typed, chosen or dropped still stands in it. */
+  /** Something was typed, chosen or dropped in it since it came. */
   holds: boolean
   x: number
   y: number

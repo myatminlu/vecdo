@@ -446,44 +446,66 @@ export function escapeCheckScript(): string {
 })()`
 }
 
+/** What says of itself that somebody chooses with it, like in a list, a switch or a calendar that a page made itself. */
+const CHOICES = [
+  ...['option', 'listbox', 'combobox', 'radio', 'checkbox', 'switch', 'menuitemradio', 'menuitemcheckbox'],
+  ...['slider', 'spinbutton', 'gridcell'],
+]
+  .map((role) => `[role="${role}"]`)
+  .concat('[aria-pressed]')
+  .join(', ')
+
 /**
- * Notes in which fields of the page something was typed, chosen or dropped, by whoever, for `restScript`. It keeps no
- * field alive that the page threw away.
+ * Notes once something was typed, chosen or dropped in the page, by whoever, for `restScript`. That counts until the next
+ * page comes, also when the field is empty again or gone, like in a form of several steps: what was written there then
+ * stands in the page alone. An editor of its own says only `beforeinput` or `paste`, and what a script or a part of the
+ * page chose counts too, although no hand did it.
  */
 export function typedWatchScript(): string {
   return `(() => {
   const sym = Symbol.for('vecdo.typed')
   if (globalThis[sym]) return
-  const known = new WeakSet()
-  const typed = (globalThis[sym] = { fields: [], dropped: false })
-  const note = (e) => {
-    if (!e.isTrusted) return
-    if (e.type === 'drop') typed.dropped = true
-    const field = e.composedPath()[0] ?? e.target
-    if (known.has(field)) return
-    known.add(field)
-    typed.fields.push(new WeakRef(field))
-  }
-  for (const name of ['input', 'change', 'drop']) window.addEventListener(name, note, { capture: true, passive: true })
+  const typed = (globalThis[sym] = { any: false })
+  const note = () => void (typed.any = true)
+  const chooses = (e) => void (e.composedPath().some((one) => one.matches?.(${JSON.stringify(CHOICES)})) && note())
+  const hear = (names, heard) => names.forEach((name) => window.addEventListener(name, heard, { capture: true, passive: true }))
+  hear(['beforeinput', 'input', 'change', 'paste', 'cut', 'drop'], note)
+  hear(['click', 'keydown'], chooses)
 })()`
 }
 
 /**
+ * Whether a script of an agent filled in a field, which it may do without any event. Run before that script, it keeps
+ * what each field says, and `after` it, in the same page, it counts one that says something else as typed. None of that
+ * leaves the page.
+ */
+export function filledScript(after: boolean): string {
+  return `((after) => {
+  const typed = globalThis[Symbol.for('vecdo.typed')]
+  if (!typed) return
+  const isTicked = (field) => field.type === 'checkbox' || field.type === 'radio'
+  const says = (field) => (isTicked(field) ? field.checked : field.value)
+  // One that came with the script says itself what was in it at first, but a list.
+  const first = (field) => (isTicked(field) ? field.defaultChecked : (field.defaultValue ?? field.value))
+  const fields = [...document.querySelectorAll('input, select, textarea')]
+  const { said } = typed
+  if (after && said) typed.any ||= fields.some((field) => says(field) !== (said.get(field) ?? first(field)))
+  typed.said = after ? null : new Map(fields.map((field) => [field, says(field)]))
+})(${after})`
+}
+
+/**
  * What a page says before it rests (page-rest.ts): whether anybody pressed something in it, which Chromium knows also of
- * its frames, whether something that was typed or chosen still stands in it, and where it is scrolled to. Where nobody
- * watched what was typed, like before the page had loaded, something may stand there.
+ * its frames, whether something was typed or chosen in it, and where it is scrolled to. Where nobody watched what was
+ * typed, something may have been.
  */
 export function restScript(): string {
-  return `(() => {
-  const typed = globalThis[Symbol.for('vecdo.typed')]
-  const stands = (field) => Boolean(field?.isConnected && ('value' in field ? field.value : field.textContent))
-  return {
-    pressed: navigator.userActivation.hasBeenActive,
-    holds: !typed || typed.dropped || typed.fields.some((field) => stands(field.deref())),
-    x: window.scrollX,
-    y: window.scrollY,
-  }
-})()`
+  return `(() => ({
+  pressed: navigator.userActivation.hasBeenActive,
+  holds: globalThis[Symbol.for('vecdo.typed')]?.any ?? true,
+  x: window.scrollX,
+  y: window.scrollY,
+}))()`
 }
 
 /**

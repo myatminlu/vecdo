@@ -6,6 +6,7 @@ import {
   AGENT_WORLD,
   aboutScript,
   fieldScript,
+  filledScript,
   lookScript,
   pointScript,
   scrollScript,
@@ -107,7 +108,7 @@ const CHANGED =
 const takenBy = (other: string) =>
   `Nothing was clicked: "${other}" would get the click there, and not this element. Click that one, or close what is in the way first.`
 const AGAIN =
-  'Nobody had used this page for a long time, so it loaded again just now: what was open or chosen in it is not any more.'
+  'Nobody had used this page for a long time, so it loaded again just now: what was open in it, or changed by a script, is not any more.'
 const CLOSED = 'The user closed the browser of this task. Open the page again with browser_open when you need it.'
 
 /** Does what an agent asked in the page of `tab`, and answers with the page after it. */
@@ -214,6 +215,8 @@ export async function runForAgent(browsers: Browsers, tab: string, command: Brow
         )
       }
       if (field.problem) return failure(field.problem)
+      // Before the keys, because Enter may bring the next page, which has nothing of it.
+      browsers.wrote(tab)
       if (field.ready) {
         const tools = await devtools(contents)
         if (command.text === '') await press(contents, tools, 'Backspace')
@@ -225,6 +228,7 @@ export async function runForAgent(browsers: Browsers, tab: string, command: Brow
       return reply(field.chosen ? `Chose "${command.text}".` : 'Typed it.', contents)
     }
     case 'press': {
+      browsers.wrote(tab)
       const done = await press(contents, await devtools(contents), command.key)
       if (!done)
         return failure(`There is no key ${command.key}. Use a name like Enter, Escape, Tab, ArrowDown or a letter.`)
@@ -257,6 +261,8 @@ export async function runForAgent(browsers: Browsers, tab: string, command: Brow
       return reply(said, contents, false)
     }
     case 'run': {
+      const filled = (after: boolean) => inWorld(contents, filledScript(after)).catch(() => {})
+      await filled(false)
       try {
         const result: unknown = await contents.executeJavaScript(command.script, true)
         const json = result === undefined ? 'undefined' : JSON.stringify(result, null, 2)
@@ -264,6 +270,9 @@ export async function runForAgent(browsers: Browsers, tab: string, command: Brow
         return reply(text, contents, false)
       } catch (error) {
         return failure(`The script failed: ${error instanceof Error ? error.message : String(error)}`)
+      } finally {
+        // Nobody waits for it: a script that went to another page took this one with it.
+        void filled(true)
       }
     }
     case 'read': {

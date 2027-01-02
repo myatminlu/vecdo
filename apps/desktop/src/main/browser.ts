@@ -209,7 +209,7 @@ export class Browsers {
   #clock = 0
   #clockAt = Date.now()
   /**
-   * The pages that hold something which would be lost: the user wrote or drew something in them since they came, or they
+   * The pages that hold something which would be lost: somebody wrote or drew something in them since they came, or they
    * said so themselves.
    */
   readonly #holding = new Set<string>()
@@ -301,6 +301,11 @@ export class Browsers {
       contents.reload()
     })
     return true
+  }
+
+  /** An agent types, chooses or presses a key in a page, which holds that like what the user writes there. */
+  wrote(tab: string): void {
+    this.#holding.add(tab)
   }
 
   /** The pages of tasks whose agents work now, none of which rests meanwhile. */
@@ -736,13 +741,16 @@ export class Browsers {
       const watches = [{ code: escapeWatchScript() }, { code: typedWatchScript() }]
       void contents.executeJavaScriptInIsolatedWorld(AGENT_WORLD, watches).catch(() => {})
     })
-    // What the user draws or moves with the mouse held down counts as written too, also in a frame of the page.
+    // What the user draws or moves with the mouse held down counts as written too, also in a frame of the page. So does
+    // each press while the page loads, because nothing hears yet what it chose there.
     let held: { x: number; y: number } | null = null
     contents.on('input-event', (_event, input) => {
       if (input.type !== 'mouseDown' && input.type !== 'mouseMove') return
       const { x, y, modifiers = [] } = input as MouseInputEvent
-      if (input.type === 'mouseDown') held = { x, y }
-      else if (!modifiers.includes('leftbuttondown')) held = null
+      if (input.type === 'mouseDown') {
+        held = { x, y }
+        if (contents.isLoading()) this.#holding.add(tab)
+      } else if (!modifiers.includes('leftbuttondown')) held = null
       else if (held && Math.hypot(x - held.x, y - held.y) > DREW_PX) this.#holding.add(tab)
     })
     contents.on('before-input-event', (event, input) => {
@@ -751,7 +759,7 @@ export class Browsers {
         ...{ shift: input.shift, alt: input.alt },
       }
       if (input.type !== 'keyDown') return
-      if (mayWrite(press) && !isAppKey(press, mac)) this.#holding.add(tab)
+      if ((mayWrite(press) || contents.isLoading()) && !isAppKey(press, mac)) this.#holding.add(tab)
       // A key of the app that is held acts once, like ⇧⌘B, which would open and close the panel while it repeats.
       if (input.isAutoRepeat && isAppKey(press, mac)) return event.preventDefault()
       const action = pageKey(press, mac)

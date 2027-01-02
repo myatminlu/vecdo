@@ -1,3 +1,4 @@
+import type { BrowserCommand } from '@vecdo/protocol'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 // Pages of the browser that nobody uses rest: their programs end, so that they give their memory back, and they load
@@ -24,6 +25,8 @@ const fake = await vi.hoisted(async () => {
     /** What it says before it rests, and whether it says that leaving it would lose something. */
     says: unknown = { pressed: false, holds: false, x: 0, y: 0 }
     loses: unknown = false
+    /** What it says of the field into which an agent wants to type. */
+    field: unknown = { ready: true }
     frames: { osProcessId: number }[] = []
     readonly mainFrame = (() => {
       const contents = this
@@ -67,7 +70,12 @@ const fake = await vi.hoisted(async () => {
       this.scripts.push(code)
       if (code.includes('hasBeenActive')) return typeof this.says === 'function' ? this.says() : this.says
       if (code.includes('initEvent')) return typeof this.loses === 'function' ? this.loses() : this.loses
+      if (code.includes('not a field to type into')) return this.field
       return ''
+    }
+    async executeJavaScript(code: string) {
+      this.scripts.push(code)
+      return null
     }
     arrives(url: string) {
       if (this.program === 0) this.program = 2_000 + this.id + this.loads.length
@@ -142,6 +150,7 @@ vi.mock('electron', () => {
 const { runForAgent } = await import('../src/main/agent-browser.ts')
 const { Browsers, setUpBrowserSession } = await import('../src/main/browser.ts')
 const { mayWrite } = await import('../src/main/page-rest.ts')
+const { filledScript } = await import('../src/main/page-scripts.ts')
 
 const window = {
   contentView: { addChildView() {}, removeChildView() {} },
@@ -287,6 +296,7 @@ test('an agent that opens an address in it gets that one, and not the one before
 })
 
 type Page = ReturnType<typeof open>
+const agent = (command: BrowserCommand) => runForAgent(browsers, 'shop', command)
 const key = (press: Record<string, unknown>) => [
   { preventDefault() {} },
   { type: 'keyDown', code: '', meta: false, control: false, shift: false, alt: false, ...press },
@@ -306,7 +316,32 @@ const STAYS: [string, (page: Page) => void][] = [
       page.emit('input-event', {}, { type: 'mouseMove', x: 30, y: 10, modifiers: ['leftbuttondown'] })
     },
   ],
-  ['something that was typed stands in it', (page) => (page.says = { pressed: true, holds: true, x: 0, y: 0 })],
+  ['something was typed or chosen in it', (page) => (page.says = { pressed: true, holds: true, x: 0, y: 0 })],
+  ['its agent typed something in it', () => void agent({ action: 'type', ref: 'e1', text: 'Blue', submit: false })],
+  [
+    'its agent chose something in it',
+    (page) => {
+      page.field = { chosen: true }
+      void agent({ action: 'type', ref: 'e1', text: 'Blue', submit: false })
+    },
+  ],
+  ['its agent pressed a key in it', () => void agent({ action: 'press', key: 'b' })],
+  [
+    'somebody pressed something in it before it had loaded, which nobody heard',
+    (page) => {
+      page.loading = true
+      page.emit('input-event', {}, { type: 'mouseDown', x: 10, y: 10, modifiers: ['leftbuttondown'] })
+      page.loading = false
+    },
+  ],
+  [
+    'somebody chose with a key in it before it had loaded',
+    (page) => {
+      page.loading = true
+      page.emit('before-input-event', ...key({ key: 'ArrowDown' }))
+      page.loading = false
+    },
+  ],
   ['it says that something would be lost', (page) => (page.loses = true)],
   ['it does not answer, like at a question of its own', (page) => (page.says = () => new Promise(() => {}))],
   ['it stands still once it is asked whether it may go', (page) => (page.loses = () => new Promise(() => {}))],
@@ -347,12 +382,30 @@ test('a click, and keys with which somebody reads, do not hold a page', async ()
   expect(ended).toHaveLength(1)
 })
 
-test('what was written in a page holds it only until the next page comes', async () => {
+test.each([
+  ['the user', (page: Page) => page.emit('before-input-event', ...key({ key: 'a' }))],
+  ['an agent', () => agent({ action: 'type', ref: 'e1', text: 'Blue', submit: false })],
+])('what %s wrote in a page holds it only until the next page comes', async (_who, write) => {
   const page = open('shop')
-  page.emit('before-input-event', ...key({ key: 'a' }))
+  void write(page)
   await pass(5 * HOUR)
   expect(ended).toEqual([])
   page.arrives('http://localhost:3000/thanks')
+  await pass(5 * HOUR)
+  expect(ended).toHaveLength(1)
+})
+
+test('what the fields say is looked at right before a script of an agent and right after it', async () => {
+  const page = open('shop')
+  void agent({ action: 'run', script: 'its own' })
+  await pass(0)
+  expect(page.scripts.slice(-3)).toEqual([filledScript(false), 'its own', filledScript(true)])
+})
+
+test('into a field that its agent may not fill nothing was typed, so it does not hold the page', async () => {
+  const page = open('shop')
+  page.field = { secret: true }
+  void agent({ action: 'type', ref: 'e1', text: 'Blue', submit: false })
   await pass(5 * HOUR)
   expect(ended).toHaveLength(1)
 })
