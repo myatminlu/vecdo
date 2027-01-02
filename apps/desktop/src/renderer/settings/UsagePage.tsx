@@ -1,4 +1,12 @@
-import { type Account, ago, type LimitCheck, type LimitWindow, type Usage, type UsageAmount } from '@vecdo/protocol'
+import {
+  type Account,
+  ago,
+  type LimitCheck,
+  type LimitWindow,
+  saidAt,
+  type Usage,
+  type UsageAmount,
+} from '@vecdo/protocol'
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import iconDisclosure from '../assets/icon-disclosure.svg'
 import { budgetRow, clock, limitRow } from '../composer/limits.ts'
@@ -822,7 +830,7 @@ function LoginRow({
               <Limit
                 key={`${window.period}:${window.model ?? ''}`}
                 window={window}
-                at={account.info?.limitsAt ?? null}
+                at={saidAt(window, account.info?.limitsAt)}
               />
             ))
           )}

@@ -385,7 +385,7 @@ test('reviews are on at first, and only a login can review', async () => {
     fullPermission: null,
     fullAccess: FULL_ACCESS_DEFAULTS,
     ...{ autoSwitch: false, review: true, reviewer: null, cliPaths: {} },
-    ...{ cliAutoUpdate: true, cliSetupDone: false },
+    ...{ cliAutoUpdate: true, cliSetupDone: false, claudeTelemetry: true },
     ...{ goOnAtReset: true, goOnAfterRestart: true, keepAwake: true, learnPreferences: true, wakeLeads: true },
     ...{ cleanUpFinished: false, skillsOff: [] },
     ...{ askBefore: { push: true, publish: true, branch: false, backedUp: false, unread: false }, answerAfter: null },

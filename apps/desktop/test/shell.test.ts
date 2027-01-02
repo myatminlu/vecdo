@@ -11,6 +11,7 @@ import {
   branchSections,
   defaultProject,
   FROM_CURRENT,
+  isEmpty,
   isPicked,
   mergedLabel,
   modelLabel,
@@ -21,6 +22,7 @@ import {
   relativeDay,
   repositoriesLabel,
   toggleAlso,
+  usageAge,
   usageLeft,
 } from '../src/renderer/new-conversation/plan.ts'
 import { markOf } from '../src/renderer/parts/task-marks.ts'
@@ -302,12 +304,34 @@ test('days, models and what is left read like the design', () => {
   // The fullest period decides.
   expect(usageLeft(work, 'opus')).toBeCloseTo(7.4)
   expect(usageLeft(account({ info: null }), 'opus')).toBeNull()
-  // Nobody could ask for hours, like without the internet: the composer shows no number, like Accounts.
+  // Nobody could ask for hours, like without the internet: what it was, never nothing, and that it is old.
   const asked = (limitsAt: number) => account({ info: work.info && { ...work.info, limitsAt } })
   expect(usageLeft(asked(Date.now() - 5 * MINUTE), 'opus')).toBeCloseTo(7.4)
-  expect(usageLeft(asked(Date.now() - 3 * 60 * MINUTE), 'opus')).toBeNull()
+  expect(usageAge(asked(Date.now() - 5 * MINUTE), 'opus')).toBeNull()
+  const old = asked(Date.now() - 3 * 60 * MINUTE)
+  expect(usageLeft(old, 'opus')).toBeCloseTo(7.4)
+  expect(usageAge(old, 'opus')).toEqual({ at: old.info?.limitsAt, why: null })
+  const busy = { why: 'busy' as const, since: Date.now(), retryAt: null }
+  expect(usageAge(account({ info: old.info && { ...old.info, limitsProblem: busy } }), 'opus')?.why).toContain(
+    'asked too often',
+  )
+  // Never said at all, which is not the same as an account that has no limits.
+  const empty = (limitsAt: number | null) => account({ info: work.info && { ...work.info, limits: [], limitsAt } })
+  expect(usageAge(empty(null), 'opus')).toEqual({ at: null, why: null })
+  expect(usageAge(empty(Date.now()), 'opus')).toBeNull()
+  expect(usageAge(account({ info: null }), 'opus')).toBeNull()
   const key = account({ kind: 'key', budget: 20, spent: 15, info: null })
   expect(usageLeft(key, 'opus')).toBe(25)
+  expect(usageAge(key, 'opus')).toBeNull()
+  // Only what is known now holds a message up, not that nothing was left hours ago.
+  const gone = (limitsAt: number) => {
+    const limits = work.info?.limits.map((window) => ({ ...window, usedPercent: 100 })) ?? []
+    return account({ info: work.info && { ...work.info, limits, limitsAt } })
+  }
+  expect(isEmpty(gone(Date.now()), 'opus')).toBe(true)
+  expect(isEmpty(gone(Date.now() - 3 * 60 * MINUTE), 'opus')).toBe(false)
+  expect(isEmpty({ ...key, spent: 30 }, 'opus')).toBe(true)
+  expect(isEmpty(account({ info: null }), 'opus')).toBe(false)
   expect(usageLeft({ ...key, spent: 30 }, 'opus')).toBe(0)
 })
 

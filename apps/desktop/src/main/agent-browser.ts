@@ -102,8 +102,16 @@ const takenBy = (other: string) =>
   `Nothing was clicked: "${other}" would get the click there, and not this element. Click that one, or close what is in the way first.`
 const CLOSED = 'The user closed the browser of this task. Open the page again with browser_open when you need it.'
 
+/** What may press something in the page, and so open another one. */
+const PRESSES: ReadonlySet<BrowserCommand['action']> = new Set(['click', 'type', 'press', 'run'])
+
 /** Does what an agent asked in the page of `tab`, and answers with the page after it. */
-export async function runForAgent(browsers: Browsers, tab: string, command: BrowserCommand): Promise<BrowserReply> {
+export function runForAgent(browsers: Browsers, tab: string, command: BrowserCommand): Promise<BrowserReply> {
+  const work = () => does(browsers, tab, command)
+  return PRESSES.has(command.action) ? browsers.pressedByAgent(tab, work) : work()
+}
+
+async function does(browsers: Browsers, tab: string, command: BrowserCommand): Promise<BrowserReply> {
   const reply = async (said: string, contents: WebContents, look = true): Promise<BrowserReply> => {
     const page = look ? String((await inWorld(contents, lookScript()).catch(() => '')) ?? '') : ''
     const text = [said, page].filter(Boolean).join('\n\n')

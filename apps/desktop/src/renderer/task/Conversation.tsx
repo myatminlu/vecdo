@@ -95,6 +95,7 @@ import { type Origin, Viewer } from '../parts/Viewer.tsx'
 import { kindOfFile, pictureType } from '../parts/viewer.ts'
 import type { Member } from '../shell/lead.ts'
 import { keysOf } from '../shell/shortcuts.ts'
+import { useAtEnd } from './at-end.ts'
 import { BackupLine } from './BackupLine.tsx'
 import { CheckMark } from './CheckMark.tsx'
 import { ChipWords, named } from './ChipWords.tsx'
@@ -1280,27 +1281,19 @@ function keepThinkingOpen(open: boolean): void {
   }
 }
 
-/** How far from its end, in pixels, what is read still follows what comes. */
-const NEAR_END_PX = 24
-
 /** All that the agent thinks at its steps now. It follows the end, unless the user has scrolled up to read. */
 function WholeThought({ paragraphs }: { paragraphs: string[] }) {
-  const box = useRef<HTMLElement>(null)
-  const follows = useRef(true)
+  const { end } = useAtEnd()
   // biome-ignore lint/correctness/useExhaustiveDependencies: each time there is more of it
-  useLayoutEffect(() => {
-    if (box.current && follows.current) box.current.scrollTop = box.current.scrollHeight
-  }, [paragraphs.join('\n')])
+  useLayoutEffect(() => void end.look(), [paragraphs.join('\n')])
   return (
     <section
-      ref={box}
+      ref={end.box}
       className={styles.thoughtWhole}
       aria-label="What it thinks"
       // biome-ignore lint/a11y/noNoninteractiveTabindex: it scrolls, also with the keys
       tabIndex={0}
-      onScroll={({ currentTarget: { scrollHeight, scrollTop, clientHeight } }) => {
-        follows.current = scrollHeight - scrollTop - clientHeight < NEAR_END_PX
-      }}
+      onScroll={(event) => void end.scrolled(event)}
     >
       {paragraphs.map((paragraph, n) => (
         // biome-ignore lint/suspicious/noArrayIndexKey: they only come at the end

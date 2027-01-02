@@ -8,7 +8,7 @@ import type { AgentAdapter, TurnInput } from '../adapter.ts'
 import { comesNow } from '../instructions.ts'
 
 /** What an echo account can pretend to have, for work on the screens that show plans and limits. */
-const Pretend = AccountInfo.pick({ plan: true, limits: true, limitsAt: true }).partial()
+const Pretend = AccountInfo.pick({ plan: true, limits: true, limitsAt: true, limitsProblem: true }).partial()
 
 /** The plan and limits in `pretend.json` of the folder of an echo account, when there is one. */
 function pretended(home: string | null) {

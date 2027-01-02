@@ -5,6 +5,7 @@ import {
   EFFORT_NAMES,
   isPaused,
   leftNow,
+  leftWithAge,
   nextDue,
   timeWords,
   triggerWords,
@@ -113,11 +114,11 @@ function dayWords(at: number): string {
 /** What its login has left for its runs, which use a plan like every task of the user. */
 export function leftOf(store: Reads, { accountId, model }: AutomationFields, now: number): string {
   const account = store.getAccount(accountId)
-  const { left, sure } = leftNow(account, model, now)
+  const known = leftWithAge(leftNow(account, model, now), now)
   const { vecdoBot } = store.getSettings()
   const kept = vecdoBot?.on && vecdoBot.logins.includes(accountId) ? vecdoBot.keep : 0
   return [
-    left === null ? 'Not known' : `${Math.floor(left)}%${sure ? '' : ' when Vecdo last asked'}`,
+    known === null ? 'Not known' : known.replace('% left', '%'),
     ...(kept > 0 ? [`Its runs also use the ${kept}% that Vecdo Bot leaves you there`] : []),
     ...(isPaused(account, now) ? ['It is paused, so nothing runs before that ends'] : []),
   ].join('. ')

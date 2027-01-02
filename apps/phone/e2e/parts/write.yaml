@@ -1,0 +1,13 @@
+# Writes WORDS into FIELD. On a slow simulator the keyboard may go away and come again meanwhile, and the cursor with it.
+appId: dev.vecdo.phone
+---
+- retry:
+    maxRetries: 3
+    commands:
+      - tapOn:
+          id: ${FIELD}
+      - eraseText
+      - inputText: ${WORDS}
+      - extendedWaitUntil:
+          visible: ${WORDS}
+          timeout: 15000

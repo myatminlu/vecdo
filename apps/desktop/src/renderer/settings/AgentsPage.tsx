@@ -8,7 +8,7 @@ import {
   isUsedUp,
   type Settings,
 } from '@vecdo/protocol'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { AddAccount, type Kind } from '../accounts/AddAccount.tsx'
 import { BudgetField } from '../accounts/BudgetField.tsx'
 import { CliProgramAction, CliUpdateNote } from '../accounts/CliProgramAction.tsx'
@@ -53,6 +53,7 @@ import {
   startsHere,
   statusOf,
   tabName,
+  telemetryRow,
   withoutDefault,
 } from './plan.ts'
 import { Choice, FixedValue, SettingsHeading, SettingsList, SettingsRow } from './rows.tsx'
@@ -313,7 +314,7 @@ function AccountRow({
           </span>
           <span className={styles.accountDetail}>{secondLine(account)}</span>
         </span>
-        {week && <Week left={week.left} resets={week.resets} low={week.low} />}
+        {week && <Week left={week.left} resets={week.resets} low={week.low} old={week.old} />}
         <span className={styles.status}>
           {key ? (
             <>
@@ -485,12 +486,15 @@ function AccountRow({
 }
 
 /** How much of the week an account has left, with a meter, and when it starts again. */
-function Week({ left, resets, low }: { left: number; resets: string; low: boolean }) {
+function Week({ left, resets, low, old }: { left: number; resets: string; low: boolean; old: string | null }) {
   const ticks = Math.round(left / 5)
   return (
-    <span className={styles.week} title={`${left}% of this week is left${resets ? `, it ${resets}` : ''}`}>
+    <span
+      className={styles.week}
+      title={`${left}% of this week ${old ? `was left ${old}` : 'is left'}${resets ? `, it ${resets}` : ''}`}
+    >
       <span className={styles.weekTop}>
-        <span>This week</span>
+        <span>{old ?? 'This week'}</span>
         <span className={low ? styles.weekLow : styles.weekLeft}>{left}%</span>
         <span>left</span>
         {resets && <span className={styles.weekResets}>{resets}</span>}
@@ -607,6 +611,8 @@ function AgentSettings({
   }
 
   const program = custom ?? agent?.path ?? null
+  const telemetry = family === 'claude' ? telemetryRow(settings, agent) : null
+  const aboutTelemetry = useId()
   // The same words as on the page of the accounts, in the place of where the program is.
   const updating = updateNote(agent, maintenance, cliProblem)
   return (
@@ -694,6 +700,22 @@ function AgentSettings({
                 on={settings.cliAutoUpdate !== false}
                 label="Automatic CLI updates"
                 onChange={(cliAutoUpdate) => onChange({ cliAutoUpdate })}
+              />
+            }
+          />
+        )}
+        {telemetry && (
+          <SettingsRow
+            name="Usage metrics and error reports"
+            detail={<span id={aboutTelemetry}>{telemetry.detail}</span>}
+            wrap
+            control={
+              <Toggle
+                on={telemetry.on}
+                label="Let Claude Code send usage metrics and error reports"
+                about={aboutTelemetry}
+                disabled={telemetry.fixed}
+                onChange={(claudeTelemetry) => onChange({ claudeTelemetry })}
               />
             }
           />

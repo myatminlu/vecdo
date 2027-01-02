@@ -28,9 +28,9 @@ const SECRET_PATTERNS: RegExp[] = [
   /(^|\/)\.codex\/auth\.json$/,
   /(^|\/)\.gemini\/oauth_creds\.json$/,
   /(^|\/)library\/(keychains|cookies)(\/|$)/,
-  /\/(cookies|cookies\.binarycookies|login data|login data for account|web data|logins\.json|key4\.db|cookies\.sqlite)(-journal)?$/,
+  /\/(cookies|cookies\.binarycookies|login data|login data for account|(account )?web data|logins(-backup)?\.json|key4\.db|cookies\.sqlite)(-journal)?$/,
   // Tokens of more CLIs, as the re-review of the freedom fixes found.
-  /(^|\/)\.aws\/cli\/cache(\/|$)/,
+  /(^|\/)\.aws\/(cli|login|boto)\/cache(\/|$)/,
   /(^|\/)\.fly\/config\.yml$/,
   /(^|\/)\.config\/(stripe\/config\.toml|github-copilot\/(apps|hosts)\.json|doctl\/config\.yaml|netlify\/config\.json)$/,
   /(^|\/)com\.vercel\.cli\/(data\/)?auth\.json$/,
@@ -205,7 +205,7 @@ const ANYWHERE_NAMES =
 
 /** Names of files that hold secrets in some folder, which code is checked for, like 'Login Data' in that of a browser. */
 const SECRET_NAMES =
-  /^(id_(rsa|dsa|ecdsa|ed25519)(_sk)?|\.netrc|\.git-credentials|\.pgpass|\.pypirc|\.npmrc|\.yarnrc\.yml|\.my\.cnf|\.mylogin\.cnf|\.vault-token|credentials(\.json|\.toml|\.db)?|access_tokens\.db|application_default_credentials\.json|hosts\.yml|auth\.json|config\.(json|yml|yaml|toml)|config|token|\.credentials\.json|oauth_creds\.json|login\.keychain(-db)?|cookies(\.sqlite|\.binarycookies)?|login data( for account)?|web data|key4\.db|logins\.json|engine\.json|data\.db)$/i
+  /^(id_(rsa|dsa|ecdsa|ed25519)(_sk)?|\.netrc|\.git-credentials|\.pgpass|\.pypirc|\.npmrc|\.yarnrc\.yml|\.my\.cnf|\.mylogin\.cnf|\.vault-token|credentials(\.json|\.toml|\.db)?|access_tokens\.db|application_default_credentials\.json|hosts\.yml|auth\.json|config\.(json|yml|yaml|toml)|config|token|\.credentials\.json|oauth_creds\.json|login\.keychain(-db)?|cookies(\.sqlite|\.binarycookies)?|login data( for account)?|(account )?web data|key4\.db|logins(-backup)?\.json|engine\.json|data\.db)$/i
 
 /** Programs that never read the files that their words name. */
 const NEVER_READS = new Set([

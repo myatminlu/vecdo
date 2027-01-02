@@ -1,6 +1,7 @@
 import {
   type Account,
   ATTACHMENT_BYTES,
+  ago,
   type Chat,
   isPaused,
   LOW_LEFT,
@@ -23,6 +24,7 @@ import { folderOf, namesIn, shortPath } from '../../shared/paths.ts'
 import iconArrowUp from '../assets/icon-arrow-up.svg'
 import iconChat from '../assets/icon-chat.svg'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
+import iconClock12 from '../assets/icon-clock-12.svg'
 import iconRemove from '../assets/icon-close-12.svg'
 import iconCopy from '../assets/icon-copy.svg'
 import iconFile from '../assets/icon-file-14.svg'
@@ -35,6 +37,7 @@ import iconSkill from '../assets/icon-skills.svg'
 import iconCommand from '../assets/icon-terminal-14.svg'
 import iconLogin from '../assets/icon-you.svg'
 import { bridge, pathOfFile } from '../engine.ts'
+import type { UsageAge } from '../new-conversation/plan.ts'
 import { isOfShell } from '../panel/terminal-keys.ts'
 import { Menu, type MenuRow } from '../parts/Menu.tsx'
 import { AccountTile, Icon, KeyMark, PauseMark, Tile } from '../parts/parts.tsx'
@@ -195,6 +198,16 @@ export interface Picker {
 const RING_RADIUS = 5.81
 const RING_WIDTH = 2.38
 
+/** What the usage button says to a screen reader and on hover: also that nobody knows it now, since when and why. */
+export function leftWords(left: number | null, age: UsageAge | null, now = Date.now()): string {
+  if (!age) return `${Math.round(left ?? 0)}% left`
+  const was =
+    left === null
+      ? 'What is left is not known yet.'
+      : `It had ${Math.round(left)}% left${age.at === null ? '' : ` ${ago(age.at, now)} ago`}. What is left now is not known.`
+  return [was, age.why].filter(Boolean).join(' ')
+}
+
 /** Limit / Ring: what is left of the limit with the least left, from the top and clockwise. Amber when it is low. */
 export function Ring({ left, low = left <= LOW_LEFT }: { left: number; low?: boolean }) {
   const circle = 2 * Math.PI * RING_RADIUS
@@ -250,6 +263,8 @@ export interface ComposerProps {
   effort?: string | null
   /** What is left of the account, in percent, `null` while it is not known. */
   left: number | null
+  /** `left` is an old figure, or nobody knows it yet: shown with a clock and its age, never like what is left now. */
+  age?: UsageAge | null
   /** Amber: little is left, or it runs out before it resets. Without it, at most `LOW_LEFT`. */
   low?: boolean
   /** An agent works: Stop, and Send for a message that it takes in at its next step. */
@@ -341,6 +356,7 @@ export function Composer({
   model,
   effort = null,
   left,
+  age = null,
   low: lowProp,
   running = false,
   sending = false,
@@ -390,7 +406,7 @@ export function Composer({
   /** Several secrets are being kept, which a second click does not start again, also before the button says so. */
   const [keepingAll, setKeepingAll] = useState(false)
   const keepingNow = useRef(false)
-  const low = lowProp ?? (left !== null && left <= LOW_LEFT)
+  const low = age === null && (lowProp ?? (left !== null && left <= LOW_LEFT))
   /** A key costs money, so it shows dollars where a login shows a percent, also when it has no budget. */
   const money = account?.kind === 'key' ? keyLeft(account) : null
   const accountButton = useRef<HTMLButtonElement>(null)
@@ -1225,21 +1241,28 @@ export function Composer({
         {dictate?.button}
         {talk?.button}
         {instead}
-        {(left !== null || money !== null) && (
+        {(left !== null || money !== null || age !== null) && (
           <button
             key={bounces}
             ref={usageButton}
             type="button"
             className={`${styles.usage} ${low ? styles.low : ''} ${bounces > 0 ? styles.bounce : ''}`}
-            aria-label={money ? `API key: ${money}` : `${Math.round(left ?? 0)}% left`}
-            title={
-              money ? 'What is left of the budget of this API key for this month' : `${Math.round(left ?? 0)}% left`
-            }
+            aria-label={money ? `API key: ${money}` : leftWords(left, age)}
+            title={money ? 'What is left of the budget of this API key for this month' : leftWords(left, age)}
             aria-expanded={usage !== null}
             onClick={() => limits && setUsage(usage ? null : 'limits')}
           >
-            {left !== null && <Ring left={left} low={low} />}
-            <span className={styles.percent}>{money ?? `${Math.round(left ?? 0)}%`}</span>
+            {age ? (
+              <span className={styles.old}>
+                <Icon src={iconClock12} size={12} colour="currentColor" />
+              </span>
+            ) : (
+              left !== null && <Ring left={left} low={low} />
+            )}
+            <span className={age ? styles.percentOld : styles.percent}>
+              {money ?? (left === null ? '–' : `${Math.round(left)}%`)}
+            </span>
+            {age && age.at !== null && <span className={styles.age}>{`${ago(age.at)} ago`}</span>}
           </button>
         )}
         {usage && limits && account && (
