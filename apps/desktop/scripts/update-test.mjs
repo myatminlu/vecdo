@@ -320,7 +320,7 @@ try {
     } else {
       step('Restart in the sidebar, while the task works')
       await window.click('Restart')
-      await until('the question', () => window.says('1 task is working'), 15)
+      await until('the question', () => window.says('1 task is in the middle of its work'), 15)
       await window.shot('2-question.png')
       if (options.busy === 'now') await window.click('Restart now')
       else {
