@@ -1,3 +1,4 @@
+import { startedByAwk } from './awk-code.ts'
 import { type Form, form, setBy, split, type Taken, takenApart } from './line-forms.ts'
 import { isPrinted, namesSetBy } from './line-leads.ts'
 import { isPrinting, stands } from './plain-lines.ts'
@@ -147,6 +148,20 @@ const RULES: ReadonlyMap<string, Rule> = new Map<string, Rule>([
         ofSed(taken).scripts.every((script) => stands(script, literal) && isPrinting(script)),
     },
   ],
+  // Not -w, by which it writes a file, -z, which starts a program for each of these, -F and -V, which read what it looks for
+  // from one, nor -m and -Z. What it shows may have a password in it, which its reader sees.
+  [
+    'tcpdump',
+    {
+      form: form({
+        alone:
+          '--count --immediate-mode --list-data-link-types --list-interfaces --no-promiscuous-mode --number --print',
+        valued: '--buffer-size --direction --interface --snapshot-length --time-stamp-precision',
+        letters: 'AbdDefhHIKlLnNOpqStuUvxX#',
+        takes: 'BcijQrsTy',
+      }),
+    },
+  ],
   // Not -f, nor another option by which it loads a text. A word like f=/srv/a sets a variable for it.
   [
     'awk',
@@ -171,14 +186,17 @@ function ofSed(taken: Taken): { scripts: readonly string[]; files: readonly stri
 }
 
 /**
- * Whether a program of awk stands there as it is and starts nothing: no system( … ), no pipe, no function by a name that it
- * makes, and no file that it writes where programs may be.
+ * Whether a program of awk stands there as it is and each command that it starts stands in it (`startsInAwk`), and whether
+ * it writes no file where programs may be.
  */
 function isOwnAwk(program: string, literal: Call['literal']): boolean {
-  if (program === '' || !stands(program, literal)) return false
-  if (program.includes('system') || program.includes('@') || program.split('||').join('').includes('|')) return false
+  if (program === '' || !stands(program, literal) || startedByAwk(program) === null) return false
   return !(program.includes('>') && program.split('"').some((text, n) => n % 2 === 1 && mayRunLater(text)))
 }
+
+/** The commands that awk gives a shell there by its own program, for one whose words show all of them (`isShown`). */
+export const startsInAwk = (args: readonly string[]): readonly string[] =>
+  startedByAwk(takenApart(args, form({ takes: 'Fv' }))?.others[0] ?? '') ?? []
 
 /** Commands of docker that run nothing but a container as it was made. */
 const DOCKER =

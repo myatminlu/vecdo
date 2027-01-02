@@ -60,6 +60,10 @@ test('what only reads a database elsewhere needs nobody', () => {
     'sqlite3 "$D/shop.db" "select count(*) from orders" > "$OUT/count"',
     "sqlite3 shop.db 'select count(*) from orders' >> counts.txt",
     `${REDIS} --scan --pattern 'user:*'`,
+    // A row as JSON, how alike two texts are, and what PostGIS says of itself.
+    `${PSQL} -Atc 'select row_to_json(t) from (select id, name from orders) t'`,
+    `${PSQL} -Atc "select name from orders where similarity(name, 'shop') > 0.4 or levenshtein(name, 'shop') < 3"`,
+    `${PSQL} -Atc 'select postgis_full_version(), postgis_scripts_installed()'`,
   ])
     expect(titles(line), line).toEqual([])
 })
@@ -78,6 +82,13 @@ test('what only looks like reading a database is asked', () => {
     // Functions that write, and those of the project that nobody knows.
     `${PSQL} -c 'select make_refund(5)'`,
     `${PSQL} -c 'select to_trash(id) from orders'`,
+    // Those that run a statement in a text, change a setting or a file, or reach another server, beside one that reads.
+    `${PSQL} -c "select row_to_json(t) from orders t, query_to_xml('update orders set paid = true', true, true, '') x"`,
+    `${PSQL} -c "select row_to_json(t) from dblink('host=a', 'select 1') t"`,
+    `${PSQL} -c "select grouping(id), set_config('role', 'admin', false) from orders group by id"`,
+    `${PSQL} -c 'select row_to_json(t), lo_unlink(t.file) from orders t'`,
+    `${PSQL} -c 'select postgis_extensions_upgrade()'`,
+    `${PSQL} -c 'select pg_reload_conf()'`,
     `${PSQL} -c "select setval('orders_id_seq', 1)"`,
     `${PSQL} -c "select lo_export(1, '/tmp/x')"`,
     `${PSQL} -c 'select pg_terminate_backend(5)'`,

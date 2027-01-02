@@ -2,6 +2,7 @@ import { type Dirent, existsSync, lstatSync, readdirSync, readlinkSync, type Sta
 import { homedir, tmpdir, userInfo } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { DecisionCategory, Way } from '@vecdo/protocol'
+import { bareAwk } from './awk-code.ts'
 import { begunByPython, begunByScript, isStarter, isPlain as saysNoCode } from './code-starts.ts'
 import { mayRunWhatComes } from './comes-in.ts'
 import {
@@ -10108,62 +10109,6 @@ function awkPrints(args: string[], isText: (word: string) => boolean): boolean |
   if (!targets.every((target) => target === '""')) return null
   // A command that it runs is a line of its own, and what it loads may be any.
   return targets.length === 0 && !/\bsystem\b|\||@/.test(code.replaceAll('||', ''))
-}
-
-/**
- * Code of awk with "" and // in the place of its texts and its regular expressions, and without its comments. `null`
- * where Vecdo cannot tell whether a / divides or begins a regular expression, where one has a / in brackets, like [/],
- * which ends it for one awk and not for another, and where a text does not end: code could be hidden behind these.
- */
-function bareAwk(code: string): string | null {
-  let bare = ''
-  for (let n = 0; n < code.length; n++) {
-    const letter = code[n] ?? ''
-    const [goesOn] = /^\\\r?\n/.exec(code.slice(n, n + 3)) ?? []
-    if (goesOn) {
-      bare += ' '
-      n += goesOn.length - 1
-      continue
-    }
-    if (letter === '#') {
-      const end = code.indexOf('\n', n)
-      n = (end < 0 ? code.length : end) - 1
-      continue
-    }
-    const divides = letter === '/' && dividesInAwk(bare)
-    if (divides === null) return null
-    if (letter !== '"' && (letter !== '/' || divides)) {
-      bare += letter
-      continue
-    }
-    let end = n + 1
-    while (end < code.length && code[end] !== letter && code[end] !== '\n') end += code[end] === '\\' ? 2 : 1
-    const inside = code.slice(n + 1, end)
-    if (code[end] !== letter || (letter === '/' && /\[[^\]]*$/.test(inside.replace(/\\./g, '')))) return null
-    bare += letter + letter
-    n = end
-  }
-  return bare
-}
-
-/** Whether a / after this bare code of awk divides, as after a value. `null` where that cannot be told, like after `if (x)`. */
-function dividesInAwk(bare: string): boolean | null {
-  const before = bare.replace(/[ \t]+$/, '')
-  if (/(?:^|&&|\|\||[{};,(!~?:=<>\n])$/.test(before)) return false
-  if (/(?:[\]"]|\/\/|\+\+|--)$/.test(before)) return true
-  if (before.endsWith(')')) {
-    let depth = 0
-    let from = before.length - 1
-    for (; from >= 0; from--) {
-      if (before[from] === ')') depth++
-      else if (before[from] === '(' && --depth === 0) break
-    }
-    return from < 0 || /\b(?:if|while|for|switch)\s*$/.test(before.slice(0, from)) ? null : true
-  }
-  const [word] = /\w+$/.exec(before) ?? []
-  const isWordOfAwk =
-    /^(?:printf?|return|in|case|default|else|do|exit|delete|getline|next|nextfile|break|continue|BEGIN|END)$/
-  return word === undefined || isWordOfAwk.test(word) ? null : true
 }
 
 /** Programs that run a file of code that they are given, like node x.mjs or npx tsx x.ts. */

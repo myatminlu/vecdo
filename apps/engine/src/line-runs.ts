@@ -1,13 +1,14 @@
 import { posix } from 'node:path'
 import { form, IN_NAMES, IN_PLAIN, isNumber, setBy, split, takenApart } from './line-forms.ts'
-import { isPrinted, leadIn, speaksOfLead } from './line-leads.ts'
+import { isPrinted, leadIn, namesSetBy, speaksOfLead } from './line-leads.ts'
 import { inPython } from './line-python.ts'
-import { isShown, isSpread, mayRunLater } from './line-shown.ts'
+import { isShown, isSpread, mayRunLater, startsInAwk } from './line-shown.ts'
 import { mayBecomeMore, startedBy, startedIn } from './line-starts.ts'
 import { readsThere } from './over-there.ts'
 import type { Part } from './parts.ts'
 import { FIND_ALONE, FIND_VALUED } from './plain-lines.ts'
 import { type Call, callsIn, type Dialect, ownWords, programOf, SPREADS } from './shell.ts'
+import { printsNumbers } from './shell-sums.ts'
 
 // What a text runs on another computer that is not shown, for line-there.ts: the line that ssh starts there, a script that
 // goes there with it, and the code in these. Every program in it has to stand there by its name, and on the list of those
@@ -145,6 +146,29 @@ const goesElsewhere = (call: Call): boolean => {
 const OF_FIND = split('-delete -mount -nouser -nogroup -readable -writable -executable -daystart')
 const OF_FIND_VALUED = split('-printf -group -uid -gid -samefile -links -regextype')
 
+/** What starts another program only once the word behind its option is a number, and else nothing. */
+const COUNTS_FIRST = split('nsenter timeout nice ionice')
+
+/** The names to which a text gives nothing but numbers, like P of `P=$(docker inspect -f '{{.State.Pid}}' web)`. */
+function numbersIn(calls: readonly Call[]): ReadonlySet<string> {
+  const names = new Map<string, boolean>()
+  const gives = (name: string, isNumber: boolean) => names.set(name, isNumber && names.get(name) !== false)
+  for (const [at, { words }] of calls.entries()) {
+    const [first = '', ...more] = words
+    let from = at
+    while (calls[from - 1]?.inside) from--
+    const isPrintedAlone = more.length === 0 && setBy(first)?.value === '$()'
+    for (const word of words) {
+      const name = setBy(word)?.name
+      if (name !== undefined) gives(name, isPrintedAlone && printsNumbers(calls.slice(from, at)))
+    }
+    const others = namesSetBy(first, more)
+    if (others === null) return new Set()
+    for (const name of others) gives(name, false)
+  }
+  return new Set([...names].flatMap(([name, isNumber]) => (isNumber ? [name] : [])))
+}
+
 /**
  * The commands of a text that runs there. `reads`: in which language what comes in runs, once one of them runs it, and
  * `moves`: whether one of them went into another folder.
@@ -162,6 +186,7 @@ export function looksInto(
   const hides = (words: readonly string[]) => {
     hidden.add(`What ${beginningOf(words)} runs on ${host}`)
   }
+  const numbers = numbersIn(calls)
   let reads: Language | null = null
   /** Nothing has read yet what comes in. */
   let isThere = comesIn !== false
@@ -208,8 +233,12 @@ export function looksInto(
     const { words, by, values } = started
     const [program, ...args] = words
     const isFed = by.some((each) => programOf(each) === 'xargs')
+    // A value that is a number, or nothing, makes no other word the program there.
+    const isNumber = (word: string) => word.startsWith('$') && numbers.has(word.slice(1))
+    const isCounted = by.every((each) => COUNTS_FIRST.has(programOf(each)))
+    const before = isCounted ? started.before.filter((word) => !isNumber(word)) : started.before
     // A program that starts in another folder writes there, and time writes a file itself.
-    if (!by.every(isOwnStarter) || mayBecomeMore(started.before, call) || values.some(mayRunLater)) {
+    if (!by.every(isOwnStarter) || mayBecomeMore(before, call) || values.some(mayRunLater)) {
       hides(all)
       return
     }
@@ -241,6 +270,9 @@ export function looksInto(
     else if (name === 'find' && !isFed) looksIntoFind(words, call)
     else if (name === 'trap') looksIntoTrap(words, call)
     else if (!isShown(name, open, call, isFed)) hides(words)
+    else if (name === 'awk')
+      for (const line of startsInAwk(args))
+        for (const each of looksInto(line, { language: 'sh', host, moves }).hidden) hidden.add(each)
   }
 
   const looksIntoFind = (words: readonly string[], call: Call) => {

@@ -358,6 +358,13 @@ test('what the rules let run there without a question hides nothing, and only th
     ...['ssh-keygen -lf ~/.ssh/authorized_keys | wc -l', 'sar -u', 'vnstat -d', 'chage -l root', 'tmux ls'],
     ...['smartctl -a /dev/sda', 'screen -ls', 'mailq', 'pm2 ls', 'rabbitmqctl list_queues', 'openssl version'],
     ...['nsenter -t 12 -n ss -tlnp', 'sudo nsenter --target 12 --net ss -tlnp', 'docker volume inspect shop'],
+    // A value that is surely a number, or nothing.
+    ...[
+      "P=$(docker inspect --format '{{.State.Pid}}' web)\ntimeout 20 nsenter -t $P -n tcpdump -lnn -i any port 3000",
+      'P=$(pgrep -o nginx); nsenter -t $P -n ss -tlnp',
+    ],
+    // What awk starts, and a | that is none of it.
+    ...["awk '/(GET|POST)/ {n++} END {print n}' a", `awk '{n[$1]++} END {for (x in n) print n[x], x | "sort -nr"}' a`],
     ...["python3.13 -c 'print(1)'", "python3 -c 'import json' -I", "cd /tmp/x && python3 -I -c 'import json'"],
     // Code that only reads, also what it starts.
     ...["python3 -c 'import json; print(json.dumps(1))'", "python3 - <<'EOF'\nimport json\nprint(json.dumps(1))\nEOF"],
@@ -372,6 +379,18 @@ test('what the rules let run there without a question hides nothing, and only th
     ...['smartctl -s off /dev/sda', 'smartctl -t long /dev/sda', 'pm2 jlist', 'pm2 start /tmp/x.js'],
     ...['rabbitmqctl list_parameters', 'rabbitmqctl stop', 'ssh-keygen -f /tmp/x', 'chage -E 0 root'],
     ...['nsenter -t 12 -m /bin/ls', 'nsenter -t 12 -n /tmp/go.sh', 'nsenter -t $PID -n ls', 'nsenter -t 12 -a ls'],
+    // A value that may be more than a number, by what gives it or because something else does too.
+    ...[
+      'P=$(cat /tmp/x); nsenter -t $P -n ls',
+      'P="1 /tmp/go.sh"; nsenter -t $P -n ls',
+      'P=$(pgrep -a x); nsenter -t $P -n ls',
+    ],
+    ...['P=$(pgrep x); read P; nsenter -t $P -n ls', 'P=$(pgrep x); P=$1; nsenter -t $P -n ls'],
+    ...['P=$(pgrep x) Q=1; nsenter -t $P -n ls', 'P=$(pgrep x); for P in a; do nsenter -t $P -n ls; done'],
+    // Where it is nothing, another word is the program.
+    ...['P=$(pgrep x); env -u $P ls /tmp/go.sh', 'P=$(pgrep x); nsenter -t $P -n /tmp/go.sh'],
+    ...['tcpdump -w /usr/bin/ls', 'tcpdump -i any -C 1 -z /tmp/go.sh -w a', 'tcpdump -F /tmp/x'],
+    ...[`awk '{print | "/tmp/go.sh"}' a`, `awk 'BEGIN {"/tmp/go.sh" | getline x}'`, `awk '{print | $1}' a`],
     // What comes in, a value or a file is the program, or a word of it that counts.
     ...['echo a | xargs -I ls ls', 'echo stop | xargs -I ps docker ps', 'X="; /tmp/go.sh"; bash <<< "ls $X"'],
     // Code that starts something else, or in another way.

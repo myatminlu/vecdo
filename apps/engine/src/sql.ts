@@ -63,7 +63,10 @@ const READING_FUNCTIONS = new Set(
   convert_tz convert typeof printf julianday strftime strptime datetime unixepoch total likelihood likely unlikely glob
   quote randomblob zeroblob changes total_changes sqlite_version sqlite_source_id soundex today epoch epoch_ms
   read_csv read_csv_auto read_parquet read_json read_json_auto sleep pg_sleep pg_sleep_for pg_sleep_until currval lastval
-  uuidv4 uuidv7 variance stddev any_value median first last`.split(/\s+/),
+  uuidv4 uuidv7 variance stddev any_value median first last row_to_json num_nulls num_nonnulls grouping similarity
+  word_similarity strict_word_similarity levenshtein unaccent pg_walfile_name pg_options_to_table postgis_version
+  postgis_full_version postgis_lib_version postgis_lib_build_date postgis_scripts_installed postgis_geos_version
+  postgis_proj_version postgis_libxml_version`.split(/\s+/),
 )
 
 /**
