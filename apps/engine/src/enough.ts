@@ -312,12 +312,13 @@ export class SaidEnough {
    */
   press(chatId: string, on: boolean, asked?: number): Chat {
     const chat = this.#store.getChat(chatId)
-    const stands = this.#store.stopOf(chatId)
     if (asked !== undefined) {
-      if (stands?.asks?.at === asked) this.leaves(chatId)
+      if (this.#store.stopOf(chatId)?.asks?.at === asked) this.leaves(chatId)
       return this.#store.getChat(chatId)
     }
-    const holds = stands ?? endIn(this.#store.enoughKept(chatId))
+    const kept = this.#store.enoughKept(chatId)
+    // It holds also while its agent just answers what they wrote there since.
+    const holds = holdsStill(kept) ? kept : null
     if (on ? this.isMarked(chatId) : !holds) return chat
     if (!on && holds) this.#undo(chat, holds)
     else {
@@ -1137,8 +1138,9 @@ export class SaidEnough {
     const isOwn = before !== undefined && !before.how && !isAsked && from.length === 0
     const isAgain = isOwn && !before.untold
     const unheard = isOwn ? [] : this.#unheard(id, kept.at)
-    // One that the chat had not said yet is taken back without a word.
-    const isSaid = !untold || said !== undefined || unheard.length > 0
+    // One that the chat had not said yet is taken back without a word. But of one after which they wrote there, a line may
+    // say that it holds, which an Undo before this one left (`asBefore`).
+    const isSaid = !untold || said !== undefined || (kept.from ?? []).length > 0 || unheard.length > 0
     if (earlier) {
       // An agent that answers them right now goes on with that, and at its end it is read as in any chat.
       const answers = kept.is === 'asked' && lastTurn?.status === 'running'

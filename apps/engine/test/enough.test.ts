@@ -461,6 +461,16 @@ const LETS: [string, (world: World, chatId: string) => Promise<unknown>][] = [
   ],
   ['taking it back', async ({ enough }, chatId) => enough().press(chatId, false)],
   [
+    'taking it back while its agent just answers what they asked there',
+    async ({ wrote, enough, ends, read }, chatId) => {
+      const turn = wrote(chatId, 'What did you change?')
+      enough().press(chatId, false)
+      await ends(turn)
+      // They have said it, so nobody has to find out whether their question asked for work.
+      expect(read.asked).toEqual([])
+    },
+  ],
+  [
     'words to Vecdo Bot that ask for work there',
     async ({ says, read, wrote, enough, botId, ends, answers }, chatId) => {
       says.asked.push({ says: 'yes' }, { says: 'yes' })
@@ -1750,7 +1760,8 @@ test('an end that holds there still is taken back with one more Undo, and the sa
   await settled()
   expect(statesOf(first, second)).toEqual(['waiting', 'waiting'])
   expect(mayBegin(chatId)).toEqual(ALL)
-  expect(lines(chatId).slice(0, 3)).toEqual([ended, MARKED, TAKEN_BACK])
+  // The line before the last one says that it is over, so that one may not be the newest any more.
+  expect(lines(chatId)).toEqual([ended, MARKED, TAKEN_BACK, expect.stringMatching(/^You opened the work here again\./)])
 })
 
 test.each(KINDS)(
@@ -1993,6 +2004,14 @@ test.each(HELD.flatMap(([kind, stops]) => MEANWHILE.map(([when, goesOn]) => [kin
     expect(said.slice(0, -1)).toEqual(marked)
     expect(said.at(-1)).toMatch(isOpen ? /is open again/ : /(goes on by itself until|goes on only when) you/)
     expect(said.filter((line) => line.includes('is open again'))).toHaveLength(isOpen ? 1 : 0)
+    // One more takes back what they had done before that as well, until nothing holds there, and the chat says each.
+    for (let more = said.length; more < said.length + 2 && mayBegin(chatId).length < ALL.length; more++) {
+      enough().press(chatId, false)
+      await settled()
+      expect(lines(chatId)).toHaveLength(more + 1)
+    }
+    expect(mayBegin(chatId)).toEqual(ALL)
+    expect(lines(chatId).at(-1)).toMatch(/(is open|work here|go on) again/)
   },
 )
 

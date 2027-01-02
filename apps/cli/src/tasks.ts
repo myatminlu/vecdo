@@ -384,6 +384,8 @@ async function leftIn(client: EngineClient, chatIds: string[], own: string): Pro
   }
 }
 
+const CUT_OFF = 'What was cut off does not start by itself.'
+
 /**
  * The user marks a task as done as it is, or takes that back with `on: false`, like with the button of the app: its
  * checks, its review and its fixes end, and nothing goes on there by itself. Gives what to say.
@@ -418,14 +420,12 @@ export async function endTask(
       if (why) throw new Error(why)
     }
     const all = below.length > 0 ? `${name} and ${splitOff(below.length)} are as they were` : `${name} is as it was`
-    return `${all} before. What was cut off does not start by itself.`
+    return `${all} before. ${CUT_OFF}`
   }
   await client.request('chat.enough', { id: chat.id, on })
-  // While its agent still ends a step, or where nothing says that they stopped it, only the engine knows whether it was.
+  // Only the engine knows whether they had stopped it before that too, or at all, so this does not say that it is open.
   const rests = enough !== undefined || goOn !== undefined || now.status === 'stopped' || now.status === 'paused'
-  return rests && now.status !== 'running'
-    ? `The work of ${name} is open again. What was cut off does not start by itself.`
-    : `The work of ${name} is open.`
+  return `${name} is as it was before.${rests && now.status !== 'running' ? ` ${CUT_OFF}` : ''}`
 }
 
 /** Under a list with work that they stopped and that would have to go on: how each answer is given. */

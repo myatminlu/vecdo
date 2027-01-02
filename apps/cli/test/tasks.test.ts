@@ -311,17 +311,15 @@ test('"vecdo enough" marks one task as done, says what stays as it is, and takes
   }
   const enough = { at: 7, left: [] }
   // By its time, so that it takes back nothing else, and also where they had stopped or ended it before that.
-  expect(await says(false, { enough }, {})).toEqual({
-    said: 'login is as it was before. What was cut off does not start by itself.',
-    asked: [{ chats: [{ id: 'login', at: 7 }] }],
-  })
-  const open = { said: 'The work of login is open again. What was cut off does not start by itself.' }
+  const said = 'login is as it was before. What was cut off does not start by itself.'
+  expect(await says(false, { enough }, {})).toEqual({ said, asked: [{ chats: [{ id: 'login', at: 7 }] }] })
   for (const rests of [{ status: 'stopped' }, { enough: { ...enough, now: true } }] as const)
-    expect(await says(false, rests)).toEqual({ ...open, asked: [{ id: 'login', on: false }] })
-  // Where no chat says that, like while its agent ends the step after which it would rest, only the engine knows it.
+    expect(await says(false, rests)).toEqual({ said, asked: [{ id: 'login', on: false }] })
+  // Where no chat says that, like while its agent ends the step after which it would rest, or answers them in work that
+  // they had ended, only the engine knows it. So it is never told as open: they may have stopped it before that too.
   for (const status of ['running', 'finished'] as const)
     expect(await says(false, { status })).toEqual({
-      ...{ said: 'The work of login is open.', asked: [{ id: 'login', on: false }] },
+      ...{ said: 'login is as it was before.', asked: [{ id: 'login', on: false }] },
     })
   // To the question whether it goes on it is the other answer, which the terminal recommends there.
   expect(await says(true, { enough, goOn: { why: 'The checks of #12 failed.', at: 7 } })).toEqual({
