@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { PERMISSION } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { Store } from '../src/store.ts'
+import { VecdoBot } from '../src/vecdo-bot.ts'
 import { BOT_TOOLS, BOT_WRITES, CARD_TOOL } from '../src/vecdo-bot-words.ts'
 import { isEnd, temporaryRepository, textOf } from './helpers.ts'
 import { pretendEyes } from './pretend-computer.ts'
@@ -511,6 +512,21 @@ test('after the computer slept, a standstill that the bot was told of is no new 
   await woken(2)
   expect(rows()).toEqual(['sent', 'sent'])
   await tell('Thanks')
+})
+
+test('what worked before the computer slept does not stand still for who asks before the clock is looked at again', async () => {
+  const asks = vi.spyOn(VecdoBot.prototype, 'stands')
+  const delays = { tickMs: HOUR, stuckMs: 6 * MINUTE, sleptMs: 90_000 }
+  const { plan, task, has, clock } = await setup({ delays })
+  plan.tasks.set('Wait', works)
+  await task('Wait', 'Wait here')
+  const { lastTurn } = await has('Wait', 'running')
+  // How each task stands is worked out with it (task-states.ts), whenever something changes.
+  await vi.waitFor(() => expect(asks).toHaveBeenCalled(), PATIENTLY)
+  const bot = asks.mock.contexts[0] as VecdoBot
+  asks.mockRestore()
+  clock.ahead += 3 * HOUR
+  expect(bot.stands(lastTurn.id)).toBeNull()
 })
 
 test('turned off and on again, it is told of the questions that wait, but of none twice', async () => {
