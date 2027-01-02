@@ -14,6 +14,7 @@ import {
 } from 'react'
 import { isLow } from '../accounts/plan.ts'
 import { lessMotion } from '../appearance/prefs.ts'
+import { showPart } from '../board/SideHead.tsx'
 import { openPart, useSideView } from '../board/side-view.ts'
 import { uploadsOf } from '../composer/attachments.ts'
 import { Composer, type Picker } from '../composer/Composer.tsx'
@@ -43,7 +44,6 @@ import { DecisionCard } from '../task/DecisionCard.tsx'
 import { Earlier, KeepsPlace, nearsStart } from '../task/Earlier.tsx'
 import { type ChatPreview, OpenPreview } from '../task/file-preview.ts'
 import { foldsNow, isFolded, setFolds, settled, useFolds, withFold } from '../task/fold.ts'
-import { answeredSince, useAllKept } from '../task/left-answers.ts'
 import { useNames } from '../task/names.ts'
 import { sendingBlocks } from '../task/on-its-way.ts'
 import { Locator } from '../task/paths.ts'
@@ -54,7 +54,7 @@ import { blocksAfter, knownOf, transcript } from '../task/transcript.ts'
 import { useNewPart } from '../task/useNewPart.ts'
 import { type Way, WayButton } from '../task/WayButton.tsx'
 import { freshSince, withWakesFolded } from '../task/wakes.ts'
-import { AwayCard } from './AwayCard.tsx'
+import { AwayPart } from './AwayPart.tsx'
 import { Board } from './Board.tsx'
 import { BotConversation } from './BotConversation.tsx'
 import { BotCharacter } from './BotMood.tsx'
@@ -78,7 +78,7 @@ import { openSetUp } from './setting-up.ts'
 import { SET_UP } from './setup.ts'
 import { useBotMentions } from './useBotMentions.ts'
 import { useComputer } from './useComputer.ts'
-import { useBeginsAt, useWhileAway } from './useWhileAway.ts'
+import { isSoon, useAskedAway } from './useWhileAway.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 const openLink = (url: string) => (bridge ? void bridge.open(url) : void window.open(url, '_blank', 'noopener'))
@@ -230,13 +230,22 @@ export function BotPage(props: PageProps) {
     onBoard?.(room ? false : null)
     requestAnimationFrame(() => focusComposer(false, page.current))
   }
-  /** Shows what needs the user beside the chat, with the keys on the first of it. */
-  const see = () => {
-    openPart('needs', true)
+  /** The list of all parts shows beside the chat, in a narrow window over it. */
+  const showParts = () => {
     if (tabShown) onPages?.((now) => showPage(now, null))
     if (!board) onBoard?.(true)
-    requestAnimationFrame(() => page.current && showNeeds(page.current))
   }
+  /** Shows what needs the user there, with the keys on the first of it. */
+  const see = () => {
+    openPart('needs', true)
+    showParts()
+    requestAnimationFrame(() => showPart(page.current?.querySelector<HTMLElement>('[data-part="needs"]') ?? null))
+  }
+  const askedAway = useAskedAway()
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once for each time that they asked for it
+  useEffect(() => {
+    if (isSoon(askedAway)) showParts()
+  }, [askedAway, room])
   /** What happens in the chat: when that is under the tabs it comes back first, because nothing there takes the keys. */
   const inChat = (then: () => void) => {
     if (!covered) return then()
@@ -353,6 +362,13 @@ export function BotPage(props: PageProps) {
                       onBoard={onOpenBoard}
                       boardHas={boardHas}
                     />
+                    <AwayPart
+                      client={client}
+                      bot={bot}
+                      workspaces={workspaces}
+                      onOpenTask={onOpenTask}
+                      onSee={props.onSeeLog}
+                    />
                     <Board
                       bot={bot}
                       handed={handed}
@@ -377,19 +393,6 @@ export function BotPage(props: PageProps) {
 
 const NO_NOTES: string[] = []
 
-/** The keys go to the first task that needs the user, and all of these light up for a moment, so that the eye finds them. */
-function showNeeds(page: HTMLElement) {
-  const part = page.querySelector<HTMLElement>('[data-part="needs"]')
-  if (!part) return
-  part.scrollIntoView?.({ block: 'nearest' })
-  const first = part.querySelector<HTMLElement>('[data-card]') ?? part.querySelector<HTMLElement>('button')
-  first?.focus()
-  const { lit } = styles
-  if (!lit) return
-  part.classList.add(lit)
-  part.addEventListener('animationend', () => part.classList.remove(lit), { once: true })
-}
-
 function BotChat({
   state,
   data,
@@ -402,7 +405,6 @@ function BotChat({
   onOpenSkill,
   onOpenProject,
   onSettings,
-  onSeeLog,
   onNote,
   notes,
   onSee,
@@ -548,14 +550,7 @@ function BotChat({
     const own = cutIn === null ? [] : known.filter(({ turnId }) => turnId === cutIn)
     return new Set(notAnswered(own).map(({ seq }) => String(seq)))
   }, [cutIn, known])
-  const answers = useAllKept()
-  const happened = useWhileAway(client, bot, (workspaceId, at) =>
-    chats.some((one) => one.workspaceId === workspaceId && answeredSince(answers, one.id, at)),
-  )
-  const card = useRef<HTMLElement>(null)
-  useBeginsAt(end, card, { ...happened, ready: blocks.length > 0 || chat?.lastSeq === 0 })
-  const nothing = withSending.length === 0 && events.length === 0 && chat?.lastSeq === 0
-  const empty = nothing && !happened.away
+  const empty = withSending.length === 0 && events.length === 0 && chat?.lastSeq === 0
 
   const toLatest = () => end.toEnd(lessMotion() ? 'auto' : 'smooth')
   const stop = useSteady(() => {
@@ -586,7 +581,6 @@ function BotChat({
     const sent = end.sending()
     await client.write(params)
     sent()
-    happened.fold(true)
   }
   const send = () => {
     const message = outgoing(text)
@@ -596,15 +590,11 @@ function BotChat({
     setProblem(null)
     if (!pressOnce()) return
     end.follow()
-    const { folded, fold } = happened
-    fold(true)
-    const went = sendAway(draftKey, { text, reply, about: null, to: null }, async (id) => {
+    void sendAway(draftKey, { text, reply, about: null, to: null }, async (id) => {
       // A choice that was just made counts for this message already.
       await choosing.current
       await say(id, message, null, reply && replyToOf(reply, chatId))
     })
-    // Not sent: they still see all of what happened.
-    void went.then((sent) => sent || folded || fold(false))
   }
   const goOn = useSteady(() => {
     if (!pressOnce()) return
@@ -772,17 +762,6 @@ function BotChat({
               newLine={news.inChat}
             />
           </KeepsPlace>
-          {happened.away && (
-            <AwayCard
-              ref={card}
-              away={happened.away}
-              folded={happened.folded}
-              onFold={happened.fold}
-              onGotIt={happened.gotIt}
-              onOpenTask={onOpenTask}
-              onSee={onSeeLog}
-            />
-          )}
           {readProblem && <p className={styles.problem}>{readProblem}</p>}
         </div>
       )}

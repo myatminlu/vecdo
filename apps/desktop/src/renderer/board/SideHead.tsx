@@ -44,3 +44,15 @@ export const Arrow = () => (
     <Icon src={iconDisclosure} size={12} colour="currentColor" />
   </span>
 )
+
+/** The keys go to the first thing of a part, and all of it lights up for a moment, so that the eye finds it. */
+export function showPart(part: HTMLElement | null): void {
+  if (!part) return
+  part.scrollIntoView?.({ block: 'nearest' })
+  const first = part.querySelector<HTMLElement>('[data-card]') ?? part.querySelector<HTMLElement>('button')
+  first?.focus()
+  const { lit } = styles
+  if (!lit) return
+  part.classList.add(lit)
+  part.addEventListener('animationend', () => part.classList.remove(lit), { once: true })
+}

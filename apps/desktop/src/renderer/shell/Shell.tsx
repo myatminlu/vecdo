@@ -121,6 +121,7 @@ import { UsagePage } from '../settings/UsagePage.tsx'
 import { VecdoBotPage } from '../settings/VecdoBotPage.tsx'
 import { VoicePage } from '../settings/VoicePage.tsx'
 import { type EngineData, useBrowsed, useEngineData } from '../state/engine-state.ts'
+import { useSaysHere } from '../state/here.ts'
 import { LinkedTasks, OpensTask } from '../state/linked-tasks.ts'
 import { Pulls } from '../state/pulls.ts'
 import { useLists, useSame, useStable } from '../state/same.ts'
@@ -1080,6 +1081,8 @@ export function Shell({
   }
 
   useNotifications(state, everything, show)
+  // An engine from before it knew this says nothing of when they came back.
+  useSaysHere(client, bot?.away?.back !== undefined)
   // With what a new task starts, as "New conversation" shows it first.
   const starts = useMemo(() => startChoice(data.accounts, data.settings), [data.accounts, data.settings])
   const voice = useVoice(client, data.settings?.voice, {
