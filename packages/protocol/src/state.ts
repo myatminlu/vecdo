@@ -76,6 +76,11 @@ export const TaskState = z.object({
   stays: WaitsYours.optional().catch(undefined),
   /** How many things its answer only mentions, which nobody has to do. */
   notes: z.int().positive().optional(),
+  /**
+   * Of one that is done: the user ended it themselves (`Chat.enough`), as it was, so that it never looks like one whose
+   * agent has finished everything.
+   */
+  byUser: z.literal(true).optional().catch(undefined),
 })
 export type TaskState = z.infer<typeof TaskState>
 

@@ -1,6 +1,6 @@
 import { type Chat, type Turn, type TurnEvent, TurnReviews } from '@vecdo/protocol'
 import type { KnownPull, Store } from './store.ts'
-import { inLine } from './vecdo-bot-lines.ts'
+import { count, inLine } from './vecdo-bot-lines.ts'
 import { isOver, nameOf } from './vecdo-bot-pulls.ts'
 import type { Trees } from './workspaces.ts'
 
@@ -17,8 +17,9 @@ export interface LeftParts {
   /** Its files before a turn and now, `null` when nobody knows. */
   before(workspaceId: string, turnId: string): Promise<Trees | null>
   now(workspaceId: string): Promise<Trees | null>
-  /** Whether it has commits or changes of its own in its folders. */
+  /** Whether it has commits or changes of its own in its folders, and how many files there are not committed. */
   hasWork(workspaceId: string): Promise<boolean>
+  openFiles(workspaceId: string): Promise<number>
   /** Whether Vecdo has something to check in it by itself. */
   hasChecks(workspaceId: string): boolean
 }
@@ -30,10 +31,14 @@ export const isSame = (before: Trees, now: Trees): boolean =>
 /** Whether an agent was in the middle of something when its turn ended. */
 const wasCutOff = ({ status }: Pick<Turn, 'status'>): boolean => status !== 'finished' && status !== 'running'
 
-/** `serious`: what its review found that nobody saw fixed, when it loses data, opens or breaks something. */
+/**
+ * `serious`: what its review found that nobody saw fixed, when it loses data, opens or breaks something. `files`: how many
+ * of its files are in no commit.
+ */
 export interface LeftAsItIs {
   left: string[]
   serious: string | null
+  files: number
 }
 
 /** What stays as it is in a chat. The last turn may still run, when only its end is left to be written. */
@@ -44,12 +49,13 @@ export async function leftAsItIs(parts: LeftParts, chat: Chat): Promise<LeftAsIt
   const turns = parts.store.lastTurns(chat.id, TURNS_BACK)
   const [last] = turns
   const { said, serious } = computer ? NOTHING : await unverified(parts, chat, turns)
+  const files = git && !computer ? await parts.openFiles(workspaceId) : 0
   const left = [
     ...(last && wasCutOff(last) ? ['its agent had not finished'] : []),
     ...said,
-    ...(git && !computer ? await unmerged(parts, workspaceId) : []),
+    ...(git && !computer ? await unmerged(parts, workspaceId, files) : []),
   ]
-  return { left, serious }
+  return { left, serious, files }
 }
 
 type Unverified = { said: string[]; serious: string | null }
@@ -120,12 +126,13 @@ function looks(events: readonly TurnEvent[]): Looks {
   return { checks: is ?? (checks.size > 0 ? 'passed' : null), review: reviewed !== null, said, serious }
 }
 
-/** What is not in the branch that it is for. */
-async function unmerged(parts: LeftParts, workspaceId: string): Promise<string[]> {
+/** What is not in the branch that it is for, or in no commit at all, which is so of `files`. */
+async function unmerged(parts: LeftParts, workspaceId: string, files: number): Promise<string[]> {
   const pulls = parts.pullsOf(workspaceId)
+  const notCommitted = files > 0 ? [`${count(files, 'file')} ${files === 1 ? 'is' : 'are'} not committed`] : []
   const open = pulls.filter((pull) => !isOver(pull))
-  if (open.length > 0)
-    return open.map((pull) => {
+  if (open.length > 0) {
+    const said = open.map((pull) => {
       const { state, conflicts } = pull
       const has = [
         ...(state === 'red' ? ['its checks failed'] : state === 'running' ? ['its checks still run'] : []),
@@ -133,7 +140,9 @@ async function unmerged(parts: LeftParts, workspaceId: string): Promise<string[]
       ]
       return [`${nameOf(pull)} is not merged`, ...has].join(', and ')
     })
+    return [...said, ...notCommitted]
+  }
   // What came after one that was merged nobody can tell from here without asking GitHub.
-  if (pulls.some(({ state }) => state === 'merged') || !(await parts.hasWork(workspaceId))) return []
-  return ['its changes are only in its branch']
+  const isIn = pulls.some(({ state }) => state === 'merged') || !(await parts.hasWork(workspaceId))
+  return [...(isIn ? [] : ['its changes are only in its branch']), ...notCommitted]
 }

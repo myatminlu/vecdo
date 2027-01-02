@@ -60,7 +60,15 @@ test('a chat that nothing shows any more is not followed, and showing it again b
   // Shown: the task is open, and its events come as they happen.
   const drawn = vi.fn()
   let hide = state.subscribeEvents(chat.id, drawn)
+  // What the window says of the chat has all of what came in it: one that has ended has its end, in the same drawing.
+  const ended: number[] = []
+  const unsubscribe = state.subscribe(() => {
+    if (state.get().chats[0]?.status === 'finished') ended.push(state.events(chat.id).filter(isEnd).length)
+  })
   await say('1')
+  await turnsEnded(1)
+  expect(ended[0]).toBe(1)
+  unsubscribe()
   await vi.waitFor(() => expect(state.events(chat.id).filter(isEnd)).toHaveLength(1), SLOW)
   const first = state.events(chat.id)
 
