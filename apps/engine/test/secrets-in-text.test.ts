@@ -159,8 +159,11 @@ test('what may be one holds its writer up once, and what is one always does', ()
   heard.tells('chat', [maybe, sure])
   // What the same answer wanted besides, before anybody could read that, does not go by it.
   expect(heard.unheard('chat', [maybe, sure])).toEqual([maybe, sure])
+  const asked = Date.now()
   vi.advanceTimersByTime(5_000)
   expect(heard.unheard('chat', [maybe, other, sure])).toEqual([other, sure])
+  // Nor does it once Vecdo had looked for long: it counts when the answer wanted that.
+  expect(heard.unheard('chat', [maybe, other, sure], asked)).toEqual([maybe, other, sure])
   // Nobody else has heard of it.
   expect(heard.unheard('another', [maybe])).toEqual([maybe])
   for (let n = 0; n < 200; n++) heard.tells(`chat ${n}`, [maybe])

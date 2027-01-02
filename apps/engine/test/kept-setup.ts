@@ -21,7 +21,8 @@ export const git = (cwd: string, ...args: string[]) =>
 export function commitIn(folder: string, name: string): string {
   writeFileSync(join(folder, `${name}.txt`), `${name}\n`)
   git(folder, 'add', `${name}.txt`)
-  git(folder, 'commit', '--quiet', '-m', name)
+  // Also in a folder whose own git is the history that Vecdo has of it, which knows nobody.
+  git(folder, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--quiet', '-m', name)
   return git(folder, 'rev-parse', 'HEAD')
 }
 

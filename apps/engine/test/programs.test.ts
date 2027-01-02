@@ -125,16 +125,20 @@ const PROGRAM_NAMES = new Set([
  * (`full-permission.ts`), to show in Vecdo what one would open in another app (`open-here.ts`), to tell whether one can
  * be tried in the guard first (`tried.ts`) or whether it only asks for a list, which the engine then looks up with a
  * program by its whole path (`lists-here.ts`), to tell what a script loads (`script-loads.ts`) and where a step goes
- * (`step-names.ts`, `goes-where.ts` and `shell-values.ts`), and to tell what all of a line runs and whether it only looks,
- * for those who read it (`lines-read.ts`), with the names of programs in them: they start none.
+ * (`step-names.ts`, `goes-where.ts`, `shell-values.ts` and `pushes.ts`), and to tell what all of a line runs and whether it
+ * only looks, for those who read it (`lines-read.ts`), what comes in from elsewhere with it (`comes-in.ts`) and what code in
+ * it starts (`code-starts.ts`), with the names of programs in them: they start none.
  */
 const READS_COMMANDS = new Set([
   ...['open-here.ts', 'policy.ts', 'shell.ts', 'databases.ts', 'secret-paths.ts', 'full-permission.ts'],
   ...['powershell.ts', 'tried.ts', 'step-names.ts', 'goes-where.ts', 'shell-values.ts'],
   ...['lists-here.ts', 'over-there.ts', 'shell-sums.ts', 'script-loads.ts'],
   ...['line-files.ts', 'line-gets.ts', 'line-names.ts', 'line-reader-words.ts', 'line-shown.ts', 'line-there.ts'],
-  ...['plain-lines.ts'],
+  ...['plain-lines.ts', 'changes-there.ts', 'code-starts.ts', 'comes-in.ts', 'in-container.ts', 'pushes.ts'],
+  ...['shell-words.ts'],
 ])
+/** What loads a module by a name that the code gives it. */
+const LOADS_BY_NAME = new Set(['require', 'createRequire', 'getBuiltinModule', 'process', 'globalThis', 'eval'])
 
 test('the engine starts no program by its name, only by a whole path', () => {
   const problems: string[] = []
@@ -183,8 +187,15 @@ test('the engine starts no program by its name, only by a whole path', () => {
     }
     // Only so, so that every start is seen here: no `import * as`, default import, `import()`, `require()` or export of
     // these modules, through which the engine could start programs under names that this test does not know.
+    const loadsByName = tokens.some(
+      ({ kind, value }, at) =>
+        kind === 'name' && (LOADS_BY_NAME.has(value) || (value === 'import' && tokens[at + 1]?.value === '(')),
+    )
     tokens.forEach((token, at) => {
       if (token.kind !== 'text' || !MODULES.includes(token.value)) return
+      // What reads the commands of agents looks for that name in their code, and can load nothing by one itself.
+      const stands = !['from', 'import'].includes(tokens[at - 1]?.value ?? '')
+      if (stands && READS_COMMANDS.has(name) && !loadsByName) return
       // The `import` or `export` of `… from '<module>'`, none for `import('<module>')` or `require('<module>')`.
       let start = tokens[at - 1]?.value === 'from' ? at - 2 : -1
       while (start >= 0 && !['import', 'export'].includes(tokens[start]?.value ?? '')) start--

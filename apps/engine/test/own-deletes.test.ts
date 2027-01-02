@@ -1,5 +1,6 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 import { expect, test } from 'vitest'
 import { concernsOf } from '../src/policy.ts'
 import { givesNotes } from '../src/temporaries.ts'
@@ -8,6 +9,9 @@ import { temporaryFolder } from './helpers.ts'
 // With Full access nothing holds a command, so what it deletes outside the folders of its task is asked. What it deletes
 // in them, or in the temporary folders, is not, in all the ways in which agents write that. A place that the line does
 // not say for sure is none of these.
+
+// On each computer, as where a guard gives an agent one: in sh of Windows it is this one.
+process.env.TMPDIR ??= process.platform === 'win32' ? '/tmp' : tmpdir()
 
 /** What is asked about deleting, with Full access. */
 function deletesIn(folder: string) {
@@ -60,7 +64,7 @@ test('the notes of a task are its own, and those of another one are not', () => 
   const folder = temporaryFolder()
   const asked = deletesIn(folder)
   expect(asked('rm -rf /srv/notes/one/wip; ls')).toEqual(['Delete files?'])
-  givesNotes(folder, ['/srv/notes/one'])
+  givesNotes(folder, [resolve(folder, '/srv/notes/one')])
   expect(asked('rm -rf /srv/notes/one/wip; ls')).toEqual([])
   expect(asked('rmdir /srv/notes/one/wip && ls')).toEqual([])
   for (const line of ['rm -rf /srv/notes/two/wip', 'rm -rf /srv/notes/one/../two', 'rm -rf /srv/notes/one-more'])

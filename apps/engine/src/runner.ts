@@ -1292,6 +1292,7 @@ export class Runner {
         about?: string | null,
         shell?: Dialect,
       ): Promise<Permission> => {
+        const asked = Date.now()
         const isThere = this.#decisions.whileThere(turn)
         // Where nobody says it, it is judged as in the folder of the task, but counts as nothing that ran there.
         const folder = said ?? undefined
@@ -1300,7 +1301,7 @@ export class Runner {
         if (instead) return { allowed: false, message: instead.message }
         const waits = this.waitsForUser(turn, command, said)
         if (waits) return { allowed: false, message: waits }
-        const leaks = readOnly ? null : await this.leaksInPush(turn, command, paths, folder, shell)
+        const leaks = readOnly ? null : await this.leaksInPush(turn, command, paths, folder, shell, asked)
         if (leaks) return { allowed: false, message: leaks }
         return this.#decisions.permit(turn, command, paths, said, about, mode, shell, !unguarded, isThere)
       },
@@ -2880,6 +2881,7 @@ export class Runner {
   /**
    * What an agent hears in place of a push with which a password or a key in such a document would reach a server, also of
    * one that it wants to run outside the guard. `null`: there is none, or none that its agent has not looked at already.
+   * `asked`: when it wanted that.
    */
   async leaksInPush(
     turn: Turn,
@@ -2887,10 +2889,11 @@ export class Runner {
     folders: string[],
     folder?: string,
     shell?: Dialect,
+    asked = Date.now(),
   ): Promise<string | null> {
     if (!this.#docs?.isWriting(turn.chatId)) return null
     if (!concernsOf(command, folders, folder, 0, false, shell).some(isPush)) return null
-    const found = this.#docs.unheard(turn.chatId, await this.#secretsInDocs(turn))
+    const found = this.#docs.unheard(turn.chatId, await this.#secretsInDocs(turn), asked)
     if (found.length === 0) return null
     this.#docs.tells(turn.chatId, found)
     return docsBeforePush(found)

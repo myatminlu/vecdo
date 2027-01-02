@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { type AccountInfo, type Decision, PERMISSION, type Turn } from '@vecdo/protocol'
 import { expect, onTestFinished, test } from 'vitest'
@@ -274,6 +274,9 @@ posix('a no of Vecdo Bot is one to exactly this line, and what it only left to t
     expect([state, (await look(READ))?.passes.size]).toEqual([state, 0])
   }
 })
+
+// On each computer, as where a guard gives an agent one.
+process.env.TMPDIR ??= tmpdir()
 
 posix('what Vecdo cannot tell of deleting they tell, and no more once the user refused such a question', async () => {
   const line = 'N=$(basename "$PWD"); rm -rf "$TMPDIR/$N"'

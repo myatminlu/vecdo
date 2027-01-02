@@ -297,12 +297,16 @@ export class HeardOf {
   /** By who was told, and by what it is called: when. */
   readonly #told = new Map<string, Map<string, number>>()
 
-  /** What of these holds the work of somebody up. */
-  unheard<One extends { isSure: boolean; mark: string }>(who: string, found: readonly One[]): One[] {
+  /** What of these holds the work of somebody up. `asked`: when they wanted it, because to look for these takes a while. */
+  unheard<One extends { isSure: boolean; mark: string }>(
+    who: string,
+    found: readonly One[],
+    asked = Date.now(),
+  ): One[] {
     const told = this.#told.get(who)
     return found.filter(({ isSure, mark }) => {
       const at = told?.get(mark)
-      return isSure || at === undefined || Date.now() - at < READS_MS
+      return isSure || at === undefined || asked - at < READS_MS
     })
   }
 

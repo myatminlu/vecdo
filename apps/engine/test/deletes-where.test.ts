@@ -1,13 +1,16 @@
 import { mkdirSync, symlinkSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import { concernsOf } from '../src/policy.ts'
 import { temporaryFolder } from './helpers.ts'
 
 // Where a command deletes is told by where its words lead on the disk, with each link on the way, and by all that the line
 // gives its variables. Where Vecdo cannot follow that, but all of it stands in the line, who reads the line may tell it
 // (`Concern.untold`), and never where Vecdo sees itself that it may be a place of the user.
+
+// On each computer, as where a guard gives an agent one: in sh of Windows it is this one.
+process.env.TMPDIR ??= process.platform === 'win32' ? '/tmp' : tmpdir()
 
 const aboutDeleting = (line: string, folder: string, computer: boolean | 'full' = 'full') =>
   concernsOf(line, folder, folder, 0, computer).filter(({ title }) => /^(Delete|Empty)/.test(title))
@@ -122,6 +125,33 @@ notOnWindows('what stands behind a name without a value is no place of the user 
     'rm -rf /not-there/a',
   ])
     expect(asked(line), line).toContain('Delete files?')
+})
+
+notOnWindows('where nobody gives the folder of temporary files, its name stands for nothing', () => {
+  const folder = temporaryFolder()
+  mkdirSync(join(folder, 'old'))
+  vi.stubEnv('TMPDIR', undefined)
+  try {
+    const asked = deletesIn(folder)
+    const isForReaders = (line: string) => aboutDeleting(line, folder).every(({ untold }) => untold === true)
+    // Nothing is called so at the top of the disk, until the line itself puts a link there.
+    for (const line of ['rm -rf "$TMPDIR/not-there"', 'ln -s "$PWD/old" "$TMPDIR/docs"; rm -rf "$TMPDIR/docs/a"'])
+      expect(asked(line), line).toEqual([])
+    for (const line of [
+      'ln -sfn ~/Documents "$TMPDIR/docs"; rm -rf "$TMPDIR/docs/"',
+      'ln -s ~/Documents "$TMPDIR/docs"; rm -rf "$TMPDIR/docs/a"',
+      'ln -s ~/Documents "$TMPDIR/docs"; cd "$TMPDIR/docs" && rm -rf a',
+      'N=$(basename "$PWD"); ln -s ~/Documents "$TMPDIR/docs"; rm -rf "$TMPDIR/docs/$N"',
+      'rm -rf "$TMPDIR/usr"',
+      'rm -rf "$TMPDIR"/*',
+      'rm -rf "$TMPDIR/"',
+    ]) {
+      expect(asked(line), line).toContain('Delete files?')
+      expect(isForReaders(line), line).toBe(false)
+    }
+  } finally {
+    vi.unstubAllEnvs()
+  }
 })
 
 notOnWindows('a name that the line takes away after it used it has the value that it had, or none', () => {

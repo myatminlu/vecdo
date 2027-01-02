@@ -240,9 +240,9 @@ export class DocsOffers {
     return found
   }
 
-  /** Of these what the agent of a chat has not looked at yet, or what is one whatever it says. */
-  unheard(chatId: string, found: readonly InDocs[]): InDocs[] {
-    return this.#heard.unheard(chatId, found)
+  /** Of these what the agent of a chat had not looked at yet when it `asked`, or what is one whatever it says. */
+  unheard(chatId: string, found: readonly InDocs[], asked?: number): InDocs[] {
+    return this.#heard.unheard(chatId, found, asked)
   }
 
   /** The agent of a chat hears of these now. */

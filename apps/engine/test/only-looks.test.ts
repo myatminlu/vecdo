@@ -42,7 +42,8 @@ const WAYS_OF_NODE: readonly ((code: string) => string)[] = [
   (code) => `cd apps && NODE_ENV=test node -e ${inQuotes(code)}`,
   (code) => `sh -c ${inQuotes(`node -e ${inQuotes(code)}`)}`,
   (code) => `N=node; $N -e ${inQuotes(code)}`,
-  (code) => `/opt/homebrew/bin/node -e ${inQuotes(code)}`,
+  // By its path, which Git Bash of Windows writes in its own way.
+  ...(process.platform === 'win32' ? [] : [(code: string) => `${process.execPath} -e ${inQuotes(code)}`]),
 ]
 const WAYS_OF_PYTHON: readonly ((code: string) => string)[] = [
   (code) => `python3 -c ${inQuotes(code)}`,
@@ -269,9 +270,9 @@ describe('a program by a path or a variable', () => {
     all(
       [
         'PY=python3; $PY -c "print(1)"',
-        'G=/usr/bin/git; $G log -3',
-        '/usr/bin/git log -3',
-        'for g in git /usr/bin/git; do $g --version; done',
+        ...(process.platform === 'win32'
+          ? []
+          : ['G=/usr/bin/git; $G log -3', '/usr/bin/git log -3', 'for g in git /usr/bin/git; do $g --version; done']),
         './node_modules/.bin/tsc -p tsconfig.json --noEmit',
         'T=$(mktemp -d); cp a.txt "$T"/; ls "$T"',
       ],

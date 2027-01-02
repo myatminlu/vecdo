@@ -181,6 +181,8 @@ describe('JavaScript', () => {
     expect(begunByScript("import mysql from 'mysql2/promise'")?.reaches).toEqual(['mysql2/promise'])
     // Only what the package says of itself, and a file of the project.
     expect(begunByScript("require('pg/package.json').version; import('./pg/a.ts')")?.reaches).toEqual([])
+    // So are those that give the passwords which the system keeps.
+    expect(begunByScript("const keytar = require('keytar')")?.reaches).toEqual(['keytar'])
   })
 
   test('its names and texts are told, among which a variable may be that a program reads', () => {
@@ -302,6 +304,8 @@ describe('Python', () => {
     expect(begunByPython('from google.cloud import storage')?.reaches).toContain('google.cloud')
     expect(begunByPython('import psycopg2.extras as x')?.reaches).toEqual(['psycopg2.extras'])
     expect(begunByPython('from .docker import x\nimport my.github')?.reaches).toEqual([])
+    // So are those that give the passwords which the system or a browser keeps.
+    expect(begunByPython('import keyring, secretstorage')?.reaches).toEqual(['keyring', 'secretstorage'])
   })
 })
 

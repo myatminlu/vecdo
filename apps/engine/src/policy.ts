@@ -14825,14 +14825,14 @@ function deletesOutside(paths: string[], at: Place, { named, itself }: TakesPath
     }
     // Where one may have another value from before the line, it is not that one which is nowhere.
     const bare = unknown && canBeRead && saidHere(at).says(word) ? withoutValues(word, at) : null
+    const isLinked = (path: string) => links.some((link) => goesThrough(link, path, at, itself))
     for (const path of places) {
-      if ((named && path === '') || (path === bare && isNowhere(path))) continue
+      if ((named && path === '') || (path === bare && isNowhere(path) && !isLinked(path))) continue
       // After cd to a folder that Vecdo cannot tell, like cd "$X", a relative name is anywhere.
       if (at.unsure && isRelative(path)) {
         if (!canBeRead || !goesWhereSaid(at)) return 'outside'
         isUntold = true
-      } else if (!isIn(own, leadsTo(path, at, itself)) || links.some((link) => goesThrough(link, path, at, itself)))
-        return 'outside'
+      } else if (!isIn(own, leadsTo(path, at, itself)) || isLinked(path)) return 'outside'
     }
   }
   return isUntold ? 'untold' : null
@@ -14957,11 +14957,13 @@ const knownTo = (at: Place) => (name: string) =>
 const mayBeginWith = (at: Place) => {
   const own = ownOf(at)
   const links = linksMade(at, own)
-  const isGood = (path: string) =>
-    isIn(own, leadsTo(path, at, true)) && !links.some((link) => goesThrough(link, path, at, true))
+  const isLinked = (path: string) => links.some((link) => goesThrough(link, path, at, true))
+  const isGood = (path: string) => isIn(own, leadsTo(path, at, true)) && !isLinked(path)
   // A value with a gap may be more than one path.
   return ({ path, isBare }: Beginning): boolean =>
-    path === '' || (isBare && isNowhere(path)) || [path, ...path.split(/\s+/)].every((one) => one === '' || isGood(one))
+    path === '' ||
+    (isBare && isNowhere(path) && !isLinked(path)) ||
+    [path, ...path.split(/\s+/)].every((one) => one === '' || isGood(one))
 }
 
 /** Of git it is also for who reads the line in which folder it works, by -C and the like. */
@@ -15235,10 +15237,12 @@ function namesGitFolder(word: string, at: Place): boolean {
 /** Whether the line, or one judged with it, gives a variable the git folder, like X=$(git rev-parse --git-dir). */
 function givesGitFolder(name: string, at: Place): boolean {
   const lines = [at.line ?? '', ...(judgedNow()?.lines ?? [])]
-  const assigned = new RegExp(
-    `(?:^|[\\s;&|(])(?:(?:export|declare|typeset|local|readonly)(?:\\s+-\\w+)*\\s+)?${name}="?${GIT_FOLDER_OF.source}`,
-  )
-  return lines.some((line) => line.includes('rev-parse') && assigned.test(line))
+  const isAssigned = (line: string) =>
+    new RegExp(
+      `(?:^|[\\s;&|(])(?:(?:export|declare|typeset|local|readonly)(?:\\s+-\\w+)*\\s+)?${name}="?${GIT_FOLDER_OF.source}`,
+    ).test(line)
+  // Once for each name of a line, as each call of a long one asks it.
+  return lines.some((line) => line.includes('rev-parse') && once(`git folder ${name}`, line, () => isAssigned(line)))
 }
 
 /** Whether a path is in the git history of the project, or above it, see `changesHistory`. */

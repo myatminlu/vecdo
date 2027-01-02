@@ -15,7 +15,10 @@ export interface Begun {
   lines: string[]
   /** It may start something that nobody can tell from it. */
   isHidden: boolean
-  /** Modules that talk to another computer or to a database by themselves, like ssh2 and psycopg2. */
+  /**
+   * Modules that talk to another computer or to a database by themselves, like ssh2 and psycopg2, or to where the system
+   * or a browser keeps passwords, like keyring.
+   */
   reaches: string[]
   /** All its names and texts, among which are the variables that it gives what it starts. */
   words: string[]
@@ -79,7 +82,7 @@ const OF_PYTHON: ReadonlyMap<string, Starter> = new Map([
   ['asyncio', { of: kinds({ line: 'create_subprocess_shell', other: 'create_subprocess_exec' }) }],
 ])
 
-/** Modules by what they do: they start programs in a way of their own, or they talk to what is elsewhere. */
+/** Modules by what they do: they start programs in a way of their own, or they talk to what is elsewhere or closed. */
 interface Modules {
   starts: ReadonlySet<string>
   reaches: ReadonlySet<string>
@@ -98,7 +101,7 @@ const OF_SCRIPT: Modules = {
     mariadb mongodb mongoose redis ioredis bull bullmq mssql tedious oracledb cassandra-driver neo4j-driver amqplib
     kafkajs @prisma/client typeorm sequelize knex @aws-sdk aws-sdk @azure @google-cloud googleapis google-auth-library
     firebase-admin @supabase dockerode @kubernetes @octokit octokit simple-git isomorphic-git nodemailer resend stripe
-    twilio`),
+    twilio keytar keychain @napi-rs/keyring`),
   brings: setOf(`fetch WebSocket http https http2 net tls node:http node:https node:http2 node:net node:tls undici axios
     got node-fetch ws atob base64 base64url hex stdin`),
   reads: setOf('readFile readFileSync'),
@@ -112,7 +115,8 @@ const OF_PY: Modules = {
     setOf(`paramiko fabric asyncssh netmiko spur telnetlib ftplib smtplib psycopg2 psycopg pymysql MySQLdb mysqlclient
     mysql pymongo motor redis celery pika kafka sqlalchemy asyncpg aiomysql pymssql pyodbc cx_Oracle oracledb
     clickhouse_connect clickhouse_driver boto3 botocore aiobotocore azure google.cloud googleapiclient firebase_admin
-    supabase docker kubernetes git pygit2 dulwich github gitlab stripe twilio`),
+    supabase docker kubernetes git pygit2 dulwich github gitlab stripe twilio keyring secretstorage keychain
+    browser_cookie3 pycookiecheat`),
   brings:
     setOf(`urllib requests httpx aiohttp socket http codecs b64decode b32decode b16decode a85decode b85decode fromhex
     unhexlify decompress stdin input`),
