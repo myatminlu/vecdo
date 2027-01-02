@@ -4,7 +4,7 @@ import { type Chat, type DoneAsk, MARK_DONE, type MarkedDone, RequestError, type
 import { act, createElement, type ReactNode, useState, useSyncExternalStore } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeAll, expect, onTestFinished, test, vi } from 'vitest'
-import type { MarkHow } from '../src/renderer/done/useMarkDone.tsx'
+import type { Look } from '../src/renderer/done/DoneButton.tsx'
 import type { Task } from '../src/renderer/shell/plan.ts'
 import type { WindowNote } from '../src/renderer/shell/WindowNote.tsx'
 import { MEANT_MS } from '../src/renderer/voice/presses.ts'
@@ -118,7 +118,7 @@ class Engine {
 }
 
 /** A list of tasks with the button in each row, as another part of the window has it, and the line at the top. */
-function Window({ engine, how, problems }: { engine: Engine; how: MarkHow; problems: string[] }): ReactNode {
+function Window({ engine, how, problems }: { engine: Engine; how: Look; problems: string[] }): ReactNode {
   const tasks = useSyncExternalStore(engine.subscribe, engine.now)
   const [note, onNote] = useState<WindowNote | null>(null)
   const marking = app.useMarkDone({
@@ -146,7 +146,7 @@ function Window({ engine, how, problems }: { engine: Engine; how: MarkHow; probl
   )
 }
 
-async function windowOf(tasks: Task[], how: MarkHow = {}) {
+async function windowOf(tasks: Task[], how: Look = {}) {
   const engine = new Engine(tasks)
   const problems: string[] = []
   const root = createRoot(document.body.appendChild(document.createElement('div')))
@@ -370,7 +370,7 @@ test('a line that says something else by now is not taken away', async () => {
 
 test('in its own chat the window says nothing that the line there says, and the keys go where they are told', async () => {
   const onMarked = vi.fn()
-  const window = await windowOf([one('A')], { here: true, onMarked })
+  const window = await windowOf([one('A')], { here: true, onPress: () => onMarked })
   const { lastElementChild: row } = document.body.firstElementChild ?? document.body
   later(MEANT_MS + 1)
   // Nobody has to hear there which task it is.
@@ -381,7 +381,7 @@ test('in its own chat the window says nothing that the line there says, and the 
 
 test('why one could not be marked is said, and nothing else is said of it', async () => {
   const onMarked = vi.fn()
-  const window = await windowOf([one('A')], { onMarked })
+  const window = await windowOf([one('A')], { onPress: () => onMarked })
   window.engine.leaves.set('c-A', 'Vecdo Bot goes on until you stop it or turn it off.')
   await window.press('A')
   expect(window.says()).toContain('Vecdo Bot goes on until you stop it or turn it off.')

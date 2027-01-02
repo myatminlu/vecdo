@@ -7,7 +7,12 @@ import styles from './DoneButton.module.css'
 import { canMark, doneMeans } from './plan.ts'
 import { type MarkHow, MarksDone } from './useMarkDone.tsx'
 
-interface Look extends MarkHow {
+export interface Look extends Pick<MarkHow, 'here'> {
+  /**
+   * Hears the press. What it gives is called once the task is marked, like to give the keys to something else than a button
+   * that is gone.
+   */
+  onPress?: (() => () => void) | undefined
   /** `icon`: only the check in its circle, for a row or another place without room for words. */
   look?: 'words' | 'icon'
   /** Another look for one with `icon`, like that of the other buttons of its row. */
@@ -31,7 +36,7 @@ export function MarkDone({
   look = 'words',
   className,
   here = false,
-  onMarked,
+  onPress,
 }: { chatId: string; title: string } & Look) {
   const marks = useContext(MarksDone)
   if (!marks) return null
@@ -42,7 +47,7 @@ export function MarkDone({
     // Never off meanwhile, which would take the keys from it: a second press asks for nothing (`useMarkDone`).
     'aria-busy': busy || undefined,
     title: look === 'icon' ? `${MARK_DONE}\n${doneMeans()}` : doneMeans(),
-    onClick: (event: MouseEvent) => marks.press(chatId, event, { here, onMarked }),
+    onClick: (event: MouseEvent) => marks.press(chatId, event, { here, onMarked: onPress?.() }),
   }
   if (look === 'icon')
     return (

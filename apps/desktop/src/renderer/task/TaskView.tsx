@@ -913,12 +913,15 @@ export function TaskView({
   })
   const rounds = useMemo(() => running && inRounds(blocks), [running, blocks])
   const markable = task.workspace.archivedAt === null && canEnd(chat, { rounds, led: onOpenBot !== undefined })
-  const onMarked = useSteady(() => {
-    // The line of the chat that says it has Undo, and stands at its end.
-    if (up) toLatest()
-    backToComposer()
+  const onMark = useSteady(() => {
+    // The line of the chat that says it has Undo, and stands at its end: that shows, unless they moved since.
+    const shows = end.sending()
+    return () => {
+      shows()
+      backToComposer()
+    }
   })
-  const marks = { chatId: chat.id, title: chat.title, onMarked }
+  const marks = { chatId: chat.id, title: chat.title, onPress: onMark }
   // biome-ignore lint/correctness/useExhaustiveDependencies: of `marks` only these change
   const markDone = useMemo(() => (markable ? <MarkDone {...marks} here /> : null), [markable, chat.id, chat.title])
   const saysOfDocs = useSteady<Parameters<SaysOfDocs>, Promise<void>>(async (answer, asked) => {
