@@ -1,0 +1,5 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": { "modules": ["ThisPhoneModule"] },
+  "android": { "modules": ["dev.vecdo.thisphone.ThisPhoneModule"] }
+}

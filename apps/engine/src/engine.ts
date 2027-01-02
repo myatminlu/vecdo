@@ -44,6 +44,7 @@ import { putAllBack } from './doubles.ts'
 import { EndedPulls } from './ended-pulls.ts'
 import { SaidEnough } from './enough.ts'
 import { notMerged } from './enough-words.ts'
+import { Eraser } from './erase.ts'
 import { FileFinder } from './find-files.ts'
 import { lookAt } from './folder-look.ts'
 import { FollowUps } from './follow-ups.ts'
@@ -253,6 +254,8 @@ interface Options {
   cliWaitMs?: number
   /** The GitHub CLI, which lists the repositories of the user and merges what the Decider decided. `gh` by default. */
   githubCommand?: string[]
+  /** When the copies of deleted tasks go from the disk, which is sooner in tests. */
+  erasing?: ConstructorParameters<typeof Eraser>[0]['times']
   /** How much is kept of what commands take away, the room of the disk and the clock for it. Other in tests. */
   keeping?: Partial<Pick<Keeping, 'limits' | 'free' | 'now' | 'pullRequests' | 'pullRequestsInto' | 'servers'>>
   /** How the engine sees the containers and programs of this computer for the local setup. Without it there is none. */
@@ -510,9 +513,11 @@ export async function startEngine(
     store.moveAccount(account.id, folder)
     if (account.info) store.saveAccountInfo(account.id, { ...account.info, signedIn: false })
   }
-  // The programs the user has chosen for the agents, now and whenever they change.
-  const useClis = ({ cliPaths }: Settings) => {
+  // The programs the user has chosen for the agents, and whether Claude Code may send its telemetry, now and whenever they
+  // change. Before anything here starts a CLI.
+  const useClis = ({ cliPaths, claudeTelemetry }: Settings) => {
     for (const family of Family.options) adapters[family].useCli?.(cliPaths[family] ?? null)
+    adapters.claude.useTelemetry?.(claudeTelemetry !== false)
   }
   useClis(store.getSettings())
   store.onChange((change) => {
@@ -1288,6 +1293,12 @@ export async function startEngine(
   void workspaces.removeLeftovers()
   // And what freeing the backups had set aside when the engine stopped, before anything looks for it.
   putAllBack(join(dataDir, 'folders'), join(dataDir, 'backups'))
+  // The copies of a task that the user deletes go from the disk too, in the background.
+  const eraser = new Eraser({
+    ...{ backups, wasDeleted: (id) => store.wasDeleted(id), times: options.erasing },
+    ...{ free: options.keeping?.free && (() => options.keeping?.free?.(backups.folder) ?? Promise.resolve(null)) },
+    spare: options.keeping?.limits?.spare,
+  })
   const storage = new StorageOfData(dataDir, store, workspaces, {
     ...(options.unusedMs === undefined ? {} : { unusedMs: options.unusedMs }),
     ...(options.finished?.afterMs === undefined ? {} : { finishedMs: options.finished.afterMs }),
@@ -1472,6 +1483,18 @@ export async function startEngine(
     cleansUp = on
   })
 
+  // With its telemetry off, Claude Code has fewer models, so its accounts say anew which ones, as after an update of it:
+  // else the user would choose one that is not there any more.
+  let telemetry = store.getSettings().claudeTelemetry !== false
+  store.onChange((change) => {
+    if (change.kind !== 'settings') return
+    const on = store.getSettings().claudeTelemetry !== false
+    if (on === telemetry) return
+    telemetry = on
+    // One that cannot be asked now keeps what it said last, and is asked again with its limits.
+    for (const { id, family } of store.listAccounts()) if (family === 'claude') void runner.check(id).catch(() => {})
+  })
+
   // Every agent gets the MCP servers that the user has set up in their CLIs, without a step of the user.
   const importTools = () =>
     void mcp.importFound().catch((error) => console.error('The MCP servers of the CLIs could not be brought in', error))
@@ -1558,6 +1581,7 @@ export async function startEngine(
       await end('the hub', hub.stop())
       await end('the terminals', shells)
       await end('git in the folders of tasks', closesInTime(reading, GIT_ENDS_WITHIN_MS))
+      await end('git in the backups', eraser.close())
       store.close()
     },
   }

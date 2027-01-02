@@ -1,4 +1,12 @@
-import { type Account, type Chat, dollars, type Settings, wholeCents } from '@vecdo/protocol'
+import {
+  type Account,
+  type Chat,
+  dollars,
+  limitsProblemWords,
+  type Settings,
+  saidAt,
+  wholeCents,
+} from '@vecdo/protocol'
 import { type RefObject, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { AccountTile, KeyMark, Tile } from '../parts/parts.tsx'
@@ -6,7 +14,7 @@ import { usePlacement } from '../parts/placement.ts'
 import { beganAt, MEANT_MS } from '../voice/presses.ts'
 import { leftLabel } from './choice.ts'
 import styles from './LimitsMenu.module.css'
-import { budgetRow, contextRow, endsWith, limitRow, otherLogins, planOf, type Row, thenOf } from './limits.ts'
+import { budgetRow, contextRow, endsWith, limitRow, NOT_SURE, otherLogins, planOf, type Row, thenOf } from './limits.ts'
 import { composing } from './MessageEditor.tsx'
 
 /**
@@ -105,7 +113,9 @@ export function LimitsMenu({
       ? [budgetRow(account)]
       : (account.info?.limits ?? [])
           .filter((window) => window.model === null || model.toLowerCase().includes(window.model.toLowerCase()))
-          .map((window) => limitRow(window, Date.now(), account.info?.limitsAt ?? null))
+          .map((window) => limitRow(window, Date.now(), saidAt(window, account.info?.limitsAt)))
+  // Only where it matters: an agent that works may have heard how full they are since.
+  const problem = rows.length === 0 || rows.some(({ left }) => left === NOT_SURE) ? limitsProblemWords(account) : null
   const then = usedUp ? null : thenOf(accounts, account, model, settings)
 
   return createPortal(
@@ -128,7 +138,8 @@ export function LimitsMenu({
       {rows.map((row) => (
         <LimitRow key={row.name} row={row} />
       ))}
-      {rows.length === 0 && <p className={styles.quiet}>The agent could not say its limits yet.</p>}
+      {problem && <p className={styles.reason}>{problem}</p>}
+      {rows.length === 0 && !problem && <p className={styles.quiet}>The agent could not say its limits yet.</p>}
       {byTask !== null && (
         <div className={styles.top}>
           <span className={styles.rowName}>This task, this month</span>

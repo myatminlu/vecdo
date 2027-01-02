@@ -378,6 +378,7 @@ test('P2a: a command of an agent that would answer or decide as the user through
     'vecdo mcp trust helper',
     'vecdo accounts add claude Key --key --budget 500',
     'vecdo agents use claude ./claude',
+    'vecdo agents telemetry on',
     'vecdo skills add ./skill',
     // It would stand there as their word, also where they had stopped the work.
     'vecdo say my-task "go on, please"',

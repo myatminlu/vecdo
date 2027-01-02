@@ -21,7 +21,7 @@ import {
 import { KeyRow } from '../settings/VecdoBotPage.tsx'
 import { BOT_NAME } from './plan.ts'
 import styles from './SetUp.module.css'
-import { type Draft, keysWords, offeredAccounts, standsOf, timeOf } from './setup.ts'
+import { type Draft, keysWords, leftText, offeredAccounts, standsOf, timeOf } from './setup.ts'
 
 /** What a step of the setup shows, and how it changes what is chosen. */
 export interface Asks {
@@ -45,14 +45,15 @@ export function HowItStands({
   account: Account
   id: string
 } & Pick<Asks, 'keep' | 'now'>) {
-  const { out, paused, left, again } = standsOf(account, now)
+  const stands = standsOf(account, now)
+  const { out, paused, left, careful, again } = stands
   const at = again === null ? null : timeOf(again, now)
   const other = loginChanged(account)
   return (
     <span id={id} className={styles.stands}>
       <span className={styles.detail}>
         {FAMILY_NAMES[account.family]}
-        {!out && left !== null && ` · ${Math.round(left)}% left`}
+        {!out && left !== null && ` · ${stands.old === null ? `${leftText(stands)} left` : leftText(stands, now)}`}
       </span>
       {out ? (
         <WarnMark words={other ? `Signed in as ${other} now` : 'Signed out'} />
@@ -66,7 +67,8 @@ export function HowItStands({
           </span>
         </>
       ) : (
-        left !== null && left < keep && <WarnMark words="What is left is kept for you, so nothing new starts on it" />
+        careful !== null &&
+        careful < keep && <WarnMark words="What is left is kept for you, so nothing new starts on it" />
       )}
     </span>
   )

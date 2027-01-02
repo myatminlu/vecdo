@@ -51,7 +51,8 @@ import {
   type Woke,
   type WordsPlace,
 } from '@vecdo/protocol'
-import type { AgentAdapter, AgentRun, Permission, Question, TurnInput } from './adapter.ts'
+import type { AgentAdapter, AgentRun, Permission, Question, SaidLimit, TurnInput } from './adapter.ts'
+import { limitsProblemOf } from './adapters/failures.ts'
 import { asidesOfTask, isAsideOutside, settleRan, waitsElsewhere, waitsOutside } from './around-aside.ts'
 import { asksBefore } from './asks.ts'
 import { type Attachments, type Kept, textChips } from './attachments.ts'
@@ -562,6 +563,8 @@ const KEY_LOOK_MS = 30_000
 const CHECK_EVERY_MS = 5 * 60_000
 /** A check that is younger is fresh enough after a turn. */
 const CHECKED_LATELY_MS = 60_000
+/** The longest that a provider is left alone which was asked too often for the limits, with some room. */
+const MOST_ALONE_MS = 61 * 60_000
 /** How often a turn that waits for an update of its CLI looks whether it is done, and whether it was stopped. */
 const CLI_READY_MS = 250
 /** How often a turn that waits for room looks whether it still does. The line, a stop and the user end that at once. */
@@ -780,14 +783,33 @@ export class Runner {
   async #checkNow(id: string, duringMaintenance = false): Promise<Account> {
     const account = this.#store.usableAccount(id)
     if (!duringMaintenance) this.#ensureCliReady(account.family)
-    return this.#store.saveAccountInfo(id, await this.#ask(account))
+    // The provider said from when on it answers again how much is left: until then it is not asked, whoever wants to know,
+    // because each question too many makes it wait longer. Never longer than that can be, also after the clock changed.
+    const { why, retryAt } = account.info?.limitsProblem ?? {}
+    const now = Date.now()
+    const isLeftAlone = why === 'busy' && !!retryAt && retryAt > now && retryAt - now <= MOST_ALONE_MS
+    try {
+      return this.#store.saveAccountInfo(id, await this.#ask(account, !isLeftAlone))
+    } catch (error) {
+      if (this.#store.getAccount(id).removedAt === null)
+        this.#store.limitsUnsaid(id, limitsProblemOf({ text: error instanceof Error ? error.message : String(error) }))
+      throw error
+    }
+  }
+
+  /** What the provider said about the limits of a login beside an answer to its agent. */
+  #heardLimits(id: string, said: SaidLimit[]): void {
+    if (this.#store.sayLimits(id, said)) return
+    const { checkedAt } = this.#store.getAccount(id)
+    if (this.#closing || Date.now() - (checkedAt ?? 0) < CHECKED_LATELY_MS) return
+    this.#join(id).catch(() => {}) // somebody else may be signed in: the check says who
   }
 
   /** What the CLI says about the account now, which is not kept yet. */
-  async #ask(account: Account): Promise<AccountInfo> {
+  async #ask(account: Account, limits = true): Promise<AccountInfo> {
     try {
       const keyCommand = account.kind === 'key' ? this.#secrets.command(account.id) : null
-      return await this.#adapters[account.family].check(account, keyCommand)
+      return await this.#adapters[account.family].check(account, keyCommand, { limits })
     } catch (error) {
       if (error instanceof RequestError) throw error
       throw new RequestError('internal', `${account.label} could not be checked: ${(error as Error).message}`)
@@ -1258,6 +1280,7 @@ export class Runner {
         return this.#decisions.allowTool(turn, `Use ${tool} of ${server}`, detail, null, asking)
       },
       signedIn: (server: string, signedIn: boolean) => this.#hub.heard(account.id, server, signedIn),
+      limitsSaid: (said: SaidLimit[]) => this.#heardLimits(account.id, said),
       log: (line: string) => void log.write(`${line}\n`),
       // A question would keep Vecdo Bot waiting, and everything that happens with it: it asks in its answer.
       ask: async (question: Question, inWords = false) => {
@@ -2243,9 +2266,13 @@ export class Runner {
   #checkWorker(turn: Turn): void {
     if (this.#closing) return
     const now = this.#store.findTurn(turn.id)
-    const { id, checkedAt } = this.#store.getAccount(now?.accountId ?? turn.accountId)
+    const account = this.#store.getAccount(now?.accountId ?? turn.accountId)
+    const { id, checkedAt } = account
     const failed = now?.status === 'failed'
-    if (!failed && checkedAt !== null && Date.now() - checkedAt < CHECKED_LATELY_MS) return
+    // Its agent may have heard it with its last answer, which is as good and asks nobody.
+    const { sure, at } = leftNow(account, now?.model ?? turn.model)
+    const known = Math.max(checkedAt ?? 0, sure ? (at ?? 0) : 0)
+    if (!failed && Date.now() - known < CHECKED_LATELY_MS) return
     // A check that started before the failure may not know about the limit yet.
     const checked = failed ? this.check(id) : this.#join(id)
     checked.catch(() => {}) // an account that cannot be checked now is checked again later

@@ -1,0 +1,41 @@
+appId: dev.vecdo.phone
+name: The board counts, filters and gives all back
+---
+- runFlow: parts/demo.yaml
+- tapOn: Board
+- extendedWaitUntil:
+    visible:
+      id: column-done
+    timeout: 30000
+- takeScreenshot: 3-board-columns
+- tapOn: View
+- tapOn: List
+- tapOn:
+    id: column-done
+- extendedWaitUntil:
+    visible: ".*hidden"
+    timeout: 15000
+- takeScreenshot: 3-board-done
+# The same press once more gives all back.
+- tapOn:
+    id: column-done
+- extendedWaitUntil:
+    notVisible: ".*hidden"
+    timeout: 15000
+- tapOn:
+    id: filter
+- extendedWaitUntil:
+    visible:
+      id: show
+    timeout: 30000
+- tapOn: Watching
+- waitForAnimationToEnd:
+    timeout: 1000
+- takeScreenshot: 3-filter
+- assertVisible: Show 1 task
+- tapOn:
+    id: show
+- extendedWaitUntil:
+    visible: Prepare version 2.4.*
+    timeout: 15000
+- takeScreenshot: 3-board-filtered

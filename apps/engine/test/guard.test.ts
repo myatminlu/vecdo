@@ -732,6 +732,10 @@ test.runIf(process.platform === 'darwin')(
     const files = {
       secret: [
         '.aws/credentials',
+        '.aws/cli/cache/0123.json',
+        '.aws/sso/cache/0123.json',
+        '.aws/login/cache/0123.json',
+        '.aws/boto/cache/0123.json',
         '.netrc',
         '.git-credentials',
         '.config/gcloud/application_default_credentials.json',
@@ -743,10 +747,19 @@ test.runIf(process.platform === 'darwin')(
         '.password-store/shop.gpg',
         '.gnupg/private-keys-v1.d/0123.key',
         'Library/Application Support/Google/Chrome/Default/Login Data',
+        'Library/Application Support/Google/Chrome/Default/Login Data For Account',
+        'Library/Application Support/Google/Chrome/Default/Login Data For Account-journal',
+        'Library/Application Support/Google/Chrome/Default/Web Data',
+        'Library/Application Support/Google/Chrome/Default/Account Web Data',
         'Library/Application Support/Google/Chrome/Profile 1/Cookies',
         'Library/Application Support/Firefox/Profiles/abc.default/logins.json',
+        'Library/Application Support/Firefox/Profiles/abc.default/logins-backup.json',
       ],
-      open: ['.aws/config', 'notes.md', 'Library/Application Support/Google/Chrome/Default/Preferences'],
+      open: [
+        ...['.aws/config', '.aws/cli/alias', 'notes.md'],
+        'Library/Application Support/Google/Chrome/Default/Preferences',
+        'Library/Application Support/Google/Chrome/Default/Cookies.txt',
+      ],
     }
     for (const path of [...files.secret, ...files.open]) {
       mkdirSync(dirname(join(home, path)), { recursive: true })

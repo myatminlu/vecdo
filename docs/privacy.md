@@ -2,7 +2,7 @@
 
 Vecdo runs on your computer, but the models that do the work do not. This page says what leaves your computer, where it goes and when, what stays on your computer, and how to turn it off or delete it.
 
-It was written from the code on `main` on 30 December 2026, so another version of Vecdo can differ. It describes what the code does. It is not a contract, and no lawyer wrote it.
+It was written from the code on `main` on 30 December 2026, and what it says of the copies for Undo on 1 January 2027, so another version of Vecdo can differ. It describes what the code does. It is not a contract, and no lawyer wrote it.
 
 Four things to know first:
 
@@ -23,19 +23,26 @@ Read on 30 December 2026:
 
 | Agent | Goes to | What the company says | Telemetry of the program itself |
 |---|---|---|---|
-| Claude Code | Anthropic | [Data usage](https://code.claude.com/docs/en/data-usage), [privacy policy](https://www.anthropic.com/legal/privacy) | On by default, says Anthropic: usage metrics, without code, prompts or file paths, and error reports with a Pro, Max or Ultra account. Some of it goes to services of others that Anthropic uses. Vecdo does not turn it off, see below. |
+| Claude Code | Anthropic | [Data usage](https://code.claude.com/docs/en/data-usage), [privacy policy](https://www.anthropic.com/legal/privacy) | On by default, says Anthropic: usage metrics, without code, prompts or file paths, and error reports with a Pro, Max or Ultra account. Some of it goes to services of others that Anthropic uses. Releases after 0.1.11 have a switch for it, see below. |
 | Codex | OpenAI | [How your data is used](https://help.openai.com/en/articles/5722486-how-your-data-is-used-to-improve-model-performance), [privacy policy](https://openai.com/policies/privacy-policy/) | Vecdo starts it as `codex app-server`. There it is off by default, says the help of Codex 0.180.0, unless `[analytics]` in the `config.toml` of that account turns it on. |
 | Antigravity | Google | [Terms](https://antigravity.google/terms), [privacy](https://antigravity.google/privacy) | Google says that it records how you use it, and has a switch for telemetry. Vecdo gives it a settings folder of its own, and it was not checked whether your switch counts there. |
 
 **Training.** With a personal plan, each of the three says that it may use your data to improve its models, and each has a setting for that in your account or its program. Vecdo cannot see or change that setting. Plans for companies and API keys have other rules. Look at the pages above.
 
-**The telemetry of Claude Code.** Anthropic names `DISABLE_TELEMETRY=1` for the metrics and `DISABLE_ERROR_REPORTING=1` for the error reports. Vecdo has no switch for them, and what you set for Claude Code elsewhere may not count in a task:
+**The telemetry of Claude Code.** Releases after 0.1.11 have a switch for it. It is on at first, as in Claude Code itself. To turn it off: Settings › Accounts › Claude Code › **Usage metrics and error reports**, or `vecdo agents telemetry off` in a terminal, which asks for your yes in the app. 0.1.11 and older releases have no switch.
+
+- **What it does.** Vecdo then starts every Claude Code with the two variables that Anthropic names for this, `DISABLE_TELEMETRY` and `DISABLE_ERROR_REPORTING`. That is for all your Claude accounts, and also for checking limits, signing in and updating.
+- **From when.** At once for each Claude Code that starts after it. An agent that works at that moment follows it from its next turn.
+- **What you lose.** Claude Code then cannot ask Anthropic which newer features are on, so [some of them are missing](https://code.claude.com/docs/en/env-vars#features-that-need-feature-flag-fetching). With Claude Code 2.1.358 and one account, we saw 5 models in place of 15, without the older ones, and 7 commands fewer, like `/ultrareview`.
+- **What it does not do.** Your messages and the code that Claude Code reads still go to Anthropic. It changes nothing for Codex and Antigravity, or for a `claude` that you start yourself in a terminal.
+
+What you set for Claude Code elsewhere may not count in a task:
 
 - Vecdo starts Claude Code without your own `~/.claude/settings.json`, so that every account works the same. What you set there does not count.
 - Vecdo drops variables whose names begin with `CLAUDE`, so `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` does not count.
-- The two variables above are passed on when the engine of Vecdo was itself started with them. On a Mac, an app that you open from the Dock takes only the `PATH` from your shell.
+- `DISABLE_TELEMETRY`, `DISABLE_ERROR_REPORTING` and `DO_NOT_TRACK` are passed on when the engine of Vecdo was itself started with them. Vecdo does not turn on again what they turn off, and the switch says so. On a Mac, an app that you open from the Dock takes only the `PATH` from your shell.
 
-This was read in the code and not tried.
+On 1 January 2027 we tried the variables with Claude Code 2.1.358: with them, it says itself that its analytics are off. We did not look at what it sends over the network.
 
 ## When Vecdo starts a model by itself
 
@@ -64,7 +71,7 @@ The last three, MCP servers, the browser and your voice, can carry what is in yo
 | Installing and updating the programs of the agents | `claude.ai`, `downloads.claude.ai`, `chatgpt.com`, `releases.openai.com`, `antigravity.google`, and where their own installers go from there | When you install one, or press an account whose program is missing, and once a day | Settings › Accounts › **Automatic CLI updates** |
 | Git, on a computer without it | GitHub: Git for Windows, or the git of GitHub Desktop for a Mac. On Windows also `winget` | On Windows once, when it is needed. On a Mac only when you press **Install git**. A newer version of it comes with a newer Vecdo | Install git yourself before |
 | The GitHub CLI, `gh`, on a computer without it | GitHub | When you press **Connect GitHub**. A newer version of it comes with a newer Vecdo | Install `gh` yourself before, or do not connect GitHub |
-| What your accounts have left, and their models | The company of each account, asked through its own program | When the app opens, every ten minutes while it is open, when you come back to it, and at a limit | Remove the account |
+| What your accounts have left, and their models | The company of each account, asked through its own program | When the app opens, every ten minutes while it is open, when you come back to it, and at a limit. Less often while the company wants to be left alone | Remove the account |
 | Whether the internet is there | `api.anthropic.com`, `chatgpt.com` or `antigravity.google`, or your proxy. The connection is opened and closed, and nothing is sent in it | Before a task goes on, like after a lost connection | Start the engine with `VECDO_NET_PROBE=off` |
 | Cloning a repository | The address that you give or choose, with your own git sign-in | When you clone one in the app | Clone it yourself and add the folder |
 | Asking the server of a repository what is new, mostly with `git fetch` | That server, with your own git sign-in | When you choose a project for a new conversation, start a task, open or sync the branches, bring main into a task or look for finished tasks. To see what a task changed, like while the panel beside it is open: at most every two minutes. Before a merge by Vecdo, and before a command that rewrites or deletes a branch there. Now and then when **Clean up by itself** is on | There is no switch |
@@ -75,7 +82,7 @@ The last three, MCP servers, the browser and your voice, can carry what is in yo
 | Skills | GitHub, or the git server that you name | When you add or update one | Do not add one from there |
 | English spelling | On a Mac nowhere: macOS checks. On Windows, Electron [gets its dictionaries from a server of Google by default](https://www.electronjs.org/docs/latest/tutorial/spellchecker), and Vecdo names no other. Your words are not sent | Not checked on Windows | Settings › Voice and spelling › **Underline English words that are not right** |
 | MCP servers | Those that you add. Those that you already have in Claude Code, Codex or Antigravity for all projects come in by themselves | Vecdo connects to all of them when it starts. After that they get what an agent calls them with | Settings › MCP and skills |
-| The browser in the app | The pages that you or an agent open. What you type in its address box and is no address goes to a search at Google | When it is used | Do not use it. An agent can open pages in it too |
+| The browser in the app | The pages that you or an agent open. Each site sees that the browser is Vecdo, with the first two numbers of its version. What you type in its address box and is no address goes to a search at Google | When it is used | Do not use it. An agent can open pages in it too |
 | Your voice | `generativelanguage.googleapis.com`, with your own key of Google AI Studio | Only when you gave a key, and while the microphone is on. See the next part | Remove the key |
 
 The window of the app itself loads no fonts, pictures or scripts from the web. [Its policy](../apps/desktop/src/renderer/index.html) allows it to connect only to this computer.
@@ -101,8 +108,8 @@ Nearly all of it is in the folder `vecdo` in your home folder, `~/vecdo` on a Ma
 | Chats, questions, projects, settings, costs | `data.db` | Until you delete the task. Its words go then. Its name, the questions and permissions of its agents, and what it cost stay. Older copies that lie beside it, `data.db.…`, go with a button in Settings › Storage |
 | All that the agents said in each run, with what they read | `logs` | Until you delete the task, or press the button for logs older than a week in Settings › Storage |
 | The folders of the tasks | `workspaces` | Until you archive or delete the task |
-| Copies before each message, for Undo: the files of the task, also those that were never committed, and all branches of the repository, but not what git ignores | `backups` | **They stay when you delete the task.** Vecdo then only forgets under which name they are. Their content stays in a git folder there, which Vecdo never cleans up, and **Compact** does not take it either. It goes with **Remove from Vecdo** on the project. That of another repository that you linked to the project stays even then |
-| What a command took away, and `.env` files as they were before an agent changed them, for Undo | `backups/kept` | 7 days. Branches and commits also stay in the git folder of the row above |
+| Copies before each message, for Undo: the files of the task, also those that were never committed, and all branches of the repository, but not what git ignores | `backups` | Until you delete the task. Then nobody can put them back, and what only they had goes from the disk. That happens in the background, a few seconds later, and takes longer for a large project. When the disk has too little room for it, it waits and tries again each hour. Archiving a task takes none of them. Vecdo 0.1.11 and older left them on the disk. A newer one takes those away too, soon after it starts. The branches of the repository stay until you press **Remove from Vecdo** on the project. Those of another repository that you linked to the project stay even then |
+| What a command took away, and `.env` files as they were before an agent changed them, for Undo | `backups/kept` | 7 days, also when you delete the task. Branches and commits are in the git folder of the row above, and go from there after that |
 | Vecdo's own history of a project folder that has no git: a second copy of its files with earlier versions, but not of folders like `node_modules` | `folders` | Until you press **Remove from Vecdo** on the project. **It stays when you delete a task** |
 | Temporary files of Claude Code, like what its commands in the background printed | `claude-tmp` | Vecdo removes those of a task when its engine starts and nothing in them changed for a week. A folder with very many files can stay |
 | Which containers a task started, and when, so that Vecdo can [stop them](../README.md#what-tasks-leave-running) once nobody uses them | `docker/started` | Until Vecdo sees that the container ended |
@@ -116,7 +123,7 @@ Nearly all of it is in the folder `vecdo` in your home folder, `~/vecdo` on a Ma
 | The API keys of your accounts, and the sign-ins of MCP servers | The keychain of macOS under "Vecdo", or the Credential Manager of Windows under "Vecdo/" | Until you remove the key or the server |
 | Your key of Google AI Studio for the voice | A file in `device-keys`, sealed with what macOS or Windows keeps for the app. Where the system cannot seal it, it is not written down | Until you remove it in Settings › Voice and spelling |
 
-In your own project, Vecdo makes branches for its tasks and entries for their worktrees in its git, and a line in `.git/info/exclude`. The copies before each message go through its git too, so files of a task that were never committed can stay in your `.git` until your own git cleans up there. The sign-ins of Claude, ChatGPT and Google are kept by their own programs, not by Vecdo.
+In your own project, Vecdo makes branches for its tasks and entries for their worktrees in its git, and a line in `.git/info/exclude`. The copies before each message go through its git too, so files of a task that were never committed can stay in your `.git` until your own git cleans up there. Deleting the task does not take them away there. The sign-ins of Claude, ChatGPT and Google are kept by their own programs, not by Vecdo.
 
 **Save diagnostics** in Settings › General makes a file for somebody who helps you. Vecdo sends it nowhere. It has parts of the newest task and its log unless you leave the task out, and Vecdo hides the secrets that it finds. Look through it before you send it.
 

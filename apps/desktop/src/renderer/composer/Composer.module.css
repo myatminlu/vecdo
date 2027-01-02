@@ -246,6 +246,23 @@
   white-space: nowrap;
 }
 
+/* An old figure: quieter than what is left now, with its age behind it. */
+.old {
+  flex: none;
+  display: flex;
+  color: var(--text-quiet);
+}
+
+.percentOld {
+  composes: ui quiet from "../type.module.css";
+  white-space: nowrap;
+}
+
+.age {
+  composes: ui quiet from "../type.module.css";
+  white-space: nowrap;
+}
+
 .low .percent {
   color: var(--status-waiting);
 }
@@ -253,7 +270,8 @@
 /* In the smallest window, beside a panel, all stand closer, the ring says alone what is left and the tile whose account
    it is, so that there is room for the model. A screen reader still hears both. Money has a line of its own there. */
 @container (width < 340px) {
-  .controls:not(.paid) .ring + .percent {
+  .controls:not(.paid) .ring + .percent,
+  .controls:not(.paid) .age {
     display: none;
   }
 

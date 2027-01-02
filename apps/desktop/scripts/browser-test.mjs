@@ -2,20 +2,23 @@
 // pictures of while the panel shows the page, after it hid it, when it never showed it, and while the window is hidden.
 // In the task of the owner on 2026-12-10, the agent opened the app on localhost while the user looked at the chat, and
 // every picture failed: such a page had no size, 0 by 0. It runs the code of the app itself, src/main/browser.ts and
-// src/main/agent-browser.ts, against a page on a server of its own.
+// src/main/agent-browser.ts, against a page on a server of its own. Also what sites see of the browser and how a sign-in
+// with another site goes, on which the sign-ins of Google and the check of Cloudflare failed until 2027-01-01.
 //
 //   pnpm --filter @vecdo/desktop browser-test            # a small window in a corner of the screen, without the focus
 //   pnpm --filter @vecdo/desktop browser-test --hidden   # the window stays hidden, like one that the user closed
+//   pnpm --filter @vecdo/desktop browser-test --sign-ins # only what sites see of the browser, and sign-ins; hidden
 //
 // It needs no data of Vecdo and keeps its storage in a temporary folder, which it removes. It ends with 1 and says what
 // failed when something does.
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { app, BrowserWindow, nativeImage, screen } from 'electron'
 
-const hidden = process.argv.includes('--hidden')
+const onlySignIns = process.argv.includes('--sign-ins')
+const hidden = onlySignIns || process.argv.includes('--hidden')
 // No keychain of this computer: Chromium would ask it for the key of its cookies, and macOS could show a dialog.
 app.commandLine.appendSwitch('use-mock-keychain')
 // What earlier runs left: Chromium writes into its folder until the app has ended, so each run removes the folders of
@@ -67,8 +70,51 @@ const PRESSED = `<!doctype html><title>Pressed</title><style>body > * { position
 const WANTS_KEYS = `<!doctype html><body style="margin: 0"><input id="field" style="width: 100%; height: 100px">
 <script>setInterval(() => document.getElementById('field').focus(), 50)</script>`
 
+/** A site with "Sign in with …": a button, one in a frame of the other site, a link for a new tab and one to a file. */
+const SITE = `<!doctype html><title>Site</title><style>body { margin: 0 } body > * { position: absolute; left: 10px }</style>
+<button style="top: 10px; width: 100px; height: 30px" onclick="open('/sign-in', 'login', 'width=480,height=600')">Sign in</button>
+<a target="_blank" href="/green" style="top: 60px">Link</a><a target="_blank" href="/file" style="top: 90px">File</a>
+<iframe style="top: 120px; width: 200px; height: 60px; border: 0"></iframe>
+<script>window.got = []; addEventListener('message', (event) => got.push(event.data))
+document.querySelector('iframe').src = location.origin.replace('127.0.0.1', 'localhost') + '/frame'</script>`
+
+/** The window of a sign-in: it tells the site that it is done, and closes itself. */
+const SIGN_IN = `<!doctype html><title>Sign in</title><script>
+opener?.postMessage('signed in', '*'); setTimeout(() => close(), 700)</script>`
+
+/** What a browser says of itself, in a page, in a frame of another site and in the workers. */
+const NAMES = `<!doctype html><title>Names</title><script>
+window.names = Promise.all([
+  navigator.userAgent,
+  new Promise((resolve) => {
+    addEventListener('message', (event) => resolve(event.data))
+    addEventListener('load', () => {
+      const frame = document.createElement('iframe')
+      frame.src = location.origin.replace('127.0.0.1', 'localhost') + '/name'
+      document.body.append(frame)
+    })
+  }),
+  new Promise((resolve) => (new Worker('/worker.js').onmessage = (event) => resolve(event.data))),
+  new Promise((resolve) => (new SharedWorker('/worker.js').port.onmessage = (event) => resolve(event.data))),
+])</script><body></body>`
+const WORKER =
+  'if (self.onconnect === undefined) postMessage(navigator.userAgent); else onconnect = (event) => event.ports[0].postMessage(navigator.userAgent)'
+
+/** The names of the browser in what it asked of the server. */
+const asked = new Set()
 const server = createServer((request, response) => {
-  response.setHeader('content-type', 'text/html')
+  asked.add(request.headers['user-agent'])
+  response.setHeader('content-type', request.url === '/worker.js' ? 'text/javascript' : 'text/html')
+  if (request.url === '/worker.js') return response.end(WORKER)
+  if (request.url === '/site') return response.end(SITE)
+  if (request.url === '/sign-in') return response.end(SIGN_IN)
+  if (request.url === '/frame') return response.end(SITE.slice(0, SITE.indexOf('<a ')))
+  if (request.url === '/names') return response.end(NAMES)
+  if (request.url === '/name') return response.end("<script>parent.postMessage(navigator.userAgent, '*')</script>")
+  if (request.url === '/file') {
+    response.setHeader('content-disposition', 'attachment; filename="a.txt"')
+    return response.end('a file')
+  }
   if (request.url === '/pressed') return response.end(PRESSED)
   if (request.url === '/wants-keys') return response.end(WANTS_KEYS)
   const page = request.url === '/green' ? PAGE('rgb(0,200,0)', 'Green') : PAGE('rgb(230,0,0)', 'Red')
@@ -99,6 +145,13 @@ function colours(reply) {
   return { ...picture.getSize(), red, green, blue }
 }
 
+/** Waits until something is so, which takes longer while the computer is busy. */
+async function until(isSo, timeoutMs = 15_000) {
+  const end = Date.now() + timeoutMs
+  while (!isSo() && Date.now() < end) await wait(50)
+  return isSo()
+}
+
 async function waitForTitle(browsers, tab, expected, timeoutMs = 5_000) {
   const until = Date.now() + timeoutMs
   while (Date.now() < until) {
@@ -109,10 +162,18 @@ async function waitForTitle(browsers, tab, expected, timeoutMs = 5_000) {
   return false
 }
 
+// An error of the code that is tested ends the test with its words. Electron would show a dialog and wait for a click.
+process.on('uncaughtException', (error) => {
+  console.error(error)
+  process.exit(1)
+})
+// Before the app is ready, like the app itself does.
+const { Browsers, nameBrowser, setUpBrowserSession } = await import('../src/main/browser.ts')
+nameBrowser()
+const { runForAgent } = await import('../src/main/agent-browser.ts')
+
 async function run() {
-  // Imported here, after Electron is ready, like the app does.
-  const { Browsers } = await import('../src/main/browser.ts')
-  const { runForAgent } = await import('../src/main/agent-browser.ts')
+  setUpBrowserSession()
   const { Browsed } = await import('../src/renderer/panel/browsed.ts')
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
   const base = `http://127.0.0.1:${server.address().port}`
@@ -126,6 +187,7 @@ async function run() {
     window.showInactive()
     window.setIgnoreMouseEvents(true)
   }
+  if (onlySignIns) return signIns(window, base)
   const browsers = new Browsers(window)
   const agent = (tab, command) => runForAgent(browsers, tab, command)
   const width = async (tab) => {
@@ -361,8 +423,103 @@ async function run() {
   }
   browsers.place(null, null)
   browsers.closeAll()
+  await signIns(window, base)
   await frames(base)
   window.destroy()
+}
+
+/** What a site sees of the browser, and the pages that it opens itself. */
+async function signIns(window, base) {
+  // The window of Vecdo would hear of them: here it only keeps what it heard.
+  const heard = []
+  const told = {
+    ...{ contentView: window.contentView, isDestroyed: () => false, isFocused: () => false },
+    getContentSize: () => window.getContentSize(),
+    webContents: {
+      send: (name, ...args) => name !== 'vecdo:browser-state' && heard.push([name.slice(14), ...args]),
+      getZoomFactor: () => 1,
+      focus() {},
+    },
+  }
+  const browsers = new Browsers(told)
+  const inPage = (tab, code) => browsers.existing(tab).executeJavaScript(code, true)
+
+  await runForAgent(browsers, 'names', { action: 'open', url: `${base}/names` })
+  const names = [...(await inPage('names', 'names')), ...asked]
+  const [name] = names
+  check('a site sees one name of the browser everywhere', new Set(names).size === 1, [...new Set(names)].join(' | '))
+  check(
+    'it is that of Vecdo, and not only Chrome',
+    / Chrome\/\d+\.0\.0\.0 Safari\/[\d.]+ Vecdo\/\d+\.\d+$/.test(name),
+    name,
+  )
+  check(
+    'the sign-in that Electron does not have is not offered',
+    !(await inPage('names', "'IdentityCredential' in window")),
+  )
+
+  // The user presses, as the DevTools protocol does it for them here: the page is hidden, so that no window comes up.
+  const open = async (tab) => {
+    await runForAgent(browsers, tab, { action: 'open', url: `${base}/site` })
+    heard.length = 0
+  }
+  const press = async (tab, x, y, count = 1) => {
+    const tools = browsers.existing(tab).debugger
+    for (const type of ['mousePressed', 'mouseReleased'])
+      await tools.sendCommand('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: count })
+    await wait(400)
+  }
+  await open('shop')
+  for (const [what, x, y] of [
+    ['a button', 40, 25],
+    ['a button in a frame of another site', 60, 145],
+  ]) {
+    await press('shop', x, y)
+    await until(() => heard.length > 0)
+    const [name, opener, tab, front] = heard[0] ?? []
+    const isSignIn = await until(() => browsers.state(tab)?.title === 'Sign in')
+    const isTab = name === 'opened' && opener === 'shop' && front && isSignIn
+    check(`the sign-in of ${what} is a tab of its own, in front`, isTab, JSON.stringify(heard))
+    check('the site stays where it is', browsers.state('shop')?.title === 'Site')
+    const isClosed = await until(() => heard.at(-1)?.[0] === 'closed')
+    check('the tab closes itself once it is done', isClosed && !browsers.existing(tab), JSON.stringify(heard.at(-1)))
+    heard.length = 0
+  }
+  const got = await inPage('shop', 'got.join()')
+  check('the site hears that the user signed in', got === 'signed in', got)
+
+  await press('shop', 20, 68)
+  await until(() => heard.length > 0)
+  const link = heard[0]?.[2]
+  const isOpen = await until(() => browsers.state(link)?.title === 'Green')
+  check('a link for a new tab opens one', isOpen, JSON.stringify(heard))
+  browsers.close('shop')
+  await wait(200)
+  check('it stays when the page that opened it is closed', browsers.state(link)?.title === 'Green')
+
+  await open('file')
+  browsers.existing('file').session.once('will-download', (_event, item) => item.setSavePath(join(data, 'a.txt')))
+  await press('file', 20, 98)
+  await until(() => heard.length > 1 && existsSync(join(data, 'a.txt')))
+  const empty = heard.map(([name]) => name).join()
+  check('a link for a new tab to a file leaves no empty tab', empty === 'opened,closed', JSON.stringify(heard))
+  check('the file came', readFileSync(join(data, 'a.txt'), 'utf8') === 'a file')
+
+  await open('ads')
+  await browsers.existing('ads').executeJavaScript("void open('/green', 'ad', 'width=200,height=200')")
+  await wait(300)
+  check('without a press a page opens nothing', heard.length === 0 && browsers.state('ads')?.title === 'Site')
+
+  await open('agent')
+  const seen = await runForAgent(browsers, 'agent', { action: 'look' })
+  const ref = /link "Link" \[(e\d+)\]/.exec(seen.ok ? seen.text : '')?.[1]
+  const clicked = await runForAgent(browsers, 'agent', { action: 'click', ref })
+  check(
+    'what an agent presses stays in its page',
+    clicked.ok && clicked.title === 'Green' && heard.length === 0,
+    clicked.error,
+  )
+  browsers.closeAll()
 }
 
 /** Whether the page of an agent in a frame of the window takes the keys from the message box, which only a press may do. */
