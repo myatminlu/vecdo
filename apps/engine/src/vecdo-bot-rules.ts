@@ -440,15 +440,16 @@ export function keptFrom(
  * The chats of Vecdo Bot's tasks whose agent has a turn now, also while it waits for the user. One that a shutdown cut off
  * keeps its place while it waits for its turn to go on, so that nothing new takes it meanwhile.
  */
-function turnsForBot(store: Store): Chat[] {
+export function workingForBot(store: Store): string[] {
   const led = store.ledChats()
   if (led.size === 0) return []
   const works = ({ status, lined }: Chat) =>
     status === 'running' || status === 'waiting' || (status === 'interrupted' && lined !== undefined)
-  return store.listChats().filter((chat) => led.has(chat.id) && works(chat))
+  return store.listChats().flatMap((chat) => (led.has(chat.id) && works(chat) ? [chat.id] : []))
 }
 
-export const workingForBot = (store: Store): string[] => turnsForBot(store).map(({ id }) => id)
+/** How many more agents work when a message starts a chat: none where it has a turn, which the message goes to. */
+export const agentsMore = (store: Store, chatId: string): number => (workingForBot(store).includes(chatId) ? 0 : 1)
 
 /**
  * Those of them that count where the user allows only so many at once, as the owner asked on 2027-01-01: not one that does
@@ -456,10 +457,9 @@ export const workingForBot = (store: Store): string[] => turnsForBot(store).map(
  * while it waits for its place (bot-places.ts), so that nothing new begins in front of it.
  */
 export const atWorkForBot = (store: Store): Chat[] =>
-  turnsForBot(store).filter(({ lastTurn }) => lastTurn === null || !store.isIdle(lastTurn.id))
-
-/** How many more agents work when a message starts a chat: none where it has a turn, which the message goes to. */
-export const agentsMore = (store: Store, chatId: string): number => (workingForBot(store).includes(chatId) ? 0 : 1)
+  workingForBot(store)
+    .map((id) => store.getChat(id))
+    .filter(({ lastTurn }) => lastTurn === null || !store.isIdle(lastTurn.id))
 
 /**
  * Whether as many agents of Vecdo Bot work now as the user allows, so that a task that it leads goes on by itself
