@@ -9,8 +9,9 @@ import iconProblem from '../assets/icon-problem-12.svg'
 import { bridge } from '../engine.ts'
 import { PullMark } from '../parts/Pull.tsx'
 import { Icon } from '../parts/parts.tsx'
+import { usePicture } from '../parts/picture.ts'
 import { type Origin, type ViewedFile, Viewer } from '../parts/Viewer.tsx'
-import { kindOfFile, pictureType, textBadge } from '../parts/viewer.ts'
+import { kindOfFile, textBadge } from '../parts/viewer.ts'
 import { pullTip, pullWords, useAsked, useLinkedPull } from '../state/pulls.ts'
 import styles from './Delivered.module.css'
 import { factsOf, type HandedOver, keptFiles, keyOf, nameOf, pathsOf, titleOf } from './delivered.ts'
@@ -244,7 +245,7 @@ function LinkBadge({ url }: { url: string }) {
 function Thumb({ file, read }: { file: Attachment; read?: Read | undefined }) {
   const box = useRef<HTMLSpanElement>(null)
   const [near, setNear] = useState(false)
-  const [picture, setPicture] = useState<string | null>(null)
+  const picture = usePicture(near ? file : null, read)
   useEffect(() => {
     const element = box.current
     if (!element || near) return
@@ -254,17 +255,6 @@ function Thumb({ file, read }: { file: Attachment; read?: Read | undefined }) {
     watcher.observe(element)
     return () => watcher.disconnect()
   }, [near])
-  useEffect(() => {
-    if (!near || !read) return
-    let gone = false
-    read(file.id).then(
-      ({ mediaType, data }) => !gone && setPicture(`data:${pictureType(mediaType, file.name)};base64,${data}`),
-      () => {}, // its icon then
-    )
-    return () => {
-      gone = true
-    }
-  }, [near, read, file.id, file.name])
   return (
     <span ref={box} className={styles.badge}>
       {picture ? (

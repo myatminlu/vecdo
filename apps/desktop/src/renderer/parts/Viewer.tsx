@@ -11,8 +11,9 @@ import { useKeysBack } from '../composer/cursor.ts'
 import { bridge } from '../engine.ts'
 import { DocumentPreview } from './DocumentPreview.tsx'
 import { Icon } from './parts.tsx'
+import { type Picture, pictureOfFile } from './picture.ts'
 import styles from './Viewer.module.css'
-import { bytesOf, fullTextOf, kindOfFile, pictureType, playedType, previewFormat, zoomed } from './viewer.ts'
+import { bytesOf, fullTextOf, kindOfFile, playedType, previewFormat, zoomed } from './viewer.ts'
 
 /** A file of a message, as the engine keeps it. */
 export interface ViewedFile {
@@ -33,7 +34,16 @@ export interface Origin {
   label: string
 }
 
-type Loaded = { mediaType: string; data: string; path?: string | undefined } | 'failed'
+/** A file that was read. */
+interface Whole {
+  mediaType: string
+  data: string
+  path?: string | undefined
+  /** What is drawn of a picture, which the viewer gives back. */
+  picture?: Picture
+}
+
+type Loaded = Whole | 'failed'
 
 function shortParentOf(filePath: string, home: string | null): string {
   const normalized = filePath.replace(/[/\\]+$/, '')
@@ -127,27 +137,50 @@ export function Viewer({
   }
   const zoomBy = (step: 1 | -1) => setZoom(zoomed(percent(), step))
 
-  const alive = useRef(true)
-  useEffect(() => {
-    alive.current = true
-    return () => {
-      alive.current = false
+  /** The files that it has now, by their ids, and none once it is closed. What was read of others is not kept. */
+  const here = useRef<ReadonlySet<string>>(new Set())
+  /** The pictures among those that were read. */
+  const drawn = useRef(new Map<string, Picture>())
+  const has = useRef((now: ReadonlySet<string>) => {
+    here.current = now
+    for (const [id, one] of drawn.current) {
+      if (now.has(id)) continue
+      drawn.current.delete(id)
+      one.drop()
     }
-  }, [])
+  }).current
+  const ids = files.map(({ id }) => id).join('\n')
+  // Beside the chat, one place shows what is opened, one file after the other.
+  useEffect(() => {
+    const now = new Set(ids.split('\n'))
+    has(now)
+    setLoaded((all) =>
+      [...all.keys()].every((id) => now.has(id)) ? all : new Map([...all].filter(([id]) => now.has(id))),
+    )
+  }, [ids, has])
+  useEffect(() => () => has(new Set()), [has])
   /** The files that are being read now, each once. */
   const reading = useRef(new Set<string>())
   useEffect(() => {
-    const load = ({ id }: ViewedFile) => {
+    const load = ({ id, name, mediaType: type }: ViewedFile) => {
       if (loaded.has(id) || reading.current.has(id)) return
       reading.current.add(id)
-      const done = (what: Loaded) => {
-        reading.current.delete(id)
-        if (alive.current) setLoaded((now) => new Map(now).set(id, what))
+      const whole = async (): Promise<Whole> => {
+        const { mediaType, data, path } = await read(id)
+        const content = { mediaType, data, ...(path ? { path } : {}) }
+        return kindOfFile(type, name) === 'picture'
+          ? { ...content, picture: await pictureOfFile(content, name) }
+          : content
       }
-      read(id).then(
-        ({ mediaType, data, path }) => done({ mediaType, data, ...(path ? { path } : {}) }),
-        () => done('failed'),
-      )
+      whole()
+        .catch(() => 'failed' as const)
+        .then((what: Loaded) => {
+          reading.current.delete(id)
+          const one = what === 'failed' ? undefined : what.picture
+          if (!here.current.has(id)) return one?.drop()
+          if (one) drawn.current.set(id, one)
+          setLoaded((now) => new Map(now).set(id, what))
+        })
     }
     if (!wanted) return
     load(wanted)
@@ -208,7 +241,7 @@ export function Viewer({
     if (kind === 'text')
       return run(navigator.clipboard.writeText(fullTextOf(ready.data)).then(() => setSaid('Copied.')))
     run(
-      pictureBlob(ready, file.name).then((blob) =>
+      pictureBlob(ready.picture?.address ?? '').then((blob) =>
         navigator.clipboard.write([new ClipboardItem({ [blob.type]: blob })]),
       ),
     ).then(() => setSaid('Copied.'))
@@ -227,7 +260,7 @@ export function Viewer({
         ref={picture}
         className={zoom === 'fit' ? styles.fit : styles.zoomed}
         style={zoom === 'fit' ? undefined : { width: `${((picture.current?.naturalWidth ?? 0) * zoom) / 100}px` }}
-        src={`data:${pictureType(content.mediaType, file.name)};base64,${content.data}`}
+        src={content.picture?.address}
         alt={file.name}
         // Drawn with the frame that shows it, so that it does not slide in empty.
         decoding="sync"
@@ -391,12 +424,7 @@ export function Viewer({
             aria-hidden
             onAnimationEnd={() => setSlide((now) => ({ ...now, from: null }))}
           >
-            <img
-              className={styles.fit}
-              src={`data:${pictureType(leftContent.mediaType, left.name)};base64,${leftContent.data}`}
-              alt=""
-              decoding="sync"
-            />
+            <img className={styles.fit} src={leftContent.picture?.address} alt="" decoding="sync" />
           </div>
         )}
         {/* biome-ignore lint/a11y: a click beside the file closes it, and so does Esc */}
@@ -499,9 +527,9 @@ function usePdf(content: { mediaType: string; data: string } | null): string | n
 }
 
 /** A picture as PNG, which the clipboard takes from every kind. */
-async function pictureBlob({ mediaType, data }: { mediaType: string; data: string }, name: string): Promise<Blob> {
+async function pictureBlob(address: string): Promise<Blob> {
   const image = new Image()
-  image.src = `data:${pictureType(mediaType, name)};base64,${data}`
+  image.src = address
   await image.decode()
   const canvas = document.createElement('canvas')
   canvas.width = image.naturalWidth

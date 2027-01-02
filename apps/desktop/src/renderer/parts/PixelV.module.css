@@ -25,6 +25,7 @@
 .v4 {
   opacity: 0.16;
   animation: 960ms step-end infinite;
+  --draws: 120ms;
 }
 
 .v0 {
@@ -161,6 +162,7 @@
 /* While the turn waits for the user: the whole V, still, breathing. */
 .waiting {
   animation: breathe 1.8s ease-in-out infinite;
+  --draws: 30ms;
 }
 
 .waiting .v0,

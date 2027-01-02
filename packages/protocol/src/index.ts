@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { BotAway, BotTold } from './away.ts'
 import { BotCard, CardWords } from './cards.ts'
-import { ComputerLook, ComputerNow } from './computer.ts'
+import { ComputerLook, ComputerNow, LeftProgram } from './computer.ts'
 import { MOST_DELIVERED } from './delivered.ts'
 import { ClientKind, Confirmation, Device, Level, Proof, Subject, Unproven } from './devices.ts'
 import { DockerSettings, ServiceNote } from './docker.ts'
@@ -415,6 +415,8 @@ export const AgentEvent = z.discriminatedUnion('type', [
     settles: z.array(z.string()).min(1).optional().catch(undefined),
     // The user ended the work here, or lets it rest, or took that back, with what stayed as it was.
     enough: EnoughNote.optional().catch(undefined),
+    // What the work here left running, like a server: whether Vecdo stopped it, or that it still runs.
+    programs: z.array(LeftProgram).min(1).optional().catch(undefined),
   }),
   // A page that an agent shows the user, like a plan or a report, kept in the notes of the project (`artifact.read`).
   z.object({ type: z.literal('artifact'), name: ArtifactName, title: z.string(), kind: ArtifactKind }),
@@ -761,6 +763,7 @@ export type DecisionCategory = z.infer<typeof DecisionCategory>
  * with an API key, as far as the budget that the user set for it. Of what the rules of Vecdo cannot read, `read`: two
  * models of the login of its agent read all that it runs and found nothing that only the user decides, `looks`: each word
  * of it is known to only look, and `own`: it takes away only what the same answer of its agent made on another computer.
+ * `left`: Vecdo itself stopped what the work of a task had left running, like a server that nobody used any more.
  */
 export const PassedBy = z.enum([
   'fullPermission',
@@ -778,6 +781,7 @@ export const PassedBy = z.enum([
   'read',
   'looks',
   'own',
+  'left',
 ])
 export type PassedBy = z.infer<typeof PassedBy>
 
@@ -5300,9 +5304,10 @@ export const methods = {
   },
   /**
    * Ends the engine and everything it runs, after the answer, like the signal SIGTERM does on macOS and Linux. Windows
-   * has no such signal: there ending a process from outside gives it no time to stop its agents.
+   * has no such signal: there ending a process from outside gives it no time to stop its agents. `forGood`: no other one
+   * starts right after it, like for an update, so what the tasks left running and nobody uses ends first.
    */
-  'engine.quit': { params: z.object({}), result: z.object({}) },
+  'engine.quit': { params: z.object({ forGood: z.boolean().optional() }), result: z.object({}) },
   /** The task that the diagnostics would hold, the newest of all chats, which the user sees before saving them. */
   'diagnostics.task': { params: z.object({}), result: z.object({ turnId: Id, title: z.string() }).nullable() },
   /**

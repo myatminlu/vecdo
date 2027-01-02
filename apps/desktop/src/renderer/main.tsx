@@ -11,6 +11,7 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { App } from './App.tsx'
 import { startAppearance } from './appearance/prefs.ts'
+import { drawSeldom } from './draws.ts'
 import { bridge } from './engine.ts'
 import { keepFadesRight } from './fade.ts'
 import { IdeaWindow } from './ideas/IdeaWindow.tsx'
@@ -33,6 +34,8 @@ if (!box) {
 }
 // A list that fits again after it was scrolled loses the fade of its top (fade.ts).
 keepFadesRight()
+// The marks of work in progress are drawn only as often as they change (draws.ts).
+drawSeldom()
 const root = document.getElementById('root')
 if (root) {
   createRoot(root).render(<StrictMode>{box ? <IdeaWindow /> : <App />}</StrictMode>)

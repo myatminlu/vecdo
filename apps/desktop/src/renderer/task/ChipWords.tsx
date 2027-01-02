@@ -1,5 +1,5 @@
 import type { Attachment, Reference, SharedFolder, TextChip } from '@vecdo/protocol'
-import { type ReactNode, type RefObject, useEffect, useRef, useState } from 'react'
+import { type ReactNode, type RefObject, useRef, useState } from 'react'
 import { lastName } from '../../shared/paths.ts'
 import { startOf } from '../../shared/secrets.ts'
 import iconCopy from '../assets/icon-copy.svg'
@@ -23,7 +23,7 @@ import {
 import { pictureName, shortName } from '../composer/editor.ts'
 import { bridge } from '../engine.ts'
 import { Menu } from '../parts/Menu.tsx'
-import { bytesOf, kindOfFile } from '../parts/viewer.ts'
+import { usePicture } from '../parts/picture.ts'
 import { Linked } from './Markdown.tsx'
 import { REVEAL_LABEL } from './places.tsx'
 import { type SecretActions, useSecret } from './Secret.tsx'
@@ -282,31 +282,4 @@ function ChipOfWords({
       <span className={chipStyles.chipName}>{picture ? pictureName(name) : shortName(name)}</span>
     </span>
   )
-}
-
-/** A short address of the picture of a file, while it is shown; `null` for other files. */
-export function usePicture(
-  file: Attachment | null,
-  read?: ((id: string) => Promise<{ mediaType: string; data: string }>) | undefined,
-): string | null {
-  const [url, setUrl] = useState<string | null>(null)
-  const isPicture = file !== null && kindOfFile(file.mediaType, file.name) === 'picture'
-  useEffect(() => {
-    if (!isPicture || !file || !read) return
-    let gone = false
-    let made: string | null = null
-    read(file.id).then(
-      ({ mediaType, data }) => {
-        if (gone) return
-        made = URL.createObjectURL(new Blob([bytesOf(data)], { type: mediaType }))
-        setUrl(made)
-      },
-      () => {}, // its icon then
-    )
-    return () => {
-      gone = true
-      if (made) URL.revokeObjectURL(made)
-    }
-  }, [file, isPicture, read])
-  return url
 }

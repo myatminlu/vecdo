@@ -175,7 +175,7 @@ test('files go where the user put them, also when they write on before the files
 test('what is copied from another message comes whole while it fits, else by the place that it came from', async () => {
   const kept = (id: string, from: string | null) =>
     keepFile({
-      ...{ id, name: `${id}.txt`, mediaType: 'text/plain', data: btoa('abc'), size: 3, preview: null },
+      ...{ id, name: `${id}.txt`, mediaType: 'text/plain', data: btoa('abc'), size: 3 },
       ...{ from, thumb: null },
     })
   kept('here', '/Users/me/in/here.txt')

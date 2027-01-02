@@ -29,8 +29,8 @@ import { inLine } from './vecdo-bot-lines.ts'
 // How this computer is and what uses it, for the board of Vecdo Bot, its tab Computer and its tool `look_at_computer`,
 // as the owner asked on 2026-12-23. The engine looks only when somebody asks, and says what it saw a moment ago again,
 // so that several windows cost no more than one. It only reads: nothing here ends a program or changes one, also not
-// what a finished task left behind. Whose a program is, it takes from the folder that the program works in, never from
-// what an agent says.
+// what a finished task left behind, which `left-behind.ts` looks after. Whose a program is, it takes from the folder that
+// the program works in, never from what an agent says.
 
 /** What was seen this recently is said again. */
 const NOW_FRESH_MS = 2_000
@@ -43,7 +43,7 @@ const ONLINE_MS = 30_000
 /** How far up the programs that started a program are followed. */
 const FAR = 40
 /** Two looks say when a program started to the second. One that differs more is another program with the same id. */
-const SAME_MS = 3_000
+export const SAME_MS = 3_000
 /** How many are named: those that use the processors the most and those that use the memory the most, so many of each. */
 const MOST_TASKS = 25
 const MOST_APPS = 14

@@ -131,6 +131,7 @@
 .stateWorks {
   composes: state;
   animation: state-turn 900ms linear infinite;
+  --draws: 15ms;
 }
 
 @keyframes state-turn {

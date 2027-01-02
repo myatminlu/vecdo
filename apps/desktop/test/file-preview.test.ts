@@ -7,6 +7,7 @@ import { Browsed } from '../src/renderer/panel/browsed.ts'
 import { attachmentTab, type FileTab, NO_PAGES, openPage } from '../src/renderer/panel/pages.ts'
 import { PANEL_START } from '../src/renderer/panel/tools.ts'
 import type { EngineState } from '../src/renderer/state/engine-state.ts'
+import { good } from './pictures.ts'
 
 let ArtifactView: typeof import('../src/renderer/task/ArtifactView.tsx').ArtifactView
 let FilePreview: typeof import('../src/renderer/panel/FilePreview.tsx').FilePreview
@@ -253,11 +254,14 @@ test('going through pictures beside the chat: one tab that keeps its name, no Lo
   const slides = () => holder.querySelector('[role="region"]')?.children[1] as HTMLElement
   const go = (label: string) =>
     act(async () => holder.querySelector<HTMLElement>(`button[aria-label^="${label}"]`)?.click())
+  const drawn = () => [...slides().querySelectorAll('img')].map(({ src }) => src)
+  const [a] = drawn()
   await go('The next file')
   expect(shown()).toBe('b.png')
   expect(holder.textContent).not.toContain('Loading')
   expect(slides().style.getPropertyValue('--way')).toBe('1')
-  expect([...slides().querySelectorAll('img')].map(({ src }) => atob(src.split(',')[1] ?? ''))).toEqual(['a', 'b'])
+  const [left, b] = drawn()
+  expect([left, good.has(a ?? ''), good.has(b ?? ''), a === b]).toEqual([a, true, true, false])
   // While the slow one is read, the one before it stays, without an empty moment.
   await go('The next file')
   expect(shown()).toBe('b.png')
@@ -269,6 +273,49 @@ test('going through pictures beside the chat: one tab that keeps its name, no Lo
   expect(shown()).toBe('a.png')
   expect(slides().style.getPropertyValue('--way')).toBe('-1')
   expect(reads).toHaveLength(3)
+  // Closed, it gives back what it drew, all of it.
+  act(() => root.render(null))
+  expect(good.size).toBe(0)
+})
+
+test('the place beside the chat keeps only the pictures of what is open in it, however many were opened there', async () => {
+  const holder = document.createElement('div')
+  const root = createRoot(holder)
+  unmounts.push(() => act(() => root.unmount()))
+  const late = new Map<string, () => void>()
+  const open = async (...ids: string[]) => {
+    act(() =>
+      root.render(
+        createElement(Viewer, {
+          inline: true,
+          files: ids.map((id) => ({ id, name: `${id}.png`, mediaType: 'image/png', size: 4 })),
+          start: 0,
+          read: async (id: string) => {
+            if (id === 'slow') await new Promise<void>((there) => late.set(id, there))
+            return { mediaType: 'image/png', data: btoa(id) }
+          },
+          onClose: () => {},
+        }),
+      ),
+    )
+    await flush()
+    return holder.querySelector('img')?.getAttribute('src') ?? null
+  }
+  const first = await open('one')
+  for (const id of ['two', 'three', 'four']) await open(id)
+  expect([good.size, good.has(first ?? '')]).toEqual([1, false])
+  // One that is still among the files is not read again, and what comes too late is not kept.
+  const four = await open('slow')
+  expect(four).toBeNull()
+  const five = await open('five', 'six')
+  expect(good.size).toBe(2)
+  await act(async () => late.get('slow')?.())
+  await flush()
+  expect(good.size).toBe(2)
+  expect(await open('five')).toBe(five)
+  expect([good.size, good.has(five ?? '')]).toEqual([1, true])
+  act(() => root.render(null))
+  expect(good.size).toBe(0)
 })
 
 test('Viewer infers image MIME type for octet-stream SVG images', async () => {
@@ -292,7 +339,7 @@ test('Viewer infers image MIME type for octet-stream SVG images', async () => {
   await flush()
 
   const img = holder.querySelector<HTMLImageElement>('img')
-  expect(img?.getAttribute('src')).toBe(`data:image/svg+xml;base64,${btoa(svg)}`)
+  expect(good.get(img?.getAttribute('src') ?? '')).toBe('image/svg+xml')
 })
 
 const utf8Base64 = (text: string) => Buffer.from(text, 'utf8').toString('base64')
