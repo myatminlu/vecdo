@@ -34,7 +34,14 @@ import { secretsOnClipboard } from '../shared/secrets.ts'
 import type { RestartWhen } from '../shared/updates.ts'
 import { ComesBack } from '../shared/window-back.ts'
 import { runForAgent } from './agent-browser.ts'
-import { Browsers, clearBrowsingData, keepBrowsingData, setUpBrowserSession, withPages } from './browser.ts'
+import {
+  Browsers,
+  clearBrowsingData,
+  keepBrowsingData,
+  nameBrowser,
+  setUpBrowserSession,
+  withPages,
+} from './browser.ts'
 import { ownSigner, serveDevice } from './device.ts'
 import { engineGate } from './engine-gate.ts'
 import { endIdeaWindow, isIdeaWindow, serveIdeaWindow } from './idea-window.ts'
@@ -120,6 +127,7 @@ const CAPTURE_LIMIT_MS = 60_000
  */
 const SECOND = process.platform === 'win32' && !CAPTURE && !app.requestSingleInstanceLock()
 if (SECOND) app.exit(0)
+nameBrowser()
 
 /** The engine, started first when needed. One of another version that runs turns is only restarted with `restart`. */
 async function engine(restart = false): ReturnType<Bridge['engine']> {
@@ -717,7 +725,7 @@ if (!SECOND)
       Menu.setApplicationMenu(null)
       startTray(showWindow)
     }
-    setUpBrowserSession(`${app.getName()}/${app.getVersion()}`)
+    setUpBrowserSession()
     guardMicrophone()
     createWindow({ hidden: startedInBackground() })
     // Not while a screen is captured, which ends at once.

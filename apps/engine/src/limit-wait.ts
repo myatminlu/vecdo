@@ -1,6 +1,7 @@
 import {
   type Account,
   type ChatEvent,
+  carefulLeft,
   isPaused,
   type LimitWindow,
   leftNow,
@@ -248,7 +249,9 @@ export class LimitWait {
     // A window that has reset since its CLI told of it counts as unused: that is asked again before anything begins.
     const left = percentLeft(limits, model, at)
     if (left === 0) return { until: resetOf(account, model, at) }
-    if (keptFrom(this.#store, chatId, account, model, left) === null) return null
+    // Of a figure that is old some may be gone that is kept for the user.
+    const careful = Math.min(left, carefulLeft(account.info, model, at))
+    if (keptFrom(this.#store, chatId, account, model, careful) === null) return null
     return { until: tightestLimit(limits, model, at)?.resetsAt ?? null, waitsFor: 'kept' }
   }
 

@@ -68,6 +68,7 @@ import {
   type LeadingBy,
   type LetDo,
   type LimitCheck,
+  type LimitsProblem,
   type LimitWindow,
   type Lined,
   lastStatusJson,
@@ -75,6 +76,7 @@ import {
   ledTasks,
   leftText,
   lentSubject,
+  loginChanged,
   moreOf,
   type NetworkHost,
   type News,
@@ -103,6 +105,7 @@ import {
   StaysYours,
   type StepNow,
   type Subject,
+  saidAt,
   scriptSubject,
   searchWords,
   settingSubjects,
@@ -154,6 +157,7 @@ import {
 } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/better-sqlite3'
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator'
+import type { SaidLimit } from './adapter.ts'
 import { droppedOf } from './asks.ts'
 import type { AfterState } from './bot-after.ts'
 import type { Wait } from './bot-waits.ts'
@@ -964,6 +968,8 @@ export class Store {
       reviewer: null,
       cliPaths: {},
       cliAutoUpdate: true,
+      // As Claude Code does by itself. Who turns it off reads first what goes with it.
+      claudeTelemetry: true,
       cliSetupDone: false,
       askBefore: ASK_BEFORE,
       fullAccess: FULL_ACCESS_DEFAULTS,
@@ -1573,8 +1579,9 @@ export class Store {
   #provenSettings(stored: Record<string, unknown>, defaults: Record<string, unknown>): Record<string, unknown> {
     const kept: Record<string, unknown> = {}
     for (const [key, value] of Object.entries(stored)) {
-      // Off grants nothing, so that it counts as it is, also from a terminal.
-      if (!isGoverning(key) || (key === 'fullPermission' && value === false)) {
+      // Off grants nothing, so that it counts as it is, also from a terminal, and when the app that said it is gone: what
+      // the user does not want to be sent never begins to be sent again by itself.
+      if (!isGoverning(key) || ((key === 'fullPermission' || key === 'claudeTelemetry') && value === false)) {
         kept[key] = value
         continue
       }
@@ -2219,8 +2226,60 @@ export class Store {
       .set({ info: kept, email, checkedAt: Date.now(), pause })
       .where(usable)
       .run()
-    if (changes > 0 && info.signedIn && own) this.#noteLimits(id, info.limits)
+    if (changes > 0 && info.signedIn && own && info.limits.length > 0) this.#noteLimits(id, kept.limits)
     return changes > 0 ? this.#accountChanged(id) : this.getAccount(id)
+  }
+
+  /**
+   * How full the limits of every model are, as the provider said beside an answer to an agent of this login: what is
+   * known is as new as that answer, without a question to the provider. Whether it fits what was known: not when a limit
+   * resets at another time, like after the terminal signed in with another login, which only a check can tell. A limit that
+   * no check has named is left out, because the list of them is the one of the checks.
+   */
+  sayLimits(id: string, said: readonly SaidLimit[], now = Date.now()): boolean {
+    const account = this.getAccount(id)
+    const { info } = account
+    if (account.kind !== 'login' || account.removedAt !== null || !info?.signedIn || info.limitsAt == null) return true
+    if (loginChanged(account)) return true
+    let news = false
+    const noted: LimitWindow[] = []
+    for (const window of info.limits) {
+      const found = window.model === null ? said.find(({ period }) => period === window.period) : undefined
+      if (!found) continue
+      const isOver = window.resetsAt === null || window.resetsAt <= now
+      const isSame = window.resetsAt !== null && Math.abs((found.resetsAt ?? 0) - window.resetsAt) <= SAME_RESET_MS
+      if (!isOver && !isSame) return false
+      const { usedPercent } = found
+      // Every task says it after many of its answers, and each word of it is drawn in every window.
+      const isNews = !isSame || Math.abs(usedPercent - window.usedPercent) >= 0.1
+      if (!isNews && now - (saidAt(window, info.limitsAt) ?? 0) < SAID_AGAIN_MS) continue
+      news = true
+      if (!isSame || Math.abs(usedPercent - window.usedPercent) >= 0.5) noted.push({ ...window, ...found })
+    }
+    if (!news) return true
+    const limits = info.limits.map((window) => {
+      const found = window.model === null ? said.find(({ period }) => period === window.period) : undefined
+      return found ? { ...window, usedPercent: found.usedPercent, resetsAt: found.resetsAt, at: now } : window
+    })
+    const kept = { ...info, limits }
+    const pause = account.pause ? followReset(account.pause, weekResetsAt({ info: kept })) : account.pause
+    this.#db.update(accounts).set({ info: kept, pause }).where(eq(accounts.id, id)).run()
+    this.#noteLimits(id, noted, now)
+    this.#accountChanged(id)
+    return true
+  }
+
+  /** A check that failed as a whole: what is left is as old as before, and now it is known why. */
+  limitsUnsaid(id: string, problem: LimitsProblem): void {
+    const { info, kind } = this.getAccount(id)
+    if (kind !== 'login' || !info?.signedIn) return
+    const limitsProblem = { ...problem, since: info.limitsProblem?.since ?? problem.since }
+    this.#db
+      .update(accounts)
+      .set({ info: { ...info, limitsProblem } })
+      .where(eq(accounts.id, id))
+      .run()
+    this.#accountChanged(id)
   }
 
   /** Keeps what a check said about each limit, when it is not what the one before said. */
@@ -3021,6 +3080,12 @@ export class Store {
     const workspace = this.getWorkspace(id)
     this.#changed({ kind: 'workspace', workspace })
     return workspace
+  }
+
+  /** Whether a task was deleted. Not one that was never here, like when the database is an older copy of itself. */
+  wasDeleted(id: string): boolean {
+    const row = this.#db.select({ at: workspaces.deletedAt }).from(workspaces).where(eq(workspaces.id, id)).get()
+    return typeof row?.at === 'number'
   }
 
   findWorkspace(id: string): Workspace | undefined {
@@ -6948,6 +7013,13 @@ function withoutValues(event: TurnEvent, hide: (text: string) => string): TurnEv
   }
 }
 
+/** Two times of a reset closer than this are the same one: some say it to the second, some to less. */
+const SAME_RESET_MS = 2 * 60_000
+/** What is said again and is the same is kept as new only this often. */
+const SAID_AGAIN_MS = 60_000
+/** So long Claude Code gives the last answer about the limits again instead of asking (2.1.358). */
+const ANSWER_AGAIN_MS = 60_000
+
 /**
  * What a check said, with the limits of the check before when it could not read them, like without the internet: what was
  * known stays, with its time. An answer without any limit is not believed either while one that was used still runs.
@@ -6962,10 +7034,26 @@ export function withKnownLimits(
   const running = before.limits.some(
     ({ usedPercent, resetsAt }) => usedPercent > 0 && resetsAt !== null && resetsAt > now,
   )
-  if (info.limitsAt !== null && (info.limits.length > 0 || info.limitsAt === undefined || !running)) return info
+  if (info.limitsAt !== null && (info.limits.length > 0 || info.limitsAt === undefined || !running)) {
+    // A CLI may give an answer of the last minute again. What an agent heard since then is newer.
+    const newer = (window: LimitWindow) =>
+      before.limits.find(
+        (one) =>
+          one.period === window.period &&
+          one.model === window.model &&
+          now - (one.at ?? 0) < ANSWER_AGAIN_MS &&
+          Math.abs((one.resetsAt ?? 0) - (window.resetsAt ?? 0)) <= SAME_RESET_MS &&
+          one.usedPercent > window.usedPercent,
+      )
+    return info.limits.some(newer) ? { ...info, limits: info.limits.map((one) => newer(one) ?? one) } : info
+  }
   // What older engines have kept has no time of its own: the one of its check. Without limits it said nothing.
   const at = before.limitsAt === undefined && before.limits.length > 0 ? checkedAt : before.limitsAt
-  return { ...info, limits: before.limits, limitsAt: at ?? null }
+  // Without a word of why, they were not asked for: what was in the way before still is.
+  const problem = info.limitsProblem
+    ? { ...info.limitsProblem, since: before.limitsProblem?.since ?? info.limitsProblem.since }
+    : before.limitsProblem
+  return { ...info, limits: before.limits, limitsAt: at ?? null, ...(problem ? { limitsProblem: problem } : {}) }
 }
 
 /** A card of Vecdo Bot as the engine keeps it, with the change that it stands for. */

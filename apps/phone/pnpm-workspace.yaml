@@ -1,0 +1,8 @@
+# The phone is installed on its own, with a lockfile of its own: `pnpm --dir apps/phone install`. So the hundreds of
+# packages of React Native are never on the disk when the app for the computer is built and signed, and nobody who works
+# on that waits for them.
+packages:
+  - .
+# What a library could also work with, like Reanimated or React for the web, is not installed because of that: each of them
+# would be one more program in the app.
+autoInstallPeers: false

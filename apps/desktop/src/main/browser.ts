@@ -1,8 +1,10 @@
+import { randomUUID } from 'node:crypto'
 import {
   app,
   type BrowserWindow,
   type ContextMenuParams,
   clipboard,
+  type HandlerDetails,
   Menu,
   type MenuItemConstructorOptions,
   type MouseInputEvent,
@@ -12,19 +14,22 @@ import {
   shell,
   type WebContents,
   WebContentsView,
+  type WindowOpenHandlerResponse,
 } from 'electron'
 import {
   type Bounds,
   BROWSER_PARTITION,
   type BrowserAction,
   type BrowserState,
+  browserUserAgent,
   hiddenSize,
   isAppKey,
   isEscapeKey,
+  opensIn,
   opensInBrowser,
+  type PagePress,
   pageKey,
   pictureWithTries,
-  plainUserAgent,
   problemOf,
   UNSHOWN_SIZE,
   withinTime,
@@ -108,16 +113,51 @@ const failed = (contentsId: number | undefined, line: string) => {
   for (const listener of failedListeners) listener(contentsId, line)
 }
 
+/** Who hears of a file that a page sends instead of a page. */
+const downloadListeners = new Set<(contentsId: number) => void>()
+
 /** What a page of the browser may use without asking: writing to the clipboard, like a button that copies a code. */
 const ALLOWED = new Set(['clipboard-sanitized-write'])
 
 /**
- * The storage of the browser, once, before its first page: a user agent like that of Chrome, without the names of
- * Electron and Vecdo, which some sites refuse, and no camera, microphone, location or notifications.
+ * What every page of the browser is, also one that a page opened itself: apart from Vecdo and from the computer, whatever
+ * that page asked for.
  */
-export function setUpBrowserSession(appToken: string): void {
+const PAGE_PREFERENCES = {
+  partition: BROWSER_PARTITION,
+  sandbox: true,
+  contextIsolation: true,
+  nodeIntegration: false,
+  // The agent of a task works in its page also while another task is shown.
+  backgroundThrottling: false,
+  safeDialogs: true,
+  navigateOnDragDrop: false,
+  spellcheck: true,
+  // Else Electron gives the keys of the window to each page that opens, also to a hidden one of an agent, while the user
+  // writes a message: the cursor is gone, and what they type goes into that page.
+  focusOnNavigation: false,
+} as const
+
+/**
+ * Says what the browser is, before the app is ready and so before any page. For the whole app and not for the storage of
+ * the browser alone: there, Electron 45 gives the name to the page and to what it loads, while a frame of another site
+ * and a shared worker still say Electron. Cloudflare checks the browser in such a frame, saw two names, and let nobody in
+ * (600010; measured on 2027-01-01).
+ *
+ * And no FedCM, the sign-in of Chrome with a window of its own: Electron says that it has it and never answers, so
+ * "Sign in with Google" did nothing. A site that does not find it opens the page of Google instead.
+ */
+export function nameBrowser(): void {
+  app.userAgentFallback = browserUserAgent(app.userAgentFallback, app.getVersion())
+  app.commandLine.appendSwitch('disable-blink-features', 'FedCm')
+}
+
+/** The storage of the browser, once, before its first page: no camera, microphone, location or notifications. */
+export function setUpBrowserSession(): void {
   const storage = session.fromPartition(BROWSER_PARTITION)
-  storage.setUserAgent(plainUserAgent(storage.getUserAgent(), appToken))
+  storage.on('will-download', (_event, _item, contents) => {
+    for (const listener of downloadListeners) listener(contents.id)
+  })
   storage.setPermissionRequestHandler((_contents, permission, callback) => callback(ALLOWED.has(permission)))
   storage.setPermissionCheckHandler((_contents, permission) => ALLOWED.has(permission))
   // For the logs that agents read, like an API that answered 500.
@@ -198,6 +238,14 @@ export class Browsers {
   readonly #fitting = new Map<string, Promise<void>>()
   /** The pages that began with an empty page for their size, which leaves their history once the first one came. */
   readonly #blankFirst = new Set<string>()
+  /** The last press in each page, for what it opens then. */
+  readonly #presses = new Map<string, PagePress>()
+  /** The pages in which an agent presses something now. */
+  readonly #pressing = new Set<string>()
+  /** The pages that a page opened, with that one, and since when. */
+  readonly #openers = new Map<string, { opener: string; since: number }>()
+  /** The page that gets the keys once the panel shows it: what the user opened in the page that had them. */
+  #getsKeys: string | null = null
   /** How long a command of the DevTools protocol may take. */
   readonly #devtoolsMs: number
   readonly #settleMs: number
@@ -229,6 +277,14 @@ export class Browsers {
   readonly #failed = (contentsId: number, line: string) => {
     for (const [tab, view] of this.#pages) if (view.webContents.id === contentsId) this.#log(tab, `[request] ${line}`)
   }
+  /** A link for a new tab that gave a file leaves no empty tab behind. */
+  readonly #downloaded = (contentsId: number) => {
+    for (const [tab, { webContents }] of this.#pages) {
+      if (webContents.id !== contentsId || !this.#openers.has(tab) || webContents.getURL() !== '') continue
+      // Not within the event, in which Electron still asks where the file goes.
+      setImmediate(() => this.#closedItself(tab))
+    }
+  }
 
   constructor(
     window: BrowserWindow,
@@ -248,6 +304,7 @@ export class Browsers {
     this.#devtoolsMs = devtoolsMs
     this.#settleMs = settleMs
     failedListeners.add(this.#failed)
+    downloadListeners.add(this.#downloaded)
   }
 
   /** The page of a task, made when it has none, for what an agent does in it. */
@@ -421,6 +478,10 @@ export class Browsers {
       if (name === tab || was) this.wake(name)
       if (shown) view.setBounds(this.#pixels(bounds))
       view.setVisible(shown)
+      if (shown && this.#getsKeys === name) {
+        this.#getsKeys = null
+        this.focus(name)
+      }
       if (name === tab && bounds === null) {
         this.#covered.add(name)
         clearTimeout(this.#settling.get(name))
@@ -606,10 +667,63 @@ export class Browsers {
     if (url && opensInBrowser(url) && url !== 'about:blank') void shell.openExternal(url)
   }
 
+  /** An agent presses something in the page of a task: what that opens stays in the one page that the agent sees. */
+  async pressedByAgent<T>(tab: string, work: () => Promise<T>): Promise<T> {
+    this.#pressing.add(tab)
+    this.#presses.set(tab, { at: Date.now(), byAgent: true })
+    try {
+      return await work()
+    } finally {
+      this.#pressing.delete(tab)
+    }
+  }
+
+  #pressed(tab: string): void {
+    this.#presses.set(tab, { at: Date.now(), byAgent: this.#pressing.has(tab) })
+  }
+
+  /** What a page opens, like the window of "Sign in with Google" or a link for a new tab (`opensIn`). */
+  #opens(tab: string, contents: WebContents, { url, disposition }: HandlerDetails): WindowOpenHandlerResponse {
+    const where = opensIn(url, this.#presses.get(tab), Date.now())
+    if (where === 'same' && url !== '') void contents.loadURL(url).catch(() => {})
+    if (where !== 'tab') return { action: 'deny' }
+    // One press opens one page.
+    this.#presses.delete(tab)
+    return {
+      action: 'allow',
+      // As in Chrome: the page goes on when the one that opened it is closed.
+      outlivesOpener: true,
+      overrideBrowserWindowOptions: { webPreferences: PAGE_PREFERENCES },
+      createWindow: (options) => {
+        // The page that Chromium made for it, which the types of Electron leave out.
+        const { webContents } = options as { webContents?: WebContents }
+        const opened = `page-${randomUUID()}`
+        // Without a page from Chromium, like for some links, nothing has loaded the address yet.
+        const view = this.#add(opened, webContents)
+        if (!webContents) this.go(opened, url)
+        this.#openers.set(opened, { opener: tab, since: Date.now() })
+        const front = disposition !== 'background-tab'
+        if (front && this.#window.isFocused() && contents.isFocused()) this.#getsKeys = opened
+        this.#window.webContents.send('vecdo:browser-opened', tab, opened, front)
+        return view.webContents
+      },
+    }
+  }
+
+  /** A page that closed itself, like the window of a sign-in that is done: the one that opened it has the keys again. */
+  #closedItself(tab: string): void {
+    const opener = this.#openers.get(tab)?.opener
+    if (opener !== undefined && this.#pages.get(tab)?.getVisible() && this.#window.isFocused()) this.#getsKeys = opener
+    this.close(tab)
+    if (!this.#window.isDestroyed()) this.#window.webContents.send('vecdo:browser-closed', tab)
+  }
+
   close(tab: string): void {
     const view = this.#pages.get(tab)
     if (!view) return
     this.#pages.delete(tab)
+    this.#presses.delete(tab)
+    this.#openers.delete(tab)
     this.#problems.delete(tab)
     this.#logs.delete(tab)
     for (const pages of [this.#driven, this.#emulated, this.#unsure, this.#blankFirst, this.#covered]) pages.delete(tab)
@@ -618,13 +732,16 @@ export class Browsers {
     clearTimeout(this.#settling.get(tab))
     this.#settling.delete(tab)
     if (!this.#window.isDestroyed()) this.#window.contentView.removeChildView(view)
-    view.webContents.close()
+    // A page that closed itself is not there any more, whatever the types of Electron say.
+    const contents = view.webContents as WebContents | undefined
+    if (contents && !contents.isDestroyed()) contents.close()
   }
 
-  /** Closes the pages of tasks that are gone or archived. */
+  /** Closes the pages of tasks that are gone or archived. Not one of a moment ago, of which the window has not heard yet. */
   keep(tabs: string[]): void {
     const kept = new Set(tabs)
-    for (const tab of [...this.#pages.keys()]) if (!kept.has(tab)) this.close(tab)
+    const isNew = (tab: string) => Date.now() - (this.#openers.get(tab)?.since ?? 0) < 5_000
+    for (const tab of [...this.#pages.keys()]) if (!kept.has(tab) && !isNew(tab)) this.close(tab)
   }
 
   /** Pictures of the pages that are shown now, with where they are, for a capture of the window. */
@@ -640,40 +757,33 @@ export class Browsers {
 
   closeAll(): void {
     failedListeners.delete(this.#failed)
+    downloadListeners.delete(this.#downloaded)
     for (const tab of [...this.#pages.keys()]) this.close(tab)
     comingListeners.delete(this.#comes)
     clearInterval(this.#restTimer)
   }
 
   #page(tab: string): WebContentsView {
-    const known = this.#pages.get(tab)
-    if (known) return known
-    const view = new WebContentsView({
-      webPreferences: {
-        partition: BROWSER_PARTITION,
-        sandbox: true,
-        contextIsolation: true,
-        nodeIntegration: false,
-        // The agent of a task works in its page also while another task is shown.
-        backgroundThrottling: false,
-        safeDialogs: true,
-        navigateOnDragDrop: false,
-        spellcheck: true,
-        // Else Electron gives the keys of the window to each page that opens, also to a hidden one of an agent, while
-        // the user writes a message: the cursor is gone, and what they type goes into that page.
-        focusOnNavigation: false,
-      },
-    })
+    return this.#pages.get(tab) ?? this.#add(tab)
+  }
+
+  /** Makes the page of `tab`, or takes `webContents`, one that Chromium made for a page that opened it. */
+  #add(tab: string, webContents?: WebContents): WebContentsView {
+    const view = new WebContentsView(webContents ? { webContents } : { webPreferences: PAGE_PREFERENCES })
     view.setBackgroundColor('#ffffff')
     // Like the card around it in the panel.
     view.setBorderRadius(7)
     view.setVisible(false)
     this.#window.contentView.addChildView(view)
     const contents = view.webContents
-    // Keep popups in the originating tab, including the page controlled by the agent.
-    contents.setWindowOpenHandler(({ url }) => {
-      if (opensInBrowser(url)) void contents.loadURL(url).catch(() => {})
-      return { action: 'deny' }
+    contents.setWindowOpenHandler((details) => this.#opens(tab, contents, details))
+    // Also a press in a frame of another site, like the button of Google.
+    contents.on('before-mouse-event', (_event, mouse) => {
+      if (mouse.type === 'mouseDown') this.#pressed(tab)
+    })
+    // `window.close()` of the page. One that the user closed is not among the pages any more.
+    contents.on('destroyed', () => {
+      if (this.#pages.get(tab) === view) this.#closedItself(tab)
     })
     contents.on('will-navigate', (event) => {
       if (!opensInBrowser(event.url)) event.preventDefault()
@@ -707,6 +817,8 @@ export class Browsers {
     // empty page that it may have begun with leaves the history.
     contents.on('did-navigate', (_event, url) => {
       this.#logs.delete(tab)
+      // What was pressed in the page before says nothing about this one, which may open an advertisement as it loads.
+      this.#presses.delete(tab)
       void this.#fit(tab)
       came()
       if (url === 'about:blank' || !this.#blankFirst.delete(tab)) return
@@ -780,7 +892,7 @@ export class Browsers {
           .then((kept) => !kept && forward(), forward)
         return
       }
-      if (!isAppKey(press, mac)) return
+      if (!isAppKey(press, mac)) return this.#pressed(tab)
       event.preventDefault()
       this.#window.webContents.focus()
       this.#window.webContents.send('vecdo:browser-key', press)

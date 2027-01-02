@@ -1,5 +1,6 @@
 import {
   type Account,
+  ago,
   type Effort,
   type Family,
   LOW_LEFT,
@@ -251,14 +252,25 @@ export function pickModel(
   return login ? { account: login, model: choice.model.id, effort } : null
 }
 
-/** What is left of an account, for its row: the percent of a login for the model, or the dollars of a key and its budget. */
-export function leftLabel(account: Account, model: string | null): { text: string; low: boolean } {
+/**
+ * What is left of an account, for its row: the percent of a login for the model, or the dollars of a key and its budget.
+ * `old`: the same in two parts where it is not what is left now, for a row that says when it resets: how long ago it was
+ * said stands in that place, so that the name of the account keeps its room.
+ */
+export function leftLabel(
+  account: Account,
+  model: string | null,
+): { text: string; low: boolean; old?: { left: string; age: string } } {
   if (account.kind === 'key')
     return { text: account.budget === null ? 'Asks first' : keyLeft(account), low: budgetRow(account).low }
   if (!account.info?.signedIn) return { text: 'Not signed in', low: true }
   if (loginChanged(account)) return { text: 'Someone else now', low: true }
-  const { left: known, sure } = leftNow(account, model)
-  if (known === null || !sure) return { text: 'Not sure', low: false }
+  const { left: known, sure, at } = leftNow(account, model)
+  if (known === null) return { text: 'Not known yet', low: false, old: { left: '–', age: 'Not known yet' } }
+  if (!sure) {
+    const old = { left: `${Math.round(known)}%`, age: at === null ? '—' : `${ago(at)} ago` }
+    return { text: at === null ? old.left : `${old.left} ${old.age}`, low: false, old }
+  }
   const left = Math.round(known)
   return { text: `${left}%`, low: left <= LOW_LEFT }
 }

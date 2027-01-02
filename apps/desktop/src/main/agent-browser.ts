@@ -111,8 +111,16 @@ const AGAIN =
   'Nobody had used this page for a long time, so it loaded again just now: what was open in it, or changed by a script, is not any more.'
 const CLOSED = 'The user closed the browser of this task. Open the page again with browser_open when you need it.'
 
+/** What may press something in the page, and so open another one. */
+const PRESSES: ReadonlySet<BrowserCommand['action']> = new Set(['click', 'type', 'press', 'run'])
+
 /** Does what an agent asked in the page of `tab`, and answers with the page after it. */
-export async function runForAgent(browsers: Browsers, tab: string, command: BrowserCommand): Promise<BrowserReply> {
+export function runForAgent(browsers: Browsers, tab: string, command: BrowserCommand): Promise<BrowserReply> {
+  const work = () => does(browsers, tab, command)
+  return PRESSES.has(command.action) ? browsers.pressedByAgent(tab, work) : work()
+}
+
+async function does(browsers: Browsers, tab: string, command: BrowserCommand): Promise<BrowserReply> {
   const reply = async (said: string, contents: WebContents, look = true): Promise<BrowserReply> => {
     const page = look ? await lookAt(contents) : ''
     const text = [look ? again : '', said, page].filter(Boolean).join('\n\n')

@@ -144,7 +144,7 @@ const PLAN_MS = 60 * 60_000
 /** How often the branch that tasks merge into is fetched, at most, so that the changes of a task leave out what is merged. */
 const FETCH_EVERY_MS = 2 * 60_000
 /** How long a new task waits for the server for the newest commit of its branch, before it starts from what is here. */
-const START_FETCH_MS = 10_000
+export const START_FETCH_MS = 10_000
 /** A background prefetch of a branch stays fresh this long for the next `workspace.create` before it is consumed. */
 const PREFETCH_FRESH_MS = 15_000
 /** Minimum gap between repeated explicit prefetches of the same branch (e.g. mount + immediate window focus). */
@@ -1936,8 +1936,8 @@ export class Workspaces {
     for (const part of this.#allParts(workspace)) {
       await this.#alone(part.queue, async () => {
         await this.#forgetFolder(part, aside)
-        await this.#backups.forget(this.#keptAt(part))
         if (!(await this.#deleteBranch(part))) kept.push(part.branch)
+        await this.#backups.forget(this.#keptAt(part), (await this.#isBranchGone(part)) ? part.branch : null)
       })
     }
     this.#deleted(workspace)
@@ -2241,6 +2241,19 @@ export class Workspaces {
       () => true,
       () => false,
     )
+  }
+
+  /**
+   * Whether the branch that Vecdo made for a folder is gone, as its repository itself says: one that does not answer, like
+   * on a disk that is not plugged in, may still have it.
+   */
+  async #isBranchGone(part: Part): Promise<boolean> {
+    const source = this.#sourceOf(part)
+    if (!isVecdos(part.branch) || this.#isShared(part, source)) return false
+    const there = await git(source, 'for-each-ref', '--format=%(refname)', `refs/heads/${part.branch}`).catch(
+      () => null,
+    )
+    return there === ''
   }
 
   /** What `#deleteBranch` does with the branch of a folder, which is at `own`, without doing it: see `TaskLook.branches`. */
@@ -3127,8 +3140,8 @@ export class Workspaces {
   /**
    * Who uses one of Vecdo's own repositories, the history of a folder without git or the backups, by the name that both
    * have: the project, or another repository that tasks change (`keyOf`). `alone` runs its work in the queue in which
-   * each turn first copies the files (`save`), so that no agent starts before it has ended. For freeing what a
-   * repository keeps more than once (`freeDoubled`).
+   * each turn first copies the files (`save`), so that no agent starts before it has ended, and while nothing else uses
+   * the backups of that name. For freeing what a repository keeps more than once (`freeDoubled`).
    */
   usersOf(name: string): Users {
     const tasks = () =>
@@ -3143,7 +3156,8 @@ export class Workspaces {
       .find(({ repository }) => keyOf(repository) === name)
     return {
       working: () => tasks().flatMap(({ id }) => (this.#works(id) ? [id] : [])),
-      alone: (work) => this.#alone(other ? this.#queueOf(other.repository) : name, work),
+      alone: (work) =>
+        this.#alone(other ? this.#queueOf(other.repository) : name, () => this.#backups.alone(name, work)),
     }
   }
 
@@ -3302,7 +3316,10 @@ export class Workspaces {
     await this.#leaveBehind(workspace, [part]).catch((error: unknown) => console.error(`${path} is left over`, error))
   }
 
-  /** Removes folders that a task has left without work, as when it is deleted, but the task and its notes stay. */
+  /**
+   * Removes folders that a task has left without work, as when it is deleted, but the task and its notes stay, and so
+   * does what was kept of it there (`Backups.leave`).
+   */
   async #leaveBehind(workspace: Workspace, parts: Part[]): Promise<void> {
     const kept = parts.map((part) => this.#keptAt(part))
     const going = parts.filter(({ path }) => existsSync(path) && this.#isOwnPlace(path))
@@ -3313,7 +3330,11 @@ export class Workspaces {
     for (const [n, part] of parts.entries()) {
       await this.#alone(part.queue, async () => {
         await this.#forgetFolder(part, aside)
-        await this.#backups.forget(kept[n] as Kept)
+        await this.#backups
+          .leave(kept[n] as Kept)
+          .catch((error) =>
+            console.error(`What was kept of "${workspace.name}" in ${part.path} has its old name`, error),
+          )
         await this.#deleteBranch(part)
       })
     }

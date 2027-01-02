@@ -57,6 +57,10 @@ export interface BrowserBridge {
   imports: ImportBridge
   /** What a page shows, whenever it changes. Gives what stops listening. */
   onState(listener: (tab: string, state: BrowserState) => void): () => void
+  /** A page opened another one in a tab of its own, like the window of a sign-in, `front` to look at now. */
+  onOpened(listener: (opener: string, tab: string, front: boolean) => void): () => void
+  /** A page closed itself, like the window of a sign-in that is done. */
+  onClosed(listener: (tab: string) => void): () => void
   /** A key of the app, like ⌘K, that was pressed while a page had the keys. */
   onKey(listener: (press: PressedKey) => void): () => void
   /** Returns focus to the main window when an Escape key pressed inside a browser page or artifact closed a Vecdo panel. */
