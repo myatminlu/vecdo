@@ -99,6 +99,13 @@ export function toPage(frame: Frame): Frame {
   return { ...frame, page, behind: behind.slice(-MOST_UNDER), trail: [], leaves: null }
 }
 
+/** A page in a view of its own, like that of Vecdo Bot from the Board. What was the page waits under it, for Back. */
+export function withBack(frame: Frame, route: Route): Frame {
+  const page = { view: frame.next, route }
+  const behind = [...frame.behind, frame.page].filter((one) => one.route.kind !== route.kind)
+  return { ...goTo(frame, route), page, behind: behind.slice(-MOST_UNDER), next: frame.next + 1 }
+}
+
 /** Back to the page from which the chat got all of it. */
 export function backToPage(frame: Frame): Frame {
   const page = frame.behind.at(-1)

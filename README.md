@@ -213,7 +213,7 @@ vecdo decider log                     # what it thought, and what you answered
 
 ## Vecdo Bot
 
-Vecdo Bot is one chat for all your projects, below **New conversation** in the sidebar. You tell it a goal. It splits it into tasks, starts them in the right projects, watches them, and comes back to you when something needs you. It writes no code and runs no command itself: the work is done in tasks like any other, which you open, write to and stop as always. A small orange square marks those that it leads.
+Vecdo Bot is one chat for all your projects, below **New conversation** in the sidebar and at the right end of the [Board](#the-board). You tell it a goal. It splits it into tasks, starts them in the right projects, watches them, and comes back to you when something needs you. It writes no code and runs no command itself: the work is done in tasks like any other, which you open, write to and stop as always. A small orange square marks those that it leads.
 
 It is off until you turn it on with **Set up Vecdo Bot**, beside its name in the sidebar, in its empty chat and in Settings › Vecdo Bot. A dialog asks one thing at a time: which accounts it and its tasks may use, and on which of them it works itself. At last it says what the bot does and may do, above **Turn on**. What Vecdo can tell by itself is chosen already, but never an API key, and a step that asks nothing is left out. Nothing is kept before that press: close the dialog, and all is as it was. Later you change the same in Settings › Vecdo Bot.
 
@@ -342,6 +342,8 @@ A merged pull request says that its work is in the main branch, not that anybody
 What waits for the same stands in one frame, which says it once. A press on a card brings the chat of its task in from the right, where you answer, while **Needs you** stays in sight for the next one; a step that was set aside opens the list where you let it go or drop it. You can look at several projects at once, and at several goals of Vecdo Bot. That leaves other tasks out, but never what needs you: it is one line at the end of **Needs you**. What nothing happened in for more than a week is folded at the end of its column, once there are more than three, and never what still goes on.
 
 The name of a column folds it, and the arrow keys go from card to card. In a narrow window one other column stands beside **Needs you**. Cards are not dragged: where one stands is what Vecdo found out, and no place on the Board allows anything.
+
+At the right end stands the chat of [Vecdo Bot](#vecdo-bot), once that is on: you write to it and read its answers while the tasks stay in sight. It is the same chat as on its page, and what you began to write in one place is there in the other. The arrow in its head folds it to its name, which Vecdo remembers, a press on the name opens it, and you can drag its edge. The chat of a task comes in beside it, and each message box says to whom it writes; where there is no room for both it lies over the bot until you close it. **Open chat** (⇧⌘↩) gives the bot its page, with its goals and all tasks beside the chat. In a narrow window it is folded until you open it, and lies over the other column then, until Esc.
 
 What was decided, and what was done without asking, is no task and is not on it: that is on the page of the [Decision Box](#what-needs-you).
 

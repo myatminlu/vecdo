@@ -138,20 +138,22 @@ export function BoardPage({
   }
   return (
     <div className={styles.board}>
-      <Columns
-        board={shown}
-        view={view}
-        onView={setBoardView}
-        onPutAway={onPutAway}
-        covered={covered}
-        drawCard={(card, marked) => <TaskCard card={card} marked={marked} {...cards.factsOf(card)} />}
-      />
-      <FilteredOut
-        filters={filters}
-        count={shown.out}
-        what={shown.out === 1 ? 'other task' : 'other tasks'}
-        onClear={() => setBoardView({ projects: [], goals: [], visibility: [] })}
-      />
+      <div className={styles.shows}>
+        <Columns
+          board={shown}
+          view={view}
+          onView={setBoardView}
+          onPutAway={onPutAway}
+          covered={covered}
+          drawCard={(card, marked) => <TaskCard card={card} marked={marked} {...cards.factsOf(card)} />}
+        />
+        <FilteredOut
+          filters={filters}
+          count={shown.out}
+          what={shown.out === 1 ? 'other task' : 'other tasks'}
+          onClear={() => setBoardView({ projects: [], goals: [], visibility: [] })}
+        />
+      </div>
       {cards.menu}
     </div>
   )

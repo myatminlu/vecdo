@@ -2,8 +2,8 @@
 import { act, createElement, type ReactNode, useContext } from 'react'
 import { createRoot } from 'react-dom/client'
 import { beforeAll, expect, onTestFinished, test } from 'vitest'
-import type { Lies } from '../src/renderer/shell/beside.ts'
-import { FrameViews } from '../src/renderer/shell/FrameViews.tsx'
+import { type Lies, NOWHERE } from '../src/renderer/shell/beside.ts'
+import { type BotView, FrameViews } from '../src/renderer/shell/FrameViews.tsx'
 import {
   back,
   backToPage,
@@ -24,8 +24,14 @@ beforeAll(() => {
   ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 })
 
-const BESIDE: Lies = { width: 500, most: 680, over: false, covers: false }
-const COVERS: Lies = { width: 600, most: 600, over: false, covers: true }
+const BESIDE: Lies = { ...NOWHERE, width: 500, most: 680 }
+const COVERS: Lies = { ...NOWHERE, width: 600, most: 600, covers: true }
+
+/** Vecdo Bot at the end of the Board, beside the columns. */
+const BOT: BotView['at'] = {
+  ...{ is: 'beside', width: 360, most: 800, ends: 360, covers: false, leaves: false, under: false },
+  ...{ set: () => {}, chooseWidth: () => {} },
+}
 
 /** How often each part was drawn, by its name. */
 const drawn = new Map<string, number>()
@@ -51,6 +57,7 @@ function frameOf(first: Frame) {
   let frame = first
   let lies = BESIDE
   let words = ''
+  let bot: BotView['at'] | null = null
   const partOf = (name: string): ReactNode => createElement(Part, { name, words })
   const draw = () => {
     const { route } = frame.page
@@ -67,6 +74,11 @@ function frameOf(first: Frame) {
                 label: `The chat of ${beside.workspaceId}`,
               }
             : null,
+          bot: bot && {
+            at: bot,
+            open: bot.is !== 'folded' && partOf('bot'),
+            name: createElement('button', { type: 'button' }, 'Its name'),
+          },
         }),
       ),
     )
@@ -79,10 +91,11 @@ function frameOf(first: Frame) {
   const one = (selector: string) => holder.querySelector<HTMLElement>(selector)
   return {
     ...{ holder, one, widths },
-    is: (change: (frame: Frame) => Frame, more: { lies?: Lies; words?: string } = {}) => {
+    is: (change: (frame: Frame) => Frame, more: { lies?: Lies; words?: string; bot?: BotView['at'] | null } = {}) => {
       frame = change(frame)
       lies = more.lies ?? lies
       words = more.words ?? words
+      bot = more.bot === undefined ? bot : more.bot
       draw()
     },
     field: (name: string) => {
@@ -220,4 +233,54 @@ test('A chat that waits in the panel is in it, so that it has its width and is n
   // And one that waits under the whole page is as wide as that.
   is(toPage)
   expect([inPanel('b'), inPanel('board')]).toEqual([undefined, undefined])
+})
+
+test('Vecdo Bot stands after the Board, and slides only when the user opens it there or folds it', () => {
+  const { is, one, holder } = frameOf(frameAt({ kind: 'board' }))
+  const same = (frame: Frame) => frame
+  const chat = () => one('section[data-pane="bot"]')
+  const name = () => [...holder.querySelectorAll('button')].find(({ textContent }) => textContent === 'Its name')
+  const room = () => one(':scope > div')?.style.getPropertyValue('--bot-width')
+  is(same, { bot: BOT })
+  // Who comes to the Board finds it there, as one finds the columns.
+  expect([chat()?.dataset.comes, room(), name()]).toEqual([undefined, '360px', undefined])
+  expect(one('[data-view="page"]')?.nextElementSibling).toBe(chat())
+  // It goes as it was drawn last, and its name is there at once.
+  is(same, { bot: { ...BOT, is: 'folded', leaves: true }, words: 'new' })
+  expect([chat()?.hasAttribute('inert'), chat()?.textContent, name()?.closest('[inert]')]).toEqual([true, '', null])
+  is(same, { bot: { ...BOT, is: 'folded' } })
+  expect([chat(), name() !== undefined]).toEqual([null, true])
+  is(same, { bot: BOT })
+  expect([chat()?.dataset.comes, chat()?.textContent]).toEqual(['true', 'new'])
+})
+
+test('Its edge is the one of the Board while no chat stands beside it, and under a chat it is neither drawn nor pressed', () => {
+  const { is, one, holder } = frameOf(frameAt({ kind: 'board' }))
+  const chat = () => one('section[data-pane="bot"]')
+  const edges = () => [...holder.querySelectorAll('hr')].map((edge) => edge.getAttribute('aria-label'))
+  is((frame) => frame, { bot: BOT })
+  expect(edges()).toEqual(['Width of Vecdo Bot beside the Board'])
+  is((frame) => opened(frame, 'a'), { lies: { ...BESIDE, over: true, ends: 360 } })
+  expect([edges(), chat()?.hasAttribute('inert'), chat()?.dataset.below]).toEqual([
+    ['Width of the chat beside the page'],
+    false,
+    undefined,
+  ])
+  expect(one(':scope > div')?.style.getPropertyValue('--beside-ends')).toBe('360px')
+  // Where the chat lies over it instead, also while that slides out again.
+  is((frame) => frame, { lies: { ...BESIDE, over: true }, bot: { ...BOT, under: true } })
+  expect([chat()?.hasAttribute('inert'), chat()?.dataset.below]).toEqual([true, 'true'])
+  expect(one('[data-part="bot"]')?.hasAttribute('data-under')).toBe(true)
+  is((frame) => closed(frame), { bot: BOT })
+  expect([chat()?.hasAttribute('inert'), chat()?.dataset.below]).toEqual([false, 'true'])
+})
+
+test('In a narrow window it lies over the Board, which cannot be used where nothing of it is in sight', () => {
+  const { is, one, views, holder } = frameOf(frameAt({ kind: 'board' }))
+  const name = () => [...holder.querySelectorAll('button')].find(({ textContent }) => textContent === 'Its name')
+  is((frame) => frame, { bot: { ...BOT, is: 'over', width: 440 } })
+  // Its name stays under it, so that nothing moves when it is folded again.
+  expect([views(), one('hr'), name()?.closest('[inert]') !== null]).toEqual([['page board'], null, true])
+  is((frame) => frame, { bot: { ...BOT, is: 'over', width: 600, covers: true } })
+  expect(views()).toEqual(['page board inert'])
 })

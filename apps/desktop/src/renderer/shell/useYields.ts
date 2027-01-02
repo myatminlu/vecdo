@@ -14,7 +14,7 @@ export interface Yields {
 /**
  * The tools of a page, or the tasks at the chat of Vecdo Bot, give way where the chat of another task comes in and not all
  * of it has room (`crowded`), and are there again as they were when that goes. Meanwhile the user can lay them over their own
- * chat, never over the other one.
+ * chat, never over the other one. Vecdo Bot at the end of the Board gives way like this in a narrow window.
  */
 export function useYields(open: boolean, onOpen: (open: boolean) => void, crowded: boolean): Yields {
   const [over, setOver] = useState(false)

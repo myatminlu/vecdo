@@ -207,7 +207,9 @@ test('a press on a task shows its chat beside that of the bot, and the Board wit
   const { holder, beside, chatBeside, toggle, open, composer } = await withBot([ends('b', 'Footer', 'Merge #12?')])
   await toggle('Open the Board')
   expect(holder.querySelector('[data-column="needs"]')?.textContent).toContain('Footer')
-  expect([beside(), composer()]).toEqual([null, null])
+  // The chat goes along to its end, and this list does not, because the Board has all of it (bot-on-board.test.ts).
+  const atEnd = holder.querySelector('section[aria-label="The chat of Vecdo Bot"]')
+  expect([beside(), atEnd?.contains(composer())]).toEqual([null, true])
   await open('Vecdo Bot')
   await act(async () => beside()?.querySelector<HTMLElement>('[data-card]')?.click())
   await settle()

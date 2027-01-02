@@ -123,11 +123,15 @@
   cursor: text;
 }
 
-/* The words of the placeholder in an empty box, where the cursor is. */
+/* The words of the placeholder in an empty box, where the cursor is. What a narrow one has no room for ends with "…". */
 .message[data-empty]::before {
   content: attr(aria-placeholder);
   position: absolute;
+  inset-inline: 0;
+  overflow: hidden;
   color: var(--text-quiet);
+  white-space: nowrap;
+  text-overflow: ellipsis;
   pointer-events: none;
 }
 

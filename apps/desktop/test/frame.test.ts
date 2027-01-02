@@ -15,6 +15,7 @@ import {
   toPage,
   turnedTo,
   viewsOf,
+  withBack,
   without,
 } from '../src/renderer/shell/frame.ts'
 import type { Route } from '../src/renderer/shell/plan.ts'
@@ -98,6 +99,18 @@ describe('what stands in the frame of the window', () => {
     ])
     const long = ['a', 'b', 'c', 'd', 'e'].reduce((frame, id) => toPage(opened(frame, id)), board)
     expect(long.behind).toHaveLength(MOST_UNDER)
+  })
+
+  it('gives Vecdo Bot its page from the Board, and Back gives the Board back as it was', () => {
+    const beside = opened(board, 'a')
+    const page = withBack(beside, { kind: 'bot' })
+    expect([pageOf(page), besideOf(page), lying(page)]).toEqual(['bot', null, ['0 under', '2 page']])
+    expect(lying(backToPage(page))).toEqual(['0 page'])
+    expect(pageOf(backToPage(page))).toBe('board')
+    // Back and forth leaves no row of the same pages behind it.
+    const again = withBack(opened(backToPage(page), 'b'), { kind: 'bot' })
+    expect(again.behind.map(({ route }) => route.kind)).toEqual(['board'])
+    expect(withBack(again, { kind: 'board' }).behind.map(({ route }) => route.kind)).toEqual(['bot'])
   })
 
   it('goes to another page with nothing beside it, and turns the same page without touching the rest', () => {

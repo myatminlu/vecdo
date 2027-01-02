@@ -2,11 +2,12 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import {
   besidePage,
-  coveredBy,
+  coveredFrom,
   isTight,
   keepWidth,
   keptWidth,
   type Laid,
+  NOWHERE,
   overBoard,
 } from '../src/renderer/shell/beside.ts'
 
@@ -25,7 +26,7 @@ describe('how wide the chat in the panel is', () => {
       const { width, over, covers } = overBoard(frame, laid, null)
       expect(Math.abs(frame - width - (laid.others[0]?.left ?? 0))).toBeLessThanOrEqual(1)
       expect([over, covers]).toEqual([true, false])
-      expect(coveredBy(width, frame, laid)).toEqual(['works', 'watches', 'done'])
+      expect(coveredFrom(frame - width, laid)).toEqual(['works', 'watches', 'done'])
     }
   })
 
@@ -40,15 +41,16 @@ describe('how wide the chat in the panel is', () => {
     }
     // The keys still reach each column of which something is left to see.
     const laid = columns(2000)
-    expect(coveredBy(overBoard(2000, laid, null).width, 2000, laid)).toEqual(['watches', 'done'])
-    expect(coveredBy(700, 1230, columns(1230))).toEqual(['watches', 'done'])
-    expect(coveredBy(700, 1230, null)).toEqual([])
+    expect(coveredFrom(2000 - overBoard(2000, laid, null).width, laid)).toEqual(['watches', 'done'])
+    expect(coveredFrom(530, columns(1230))).toEqual(['watches', 'done'])
+    expect(coveredFrom(530, null)).toEqual([])
   })
 
   it('is as wide as the user made it, but never over "Needs you", and never too narrow for a chat', () => {
     const laid = columns(1230)
     expect(overBoard(1230, laid, 600).width).toBe(600)
-    expect(overBoard(1230, laid, 5000).width).toBe(Math.floor(1230 - laid.needs - 6))
+    // And no line of the column under it looks out.
+    expect(overBoard(1230, laid, 5000).width).toBe(Math.ceil(1230 - laid.needs - 6))
     expect(overBoard(1230, laid, 100).width).toBe(400)
   })
 
@@ -61,7 +63,7 @@ describe('how wide the chat in the panel is', () => {
   })
 
   it('shares the frame with any other page, and both keep what a chat needs', () => {
-    expect(besidePage(1230, null)).toEqual({ width: 615, most: 810, over: false, covers: false })
+    expect(besidePage(1230, null)).toEqual({ ...NOWHERE, width: 615, most: 810 })
     expect(besidePage(1230, 5000).width).toBe(810)
     expect(besidePage(1230, 100).width).toBe(400)
   })
@@ -77,13 +79,55 @@ describe('how wide the chat in the panel is', () => {
   })
 
   it('says nothing before the window is measured', () => {
-    expect(overBoard(0, null, null)).toEqual({ width: 0, most: 0, over: false, covers: false })
-    expect(besidePage(0, 700)).toEqual({ width: 0, most: 0, over: false, covers: false })
+    expect([overBoard(0, null, null), overBoard(0, null, 700, 360), besidePage(0, 700)]).toEqual(Array(3).fill(NOWHERE))
     expect([0, 420, 699, 700].map(isTight)).toEqual([false, true, true, false])
   })
 
   it('also lies over a Board that shows no columns, like one without tasks', () => {
-    expect(overBoard(1230, null, null)).toEqual({ width: 810, most: 810, over: true, covers: false })
+    expect(overBoard(1230, null, null)).toEqual({ ...NOWHERE, width: 810, most: 810, over: true })
+  })
+})
+
+describe('how it lies on a Board with Vecdo Bot at its end', () => {
+  /** The columns have what the bot leaves, and none is narrower than its words need (`Columns.module.css`). */
+  const besideBot = (frame: number, bot: number): Laid => {
+    const { needs } = columns(Math.max(frame - bot, 860))
+    return { needs, others: [{ is: 'works', left: needs + 6 }] }
+  }
+
+  it('stands between "Needs you" and the bot, so that all three are in sight', () => {
+    const laid = besideBot(1231, 360)
+    const lies = overBoard(1231, laid, null, 360)
+    expect(lies).toMatchObject({ ends: 360, over: true, covers: false })
+    expect(lies.width).toBe(Math.ceil(1231 - 360 - laid.needs - 6))
+    // As wide as the user made it, but never over one of the two.
+    expect(overBoard(1231, laid, 5000, 360).width).toBe(lies.width)
+    expect(overBoard(1231, laid, 420, 360)).toMatchObject({ width: 420, ends: 360 })
+  })
+
+  it('lies over all of the bot where the two have no room beside each other, and over the whole Board where nothing has', () => {
+    const laid = besideBot(1000, 360)
+    expect(overBoard(1000, laid, null, 360)).toMatchObject({ ends: 0, over: true, covers: false })
+    expect(overBoard(560, laid, null, 360)).toMatchObject({ width: 560, ends: 0, covers: true })
+  })
+
+  it('never lets a part of the bot look out from under it, nor lies over "Needs you", in any window', () => {
+    for (let frame = 300; frame <= 2600; frame += 7)
+      for (const bot of [50, 360, 440, 700].filter((one) => one <= frame))
+        for (const chosen of [null, 400, 640, 5000]) {
+          const laid = besideBot(frame, bot)
+          const { width, least, most, ends, covers } = overBoard(frame, laid, chosen, bot)
+          const what = `${frame} ${bot} ${chosen}`
+          expect(ends === bot || width >= bot, what).toBe(true)
+          if (covers) expect([width, ends], what).toEqual([frame, 0])
+          else {
+            expect(frame - ends - width, what).toBeGreaterThanOrEqual(Math.floor(laid.needs))
+            // Its edge can be dragged no further than that either.
+            expect([width >= least, width <= most, least >= (ends ? 400 : Math.max(400, bot))], what).toEqual([
+              ...[true, true, true],
+            ])
+          }
+        }
   })
 })
 
@@ -97,6 +141,9 @@ describe('the width that the user gave it', () => {
     expect([keptWidth('board'), keptWidth('page')]).toEqual([700, 520])
     keepWidth('board', null)
     expect([keptWidth('board'), keptWidth('page')]).toEqual([null, 520])
+    // Vecdo Bot at the end of the Board has one of its own, and may be narrower than the chat of a task.
+    keepWidth('bot', 370)
+    expect([keptWidth('board'), keptWidth('page'), keptWidth('bot')]).toEqual([null, 520, 370])
   })
 
   it('counts only where it is one', () => {

@@ -7,7 +7,17 @@ import { SLIDE_MS } from '../parts/Slide.tsx'
 import { sameDeep } from '../state/same.ts'
 import type { Nudge } from '../task/TaskView.tsx'
 import { MEANT_MS } from '../voice/presses.ts'
-import { besidePage, coveredBy, keepWidth, keptWidth, type Laid, type Lies, overBoard, type WidthOf } from './beside.ts'
+import {
+  besidePage,
+  coveredFrom,
+  keepWidth,
+  keptWidth,
+  type Laid,
+  type Lies,
+  NOWHERE,
+  overBoard,
+  type WidthOf,
+} from './beside.ts'
 import {
   back,
   backToPage,
@@ -22,13 +32,13 @@ import {
   returned,
   toPage,
   turnedTo,
+  withBack,
   without,
 } from './frame.ts'
 import { setOpenTask } from './open-task.ts'
 import type { Route } from './plan.ts'
 import { guardPresses, justCame } from './press-guard.ts'
-
-const NONE: Lies = { width: 0, most: 0, over: false, covers: false }
+import { type BoardBotNow, useBoardBot } from './useBoardBot.ts'
 
 const isColumn = (name: string | undefined): name is ColumnIs => COLUMNS.some((one) => one === name)
 
@@ -42,8 +52,10 @@ function lookAt(box: HTMLElement | null, isBoard: boolean): { width: number; lai
   if (!box) return { width: 0, laid: null }
   const width = box.clientWidth
   if (!isBoard) return { width, laid: null }
-  const { left: start } = box.getBoundingClientRect()
-  const places = columnsIn(box).flatMap((column) => {
+  const columns = columnsIn(box)
+  // Where they stand when they are at their start, to which they go back while something lies over them (Columns.tsx).
+  const start = box.getBoundingClientRect().left - (columns[0]?.parentElement?.scrollLeft ?? 0)
+  const places = columns.flatMap((column) => {
     const { left, right, width: wide } = column.getBoundingClientRect()
     const is = column.dataset.column
     return wide > 0 && isColumn(is) ? [{ is, left: left - start, right: right - start }] : []
@@ -74,8 +86,10 @@ export interface InFrame {
   lies: Lies
   /** How wide the frame is, as long as a chat is beside the page. */
   width: number
-  /** The columns of the Board that are under it. */
+  /** The columns of the Board that something lies over. */
   covered: readonly ColumnIs[]
+  /** Vecdo Bot at the end of the Board. `null`: it is not there. `under`: the chat of a task lies over it. */
+  bot: (BoardBotNow & { under: boolean }) | null
   /** Where the chat of a task shows that was opened once more. */
   nudgeOf: (workspaceId: string) => Nudge | null
   /** The user made the panel as wide as this, or gives it its first width back with `null`. */
@@ -93,14 +107,19 @@ export interface InFrame {
   close: () => void
   toPage: () => void
   backToPage: () => void
+  /** Opens Vecdo Bot on the Board, with the cursor in its message box, and folds it to its name. */
+  openBot: () => void
+  foldBot: () => void
+  /** Shows a page over this one, which waits for Back. The keys go to its message box. */
+  withBack: (route: Route) => void
   without: (ids: { has: (workspaceId: string) => boolean }, instead: (route: Route) => Route) => void
 }
 
 /**
  * The page and the chat of a task that came in beside it. `least`: what the page needs to keep what stands beside its own
- * chat, like the tasks at the chat of Vecdo Bot.
+ * chat, like the tasks at the chat of Vecdo Bot. `hasBot`: the bot is on, and has its place at the end of the Board.
  */
-export function useFrame(first: Route, least: (route: Route) => number): InFrame {
+export function useFrame(first: Route, least: (route: Route) => number, hasBot = false): InFrame {
   const [frame, setFrame] = useState<Frame>(() => frameAt(first))
   const box = useRef<HTMLDivElement>(null)
   const now = useRef(frame)
@@ -122,24 +141,37 @@ export function useFrame(first: Route, least: (route: Route) => number): InFrame
     const next = lookAt(box.current, ofBoard)
     setSeen((before) => (sameDeep(before, next) ? before : next))
   }, [])
-  // biome-ignore lint/correctness/useExhaustiveDependencies: another page has other columns
+  const withBot = isBoard && hasBot
+  const bot = useBoardBot(withBot, seen)
+  const ends = bot?.ends ?? 0
+  /** Something lies over the columns of the Board, so it matters where they stand. */
+  const overColumns = isBoard && (isOpen || bot?.is === 'over')
+  // biome-ignore lint/correctness/useExhaustiveDependencies: another page has other columns, and the bot takes their room
   useLayoutEffect(() => {
     const element = box.current
-    if (!isOpen || !element) return
-    const measure = () => look(isBoard)
+    if (!(isOpen || withBot) || !element) return
+    const measure = () => look(overColumns)
     measure()
     const watch = new ResizeObserver(measure)
     watch.observe(element)
     // A column that is folded gives its room to the others.
-    if (isBoard) for (const column of columnsIn(element)) watch.observe(column)
+    if (overColumns) for (const column of columnsIn(element)) watch.observe(column)
     return () => watch.disconnect()
-  }, [isOpen, isBoard, page.view, look])
+  }, [isOpen, withBot, overColumns, page.view, ends, look])
   const lies = !isOpen
-    ? NONE
+    ? NOWHERE
     : isBoard
-      ? overBoard(seen.width, seen.laid, chosen.board)
+      ? overBoard(seen.width, seen.laid, chosen.board, ends)
       : besidePage(seen.width, chosen.page, least(page.route))
-  const covered = isOpen && lies.over && !lies.covers ? coveredBy(lies.width, seen.width, seen.laid) : []
+  const botUnder = bot !== null && isOpen && lies.ends === 0
+  /** Where that begins which lies over the columns. */
+  const from =
+    isOpen && lies.over && !lies.covers
+      ? seen.width - lies.ends - lies.width
+      : bot?.is === 'over' && !bot.covers
+        ? seen.width - bot.width
+        : null
+  const covered = from === null ? [] : coveredFrom(from, seen.laid)
 
   // The one that slides out is there until it has.
   const { leaves } = frame
@@ -156,16 +188,25 @@ export function useFrame(first: Route, least: (route: Route) => number): InFrame
 
   // A press counts only for what the user has seen: not for a chat that came just now, nor for a page that is another one,
   // came from under it, or stands elsewhere since it made room.
-  const shown = { view: page.view, step: isOpen ? `${frame.trail.at(-1)?.view}:${beside}` : null, ...lies }
+  const shown = {
+    ...{ view: page.view, step: isOpen ? `${frame.trail.at(-1)?.view}:${beside}` : null, ...lies },
+    ...{ bot: bot?.is ?? null, botSeen: bot !== null && bot.is !== 'folded' && !botUnder },
+  }
   const before = useRef(shown)
   useLayoutEffect(() => {
     const last = before.current
     before.current = shown
     if (shown.step !== null && shown.step !== last.step) justCame('beside')
+    if (shown.botSeen && !last.botSeen) justCame('bot')
     const turned = (shown.step === null) !== (last.step === null)
-    if (shown.view !== last.view || (turned && !(shown.over || last.over)) || (last.covers && !shown.covers))
+    // The columns get another width when the bot opens or folds beside them.
+    const moved = shown.bot !== last.bot && shown.bot !== null && last.bot !== null
+    if (shown.view !== last.view || (turned && !(shown.over || last.over)) || (last.covers && !shown.covers) || moved)
       justCame('page')
   })
+
+  const isBotUnder = useRef(botUnder)
+  isBotUnder.current = botUnder
 
   /** What the user pressed on each page, to which the keys go back. */
   const pressed = useRef(new Map<number, HTMLElement>())
@@ -209,6 +250,7 @@ export function useFrame(first: Route, least: (route: Route) => number): InFrame
 
   return {
     ...{ frame, box, lies, covered, chooseWidth, width: isOpen ? seen.width : 0 },
+    bot: bot && { ...bot, under: botUnder },
     now: () => now.current,
     nudgeOf: (workspaceId) => (nudge?.workspaceId === workspaceId ? nudge.nudge : null),
     go: (route) =>
@@ -266,6 +308,28 @@ export function useFrame(first: Route, least: (route: Route) => number): InFrame
       change(backToPage)
       toFront('page')
       if (to) keysBack(to.view, route.kind === 'task' ? [route.workspaceId] : [])
+    },
+    openBot: () => {
+      bot?.set(true)
+      toFront('bot')
+      const writes = () => focusComposer(false, viewOf('bot'))
+      soon(() => {
+        if (!isBotUnder.current) return writes()
+        // There is no room for both, and this is the one that the user wants to see now.
+        change((open) => closed(open, !lessMotion()))
+        soon(writes)
+      })
+    },
+    foldBot: () => {
+      bot?.set(false)
+      toFront('page')
+      // What had the keys is gone, and its name stands there instead.
+      if (byKeys()) soon(() => box.current?.querySelector<HTMLElement>('[data-bot-name]')?.focus())
+    },
+    withBack: (route) => {
+      change((last) => withBack(last, route))
+      toFront('page')
+      soon(() => focusComposer(false, viewOf('page')))
     },
     without: (ids, instead) => setFrame((last) => without(last, ids, instead)),
   }

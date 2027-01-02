@@ -116,6 +116,8 @@ interface PageProps {
   /** What is opened beside the chat, as tabs after the tasks, like the page of a question. */
   pages?: BotPages
   onPages?: (change: (pages: BotPages) => BotPages) => void
+  /** Where only the chat shows, like on the Board: what else opens beside it, like the page of a question. */
+  onTab?: (tab: BotTab) => void
   /** The tabs lie over the whole window, the chat under them, and what that has that the user has not seen. */
   whole?: boolean
   onWhole?: (whole: boolean) => void
@@ -205,6 +207,7 @@ export function BotPage(props: PageProps) {
   }
   const tabs = pages.list.length > 0
   const open = (tab: BotTab) => {
+    if (props.onTab) return props.onTab(tab)
     onPages?.((now) => openPage(now, tab))
     if (!board) onBoard?.(true)
   }

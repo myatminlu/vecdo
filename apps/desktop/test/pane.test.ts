@@ -61,6 +61,28 @@ test('What is gone or lies under the other one is never in front', () => {
   expect([paneInFront(), isInFront(at('#toA'))]).toEqual(['beside', false])
 })
 
+test('Vecdo Bot at the end of the Board is one with the Board: the keys of a chat are for it, also after a press on a task', () => {
+  put(`
+    <div data-pane="page"><button data-card id="card">A card</button></div>
+    <section data-pane="bot"><button id="stop">Stop</button><textarea data-composer id="toBot"></textarea></section>
+    <div data-pane="beside"><button id="b">B</button><textarea data-composer id="toB"></textarea></div>`)
+  touch('#card')
+  expect([paneInFront(), isInFront(at('#stop')), isInFront(at('#b'))]).toEqual(['page', true, false])
+  focusComposer()
+  expect(document.activeElement?.id).toBe('toBot')
+  // For a press it is a place of its own, in which something may just have come.
+  expect([paneOf(at('#card')), paneOf(at('#stop')), paneOf(at('#b'))]).toEqual(['page', 'bot', 'beside'])
+  touch('#b')
+  expect([paneInFront(), isInFront(at('#stop'))]).toEqual(['beside', false])
+  toFront('bot')
+  expect([paneInFront(), isInFront(at('#stop')), isInFront(at('#card'))]).toEqual(['page', true, true])
+  // Under the chat of a task it hears nothing, and while that has all of the window the Board does not either.
+  at('[data-pane="bot"]').setAttribute('inert', '')
+  expect([paneInFront(), isInFront(at('#stop'))]).toEqual(['page', false])
+  at('[data-pane="page"]').setAttribute('inert', '')
+  expect(paneInFront()).toBe('beside')
+})
+
 test('⌘L writes in the box of the chat in front, or of the one that is meant', () => {
   put(TWO)
   focusComposer()

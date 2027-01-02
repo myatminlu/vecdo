@@ -75,6 +75,30 @@ test('The second half of a slow double click never reaches what came under the p
   expect(heard).toEqual(['card', 'back'])
 })
 
+test('What comes at the end of the Board hears no press that was meant for its name or for a card there', () => {
+  const name = document.createElement('button')
+  name.id = 'name'
+  name.addEventListener('click', () => heard.push('name'))
+  at('[data-pane="page"]').append(name)
+  document.body.insertAdjacentHTML('beforeend', '<section data-pane="bot"><button id="stop">Stop</button></section>')
+  at('#stop').addEventListener('click', () => heard.push('stop'))
+  press('#name')
+  justCame('bot')
+  vi.advanceTimersByTime(200)
+  expect(press('#stop').takesKeys).toBe(false)
+  press('#card')
+  expect(heard).toEqual(['name', 'card'])
+  // A slow double click on its name ends where its chat is by then.
+  vi.advanceTimersByTime(3000)
+  press('#name')
+  vi.advanceTimersByTime(900)
+  expect(press('#stop', 2).takesKeys).toBe(false)
+  expect(heard).toEqual(['name', 'card', 'name'])
+  vi.advanceTimersByTime(3000)
+  press('#stop')
+  expect(heard.at(-1)).toBe('stop')
+})
+
 test('A double click in the same place is one as always', () => {
   press('#card')
   press('#card', 2)

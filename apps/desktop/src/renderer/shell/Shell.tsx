@@ -32,6 +32,7 @@ import { AppAsked } from '../bot/app-asked.ts'
 import { SetAside } from '../bot/aside.ts'
 import { BotIcon } from '../bot/BotIcon.tsx'
 import { BotMood } from '../bot/BotMood.tsx'
+import { BotHead, BotName, RESUMES, STOPS } from '../bot/BotOnBoard.tsx'
 import { BotPage, BESIDE_LEAST as LIST_LEAST } from '../bot/BotPage.tsx'
 import { AllHandOvers } from '../bot/Everything.tsx'
 import { answersAsked, questionWords, unaskedOf } from '../bot/everything.ts'
@@ -39,7 +40,7 @@ import { handables, ledUntil } from '../bot/hand-overs.ts'
 import { LearnedRules } from '../bot/learned.ts'
 import { Lending } from '../bot/lending.ts'
 import { loginName } from '../bot/mentions.ts'
-import type { BotPages } from '../bot/panel.ts'
+import type { BotPages, BotTab } from '../bot/panel.ts'
 import {
   asideMeanwhile,
   BOT_NAME,
@@ -77,7 +78,7 @@ import { after, type Dropped, droppedOf, NEW_IDEA, savedIdea, textOfDropped } fr
 import { NewConversation } from '../new-conversation/NewConversation.tsx'
 import { modelName, type Place, placeParams } from '../new-conversation/plan.ts'
 import { useNotifications } from '../notify/useNotifications.ts'
-import { changePages, NO_PAGES, showPage, type TaskPages } from '../panel/pages.ts'
+import { changePages, NO_PAGES, openPage, showPage, type TaskPages } from '../panel/pages.ts'
 import { isOfShell } from '../panel/terminal-keys.ts'
 import {
   PANEL_START,
@@ -254,6 +255,9 @@ const HEAD_ROOMY = 560
 
 const NO_TOOLS: ReadonlyMap<number, PanelState> = new Map()
 
+/** On the Board nothing stands beside the chat of Vecdo Bot, so nobody asks whether there is room for it. */
+const noRoom = () => {}
+
 /**
  * The app after the first launch: the sidebar, and the title bar and the panel of what is open. `onSetUp`: the user looks
  * around before that is over, and this goes back to it.
@@ -278,8 +282,14 @@ export function Shell({
   const [board, setBoard] = useState<boolean | null>(null)
   const [room, setRoom] = useState(true)
   /** The page, and the chat of a task that came in beside it from the right (frame.ts). */
-  const at = useFrame({ kind: 'new', projectId: null }, (of) => (of.kind === 'bot' && (board ?? room) ? LIST_LEAST : 0))
+  const at = useFrame(
+    { kind: 'new', projectId: null },
+    (of) => (of.kind === 'bot' && (board ?? room) ? LIST_LEAST : 0),
+    everything.loaded && everything.bot?.on === true && everything.bot.chatId !== null,
+  )
   const { route } = at.frame.page
+  /** The chat of Vecdo Bot is open at the end of the Board, also where the chat of a task lies over it there. */
+  const botOnBoard = at.bot !== null && at.bot.is !== 'folded'
   /** Where "Back to tasks" of Settings goes. */
   const [beforeSettings, setBeforeSettings] = useState<Frame>(() => frameAt({ kind: 'new', projectId: null }))
   /** The open tabs of all projects: ids of tasks, and of new conversations in `drafts`. */
@@ -501,23 +511,32 @@ export function Shell({
     if (isBeside && !inPanel && tools.over) return tools.set(false)
     if (isBeside && !(list.over && !inPanel)) return closeBeside()
     if (wholeNow) return setWhole(false)
+    if (botOver) return at.foldBot()
     showList(null)
     requestAnimationFrame(() => focusComposer(false))
   }
-  useEscape(wholeNow || overChat || selecting || isBeside ? onEscape : null, isBeside ? closeBeside : null)
+  /** In a narrow window it lies over the Board until the user folds it. */
+  const botOver = at.bot?.is === 'over'
+  useEscape(
+    wholeNow || overChat || selecting || isBeside || botOver ? onEscape : null,
+    isBeside ? closeBeside : botOver ? at.foldBot : null,
+  )
   /** The sidebar, also from the whole window, which it then leaves. */
   const showSidebar = () => {
     if (!wholeNow) return toggleSidebar()
     setWhole(false)
     if (!sidebar) toggleSidebar()
   }
+  /** The chat in the panel is the one that the keys are for. */
+  const besideInFront = () => besideTask !== undefined && (lies.covers || paneInFront() === 'beside')
   /** Whether ⇧⌘↩ does something where the user is. */
-  const wholeDoes = () => canWhole || (besideTask !== undefined && (lies.covers || paneInFront() === 'beside'))
+  const wholeDoes = () => canWhole || besideInFront() || (botOnBoard && at.bot?.under === false)
   /**
-   * ⇧⌘↩: the chat in the panel gets the whole page. Else the tools lie over the whole window and go back, and those of a task
-   * open first when they are closed.
+   * ⇧⌘↩: the chat in the panel gets the whole page, or Vecdo Bot on the Board. Else the tools lie over the whole window and go
+   * back, and those of a task open first when they are closed.
    */
   const toggleWhole = () => {
+    if (botOnBoard && !besideInFront()) return openBotPage()
     if (isBeside) return openWhole()
     if (task && !panel.open) setPanel((now) => ({ ...now, open: true }))
     setWhole(!wholeNow)
@@ -531,8 +550,8 @@ export function Shell({
   const shownTabs = shown && project ? projectTabs(tabs, project.id, tasks, drafts) : []
   const front = useInFront()
   const { bot } = everything
-  /** The chat of Vecdo Bot, while its page shows. */
-  const botChat = route.kind === 'bot' ? everything.chats.find(({ id }) => id === bot?.chatId) : undefined
+  /** The chat of Vecdo Bot, while its page shows, or it is open on the Board. */
+  const botChat = route.kind === 'bot' || botOnBoard ? everything.chats.find(({ id }) => id === bot?.chatId) : undefined
   // A message that did not go is in the message box of its chat again, which says why. Where another chat is on the
   // screen by then, the user hears of it here.
   const nowShown = useRef<{ on: (string | undefined)[]; chats: Chat[] }>({ on: [], chats: [] })
@@ -549,7 +568,7 @@ export function Shell({
     [],
   )
   /** The chat on the page lies under its tools now, or under the chat of another task, so that nothing in it is seen. */
-  const covered = lies.covers || wholeNow || tools.over || (botTabs && !room)
+  const covered = lies.covers || wholeNow || tools.over || (botTabs && !room) || (botOnBoard && at.bot?.under === true)
   const onPage = task?.chat ?? botChat
   // One that just begins is on the screen before its chat is there, and what it says first is nothing new after that.
   const begins = activePending && everything.chats.find(({ id }) => id === activePending.createdChatId)
@@ -809,11 +828,7 @@ export function Shell({
                   <Button
                     look={bot.stopped ? 'primary' : 'secondary'}
                     disabled={bots.busy}
-                    title={
-                      bot.stopped
-                        ? 'It goes on, and is told once what happened meanwhile'
-                        : 'It is not woken any more, and all that it started pauses at a safe point'
-                    }
+                    title={bot.stopped ? RESUMES : STOPS}
                     onClick={bot.stopped ? bots.resume : bots.stop}
                   >
                     <span className={styles.withIcon}>
@@ -877,6 +892,18 @@ export function Shell({
     if (to.kind === 'task') setTabs((open) => withTab(open, to.workspaceId))
   }
 
+  /** Vecdo Bot on the Board gets its page, with this tab beside its chat. The Board waits for Back. */
+  const openBotPage = (tab?: BotTab) => {
+    setSideTools(NO_TOOLS)
+    if (tab) {
+      setBotPages((now) => openPage(now, tab))
+      setBoard(true)
+    }
+    at.withBack({ kind: 'bot' })
+  }
+  /** Shows the chat of Vecdo Bot: on the Board at its end, where the user stays, and else its page. */
+  const openBot = () => (at.now().page.route.kind === 'board' && at.bot ? at.openBot() : go({ kind: 'bot' }))
+
   /**
    * Shows the chat of a task beside the page, where the user stays, as the owner asked on 2027-01-01. One that is on the
    * screen already is not opened twice: it shows where it asks something, or with `quoted` the message that another chat
@@ -896,7 +923,7 @@ export function Shell({
       if (known) reads.openedAgain(known.chat.id)
       return at.again('page', workspaceId, quoted ? 'message' : 'question')
     }
-    if (whose.kind === 'bot') return go(whose)
+    if (whose.kind === 'bot') return openBot()
     if (!known) return setNote({ words: 'This task is gone.' })
     setWhole(false)
     if (besideOf(at.now()) === workspaceId) {
@@ -911,8 +938,12 @@ export function Shell({
   /** After Undo: where it was. */
   const openAgain = (workspaceId: string) =>
     hadPage.current === workspaceId ? go({ kind: 'task', workspaceId }) : openTask(workspaceId)
-  /** Shows a place that something names: a task beside the page, and everything else as the page. */
-  const show = (to: Route) => (to.kind === 'task' ? openTask(to.workspaceId) : go(to))
+  /**
+   * Shows a place that something names: a task beside the page, and everything else as the page. `whole`: also Vecdo Bot
+   * where its chat shows on the Board, for what stands beside that on its page alone.
+   */
+  const show = (to: Route, whole = false) =>
+    to.kind === 'task' ? openTask(to.workspaceId) : to.kind === 'bot' && !whole ? openBot() : go(to)
 
   /** Shows a tab: a task, or a new conversation. */
   const openTab = (id: string) => go(isDraft(id) ? { kind: 'draft', id } : { kind: 'task', workspaceId: id })
@@ -1492,16 +1523,47 @@ export function Shell({
       }
     : null
   /** Each message box says to whom it writes where there are two. */
-  const twoChats = isBeside && !lies.covers && hasBox(route)
+  const twoChats = isBeside && !lies.covers && (hasBox(route) || (botOnBoard && !covered))
   const before = at.frame.behind.at(-1)
+
+  /** The chat of Vecdo Bot is the same on its page and on the Board, where nothing stands beside it. */
+  const ofBot = {
+    ...{ state, data: everything, busy: bots.busy, onResume: bots.resume, onManage: bots.manage, onOpenTask },
+    onOpenSkill: (skill: string) => go({ kind: 'settings', page: 'skills', skill }),
+    onOpenProject: (projectId: string) => go({ kind: 'project', projectId }),
+    onSettings: () => go({ kind: 'settings', page: 'bot' }),
+    onNote: say,
+  }
+  const boardBot =
+    at.bot && bot
+      ? {
+          at: at.bot,
+          open: botOnBoard && (
+            <>
+              <BotHead
+                side={side}
+                detail={headWords(bot, everything.allAccounts)}
+                stopped={bot.stopped !== null}
+                busy={bots.busy}
+                onStop={bots.stop}
+                onResume={bots.resume}
+                onWhole={() => openBotPage()}
+                onFold={at.foldBot}
+              />
+              <Reading value={pageReading}>
+                <BotPage {...{ ...ofBot, bot }} board={false} room={false} onRoom={noRoom} onTab={openBotPage} />
+              </Reading>
+            </>
+          ),
+          name: <BotName side={side} onOpen={at.openBot} />,
+        }
+      : null
 
   const pagesShown = (
     <>
       {route.kind === 'bot' && everything.loaded && bot && (
         <BotPage
-          state={state}
-          data={everything}
-          bot={bot}
+          {...{ ...ofBot, bot }}
           list={
             <SideList
               {...{ data: lists.sidebar, tasks: lists.tasks, aside, left }}
@@ -1521,15 +1583,7 @@ export function Shell({
           whole={wholeNow}
           onWhole={setWhole}
           news={pageNews}
-          busy={bots.busy}
-          onResume={bots.resume}
-          onOpenTask={onOpenTask}
-          onManage={bots.manage}
-          onOpenSkill={(skill) => go({ kind: 'settings', page: 'skills', skill })}
-          onOpenProject={(projectId) => go({ kind: 'project', projectId })}
-          onSettings={() => go({ kind: 'settings', page: 'bot' })}
           onSeeLog={(log) => go({ kind: 'decisions', ...(log === 'done' ? { tab: log } : { log }) })}
-          onNote={say}
         />
       )}
       {route.kind === 'bot' && everything.loaded && !bot && (
@@ -1860,6 +1914,7 @@ export function Shell({
                     {...{ box: at.box, frame: at.frame, lies, onWidth: at.chooseWidth }}
                     page={task ? chatOf(task, 'page') : <Reading value={pageReading}>{pagesShown}</Reading>}
                     beside={besideView}
+                    bot={boardBot}
                   />
                 </TwoChats>
                 {adding === 'menu' && (
@@ -1942,7 +1997,7 @@ export function Shell({
                   {...{ selection, many, now: choosing, accounts: data.accounts, settings: data.settings }}
                 />
               )}
-              {voice && <TalkAtEnd voice={voice} covered={`${covered} ${isBeside} ${sideOver}`} />}
+              {voice && <TalkAtEnd voice={voice} covered={`${covered} ${isBeside} ${sideOver} ${botOnBoard}`} />}
             </div>
           </div>
         </Preferences>

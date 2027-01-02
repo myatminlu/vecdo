@@ -1,12 +1,13 @@
 /*
  * What is under the title bar: the page, and the chat of a task that came in from the right. Each view has all of it, and
  * `--beside-width` says how wide the chat is, also while its edge is dragged. In a low window the notes over it scroll away.
+ * It never scrolls itself, or the cursor in the message box of a chat that still slides in would pull the page aside.
  */
 .frame {
   position: relative;
   flex: 1;
   min-height: 320px;
-  overflow: hidden;
+  overflow: clip;
 }
 
 .view {
@@ -28,6 +29,7 @@
  * as wide as that, so that it need not be laid out anew when Back shows it.
  */
 .view[data-in="panel"] {
+  right: var(--beside-ends);
   left: auto;
   z-index: 6;
   width: var(--beside-width);
@@ -42,11 +44,65 @@
   border-left: none;
 }
 
-.view[data-comes] {
+/*
+ * Vecdo Bot at the end of the Board. The columns have their place beside it at once (BoardPage.module.css), and only it
+ * slides. The chat of a task comes out from behind it to its left, or lies over it where there is no room for both.
+ */
+.frame[data-bot] {
+  --bot-room: 40px;
+}
+
+.frame[data-bot="beside"] {
+  --bot-room: var(--bot-width);
+}
+
+.bot {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 7;
+  display: flex;
+  flex-direction: column;
+  width: var(--bot-width);
+  overflow: hidden;
+  border-left: 1px solid var(--line-card);
+  background: var(--bg-panel);
+}
+
+/* Folded, like a column of the Board: as wide as one, with what is between them and at the end of them. */
+.name {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 7;
+  display: flex;
+  box-sizing: border-box;
+  width: 50px;
+  padding: 10px 10px 10px 6px;
+  background: var(--bg-panel);
+}
+
+/* A line between its name and the chat of a task, as between any two that stand beside each other. It takes no room. */
+.frame[data-beside="over"] > .name {
+  box-shadow: inset 1px 0 0 var(--line-card);
+}
+
+/* In a narrow window its chat lies over its name. */
+.frame[data-bot="over"] > .name,
+.bot[data-below],
+.name[data-below] {
+  z-index: 5;
+}
+
+.view[data-comes],
+.bot[data-comes] {
   animation: comes var(--motion) var(--ease-out);
 }
 
-.view[data-view="leaves"] {
+.view[data-view="leaves"],
+.bot[data-leaves] {
   animation: goes var(--motion) var(--ease-out) forwards;
 }
 
@@ -87,6 +143,7 @@
   display: flex;
 }
 
-:root[data-motion="less"] .view {
+:root[data-motion="less"] .view,
+:root[data-motion="less"] .bot {
   animation: none;
 }

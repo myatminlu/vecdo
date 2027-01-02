@@ -3,6 +3,8 @@
  * what counts here, not the user's choice of columns: that is kept for a wide one.
  */
 .columns {
+  composes: scrollFadeSideways from "../fade.module.css";
+  --fade-size: 24px;
   flex: 1;
   display: flex;
   gap: 6px;
@@ -156,10 +158,20 @@
 
 .groupHead {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
-  gap: 6px;
+  gap: 0 6px;
   margin: 0;
   padding: 5px 8px 3px;
+}
+
+/* It has what the words after it leave of the line, so that they stand at its end, or begin the next one. */
+.groupTitle {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
 }
 
 /* As high as the first line of words beside it. */
@@ -184,9 +196,7 @@
 
 .says {
   composes: meta quiet from "../type.module.css";
-  flex: 1;
   min-width: 0;
-  text-align: right;
 }
 
 /* Only words, because what it does is asked once more. */
@@ -210,11 +220,33 @@
   outline-offset: -2px;
 }
 
-/* Folded to its name, which runs down, as narrow as a mark needs. */
+/*
+ * All of them beside each other. Beside Vecdo Bot at their end none gets too narrow for the words of a card: what has no
+ * room then is reached by scrolling sideways, and the bot stays where it is.
+ */
 @container board (min-width: 941px) {
-  .column[data-folded] {
+  .columns {
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .columns[data-covered] {
+    overflow-x: hidden;
+  }
+
+  .column {
+    min-width: 180px;
+  }
+
+  .column[data-column="needs"] {
+    min-width: 206px;
+  }
+
+  /* Folded to its name, which runs down, as narrow as a mark needs. */
+  .column[data-folded][data-column] {
     flex: none;
     width: 34px;
+    min-width: 0;
   }
 
   .column[data-folded] .list,
