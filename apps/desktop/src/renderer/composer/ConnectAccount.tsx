@@ -43,7 +43,8 @@ import { Button, Icon, logoColour, Tile } from '../parts/parts.tsx'
 import { useMeant } from '../parts/useMeant.ts'
 import styles from './ConnectAccount.module.css'
 import { noAccount, signedOut } from './choice.ts'
-import { MODEL_LOGOS, type OwnChoice } from './ModelMenu.tsx'
+import { MODEL_LOGOS } from './ModelMenu.tsx'
+import type { OwnChoice } from './OwnMenu.tsx'
 
 /** What every message box of the window connects an account with. */
 export interface ConnectWith {

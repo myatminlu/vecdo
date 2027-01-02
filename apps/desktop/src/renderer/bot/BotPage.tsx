@@ -160,7 +160,7 @@ export function BotPage(props: PageProps) {
   const connecting = useContext(Connecting)
   const picker =
     settings &&
-    botPicker({ bot, accounts: data.accounts, settings }, choose, {
+    botPicker({ bot, accounts: data.accounts, chats: data.chats, settings }, choose, {
       // One order for every menu of models, whichever of them it was changed in.
       onOrder: (order, chosen) =>
         void client

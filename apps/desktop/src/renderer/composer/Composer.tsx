@@ -95,8 +95,9 @@ import { rememberedEffort } from './efforts.ts'
 import { LimitsMenu } from './LimitsMenu.tsx'
 import { keyLeft } from './limits.ts'
 import { composing, type EditorHandle, MessageEditor, type Range } from './MessageEditor.tsx'
-import { ModelMenu, type OwnChoice } from './ModelMenu.tsx'
+import { ModelMenu } from './ModelMenu.tsx'
 import { chipParts, inserted, rowKey, type Suggestion, typedAt } from './mentions.ts'
+import { type OwnChoice, OwnMenu, ownWords } from './OwnMenu.tsx'
 import { pastedTextFile, shouldAttachPastedText } from './paste.ts'
 import {
   chipInPlaceOf,
@@ -403,7 +404,8 @@ export function Composer({
   const money = account?.kind === 'key' ? keyLeft(account) : null
   const accountButton = useRef<HTMLButtonElement>(null)
   const usageButton = useRef<HTMLButtonElement>(null)
-  const [menuOpen, setMenuOpen] = useState(false)
+  /** `'models'`: with the models beside it, where one that cannot be used says why. */
+  const [menuOpen, setMenuOpen] = useState<boolean | 'models'>(false)
   const [usage, setUsage] = useState<'limits' | 'usedUp' | null>(null)
   const [cursor, setCursor] = useState(0)
   const [asked, setAsked] = useState<Suggestion[]>([])
@@ -552,7 +554,7 @@ export function Composer({
   // has the keys of a menu that goes, but not those of the secret, whose last letters would stand in the message.
   const [over, setOver] = useState({ of: draftKey, menu: false })
   if (over.of !== draftKey) {
-    setOver({ of: draftKey, menu: menuOpen || adding || chipMenu !== null || viewing !== null })
+    setOver({ of: draftKey, menu: menuOpen !== false || adding || chipMenu !== null || viewing !== null })
     setKeeping(null)
     setChipMenu(null)
     setViewing(null)
@@ -734,10 +736,15 @@ export function Composer({
     return () => clearTimeout(timer)
   }, [bounces])
 
+  const closeMenu = () => {
+    setMenuOpen(false)
+    editor.current?.focus()
+  }
+
   /** What a shortcut opens where it can choose nothing: the way to an account while there is none, or the menu, with why. */
   const opened = useEffectEvent((barred: boolean) => {
     if (here.missing) here.open()
-    else if (barred) setMenuOpen(true)
+    else if (barred) setMenuOpen('models')
     return here.missing || barred
   })
   // ⌃⌘1 to ⌃⌘9 choose the model at that place of the menu. The order is the user's, so it never chooses by itself.
@@ -1194,8 +1201,8 @@ export function Composer({
             type="button"
             className={styles.account}
             aria-haspopup="menu"
-            aria-expanded={menuOpen}
-            title={picker?.own?.note}
+            aria-expanded={menuOpen !== false}
+            title={picker?.own && ownWords(picker.own)}
             onClick={() => picker && setMenuOpen(!menuOpen)}
           >
             {picker?.own && <span className={styles.own}>{picker.own.label}</span>}
@@ -1216,22 +1223,32 @@ export function Composer({
         ) : (
           <span className={styles.noAccount}>No account is signed in</span>
         )}
-        {menuOpen && picker && (
-          <ModelMenu
-            anchor={accountButton}
-            accounts={picker.accounts}
-            settings={picker.settings}
-            choice={picker.choice}
-            onChoose={picker.onChoose}
-            onOrder={picker.onOrder}
-            onAddAccount={picker.onAddAccount}
-            own={picker.own}
-            onClose={() => {
-              setMenuOpen(false)
-              editor.current?.focus()
-            }}
-          />
-        )}
+        {menuOpen !== false &&
+          picker &&
+          (picker.own ? (
+            <OwnMenu
+              anchor={accountButton}
+              accounts={picker.accounts}
+              settings={picker.settings}
+              choice={picker.choice}
+              onChoose={picker.onChoose}
+              onAddAccount={picker.onAddAccount}
+              own={picker.own}
+              shows={menuOpen === 'models' ? 'model' : null}
+              onClose={closeMenu}
+            />
+          ) : (
+            <ModelMenu
+              anchor={accountButton}
+              accounts={picker.accounts}
+              settings={picker.settings}
+              choice={picker.choice}
+              onChoose={picker.onChoose}
+              onOrder={picker.onOrder}
+              onAddAccount={picker.onAddAccount}
+              onClose={closeMenu}
+            />
+          ))}
         {permission}
         <span className={styles.space} />
         {dictate?.button}

@@ -2,7 +2,7 @@ import type { BotSettings } from '@vecdo/protocol'
 import { useRef, useState } from 'react'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
 import type { Picker } from '../composer/Composer.tsx'
-import { ModelMenu } from '../composer/ModelMenu.tsx'
+import { OwnMenu, ownWords } from '../composer/OwnMenu.tsx'
 import { Icon } from '../parts/parts.tsx'
 import { choiceWords } from './choice.ts'
 import styles from './WorksOn.module.css'
@@ -30,7 +30,7 @@ export function WorksOn({
         type="button"
         className={`${styles.button} ${wide ? styles.wide : ''}`}
         aria-label={`Works on: ${who} · ${how}`}
-        title={picker.accounts.length > 0 ? picker.own?.note : 'Connect a Claude account first'}
+        title={picker.accounts.length > 0 ? picker.own && ownWords(picker.own) : 'Connect a Claude account first'}
         aria-haspopup="menu"
         aria-expanded={open}
         disabled={picker.accounts.length === 0}
@@ -42,7 +42,7 @@ export function WorksOn({
         </span>
         <Icon src={iconChevronDown} size={12} />
       </button>
-      {open && <ModelMenu anchor={button} {...picker} onClose={() => setOpen(false)} />}
+      {open && picker.own && <OwnMenu anchor={button} {...picker} own={picker.own} onClose={() => setOpen(false)} />}
     </>
   )
 }
