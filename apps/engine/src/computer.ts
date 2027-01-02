@@ -46,6 +46,8 @@ const GAP_MS = 1_000
 const GAP_MOST_MS = 45_000
 /** Whether the internet is there is asked this often at most. */
 const ONLINE_MS = 30_000
+/** What tasks left running is not waited for longer, like while Docker does not answer. */
+const OWN_MS = 10_000
 /** What was measured is kept this long, for the charts of the tab Computer. Nothing is measured for them alone. */
 const KEPT_MS = 10 * 60_000
 /** How far up the programs that started a program are followed. */
@@ -57,8 +59,6 @@ const MOST_NAMES = 6
 const MOST_PORTS = 8
 /** What still ends by itself after a turn, or began just now, is not left behind. */
 const SETTLES_MS = 60_000
-/** What tasks left running is not waited for longer, like while Docker does not answer. */
-const OWN_MS = 10_000
 
 /** A task as far as the computer goes: whose folders they are, and whether somebody still works there. */
 export interface TaskHere {
