@@ -320,6 +320,9 @@ test('what is connected to something itself may be at work while it waits for an
   const server = other.leaves('/opt/homebrew/bin/node', { listens: [5173] })
   other.it.use(server, other.it.start('/usr/bin/curl'))
   expect(reaches(other.only(), other.it.seen())).toBe(false)
+  // Nor does a database that somebody else asks.
+  other.it.byFile.push({ to: other.it.start('/opt/pg/bin/postgres'), by: other.it.start('/opt/pg/bin/psql') })
+  expect(reaches(other.only(), other.it.seen())).toBe(false)
 })
 
 test('adb, which holds every emulator, uses one only while somebody uses adb', () => {
@@ -394,7 +397,7 @@ test('in words', () => {
 })
 
 test('an agent hears what became of what it had left, of each the last that was said', () => {
-  const said = (programs: { name: string; ports: number[]; ended: boolean }[]): TurnEvent => ({
+  const said = (programs: { name: string; ports: number[]; ended: boolean; byUser?: boolean }[]): TurnEvent => ({
     ...{ type: 'notice', text: 'Something of Vecdo', programs },
   })
   const [server, database] = [
@@ -409,4 +412,8 @@ test('an agent hears what became of what it had left, of each the last that was 
   expect(both).not.toContain('still runs')
   const there = leftSince([said([{ ...server, ended: true }]), said([{ ...database, ended: false }])])
   expect(there).toContain('This from your work still runs: the container shop-db on port 5433.')
+  // What the user stopped it hears once, and who did it.
+  const byHand = leftSince([said([{ ...server, ended: true, byUser: true }])])
+  expect(byHand).toContain('The user has stopped this, which you had left running: node on port 5173.')
+  expect(byHand).not.toContain('Vecdo has stopped')
 })

@@ -135,7 +135,7 @@ export class LeftPrograms {
     if (!marks) return null
     const all = [...marks.values()]
     const isMarked = all.some(({ mark }) => ofVecdo.chatOf(mark) !== null)
-    const hasSimulator = all.some(({ simulator }) => simulator)
+    const hasSimulator = all.some(({ simulator }) => simulator !== null)
     if (!isMarked && !hasSimulator) {
       this.#ran = null
       return NOTHING

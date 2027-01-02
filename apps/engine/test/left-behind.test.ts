@@ -17,6 +17,10 @@ const POSTGRES = '/opt/pg/bin/postgres'
 const EMULATOR = '/sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64'
 const STOPPED = 'Vecdo stopped node on port 5173, because nobody had used it for 30 minutes.'
 
+/** What a program becomes while it runs: one starts another program in its own place, goes elsewhere or listens anew. */
+const is = (computer: PretendComputer, id: number, more: Partial<One>) =>
+  void Object.assign(computer.all.get(id) ?? {}, more)
+
 /** The mark of a chat of this Vecdo that nobody knows. */
 const marksOfNobody = ({ mark, chatId }: { mark: string | null; chatId: string }) =>
   mark?.replace(chatId, randomUUID()) ?? null
@@ -840,6 +844,32 @@ test('what stands behind a page that somebody has open is used with it, like its
   expect(computer.done.slice(1).toSorted()).toEqual([server, api, others[0]].map((id) => `SIGTERM ${id}`).toSorted())
 })
 
+test('of what somebody uses only a server asks others, and only by their ports', async () => {
+  // A database asks nobody, so what its task named goes by the clock, also while the user looks at the data.
+  const made = left()
+  const { computer, task, server, make, pass } = made
+  const first = made.add('Set up the database')
+  first.begin()
+  const database = first.leaves(POSTGRES, { listens: [5433] })
+  first.say({ type: 'tool.started', id: '1', kind: 'command', title: 'curl http://localhost:5173/health' } as never)
+  first.ends()
+  computer.use(database, computer.start('/Applications/TablePlus.app/Contents/MacOS/TablePlus'))
+  make()
+  task.ends()
+  await pass(36 * MINUTE)
+  expect(computer.done).toEqual([`SIGTERM ${server}`])
+
+  // A page that somebody has open needs no emulator, also where its agent worked with one.
+  const other = left()
+  const emulator = other.task.leaves(EMULATOR, { listens: [5554] })
+  other.task.say({ type: 'tool.started', id: '1', kind: 'command', title: 'adb install app.apk' } as never)
+  other.computer.use(other.server, other.computer.start('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'))
+  other.make()
+  other.task.ends()
+  await other.pass(36 * MINUTE)
+  expect(other.computer.done).toEqual([`SIGTERM ${emulator}`])
+})
+
 test('what stands behind a server that is at work, or that another task works with, stays with it', async () => {
   for (const isAtWork of [true, false]) {
     const made = left(setup(), { cores: isAtWork ? 1 : 0 })
@@ -1464,6 +1494,14 @@ test('a simulator that a task booted is shut down, and one of the user never', a
   later.ends()
   await unsaid.pass(6 * HOUR)
   expect(unsaid.computer.done).toEqual([])
+  const alone = setup()
+  const only = alone.task()
+  only.begin()
+  alone.computer.boots('SIM-10', only.mark, { says: false })
+  alone.make()
+  only.ends()
+  await alone.pass(36 * MINUTE)
+  expect(alone.computer.done).toEqual(['shut down SIM-10'])
 
   // One with its mark that began when nobody worked there, so nobody knows who did that.
   const late = setup()
@@ -1681,7 +1719,7 @@ test('what did not end before is not asked again when its folders go', async () 
   const behind = make()
   task.ends()
   await pass(36 * MINUTE)
-  expect(task.told()).toEqual(['What this task had left running did not end: node on port 5173.'])
+  expect(task.told()).toEqual(['This did not end: node on port 5173.'])
   await goes(made, behind, task)
   expect(computer.done).toEqual([`SIGTERM ${server}`])
 })
@@ -2076,7 +2114,101 @@ test('by hand nothing ends in which somebody else has a part, or that has the nu
   computer.ends(server)
   computer.start('/Applications/Notes.app/Contents/MacOS/Notes', { id: server, started: Date.now() })
   await expect(behind.stop([id])).rejects.toThrow('It does not run any more.')
+  computer.ends(server)
+  task.leaves(NODE, { id: server, listens: [5173] })
+  await expect(behind.stop([id])).rejects.toThrow('It does not run any more.')
   expect(computer.done).toEqual([])
+})
+
+test.each<[string, (made: ReturnType<typeof left>) => void]>([
+  ['what somebody has a window of', ({ computer, server }) => void computer.windows.add(server)],
+  ['what the system keeps running', ({ computer, server }) => is(computer, server, { bySystem: true })],
+  ['what containers run in', ({ computer, server }) => is(computer, server, { file: '/opt/homebrew/bin/colima' })],
+  ['what works elsewhere', ({ computer, server }) => is(computer, server, { folder: '/Users/me/site' })],
+])('by hand nobody can choose %s, and it does not end either', async (_, becomes) => {
+  const made = left()
+  const { computer, task, make, pass } = made
+  const behind = make()
+  task.ends()
+  await pass(2 * MINUTE)
+  const id = (await behind.list()).get(task.id)?.[0]?.id ?? ''
+  becomes(made)
+  expect(await behind.list()).toEqual(new Map())
+  await expect(behind.stop([id])).rejects.toThrow('Somebody else has a part in')
+  expect(computer.done).toEqual([])
+})
+
+test('by hand nobody can choose what began with the mark of a task while that did not work', async () => {
+  const { computer, make, pass, ...made } = setup()
+  const task = made.task()
+  task.begin()
+  task.ends()
+  await pass(HOUR)
+  const behind = make()
+  const server = task.leaves(NODE, { listens: [5173] })
+  computer.boots('SIM-1', task.mark)
+  await pass(2 * MINUTE)
+  expect(await behind.list()).toEqual(new Map())
+  const { started } = computer.all.get(server) ?? {}
+  for (const id of [`program ${server} ${started}`, `simulator SIM-1 ${started}`])
+    await expect(behind.stop([id])).rejects.toThrow('Somebody else has a part in')
+  expect(computer.done).toEqual([])
+})
+
+test('by hand ends also what may be at work, and a database that is asked by its socket or by what goes on', async () => {
+  const { computer, task, server, make, pass } = left()
+  const [job, database] = [task.leaves('/usr/bin/python3'), task.leaves(POSTGRES, { listens: [5433] })]
+  computer.sockets.add(database)
+  const behind = make()
+  task.ends()
+  await pass(2 * MINUTE)
+  const all = (await behind.list()).get(task.id) ?? []
+  expect(all.map(({ name }) => name).toSorted()).toEqual(['node', 'postgres', 'python3'])
+  const ids = all.flatMap(({ name, id = '' }) => (name === 'node' ? [] : id))
+  const over = behind.stop(ids)
+  await pass(5_000)
+  expect(await over).toMatchObject([{ ended: true }, { ended: true }])
+  expect(computer.done).toEqual([job, database].map((id) => `SIGTERM ${id}`))
+  expect(computer.all.has(server)).toBe(true)
+})
+
+test('by hand nothing ends any more once the engine ends, nor what may lose its data since the first look', async () => {
+  const { computer, task, server, make, pass } = left()
+  const database = task.leaves(POSTGRES, { listens: [5433] })
+  const behind = make()
+  task.ends()
+  await pass(2 * MINUTE)
+  const ids = ((await behind.list()).get(task.id) ?? []).flatMap(({ id = '' }) => id)
+  const over = behind.stop(ids)
+  computer.beforeSignal = () => is(computer, database, { listens: [5433, 8888] })
+  await pass(30_000)
+  expect(await over).toMatchObject([
+    { name: 'node', ended: true },
+    { name: 'postgres', ended: false },
+  ])
+  expect(computer.done).toEqual([`SIGTERM ${server}`])
+
+  const other = left()
+  const closes = other.make()
+  other.task.ends()
+  await other.pass(2 * MINUTE)
+  const late = closes.stop(((await closes.list()).get(other.task.id) ?? []).flatMap(({ id = '' }) => id))
+  void closes.close()
+  await other.pass(30_000)
+  expect(await late).toMatchObject([{ ended: false }])
+  expect([...other.computer.done, ...other.task.told()]).toEqual([])
+})
+
+test('by hand nothing counts as ended while the system does not say what runs', async () => {
+  const { computer, task, make, pass } = left(setup(), { deaf: ['SIGTERM', 'SIGKILL'] })
+  const behind = make()
+  task.ends()
+  await pass(2 * MINUTE)
+  const over = behind.stop(((await behind.list()).get(task.id) ?? []).flatMap(({ id = '' }) => id))
+  computer.beforeSignal = () => void computer.silent.add('programs')
+  await pass(30_000)
+  expect(await over).toMatchObject([{ ended: false }])
+  expect(task.told()).toEqual(['This did not end: node on port 5173.'])
 })
 
 test('by hand what may lose its data ends only when the user said so', async () => {
@@ -2092,7 +2224,8 @@ test('by hand what may lose its data ends only when the user said so', async () 
   )
   const over = behind.stop([its?.id ?? ''], { data: true })
   await pass(5_000)
-  await over
+  // Nothing of it can be lost any more.
+  expect(await over).toEqual([{ name: 'python3', ports: [8888], ended: true, id: its?.id }])
   expect(computer.done).toEqual([`SIGTERM ${notebook}`])
 })
 
@@ -2215,6 +2348,20 @@ test('when the user wants none of it, nothing ends by itself, also not with a fo
   second.begin()
   await pass(33 * MINUTE)
   expect(computer.done).toEqual([`SIGTERM ${server}`])
+})
+
+test('once the user wants none of it, nobody looks any more at what was left before either', async () => {
+  const { store, computer, task, make, pass } = left()
+  make()
+  task.ends()
+  await pass(10 * MINUTE)
+  expect(computer.watches).toBeGreaterThan(0)
+  store.changeSettings({ leftRunning: { ends: false } })
+  await pass(6 * MINUTE)
+  const { looks, watches } = computer
+  await pass(6 * HOUR)
+  expect([computer.looks, computer.watches]).toEqual([looks, watches])
+  expect([...computer.done, ...task.told()]).toEqual([])
 })
 
 test('a chat of This computer leaves no marks, because what runs there is for the user', () => {
