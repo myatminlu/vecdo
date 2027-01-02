@@ -321,7 +321,7 @@ test('a click opens its tab beside the chat, with what uses it by task and by ap
   expect(cards()).toEqual([
     'Apple M5 Pro18 cores · load 7530 s agonowAvailable4.8%User70.1%System25.1%',
     'Memoryswap 13.6 GB42 GB of 48 GBTasks 11.5 GBOther apps 11.5 GBDocker 8 GBSystem 11 GB',
-    ...['Graphics22%30 s agonow', 'Disk35 GB free97% full', 'HeatHighslowed down by macOS', 'Battery95%plugged in'],
+    ...['Graphics22%', '35 GB freeDisk · 97% full', 'HighHeat · slowed down by macOS', '95%Battery · plugged in'],
   ])
   expect(text).toContain('Up 6 days · internet works')
 
@@ -534,7 +534,7 @@ test('what a system does not say is left out or told, and never shown as nothing
   expect(holder.textContent?.split(UNKNOWN)).toHaveLength(4)
   expect(cards()).toEqual([
     'Apple M5 Pro18 cores · load 7530 s agonowAvailable4.8%User70.1%System25.1%',
-    ...['Memoryswap 13.6 GB42 GB of 48 GB', 'Disk35 GB free97% full', 'HeatHighslowed down by macOS'],
+    ...['Memoryswap 13.6 GB42 GB of 48 GB', '35 GB freeDisk · 97% full', 'HighHeat · slowed down by macOS'],
   ])
   const machines = 'Simulators and containers'
   const containers = 'ContainersNot known: Docker did not say it, or may be asleep.'

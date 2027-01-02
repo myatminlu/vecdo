@@ -18,8 +18,8 @@ import {
   stepBy,
 } from '../src/renderer/bot/charts.ts'
 
-// The charts of the tab Computer, as the owner chose on 2027-01-02: what they draw, what they say where the user looks,
-// and that what nobody measured is never drawn as nothing.
+// The charts of the tab Computer, as the owner chose on 2027-01-02: what they draw, what their cards say where the user
+// looks, and that what nobody measured is never drawn as nothing.
 
 beforeAll(() => {
   ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -185,10 +185,10 @@ function shown(now: ComputerNow, look: ComputerLook | null = null) {
   return {
     ...{ holder, draw, card, chartOf },
     words: () => [...holder.querySelectorAll('section')].map(({ textContent }) => textContent),
-    /** What stands beside the pointer, and how far from the left its line is. */
-    tip: () => {
-      const [words, cross] = ['tip', 'cross'].map((of) => holder.querySelector<HTMLElement>(`[class*="_${of}_"]`))
-      return words ? [words.textContent, cross?.style.left] : null
+    /** What a card says, and how far from the left its line is where the user looks. */
+    says: (name: string) => {
+      const line = card(name)?.querySelector<HTMLElement>('[class*="_cross_"]')
+      return [card(name)?.textContent, line?.style.left ?? null]
     },
     point: (to: HTMLElement, clientX: number) =>
       send(to, new MouseEvent('pointermove', { clientX, bubbles: true }) as PointerEvent),
@@ -199,29 +199,41 @@ function shown(now: ComputerNow, look: ComputerLook | null = null) {
   }
 }
 
-test('each chart says how much it was where the pointer is', () => {
-  const { chartOf, tip, point, leave } = shown(NOW, LOOK)
+test('a card says how much it was where the pointer is, and how long ago, instead of what is now', () => {
+  const swapped = { memory: { ...NOW.memory, swapped: 2 * GB } }
+  const { chartOf, says, point, leave, draw } = shown({ ...NOW, ...swapped }, { ...LOOK, ...swapped })
   const plot = chartOf('Processors')
-  expect(tip()).toBeNull()
+  const now = ['Apple M5 Pro8 cores · load 430 s agonowAvailable50.0%User40.0%System10.0%', null]
+  expect(says('Processors')).toEqual(now)
   point(plot, 205)
-  expect(tip()).toEqual(['15 s ago20.0% User10.0% System', '50%'])
+  expect(says('Processors')).toEqual(['Apple M5 Pro15 s ago30 s agonowAvailable70.0%User20.0%System10.0%', '50%'])
   expect(plot.getAttribute('aria-valuetext')).toBe('15 s ago: User 20.0%, System 10.0%')
-  // To the left of it on the right half, so that it stays inside the card.
+  // What goes on meanwhile is another moment, so it says anew how long ago the one is at which they look.
+  const later = { ...NOW, at: AT + 15_000, history: [...(NOW.history ?? []), was(-15, { user: 1, system: 2 })] }
+  draw(later, null)
+  expect(says('Processors')[0]).toBe('Apple M5 Pro15 s ago45 s agonowAvailable50.0%User40.0%System10.0%')
+  draw({ ...NOW, ...swapped }, { ...LOOK, ...swapped })
   point(plot, 299)
-  expect(tip()).toEqual(['Now40.0% User10.0% System', '100%'])
-  const inside = plot.querySelector<HTMLElement>('[class*="_tip_"]')
-  expect([inside?.style.right, inside?.style.left]).toEqual(['calc(0% + 10px)', ''])
+  expect(says('Processors')).toEqual(['Apple M5 ProNow30 s agonowAvailable50.0%User40.0%System10.0%', '100%'])
   leave(plot)
-  expect(tip()).toBeNull()
+  expect(says('Processors')).toEqual(now)
+
+  // What had to go to the disk is known only of now. Who holds the memory is too, but stands beside the chart.
+  const held = 'Tasks 6 GBOther apps 6 GBDocker 4 GBSystem 8 GB'
+  expect(says('Memory')).toEqual([`Memoryswap 2 GB24 GB of 48 GB${held}`, null])
   point(chartOf('Memory'), 100)
-  expect(tip()).toEqual(['30 s ago12 GB Memory', '0%'])
+  expect(says('Memory')).toEqual([`Memory12 GB 30 s ago${held}`, '0%'])
+  // The others say what is now meanwhile.
+  expect([says('Processors'), says('Graphics')]).toEqual([now, ['Graphics30%', null]])
   leave(chartOf('Memory'))
-  point(chartOf('Graphics'), 300)
-  expect(tip()).toEqual(['Now30% Graphics', '100%'])
+  point(chartOf('Graphics'), 100)
+  expect(says('Graphics')).toEqual(['Graphics0% 30 s ago', '0%'])
 })
 
 test('with the keys alone each moment can be read, and Escape is for the chart only while it shows one', () => {
-  const { chartOf, tip, press } = shown(NOW, LOOK)
+  const { chartOf, says: saysOf, press } = shown(NOW, LOOK)
+  const of = (ago: string, left: string, user: string, system: string) =>
+    `Apple M5 Pro${ago}30 s agonowAvailable${left}User${user}System${system}`
   const heard = vi.fn()
   const hear = ({ key }: KeyboardEvent) => heard(key)
   document.body.addEventListener('keydown', hear)
@@ -232,9 +244,10 @@ test('with the keys alone each moment can be read, and Escape is for the chart o
   expect(['min', 'max', 'now'].map((of) => plot.getAttribute(`aria-value${of}`))).toEqual(['0', '2', '2'])
   // It shows one as soon as it has the keys.
   act(() => plot.focus())
-  expect(tip()?.[0]).toBe('Now40.0% User10.0% System')
+  expect(saysOf('Processors')).toEqual([of('Now', '50.0%', '40.0%', '10.0%'), '100%'])
   expect(press(plot, 'ArrowLeft').defaultPrevented).toBe(true)
   expect([says(), plot.getAttribute('aria-valuenow')]).toEqual(['15 s ago: User 20.0%, System 10.0%', '1'])
+  expect(saysOf('Processors')).toEqual([of('15 s ago', '70.0%', '20.0%', '10.0%'), '50%'])
   press(plot, 'Home')
   press(plot, 'ArrowLeft')
   expect(says()).toBe('30 s ago: User 10.0%, System 5.0%')
@@ -245,39 +258,49 @@ test('with the keys alone each moment can be read, and Escape is for the chart o
   // The window hears the second one, which there leads back to the chat.
   heard.mockClear()
   press(plot, 'Escape')
-  expect([tip(), heard.mock.calls]).toEqual([null, []])
+  expect([saysOf('Processors')[1], heard.mock.calls]).toEqual([null, []])
   press(plot, 'Escape')
   expect(heard.mock.calls).toEqual([['Escape']])
   press(plot, 'ArrowRight')
-  expect(tip()?.[0]).toMatch(/^Now/)
+  expect(saysOf('Processors')[1]).toBe('100%')
   act(() => plot.blur())
-  expect(tip()).toBeNull()
+  expect(saysOf('Processors')).toEqual([of('8 cores · load 4', '50.0%', '40.0%', '10.0%'), null])
 })
 
 test('only what the system says has a card, and what takes a look has its place before that came', () => {
   const { draw, words, card } = shown(NOW)
   const processors = 'Apple M5 Pro8 cores · load 430 s agonowAvailable50.0%User40.0%System10.0%'
   expect(words()).toEqual([
-    ...[processors, 'Memory24 GB of 48 GB', 'Graphics30%30 s agonow', 'Disk400 GB free60% full'],
-    ...['HeatWarmfull speed', 'Battery…'],
+    ...[processors, 'Memory24 GB of 48 GB', 'Graphics30%', '400 GB freeDisk · 60% full'],
+    ...['WarmHeat · full speed', '…Battery'],
   ])
+  // Who holds the memory comes with the look, and the chart has its size before that.
+  expect(card('Memory')?.querySelector('[class*="_holders_"]')?.childElementCount).toBe(0)
   draw(NOW, LOOK)
   expect(words().slice(1)).toEqual([
-    ...['Memory24 GB of 48 GBTasks 6 GBOther apps 6 GBDocker 4 GBSystem 8 GB', 'Graphics30%30 s agonow'],
-    ...['Disk400 GB free60% full', 'HeatWarmfull speed', 'Battery20%on battery'],
+    ...['Memory24 GB of 48 GBTasks 6 GBOther apps 6 GBDocker 4 GBSystem 8 GB', 'Graphics30%'],
+    ...['400 GB freeDisk · 60% full', 'WarmHeat · full speed', '20%Battery · unplugged'],
+  ])
+  // One bar as high as the chart: what is free at the top, then who holds the rest, as they stand beside it.
+  const bar = [...(card('Memory')?.querySelectorAll<HTMLElement>('[class*="_bar_"] span') ?? [])]
+  expect(bar.map(({ title, style }) => `${title} ${Math.round(Number(style.flexGrow) * 48)}`)).toEqual([
+    ...['Free 24', 'Tasks 6', 'Other apps 6', 'Docker 4', 'System 8'],
   ])
   // What needs a look has the colour of that, and how warm it is stands there in four steps.
-  const tones = () =>
-    ['Disk', 'Heat', 'Battery'].map((of) => card(of)?.querySelector('[data-tone]')?.getAttribute('data-tone'))
+  const tones = () => ['Disk', 'Heat', 'Battery'].map((of) => card(of)?.dataset.tone)
   expect([tones(), card('Heat')?.querySelectorAll('[data-on]').length]).toEqual([[undefined, undefined, 'warn'], 2])
   const hot: ComputerNow = { ...NOW, disk: { total: 1000e9, free: 1e9 }, heat: { level: 'critical', celsius: null } }
   draw(hot, { ...LOOK, battery: { percent: 20, plugged: true } })
   expect([tones(), card('Heat')?.querySelectorAll('[data-on]').length]).toEqual([['bad', 'bad', undefined], 4])
-  expect(card('Battery')?.textContent).toBe('Battery20%plugged in')
+  expect(card('Battery')?.textContent).toBe('20%Battery · plugged in')
 
   const nothing = { ...NOW, disk: null, heat: null, graphics: null }
   draw(nothing, { ...LOOK, ...nothing, battery: null, holds: null })
   expect(words()).toEqual([processors, 'Memory24 GB of 48 GB'])
+  // Where nobody knows who holds the memory, the chart has all of the card.
+  expect(card('Memory')?.querySelector('[class*="_holders_"]')).toBeNull()
+  draw({ ...nothing, memory: { ...NOW.memory, used: null } }, null)
+  expect([words()[1], card('Memory')?.querySelector('svg')]).toEqual(['Memory– not known, of 48 GB', null])
 })
 
 test('of an older engine there are the numbers of now, and no chart that would say that nothing was', () => {

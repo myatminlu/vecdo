@@ -80,22 +80,21 @@ export function ComputerView({
         {look && (
           <>
             <section aria-label="What uses it">
-              <div className={styles.heading}>
-                <span>WHAT USES IT</span>
-                <span className={styles.switch}>
-                  <Segmented
-                    label="What uses this computer"
-                    choices={[
-                      { value: 'tasks', label: 'Tasks' },
-                      { value: 'apps', label: 'Other apps' },
-                    ]}
-                    value={whose}
-                    onChange={setWhose}
-                  />
-                </span>
-              </div>
               <div className={styles.columns}>
-                <span />
+                <div className={styles.heading}>
+                  <span>WHAT USES IT</span>
+                  <span className={styles.switch}>
+                    <Segmented
+                      label="What uses this computer"
+                      choices={[
+                        { value: 'tasks', label: 'Tasks' },
+                        { value: 'apps', label: 'Other apps' },
+                      ]}
+                      value={whose}
+                      onChange={setWhose}
+                    />
+                  </span>
+                </div>
                 <span data-bar />
                 {sort('cores', 'CPU')}
                 {sort('memory', 'Memory')}
@@ -123,7 +122,7 @@ export function ComputerView({
               )}
             </section>
 
-            <section aria-label="Left behind by finished tasks">
+            <section aria-label="Left behind by finished tasks" data-empty={!left?.length || undefined}>
               <div className={styles.heading}>LEFT BEHIND BY FINISHED TASKS</div>
               <Rows
                 rows={left}
@@ -135,7 +134,7 @@ export function ComputerView({
               {left && left.length > 0 && <p className={styles.hint}>{leftSays(ends)}</p>}
             </section>
 
-            <section aria-label="Simulators and containers">
+            <section aria-label="Simulators and containers" data-empty={!machines?.length || undefined}>
               <div className={styles.heading}>SIMULATORS AND CONTAINERS</div>
               <Rows rows={machines} none="None run now." onOpen={null} end={wordOf} />
             </section>

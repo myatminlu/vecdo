@@ -77,10 +77,10 @@
 .inside {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 12px;
   max-width: 760px;
   margin: 0 auto;
-  padding: 14px 16px 24px;
+  padding: 12px 16px 20px;
 }
 
 .alone {
@@ -92,11 +92,10 @@
 .says {
   composes: ui main from "../type.module.css";
   margin: 0;
-  padding: 10px 12px;
+  padding: 5px 11px;
   border: 1px solid var(--line-waiting);
-  border-radius: 10px;
+  border-radius: 9px;
   background: color-mix(in srgb, var(--status-waiting) 7%, transparent);
-  line-height: 22px;
 }
 
 .says[data-level="free"] {
@@ -111,7 +110,18 @@
 .hint {
   composes: meta quiet from "../type.module.css";
   margin: 0;
-  padding: 6px 6px 0;
+  padding: 5px 6px 0;
+}
+
+/* What there is none of says so beside its heading. */
+.inside [data-empty] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.inside [data-empty] > * {
+  padding-block: 0;
 }
 
 .heading {
@@ -119,15 +129,15 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 24px;
-  padding: 0 6px 4px;
+  min-height: 22px;
+  padding: 0 6px 2px;
   font-size: 11px;
   letter-spacing: 0.02em;
 }
 
 /* The switch of the settings, as small as the heading that it stands in. */
 .switch {
-  margin-left: auto;
+  flex: none;
 }
 
 .switch label {
@@ -136,12 +146,13 @@
   font-size: 11px;
 }
 
-/* What it is, how much of the computer it takes, and two numbers under their heads. */
+/* What it is, how much of the computer it takes, and two numbers under their heads, which stand beside the heading. */
 .columns {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 92px 68px 62px;
-  gap: 10px;
-  padding: 0 6px 2px;
+  grid-template-columns: minmax(0, 1fr) 72px 68px 62px;
+  align-items: center;
+  gap: 0 10px;
+  padding-right: 6px;
 }
 
 .sort {
@@ -170,7 +181,7 @@
   align-items: center;
   gap: 10px;
   width: 100%;
-  padding: 6px;
+  padding: 4px 6px;
   border: none;
   border-radius: 7px;
   background: transparent;
@@ -179,12 +190,12 @@
 
 .use {
   composes: plain;
-  grid-template-columns: minmax(0, 1fr) 92px 68px 62px;
+  grid-template-columns: minmax(0, 1fr) 72px 68px 62px;
 }
 
 /* Of the whole computer, in the colours that tasks and apps have in the memory. */
 .share {
-  height: 6px;
+  height: 5px;
   border-radius: 3px;
   overflow: hidden;
   background: var(--chart-track);
@@ -207,7 +218,7 @@
   transition: none;
 }
 
-@container computer (max-width: 480px) {
+@container computer (max-width: 528px) {
   .columns,
   .use {
     grid-template-columns: minmax(0, 1fr) 68px 62px;
@@ -216,6 +227,17 @@
   .columns [data-bar],
   .use [data-bar] {
     display: none;
+  }
+}
+
+/* The heading has a line of its own there. */
+@container computer (max-width: 440px) {
+  .columns .heading {
+    grid-column: 1 / -1;
+  }
+
+  .columns .sort:first-of-type {
+    grid-column: 2;
   }
 }
 
@@ -270,10 +292,12 @@ button.plain:focus-visible,
 
 .whoName {
   composes: uiMedium main cut from "../type.module.css";
+  line-height: 18px;
 }
 
 .about {
   composes: meta quiet cut from "../type.module.css";
+  line-height: 16px;
 }
 
 .number {

@@ -1,37 +1,51 @@
 /*
- * The charts of the tab Computer, as the owner chose on 2027-01-02: one large card for the processors, in the colours of
- * the picture that they showed, and quiet ones for the rest. What is drawn has its colour from tokens.css, and words keep
- * the colours of words.
+ * The charts of the tab Computer, as the owner chose on 2027-01-02: one card for the processors, in the colours of the
+ * picture that they showed, and quiet ones for the rest, all of them small, so that what uses the computer stands below
+ * them on the same screen. What is drawn has its colour from tokens.css, and words keep the colours of words.
  */
 .all {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 
 .processors {
-  padding: 15px 18px 13px;
+  padding: 9px 13px 8px;
   border: 1px solid var(--chart-edge);
-  border-radius: 18px;
+  border-radius: 13px;
   background: var(--chart-ground);
+}
+
+/* What a card is of, and beside it what else there is to know. */
+.head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 7px;
 }
 
 .name {
   margin: 0;
   color: var(--text-main);
-  font: 600 17px / 24px var(--font-ui);
+  font: 600 14px / 20px var(--font-ui);
 }
 
 .about {
   composes: meta quiet from "../type.module.css";
-  margin: 0;
+}
+
+/* Of which moment the numbers are while the user looks at one, over these numbers. */
+.ago {
+  margin-left: auto;
+  color: var(--text-main);
+  font: 600 12px / 18px var(--font-ui);
 }
 
 .body {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 128px;
-  gap: 22px;
-  margin-top: 12px;
+  grid-template-columns: minmax(0, 1fr) 111px;
+  gap: 18px;
+  margin-top: 6px;
 }
 
 .body[data-alone] {
@@ -42,10 +56,11 @@
 
 .plot {
   position: relative;
+  flex: 1;
+  min-width: 0;
   height: 56px;
-  margin-top: 6px;
   border-radius: 2px;
-  outline-offset: 5px;
+  outline-offset: 4px;
 }
 
 .plot:focus-visible {
@@ -54,11 +69,10 @@
 
 /* Its lines fill the whole of it, whatever its size, so each square is only about that large. */
 .plot[data-look="bright"] {
-  height: 172px;
-  margin-top: 0;
+  height: 84px;
   background:
-    linear-gradient(to right, var(--chart-grid) 1px, transparent 1px) 0 0 / 18px 18px round,
-    linear-gradient(to bottom, var(--chart-grid) 1px, transparent 1px) 0 0 / 18px 18px round;
+    linear-gradient(to right, var(--chart-grid) 1px, transparent 1px) 0 0 / 14px 14px round,
+    linear-gradient(to bottom, var(--chart-grid) 1px, transparent 1px) 0 0 / 14px 14px round;
   box-shadow: inset -1px -1px 0 var(--chart-grid);
 }
 
@@ -81,7 +95,7 @@
 .glow path {
   fill: none;
   stroke: var(--colour);
-  stroke-width: 2px;
+  stroke-width: 1.5px;
   stroke-linejoin: round;
   stroke-linecap: round;
   vector-effect: non-scaling-stroke;
@@ -89,11 +103,11 @@
 
 .glow {
   opacity: var(--chart-glow);
-  filter: blur(5px);
+  filter: blur(4px);
 }
 
 .glow path {
-  stroke-width: 6px;
+  stroke-width: 5px;
 }
 
 .top {
@@ -118,9 +132,9 @@
 .end {
   position: absolute;
   left: 100%;
-  width: 8px;
-  height: 8px;
-  margin: -4px 0 0 -4px;
+  width: 7px;
+  height: 7px;
+  margin: -3.5px 0 0 -3.5px;
   border-radius: 1px;
   background: var(--colour);
   box-shadow: 0 0 0 2px var(--chart-around);
@@ -134,54 +148,18 @@
   bottom: 0;
   width: 1px;
   margin-left: -0.5px;
-  background: var(--text-soft);
-  opacity: 0.6;
+  background: var(--text-main);
+  opacity: 0.55;
   pointer-events: none;
-}
-
-.tip {
-  composes: meta quiet from "../type.module.css";
-  position: absolute;
-  z-index: 3;
-  top: 6px;
-  display: flex;
-  flex-direction: column;
-  padding: 7px 10px;
-  border: 1px solid var(--line-card);
-  border-radius: 9px;
-  background: var(--bg-control);
-  box-shadow: 0 6px 18px rgb(0 0 0 / calc(0.3 * var(--shadow)));
-  white-space: nowrap;
-  pointer-events: none;
-}
-
-.entry {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-}
-
-.entry::before {
-  content: "";
-  width: 10px;
-  height: 2px;
-  border-radius: 1px;
-  background: var(--colour);
-}
-
-.entry b {
-  color: var(--text-main);
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
 }
 
 .axis {
   composes: meta quiet from "../type.module.css";
   display: flex;
   justify-content: space-between;
-  margin-top: 5px;
+  margin-top: 3px;
   font-size: 11px;
-  line-height: 16px;
+  line-height: 14px;
 }
 
 /* ---- What is left of the processors, and who has the rest ---- */
@@ -189,44 +167,34 @@
 .legend {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  height: 172px;
+  justify-content: space-between;
+  height: 84px;
   margin: 0;
 }
 
-.body[data-alone] .legend {
-  flex-direction: row;
-  height: auto;
-}
-
-/* The number stands over what it is of. */
+/* The number stands before what it is of. */
 .legend div {
-  position: relative;
   display: flex;
-  flex: 1;
-  flex-direction: column-reverse;
-  justify-content: center;
-  padding-left: 14px;
-}
-
-.legend div::before {
-  content: "";
-  position: absolute;
-  inset: 0 auto 0 0;
-  width: 4px;
-  border-radius: 2px;
-  background: var(--colour);
+  flex-direction: row-reverse;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: 6px;
+  padding-left: 7px;
+  border-left: 3px solid var(--colour);
 }
 
 .legend dt {
-  font: 400 12px / 17px var(--font-ui);
+  font: 400 12px / 24px var(--font-ui);
 }
 
+/* They end below each other, and so the words begin at one place. */
 .legend dd {
+  min-width: 42px;
   margin: 0;
   color: var(--text-main);
-  font: 600 18px / 23px var(--font-ui);
+  font: 600 13px / 24px var(--font-ui);
   font-variant-numeric: tabular-nums;
+  text-align: right;
   white-space: nowrap;
 }
 
@@ -241,120 +209,177 @@
 
 .cards {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-  gap: 10px;
-}
-
-.small {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
 }
 
 .card {
   display: flex;
   flex-direction: column;
   min-width: 0;
-  padding: 12px 14px 13px;
+  padding: 7px 11px 10px;
   border: 1px solid var(--line-card);
-  border-radius: 12px;
+  border-radius: 11px;
   background: var(--bg-raised);
+}
+
+/* Memory is as wide as two of the three below it, or as all of them where it stands alone. */
+.card:first-child {
+  grid-column: span 2;
+}
+
+.card:only-child {
+  grid-column: 1 / -1;
 }
 
 .title {
   composes: uiStrong main from "../type.module.css";
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
   margin: 0;
 }
 
-.note {
+.now {
   composes: meta quiet from "../type.module.css";
-}
-
-.large {
-  margin: 0;
-  color: var(--text-main);
-  font: 600 20px / 26px var(--font-ui);
+  margin: 0 0 0 auto;
   font-variant-numeric: tabular-nums;
 }
 
-.ofAll {
-  composes: meta quiet from "../type.module.css";
+.now b {
+  color: var(--text-main);
+  font-size: 13px;
+  font-weight: 600;
 }
 
-/* As high as the card beside it, in which more stands below the chart. */
-.cards .card:nth-child(2) .plot {
-  flex: 1;
-  min-height: 56px;
+/* The chart, and who holds what it shows. */
+.beside {
+  display: flex;
+  gap: 12px;
+  margin-top: 5px;
 }
 
-.value {
-  composes: uiStrong main from "../type.module.css";
-  display: block;
-}
-
-.value[data-tone="warn"] {
-  color: var(--status-waiting);
-}
-
-.value[data-tone="bad"] {
-  color: var(--status-danger);
+.holders {
+  display: flex;
+  flex: none;
+  gap: 8px;
+  width: 124px;
+  height: 56px;
 }
 
 .bar {
   display: flex;
-  gap: 2px;
-  height: 8px;
-  margin: 9px 0 7px;
+  flex: none;
+  flex-direction: column;
+  gap: 1.5px;
+  width: 5px;
 }
 
 .bar span {
   flex-basis: 0;
-  min-width: 3px;
-  border-radius: 4px;
+  min-height: 2px;
+  border-radius: 1.5px;
   background: var(--colour, var(--chart-track));
 }
 
 .keys {
   composes: meta quiet from "../type.module.css";
   display: flex;
-  flex-wrap: wrap;
-  gap: 2px 12px;
+  flex: 1;
+  flex-direction: column;
+  justify-content: flex-end;
+  min-width: 0;
   margin: 0;
   padding: 0;
   list-style: none;
+  font-size: 11px;
+  line-height: 14px;
+}
+
+.keys li {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
 }
 
 .keys li::before {
   content: "";
-  display: inline-block;
-  width: 7px;
-  height: 7px;
-  margin-right: 5px;
-  border-radius: 2px;
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 1.5px;
   background: var(--colour);
 }
 
-.beside {
+.amount {
+  margin-left: auto;
+  color: var(--text-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- What hardly changes ---- */
+
+.smalls {
   display: flex;
+  gap: 8px;
+}
+
+/* What is as it should be is green, and what needs a look has the colour of that, as over the tasks. */
+.small {
+  --tone: var(--status-done);
+  display: flex;
+  flex: 1 1 0;
   align-items: center;
-  gap: 11px;
-  margin-top: 4px;
+  gap: 8px;
+  min-width: 0;
+  padding: 7px 9px;
+  border: 1px solid var(--line-card);
+  border-radius: 11px;
+  background: var(--bg-raised);
+}
+
+.small[data-tone="warn"] {
+  --tone: var(--status-waiting);
+}
+
+.small[data-tone="bad"] {
+  --tone: var(--status-danger);
+}
+
+.sign {
+  display: flex;
+  flex: none;
+}
+
+.words {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  margin: 0;
+}
+
+.words .about {
+  font-size: 11px;
+  line-height: 14px;
+  text-wrap: balance;
+}
+
+.value {
+  color: var(--text-main);
+  font: 600 13px / 17px var(--font-ui);
+}
+
+.small[data-tone] .value {
+  color: var(--tone);
 }
 
 .ring {
-  flex: none;
-  width: 48px;
-  height: 48px;
+  width: 28px;
+  height: 28px;
 }
 
 .ring circle {
   fill: none;
   stroke: var(--chart-track);
-  stroke-width: 7px;
+  stroke-width: 8px;
 }
 
 .ring circle + circle {
@@ -363,34 +388,17 @@
   transform-origin: center;
 }
 
-/* What is as it should be is green, and what needs a look has the colour of that, as over the tasks. */
-.beside,
-.steps,
-.battery {
-  --tone: var(--status-done);
-}
-
-.beside[data-tone="warn"],
-.steps[data-tone="warn"],
-.battery[data-tone="warn"] {
-  --tone: var(--status-waiting);
-}
-
-.beside[data-tone="bad"],
-.steps[data-tone="bad"] {
-  --tone: var(--status-danger);
-}
-
+/* From the coolest at the bottom up, like in a thermometer. */
 .steps {
   display: flex;
-  gap: 3px;
-  margin: 9px 0 7px;
+  flex-direction: column-reverse;
+  gap: 2px;
 }
 
 .steps span {
-  flex: 1;
-  height: 8px;
-  border-radius: 4px;
+  width: 9px;
+  height: 5.5px;
+  border-radius: 2px;
   background: var(--chart-track);
 }
 
@@ -400,21 +408,21 @@
 
 .battery {
   position: relative;
-  width: 44px;
-  height: 20px;
-  margin: 4px 0 2px;
-  padding: 2px;
+  width: 27px;
+  height: 15px;
+  margin-right: 3px;
+  padding: 1.5px;
   border: 1.5px solid var(--text-quiet);
-  border-radius: 6px;
+  border-radius: 4.5px;
 }
 
 .battery::after {
   content: "";
   position: absolute;
-  top: 5px;
-  right: -5px;
-  width: 3px;
-  height: 7px;
+  top: 3.5px;
+  right: -4px;
+  width: 2px;
+  height: 5px;
   border-radius: 0 2px 2px 0;
   background: var(--text-quiet);
 }
@@ -422,38 +430,71 @@
 .battery span {
   display: block;
   height: 100%;
-  border-radius: 3px;
+  border-radius: 2px;
   background: var(--tone);
 }
 
+/* Too narrow for all of the words: the sign says what it is of. */
+@container computer (max-width: 528px) {
+  .of {
+    display: none;
+  }
+}
+
 /* Beside a chat in a narrow window. */
-@container computer (max-width: 480px) {
+@container computer (max-width: 440px) {
   .body {
     grid-template-columns: minmax(0, 1fr);
-    gap: 12px;
+    gap: 7px;
   }
 
   .legend {
     flex-direction: row;
     height: auto;
   }
-}
 
-/* As narrow as the panel gets, so that the three numbers still stand beside each other on the card. */
-@container computer (max-width: 290px) {
-  .processors {
-    padding-inline: 13px;
-  }
-
-  .legend {
-    gap: 6px;
-  }
-
-  .legend div {
-    padding-left: 10px;
+  .legend dt,
+  .legend dd {
+    line-height: 16px;
   }
 
   .legend dd {
-    font-size: 15px;
+    min-width: 0;
+  }
+
+  .cards {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .card:first-child {
+    grid-column: auto;
+  }
+
+  .card + .card .plot {
+    height: 34px;
+  }
+}
+
+/* As narrow as the panel gets, so that the three still stand beside each other. */
+@container computer (max-width: 420px) {
+  .legend div {
+    flex-direction: column-reverse;
+    gap: 0;
+  }
+
+  .legend dd {
+    text-align: left;
+  }
+
+  .sign {
+    display: none;
+  }
+
+  .of {
+    display: inline;
+  }
+
+  .value {
+    font-size: 12px;
   }
 }
