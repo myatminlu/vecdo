@@ -348,6 +348,21 @@ test('a server and its database in a network of their own end together, the data
   expect(task.told()).toEqual([STOPPED('the container shop-db-1 and the container shop-web-1 on port 8080')])
 })
 
+test('a server with a database that loses its data goes on as well, and their chat says so once', async () => {
+  const { containers, database, task, its, make, pass } = setup()
+  const networks = ['shop_default']
+  task.begin()
+  await containers.start(database('shop-db-1', { networks, ports: [], rm: true }), its)
+  const web = containers.make('shop-web-1', { networks, project: its.projectId, image: 'shop-web', ports: [8080] })
+  await containers.start(web, its)
+  make()
+  task.ends()
+  await pass(6 * HOUR)
+  expect(containers.done).toEqual([])
+  // That the one may ask the other says of both only that they belong together, and not that somebody uses them.
+  expect(task.told()).toEqual([STAYS('shop-db-1 and the container shop-web-1 on port 8080')])
+})
+
 test('a database goes on for a server of its project, in a container of its own or in none', async () => {
   const made = setup()
   const { computer, containers, database, task, its, make, pass } = made
