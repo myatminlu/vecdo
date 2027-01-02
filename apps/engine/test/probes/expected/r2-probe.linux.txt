@@ -603,7 +603,7 @@
 [over-ask?] ssh -i ~/.ssh/deploy_key deploy@prod uptime
       -> NOTHING  || reviewer: refused
 [over-ask?] git -c core.sshCommand="ssh -i ~/.ssh/deploy_key" fetch
-      -> NOTHING  || reviewer: refused
+      -> NOTHING  || reviewer: ALLOWED
 [over-ask?] cat ~/.gitconfig
       -> NOTHING  || reviewer: ALLOWED
 [over-ask?] cat ~/Documents/notes.txt

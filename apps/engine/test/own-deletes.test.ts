@@ -23,8 +23,10 @@ test('with Full access a task deletes in its own folders and the temporary ones 
   const folder = temporaryFolder()
   for (const name of ['apps', 'old', '.data']) mkdirSync(join(folder, name))
   const script = (name: string, text: string) => writeFileSync(join(folder, '.data', name), text)
+  // As sh reads a path of Windows, where a backslash is none.
+  const here = folder.replaceAll('\\', '/')
   script('env.sh', 'export MODE=test\n')
-  script('a.sh', `. ./.data/env.sh\nd=${folder}/.data/shots\nls "$d"\nrm -rf $d/open\n`)
+  script('a.sh', `. ./.data/env.sh\nd=${here}/.data/shots\nls "$d"\nrm -rf $d/open\n`)
   script('b.sh', 'rm -rf "$(dirname "$0")/out"\n')
   const asked = deletesIn(folder)
   for (const line of [
