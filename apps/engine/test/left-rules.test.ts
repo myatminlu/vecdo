@@ -33,8 +33,8 @@ const computer = () => {
     if (!tree || others.length > 0) throw new Error(`There are ${trees().length}`)
     return tree
   }
-  const why = (): Stays | null =>
-    whyItStays(only(), it.seen(), chatOf, { isPlace: (folder) => folder.startsWith('/work/'), isFromTurn })
+  const work = { isPlace: (folder: string) => folder.startsWith('/work/'), isFromTurn }
+  const why = (byHand = false): Stays | null => whyItStays(only(), it.seen(), chatOf, work, byHand)
   return { it, leaves, trees, only, why }
 }
 const idsOf = ({ all }: Tree) => all.map(({ id }) => id)
@@ -146,6 +146,23 @@ test.each<[string, string, Partial<One>, Stays | null]>([
     expect(trees().map(idsOf)).toEqual([[top, one]])
   }
   expect(why()).toBe(stays)
+  // For the user who ends it by hand all of that is the same, but for what its agent was told to keep.
+  expect(why(true)).toBe(stays === 'kept' ? null : stays)
+})
+
+test.each<[string, Partial<One>, Stays | null]>([
+  ['nothing else', { listens: [5173] }, null],
+  ['nobody who can connect to it', {}, 'job'],
+  ['data that is only in the memory', { listens: [8888] }, 'data'],
+  ['a terminal before which somebody sits', { listens: [80], terminal: true }, 'terminal'],
+  ['somebody else as whom it runs', { listens: [80], own: false }, 'guest'],
+  ['another chat that had it started', { listens: [80], mark: OTHER }, 'guest'],
+  ['a folder in which no task works', { listens: [80], folder: '/dev/shop' }, 'elsewhere'],
+])('by hand what its agent was told to keep has this behind it: %s', (_, more, stays) => {
+  const { leaves, why } = computer()
+  leaves('/usr/bin/node', { parent: leaves('/usr/bin/node', { keep: true }), keep: true, ...more })
+  expect(why()).toBe('kept')
+  expect(why(true)).toBe(stays)
 })
 
 test('only what servers of databases are called says that one has data, never what is only called alike', () => {

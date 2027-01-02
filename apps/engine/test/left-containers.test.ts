@@ -299,6 +299,22 @@ test('what would be gone with its end stays, and its chat says so once', async (
   expect(task.told().toSorted()).toEqual([...stays, STOPPED('the container shop-tmp on port 5436')].toSorted())
 })
 
+test('nobody is told of one with data that nobody uses it while somebody has a shell in it', async () => {
+  const { containers, database, task, its, make, pass } = setup()
+  task.begin()
+  const made = database('shop-db', { rm: true })
+  await containers.start(made, its)
+  made.execs.push('a-shell')
+  make()
+  task.ends()
+  await pass(3 * HOUR)
+  expect(task.told()).toEqual([])
+  made.execs.pop()
+  await pass(36 * MINUTE)
+  expect(task.told()).toEqual([STAYS('shop-db on port 5433')])
+  expect(containers.done).toEqual([])
+})
+
 test('one that everybody knows by its port as keeping all in the memory stays, with the database that it may ask', async () => {
   const { containers, database, task, its, make, pass } = setup()
   task.begin()
@@ -732,6 +748,52 @@ test('by hand none ends that somebody started anew or has a shell in', async () 
   await expect(behind.stop([first])).rejects.toThrow('Somebody else has a part in the container shop-db on port 5433')
   await expect(behind.stop([second])).rejects.toThrow('It does not run any more.')
   expect(containers.done).toEqual([])
+})
+
+test('by hand what its agent was told to keep hides neither its data nor a shell in it', async () => {
+  const { containers, database, task, its, make, pass } = setup()
+  task.begin()
+  const made = database('shop-db', { env: ['VECDO_KEEP=1'], rm: true })
+  await containers.start(made, its)
+  const behind = make()
+  task.ends()
+  await pass(2 * MINUTE)
+  const one = (await behind.list()).get(task.id)?.[0]
+  expect(one?.loses).toBe(true)
+  const ids = [one?.id ?? '']
+  await expect(behind.stop(ids)).rejects.toThrow('The data of the container shop-db on port 5433 may be gone')
+  made.execs.push('a-shell')
+  for (const data of [false, true])
+    await expect(behind.stop(ids, { data })).rejects.toThrow('Somebody else has a part in the container shop-db')
+  expect(containers.done).toEqual([])
+  made.execs.pop()
+  const over = behind.stop(ids, { data: true })
+  await pass(5_000)
+  expect(await over).toMatchObject([{ ended: true }])
+  expect(containers.done).toEqual(['POST shop-db stop?t=-1'])
+})
+
+test('by hand one ends also where Docker does not say how busy it is, and not where it says nothing', async () => {
+  const { containers, database, task, its, make, pass } = setup()
+  task.begin()
+  await containers.start(database('shop-db', { cores: null }), its)
+  const behind = make()
+  task.ends()
+  await pass(2 * MINUTE)
+  const ids = [(await behind.list()).get(task.id)?.[0]?.id ?? '']
+  for (const silent of ['silent', 'broken', 'asleep'] as const) {
+    containers.is = silent
+    await expect(behind.stop(ids)).rejects.toThrow('Vecdo cannot see now what of this still runs')
+  }
+  containers.is = 'on'
+  const over = behind.stop(ids)
+  await pass(5_000)
+  expect(await over).toMatchObject([{ name: 'the container shop-db', ended: true }])
+  // Once Docker itself is closed, nothing runs in it.
+  await containers.start(containers.all[0] as Made, its)
+  const again = [(await behind.list()).get(task.id)?.[0]?.id ?? '']
+  containers.is = 'off'
+  await expect(behind.stop(again)).rejects.toThrow('It does not run any more.')
 })
 
 test('the names that an agent chose stand among the words of Vecdo only as plain ones', async () => {

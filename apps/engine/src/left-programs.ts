@@ -35,6 +35,8 @@ export interface Left {
   chatId: string
   named: Named[]
   stays: Stays | null
+  /** The same for the user who ends it by hand, for whom it does not count that its agent was told to keep it. */
+  byHand: Stays | null
   /** Somebody on another computer may use it, and so what else this chat left. */
   shared: boolean
   /** All tasks of its project may use it, like a database, and not only its own. */
@@ -76,6 +78,8 @@ export interface Found {
   left: Left[]
   /** The programs through which the app of the user reaches the engine, and the pages in its own browser. */
   apps: ReadonlySet<number>
+  /** Something may run that is not in it, because the system did not say which simulators do. */
+  isPart?: boolean
 }
 export const NOTHING: Found = { left: [], apps: new Set() }
 
@@ -115,11 +119,16 @@ interface Parts {
   isFromTurn: (chatId: string, started: number) => boolean
 }
 
+/** The programs at the last look, and how busy each was until then. */
+interface Last {
+  ran: Programs | null
+  busy: Seen['busy']
+}
+
 export class LeftPrograms {
   readonly #parts: Parts
-  /** The programs at the last look, and how busy each was until then. */
-  #ran: Programs | null = null
-  #busy: Seen['busy'] = null
+  readonly #ofClock: Last = { ran: null, busy: null }
+  readonly #beside: Last = { ran: null, busy: null }
 
   constructor(parts: Parts) {
     this.#parts = parts
@@ -127,9 +136,10 @@ export class LeftPrograms {
 
   /**
    * What is left now, `null` when nobody can tell. The marks alone say that it is nothing, which is nearly always so and
-   * costs nearly nothing.
+   * costs nearly nothing. `isOfClock`: how busy something was counts from one look of the clock to its next, so that no
+   * look beside it, like that of the tab Computer every few seconds, hides what was at work before.
    */
-  async look(): Promise<Found | null> {
+  async look(isOfClock = false): Promise<Found | null> {
     const { eyes, computer, marks: ofVecdo, engine } = this.#parts
     const marks = await eyes.marks()
     if (!marks) return null
@@ -137,22 +147,23 @@ export class LeftPrograms {
     const isMarked = all.some(({ mark }) => ofVecdo.chatOf(mark) !== null)
     const hasSimulator = all.some(({ simulator }) => simulator !== null)
     if (!isMarked && !hasSimulator) {
-      this.#ran = null
+      for (const last of [this.#ofClock, this.#beside]) last.ran = null
       return NOTHING
     }
     const [programs, around] = await Promise.all([computer.programs(), eyes.around()])
     if (!programs?.placed || !around) return null
-    if (!this.#ran || Math.abs(programs.at - this.#ran.at) >= GAP_MS) {
-      this.#busy = this.#ran && busyBetween(this.#ran, programs, availableParallelism())
-      this.#ran = programs
+    const last = isOfClock ? this.#ofClock : this.#beside
+    if (!last.ran || Math.abs(programs.at - last.ran.at) >= GAP_MS) {
+      last.busy = last.ran && busyBetween(last.ran, programs, availableParallelism())
+      last.ran = programs
     }
-    const seen: Seen = { marks, programs, around, busy: this.#busy }
+    const seen: Seen = { marks, programs, around, busy: last.busy }
     const trees = treesOf(seen, ofVecdo.chatOf, engine)
     const simulators = hasSimulator ? await this.#simulators(seen) : []
     const toEngine = around.uses.filter(({ to, by }) => to === engine && marks.get(by)?.mark === null)
     return {
-      left: [...trees.map((tree) => this.#leftOf(tree, seen)), ...simulators],
-      apps: new Set(toEngine.map(({ by }) => by)),
+      left: [...trees.map((tree) => this.#leftOf(tree, seen)), ...(simulators ?? [])],
+      ...{ apps: new Set(toEngine.map(({ by }) => by)), isPart: simulators === null },
     }
   }
 
@@ -183,31 +194,37 @@ export class LeftPrograms {
       isPlace: (folder: string) => this.#parts.isPlace(chatId, folder),
       isFromTurn: (started: number) => this.#parts.isFromTurn(chatId, started),
     }
-    const [isBase, stays] = [isDatabase(tree, seen.around), whyItStays(tree, seen, marks.chatOf, work)]
+    const [stays, byHand] = [false, true].map((is) => whyItStays(tree, seen, marks.chatOf, work, is)) as [
+      Stays | null,
+      Stays | null,
+    ]
+    const isBase = isDatabase(tree, seen.around)
     /** How many processors it kept busy since it began. */
     const worked = all.reduce((sum, { used }) => sum + used, 0) / Math.max(1, (seen.programs.at - top.started) / 1_000)
     return {
       ...{ key: `program ${top.id}`, startedAt: top.started, chatId, folder: top.folder },
-      ...{ named: namedIn(tree, seen.around), stays },
+      ...{ named: namedIn(tree, seen.around), stays, byHand },
       ...{ shared: isShared(tree, seen.around), ofProject: isOfProject(tree, seen.around) },
       ...{ isBase, asks: mayNeedData(tree, seen.around), mayWork: worked >= BUSY || reaches(tree, seen) },
       cores: isIdleAnyway(tree) ? 0 : seen.busy && all.reduce((sum, { id }) => sum + (seen.busy?.get(id) ?? 0), 0),
       ports: all.flatMap(({ id }) => seen.around.listens.get(id) ?? []),
       words: isEmulator(tree) ? WITH_EMULATOR : [],
       ...{ ids: new Set(all.map(({ id }) => id)), users: usersOf(tree, seen) },
-      end: (may, how) => this.#endTree(tree, may, how, isBase || stays === 'data'),
+      end: (may, how) => this.#endTree(tree, may, how, isBase || byHand === 'data'),
     }
   }
 
   /**
-   * The simulators of Apple that a task booted, by the mark that `simctl` gave them. What runs in one is never a tree of a
-   * task by itself: an app that an agent started in the simulator of the user has the mark too.
+   * The simulators of Apple that a task booted, by the mark that `simctl` gave them, `null` when it does not answer. What
+   * runs in one is never a tree of a task by itself: an app that an agent started in the simulator of the user has the mark
+   * too.
    */
-  async #simulators({ marks, programs: { all }, around }: Seen): Promise<Left[]> {
+  async #simulators({ marks, programs: { all }, around }: Seen): Promise<Left[] | null> {
     const { eyes, marks: ofVecdo, isFromTurn } = this.#parts
     const roots = all.filter(({ file }) => SIMULATOR.test(file))
     const isShown = all.some(({ file }) => SHOWS_SIMULATOR.test(file))
-    const found = roots.length > 0 ? ((await eyes.simulators()) ?? []) : []
+    const found = roots.length > 0 ? await eyes.simulators() : []
+    if (!found) return null
     return found.flatMap(({ id, mark, keep }): Left[] => {
       const chatId = ofVecdo.chatOf(mark)
       if (chatId === null) return []
@@ -221,12 +238,13 @@ export class LeftPrograms {
       const marked = all.filter((one) => inside.has(one.id)).map((one) => markOf(one, marks)?.mark ?? null)
       const isShared = marked.some((other) => other !== null && other !== mark)
       const users = around.uses.filter(({ to, by }) => inside.has(to) && !inside.has(by)).map(({ by }) => by)
+      const shown = isShown ? 'window' : null
       return [
         {
           ...{ key: `simulator ${id}`, startedAt: Math.min(...its.map(({ started }) => started)), chatId },
           ...{ named: [{ name: 'a simulator of Apple', ports: [] }], folder: null, shared: false, ofProject: true },
-          ...{ stays: !isOwn ? 'unknown' : keep ? 'kept' : isShown ? 'window' : null, cores: 0, ports: [] },
-          ...{ words: WITH_SIMULATOR, isBase: false, asks: false, mayWork: false },
+          ...{ stays: !isOwn ? 'unknown' : keep ? 'kept' : shown, byHand: isOwn ? shown : 'foreign' },
+          ...{ cores: 0, ports: [], words: WITH_SIMULATOR, isBase: false, asks: false, mayWork: false },
           ...{ ids: new Set<number>(), users: new Set(isShared ? [...users, 0] : users) },
           end: async (may) => {
             if (!may()) return null

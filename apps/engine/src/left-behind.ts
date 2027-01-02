@@ -77,8 +77,8 @@ const isOver = ({ stays, clock: { failed, told } }: Pick<Judged, 'stays' | 'cloc
   failed || FOR_GOOD.includes(stays) || (told && SAID.includes(stays ?? ''))
 /** What somebody has before them, or has a part in. */
 const IN_HAND = ['terminal', 'window', 'guest']
-/** What the user may end by hand besides what nothing speaks against: a task surely started all of it. */
-const BY_HAND: readonly (Stays | null)[] = [null, 'job', 'data', 'socket', 'kept']
+/** What the user may end by hand (`Left.byHand`): a task surely started all of it, and nobody else has a part in it. */
+const BY_HAND: readonly (Stays | null)[] = [null, 'job', 'data', 'socket']
 /** How long the end of the engine waits for a look that is in the middle of something. */
 const LOOK_ENDS_MS = 5_000
 /** How long a task whose folders go waits for what works in them, whatever does not answer. */
@@ -204,9 +204,9 @@ function usedByNobodyElse(given: readonly Judged[]): Judged[] {
   return all
 }
 
-/** What a part of the computer says is left, like its programs. `null`: nobody can tell. */
+/** What a part of the computer says is left, like its programs. `null`: nobody can tell. `isOfClock`: see `LeftPrograms`. */
 export interface LeftSource {
-  look(): Promise<Found | null>
+  look(isOfClock?: boolean): Promise<Found | null>
 }
 
 /** What is left at one moment, of all parts. */
@@ -215,6 +215,8 @@ interface Look extends Found {
   servers: ReadonlySet<string> | null
   /** Every part could be looked at. */
   all: boolean
+  /** So what is not in it does not run any more. */
+  isWhole: boolean
 }
 const NOBODY: ReadonlySet<string> = new Set()
 
@@ -387,7 +389,7 @@ export class LeftBehind {
       return
     }
     this.#beginsAnew()
-    const found = await this.#found()
+    const found = await this.#found(this.#more, true)
     const isShort = found.left.length > 0 && (await this.#computer?.memory().catch(() => null))?.short === true
     if (this.#closed) return
     const judged = this.#judge(found, isShort)
@@ -398,7 +400,7 @@ export class LeftBehind {
     // Once more, because the first look is old by now, like when somebody connected meanwhile. What only this one finds has
     // a clock that begins now.
     const again = async () => {
-      const now = await this.#found()
+      const now = await this.#found(this.#more, true)
       return this.#closed ? [] : this.#going(this.#judge(now, isShort))
     }
     if (this.#going(judged).length > 0) await this.#end(again)
@@ -413,25 +415,26 @@ export class LeftBehind {
     this.#plan(isSoon ? firstMs : Math.max(firstMs, Math.min(everyMs, ...due)))
   }
 
-  async #found(more: readonly LeftSource[] = this.#more): Promise<Look> {
-    const seen = await this.#seen(more)
+  async #found(more: readonly LeftSource[] = this.#more, isOfClock = false): Promise<Look> {
+    const seen = await this.#seen(more, isOfClock)
     return { ...seen, servers: seen.left.length > 0 ? ((await this.#programs?.servers()) ?? null) : NOBODY }
   }
 
-  async #seen(more: readonly LeftSource[] = this.#more): Promise<Omit<Look, 'servers'>> {
+  async #seen(more: readonly LeftSource[] = this.#more, isOfClock = false): Promise<Omit<Look, 'servers'>> {
     const found: (Found | null)[] = []
     // One after the other, and one that fails, like a Docker that does not answer, holds up no other.
     for (const source of this.#programs ? [this.#programs, ...more] : [])
-      found.push(await source.look().catch(() => null))
+      found.push(await source.look(isOfClock).catch(() => null))
     const seen = found.filter((one) => one !== null)
     const apps = new Set(seen.flatMap((one) => [...one.apps]))
-    return { left: seen.flatMap((one) => one.left), apps, all: seen.length === found.length }
+    const all = seen.length === found.length
+    return { left: seen.flatMap((one) => one.left), apps, all, isWhole: all && !seen.some(({ isPart }) => isPart) }
   }
 
   /** What the user can stop by hand, by the task that started it, for the tab Computer. */
   async list(): Promise<Map<string, LeftProgram[]>> {
     const { left } = await this.#seen()
-    const mine = left.filter(({ stays }) => BY_HAND.includes(stays))
+    const mine = left.filter(({ byHand }) => BY_HAND.includes(byHand))
     const byTask = Map.groupBy(mine, ({ chatId }) => this.#taskOf(chatId)?.id ?? '')
     return new Map([...byTask].map(([task, all]) => [task, all.flatMap((one) => toldOf(one, false))]))
   }
@@ -442,30 +445,37 @@ export class LeftBehind {
    * for them, because they wrote so.
    */
   async stop(ids: readonly string[], { data = false, byBot = false } = {}): Promise<LeftProgram[]> {
-    const look = async (): Promise<Judged[]> => {
-      const its = this.#judge(await this.#found(), false).filter(({ left }) => ids.some((id) => isIt(id, left)))
-      // A database waits only for what of these may ask it, and not for what else goes on.
-      const now = new Set(its.map(({ left }) => left))
-      return its.map((one) => ({ ...one, askedBy: one.askedBy.filter((other) => now.has(other)) }))
-    }
-    const its = await look()
+    // Only these are judged: a database waits for none but those of them that may ask it, and no other clock changes.
+    const itsIn = (found: Look): Judged[] =>
+      this.#judge({ ...found, left: found.left.filter((one) => ids.some((id) => isIt(id, one))) }, false)
+    const found = await this.#found()
+    const its = itsIn(found)
     const wordsOf = (all: readonly Judged[]) => leftWords(all.flatMap(({ left }) => left.named))
+    // What the system does not say may still run, and nobody is told that it does not.
+    const isSeen = found.isWhole || ids.every((id) => its.some(({ left }) => isIt(id, left)))
+    if (!isSeen || its.some(({ left }) => left.byHand === 'unknown'))
+      throw new RequestError(
+        'busy',
+        'Vecdo cannot see now what of this still runs, so it stopped nothing. Try again in a moment.',
+      )
     if (its.length === 0) throw new RequestError('not_found', 'It does not run any more.')
-    const others = its.filter(({ left }) => !BY_HAND.includes(left.stays))
+    const others = its.filter(({ left }) => !BY_HAND.includes(left.byHand))
     if (others.length > 0)
       throw new RequestError('invalid', `Somebody else has a part in ${wordsOf(others)}, so Vecdo does not stop it.`)
-    const loses = its.filter(({ left }) => left.stays === 'data')
+    const loses = its.filter(({ left }) => left.byHand === 'data')
     if (loses.length > 0 && !data)
       throw new RequestError('invalid', `The data of ${wordsOf(loses)} may be gone once it stops.`)
+    const look = async () => itsIn(await this.#found())
     const said = await this.#stopAll(its, look, async (one) => {
       // Somebody may have a part in it since the first look.
-      if (!BY_HAND.includes(one.left.stays) || (one.left.stays === 'data' && !data)) return null
+      if (!BY_HAND.includes(one.left.byHand) || (one.left.byHand === 'data' && !data)) return null
       return this.#stop(one, { why: null, may: () => !this.#closed, soon: true, byHand: true })
     })
     const is = new Map([...said].map(([{ left }, ended]) => [left.key, ended]))
     // What the system does not know any more has ended too, like together with another one.
     const then = its.every(({ left }) => is.get(left.key)) ? null : await this.#seen()
-    for (const { left } of its) if (then?.all && !then.left.some((one) => isIt(idOf(left), one))) is.set(left.key, true)
+    for (const { left } of its)
+      if (then?.isWhole && !then.left.some((one) => isIt(idOf(left), one))) is.set(left.key, true)
     for (const all of Map.groupBy(its, ({ left }) => left.chatId).values()) {
       const gone = all.filter(({ left }) => is.get(left.key) === true)
       const there = all.filter(({ left }) => is.get(left.key) === false)
@@ -875,7 +885,7 @@ export class LeftBehind {
 
 /** What a chat and the tab Computer are told of something: all that belongs together has the same id. */
 function toldOf(left: Left, ended: boolean, byUser = false): LeftProgram[] {
-  const loses = !ended && left.stays === 'data' ? { loses: true } : {}
+  const loses = !ended && left.byHand === 'data' ? { loses: true } : {}
   const more = { ended, id: idOf(left), ...loses, ...(byUser ? { byUser } : {}) }
   return left.named.map((one: Named) => ({ ...one, ...more }))
 }

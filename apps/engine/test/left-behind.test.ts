@@ -1061,6 +1061,53 @@ test('what a server began may be at work too', async () => {
   expect(task.told()[0]).toContain('node on port 5173, which keeps a processor busy.')
 })
 
+test('what works between two looks is at work also while the user has the tab Computer open', async () => {
+  const { computer, task, server, make, pass } = left()
+  // It works for 50 seconds of each minute, and rests in the moment in which the clock looks.
+  const began = Date.now()
+  let until = Number.POSITIVE_INFINITY
+  computer.works(server, () => {
+    const seconds = (Math.min(Date.now(), until) - began) / 1_000
+    return Math.floor(seconds / 60) * 50 + Math.min(50, seconds % 60)
+  })
+  const behind = make()
+  task.ends()
+  /** The tab asks every ten seconds. */
+  const shown = async (minutes: number) => {
+    for (let n = 0; n < minutes * 6; n++) {
+      await pass(10_000)
+      await behind.list()
+    }
+  }
+  await shown(60)
+  expect(computer.done).toEqual([])
+  expect(task.told()).toEqual([expect.stringContaining('node on port 5173, which keeps a processor busy.')])
+  // Once it rests, it ends as always.
+  until = Date.now()
+  await shown(41)
+  expect(computer.done).toEqual([`SIGTERM ${server}`])
+})
+
+test('what was at work since the last look of the clock counts also where the folders of another task went since', async () => {
+  const made = left()
+  const { computer, task, server, make, pass } = made
+  const other = made.add('A page')
+  other.begin()
+  const page = other.leaves(NODE, { listens: [3000] })
+  other.ends()
+  // For three minutes, and it rests when the other one goes.
+  const began = Date.now() + 22.5 * MINUTE
+  computer.works(server, () => Math.min(180, Math.max(0, (Date.now() - began) / 1_000)))
+  const behind = make()
+  task.ends()
+  await pass(26 * MINUTE)
+  await goes(made, behind, other)
+  await pass(30 * MINUTE)
+  expect(computer.done).toEqual([`SIGTERM ${page}`])
+  await pass(7 * MINUTE)
+  expect(computer.done).toEqual([`SIGTERM ${page}`, `SIGTERM ${server}`])
+})
+
 test('a browser without a window and an emulator have nothing that they could be at, however busy they are', async () => {
   const { computer, task, server, make, pass } = left()
   const browser = task.leaves('/work/shop/chrome-headless-shell', { cores: 1, listens: [9222] })
@@ -1141,7 +1188,8 @@ test('what nobody can end holds up nothing else, and its chat says that it did n
   onTestFinished(() => errors.mockRestore())
   const ends = vi.fn(async () => Promise.reject(new Error('Docker does not answer')))
   things.push({
-    ...{ key: 'container 1', startedAt: Date.now(), chatId: made.task.chatId, stays: null, shared: false },
+    ...{ key: 'container 1', startedAt: Date.now(), chatId: made.task.chatId, shared: false },
+    ...{ stays: null, byHand: null },
     ...{ named: [{ name: 'the container shop-db', ports: [5433] }], ports: [5433], words: [], folder: null },
     ...{ ofProject: true, isBase: false, asks: false, mayWork: false, cores: 0 },
     ...{ ids: new Set<number>(), users: new Set<number>() },
@@ -2086,6 +2134,22 @@ test('the user stops by hand what Vecdo leaves, whoever uses it and whatever the
   await expect(behind.stop([mine?.id ?? ''])).rejects.toThrow('It does not run any more.')
 })
 
+test('by hand the clock of what else its task left goes on', async () => {
+  const { task, make, pass } = left()
+  task.leaves('/usr/bin/python3', { cores: 1 })
+  const behind = make()
+  task.ends()
+  await pass(25 * MINUTE)
+  const mine = (await behind.list()).get(task.id)?.find(({ name }) => name === 'node')
+  const over = behind.stop([mine?.id ?? ''])
+  await pass(9 * MINUTE)
+  await over
+  // It has been busy for half an hour by now, of which the first 25 minutes count as before.
+  const [first, second] = task.told()
+  expect(first).toBe('You stopped node on port 5173.')
+  expect(second).toContain('python3, which keeps a processor busy')
+})
+
 test('by hand a server goes before its database, and Vecdo Bot does it only as the user wrote', async () => {
   const { computer, task, server, make, pass } = left()
   const database = task.leaves(POSTGRES, { listens: [5433] })
@@ -2155,6 +2219,64 @@ test('by hand nobody can choose what began with the mark of a task while that di
   expect(computer.done).toEqual([])
 })
 
+test('by hand what its agent was told to keep hides neither its data nor somebody else who has a part in it', async () => {
+  const { computer, task, server, make, pass } = left(setup(), { keep: true })
+  const notebook = task.leaves('/usr/bin/python3', { listens: [8888], keep: true, deaf: ['SIGTERM'] })
+  const behind = make()
+  task.ends()
+  await pass(2 * MINUTE)
+  const [web, its] = (await behind.list()).get(task.id) ?? []
+  expect([web?.loses, its?.loses]).toEqual([undefined, true])
+  // Another chat of this Vecdo let it start something, or the user sits before the terminal of something in it.
+  const theirs = computer.start(NODE, { parent: server, folder: task.path, mark: marksOfNobody(task) })
+  await expect(behind.stop([web?.id ?? ''])).rejects.toThrow('Somebody else has a part in node on port 5173')
+  is(computer, theirs, { mark: task.mark, keep: true, terminal: true })
+  await expect(behind.stop([web?.id ?? ''])).rejects.toThrow('Somebody else has a part in node on port 5173')
+  expect(((await behind.list()).get(task.id) ?? []).map(({ name }) => name)).toEqual(['python3'])
+  await expect(behind.stop([its?.id ?? ''])).rejects.toThrow('The data of python3 on port 8888 may be gone')
+  expect(computer.done).toEqual([])
+  const over = behind.stop([its?.id ?? ''], { data: true })
+  await pass(MINUTE)
+  // Nor is it forced then, because what it has not written yet would be lost.
+  expect(await over).toMatchObject([{ ended: false }])
+  expect(computer.done).toEqual([`SIGTERM ${notebook}`])
+})
+
+test('by hand a simulator goes that was to be kept, not while its window is open, and never by what nobody says', async () => {
+  const { computer, make, pass, ...made } = setup()
+  const task = made.task()
+  task.begin()
+  computer.boots('SIM-1', task.mark, { keep: true })
+  const behind = make()
+  task.ends()
+  await pass(2 * MINUTE)
+  const ids = ((await behind.list()).get(task.id) ?? []).flatMap(({ id = '' }) => id)
+  expect(ids).toHaveLength(1)
+  const window = computer.start('/Applications/Xcode.app/Contents/Developer/Applications/Simulator.app/Simulator')
+  expect(await behind.list()).toEqual(new Map())
+  await expect(behind.stop(ids)).rejects.toThrow('Somebody else has a part in a simulator of Apple')
+  computer.ends(window)
+  // The service of the simulators does not answer, before or while it is to shut one down.
+  computer.silent.add('simulators')
+  await expect(behind.stop(ids)).rejects.toThrow('Vecdo cannot see now what of this still runs')
+  computer.silent.delete('simulators')
+  const shutDown = computer.shutDown.bind(computer)
+  computer.shutDown = async () => {
+    computer.silent.add('simulators')
+    throw new Error('It took too long')
+  }
+  const hangs = behind.stop(ids)
+  await pass(MINUTE)
+  expect(await hangs).toMatchObject([{ ended: false }])
+  expect(task.told()).toEqual(['This did not end: a simulator of Apple.'])
+  computer.silent.delete('simulators')
+  computer.shutDown = shutDown
+  const over = behind.stop(ids)
+  await pass(MINUTE)
+  expect(await over).toMatchObject([{ ended: true }])
+  expect(computer.done).toEqual(['shut down SIM-1'])
+})
+
 test('by hand ends also what may be at work, and a database that is asked by its socket or by what goes on', async () => {
   const { computer, task, server, make, pass } = left()
   const [job, database] = [task.leaves('/usr/bin/python3'), task.leaves(POSTGRES, { listens: [5433] })]
@@ -2200,11 +2322,26 @@ test('by hand nothing ends any more once the engine ends, nor what may lose its 
 })
 
 test('by hand nothing counts as ended while the system does not say what runs', async () => {
-  const { computer, task, make, pass } = left(setup(), { deaf: ['SIGTERM', 'SIGKILL'] })
+  const { computer, task, server, make, pass } = left(setup(), { deaf: ['SIGTERM', 'SIGKILL'] })
   const behind = make()
   task.ends()
   await pass(2 * MINUTE)
-  const over = behind.stop(((await behind.list()).get(task.id) ?? []).flatMap(({ id = '' }) => id))
+  const ids = ((await behind.list()).get(task.id) ?? []).flatMap(({ id = '' }) => id)
+  // Not at the press either, like on a computer that is so busy that it does not answer in time.
+  for (const what of ['marks', 'around', 'programs'] as const) {
+    computer.silent.add(what)
+    await expect(behind.stop(ids)).rejects.toThrow('Vecdo cannot see now what of this still runs')
+    computer.silent.delete(what)
+  }
+  // Of a part of it that began in this moment the system says nothing yet.
+  const isNew = computer.start(NODE, { parent: server, folder: task.path })
+  const marks = computer.marks
+  computer.marks = async () => new Map([...((await marks()) ?? [])].filter(([id]) => id !== isNew))
+  await expect(behind.stop(ids)).rejects.toThrow('Vecdo cannot see now what of this still runs')
+  computer.marks = marks
+  computer.ends(isNew)
+  expect([...computer.done, ...task.told()]).toEqual([])
+  const over = behind.stop(ids)
   computer.beforeSignal = () => void computer.silent.add('programs')
   await pass(30_000)
   expect(await over).toMatchObject([{ ended: false }])

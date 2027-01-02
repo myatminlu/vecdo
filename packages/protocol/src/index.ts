@@ -6089,7 +6089,8 @@ export const methods = {
   /**
    * The user stops what the work of a task left running, by the `id` of a `LeftProgram`, whatever the clock says and
    * whoever uses it. `data`: also where its data may be gone then, which is refused without this. The chat of each says
-   * it. Refused too where it does not run any more, or where somebody else has a part in it.
+   * it. Refused too where it does not run any more, where somebody else has a part in it, and while the system does not
+   * say what runs.
    */
   'leftRunning.stop': {
     params: z.object({ ids: z.array(z.string().min(1).max(200)).min(1).max(50), data: z.boolean().optional() }),

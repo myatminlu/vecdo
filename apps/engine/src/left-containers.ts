@@ -227,17 +227,19 @@ export class LeftContainers {
       // One of somebody else is in the same network, or one of a task of another project.
       [all.length < ids.length || all.some(({ project }) => project !== first.project), 'foreign'],
       [all.some(({ kept }) => kept), 'kept'],
-      [all.some(({ loses }) => loses), 'data'],
       [all.some(({ entered }) => entered), 'terminal'],
+      [all.some(({ loses }) => loses), 'data'],
       [busy.includes(null), 'unknown'],
       // By no port of this computer, so nobody sees who reaches it in another way, like by its address.
       [ports.length === 0, 'job'],
     ]
+    const why = (but: readonly Stays[] = []) => against.find(([is, stays]) => is && !but.includes(stays))?.[1] ?? null
     const isUsed = (await this.#used(ports)) !== false
     return {
       ...{ key: `container ${first.id}`, startedAt: Math.max(...all.map((one) => Date.parse(one.startedAt))) },
       ...{ chatId: this.#chatOf(runs.get(first.id)?.task ?? '') ?? '', named: all.map(namedOf), folder: null },
-      ...{ ports, words: [], stays: against.find(([is]) => is)?.[1] ?? null },
+      // The user who ends it by hand knows that it was to be kept, and need not know how busy it is.
+      ...{ ports, words: [], stays: why(), byHand: why(['kept', 'unknown']) },
       ...{ isBase: all.some((one) => one.isBase), asks: all.some((one) => !one.isBase && one.ports.length > 0) },
       mayWork: false,
       ...{ shared: all.some(({ image }) => isTunnel(image.replace(/^.*\/|[:@].*$/g, ''))), ofProject: true },

@@ -44,13 +44,14 @@ async function show(element: ReactElement) {
   const root = createRoot(place)
   unmounts.push(() => act(() => root.unmount()))
   await act(async () => root.render(element))
+  const again = (then: ReactElement) => act(async () => root.render(then))
   const buttons = () => [...place.querySelectorAll('button')].map(({ textContent }) => textContent)
   const press = async (words: string, detail = 1) => {
     const button = [...place.querySelectorAll('button')].find(({ textContent }) => textContent === words)
     if (!button) throw new Error(`There is no button "${words}" among ${buttons().join(', ')}`)
     await act(async () => void button.dispatchEvent(new MouseEvent('click', { bubbles: true, detail })))
   }
-  return { place, buttons, press }
+  return { place, buttons, press, again }
 }
 /** The chat of a task with these events. Without `onYes` and `onStopLeft` it is archived. */
 const chat = (events: TurnEvent[], does: { onYes?: SendsYes; onStopLeft?: StopsLeft } = {}) =>
@@ -164,6 +165,29 @@ test('why it did not end stands beside the button, which can be pressed again', 
   expect(place.querySelector('[role="alert"]')).toBeNull()
   // What belongs together is asked for once.
   expect(asked).toEqual(Array(2).fill(['leftRunning.stop', { ids: ['program 8 200'] }]))
+})
+
+test('what its task left since is stopped by the same button, which ends nothing twice', async () => {
+  const ended: unknown[][] = []
+  const onStop: StopsLeft = async (...all) => void ended.push(all)
+  const button = (...programs: LeftProgram[]) => createElement(StopLeft, { programs, onStop })
+  const { place, buttons, press, again } = await show(button(job))
+  await press('Stop')
+  // The last look still names it.
+  await again(button({ ...job }))
+  expect(buttons()).toEqual(['Stopped'])
+  // Its agent started a server meanwhile, which keeps what it has in the memory.
+  const since: LeftProgram = { name: 'jupyter', ports: [8888], ended: false, id: 'program 9 300', loses: true }
+  await again(button(job, since))
+  expect(buttons()).toEqual(['Stop'])
+  expect(place.querySelector('button')?.title).toBe('Stops jupyter on port 8888')
+  await press('Stop')
+  await press('Stop, its data may go')
+  expect(ended).toEqual([
+    [['program 8 200'], false],
+    [['program 9 300'], true],
+  ])
+  expect(buttons()).toEqual(['Stopped'])
 })
 
 test('the tab Computer says what becomes of it by the setting, and nothing that an older engine does not do', () => {

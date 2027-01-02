@@ -162,12 +162,16 @@ export interface Work {
   isFromTurn(started: number): boolean
 }
 
-/** Why a tree is not stopped as it is, `null` when nothing in it speaks against that. */
+/**
+ * Why a tree is not stopped as it is, `null` when nothing in it speaks against that. `byHand`: the user ends it themselves,
+ * so it says nothing that its agent was told to keep it, but all else that this would hide.
+ */
 export function whyItStays(
   tree: Tree,
   { marks, around }: Seen,
   chatOf: Marks['chatOf'],
   { isPlace, isFromTurn }: Work,
+  byHand = false,
 ): Stays | null {
   // Somebody else began it, with a mark that it got somehow.
   if (!isFromTurn(tree.top.started)) return 'foreign'
@@ -181,7 +185,7 @@ export function whyItStays(
     if (is.bySystem) return 'system'
     if (is.terminal) return 'terminal'
     if (around.windows.has(one.id)) return 'window'
-    if (is.keep) return 'kept'
+    if (is.keep && !byHand) return 'kept'
     if (MACHINE.test(fileName(one)) && !EMULATOR.test(one.file)) return 'machine'
     if (one === tree.top && ADB.test(fileName(one))) return 'machine'
     // Of another chat, or of another Vecdo, but of one that the task itself started, like for a test.

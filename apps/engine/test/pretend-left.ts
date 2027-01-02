@@ -88,6 +88,12 @@ export class PretendComputer implements MarkEyes {
     for (const each of this.all.values()) if (each.parent === id) each.parent = 1
   }
 
+  /** From now on a program has used a processor for so many seconds in all, and not all the time as much of one. */
+  works(id: number, seconds: () => number): void {
+    const one = this.all.get(id)
+    if (one) Object.defineProperty(one, 'cores', { get: () => (seconds() * 1_000) / (Date.now() - one.started) })
+  }
+
   /** Somebody connects to a program. */
   use(to: number, by: number): void {
     this.uses.push({ to, by })

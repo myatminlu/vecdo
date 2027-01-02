@@ -22,30 +22,33 @@ export const stoppable = (programs: readonly LeftProgram[]): LeftProgram[] =>
 /**
  * "Stop" for what the work of a task left running, in the line of its chat and in the tab Computer, as the owner chose on
  * 2027-01-02. What may lose its data then asks for a second press, which says so, and never for the second click of a
- * double one.
+ * double one. `programs`: what is there by the last look, which may still name what it stopped since, or something new.
  */
 export function StopLeft({ programs, onStop }: { programs: readonly LeftProgram[]; onStop: StopsLeft }) {
-  const [is, setIs] = useState<'there' | 'sure' | 'busy' | 'stopped'>('there')
+  const [is, setIs] = useState<'there' | 'sure' | 'busy'>('there')
+  /** What it stopped, by the ids. */
+  const [stopped, setStopped] = useState<readonly string[]>([])
   const [problem, setProblem] = useState<string | null>(null)
-  const loses = programs.some((one) => one.loses)
+  const there = programs.filter(({ id = '' }) => !stopped.includes(id))
+  const isOver = there.length === 0
+  const loses = there.some((one) => one.loses)
   const stop = () => {
+    const ids = [...new Set(there.flatMap(({ id }) => id ?? []))]
     setIs('busy')
     setProblem(null)
-    onStop([...new Set(programs.flatMap(({ id }) => id ?? []))], loses)
-      .then(() => setIs('stopped'))
-      .catch((error: unknown) => {
-        setIs('there')
-        setProblem(error instanceof Error ? error.message : String(error))
-      })
+    onStop(ids, loses)
+      .then(() => setStopped((all) => [...all, ...ids]))
+      .catch((error: unknown) => setProblem(error instanceof Error ? error.message : String(error)))
+      .finally(() => setIs('there'))
   }
-  const named = leftWords(programs)
+  const named = leftWords(isOver ? programs : there)
   return (
     <>
       <button
         type="button"
         className={styles.press}
         data-sure={is === 'sure' || undefined}
-        disabled={is === 'busy' || is === 'stopped'}
+        disabled={is === 'busy' || isOver}
         aria-label={is === 'sure' ? `Stop ${named}, its data may be gone then` : `Stop ${named}`}
         title={is === 'sure' ? 'What is only in it is gone once it stops' : `Stops ${named}`}
         onClick={(event) => {
@@ -54,7 +57,7 @@ export function StopLeft({ programs, onStop }: { programs: readonly LeftProgram[
           else stop()
         }}
       >
-        {is === 'stopped' ? 'Stopped' : is === 'busy' ? 'Stopping…' : is === 'sure' ? 'Stop, its data may go' : 'Stop'}
+        {is === 'busy' ? 'Stopping…' : isOver ? 'Stopped' : is === 'sure' ? 'Stop, its data may go' : 'Stop'}
       </button>
       {problem && (
         <span role="alert" className={styles.problem}>
