@@ -34,7 +34,8 @@ export const says = (decide: (string | object)[], left: string[] = []): TurnEven
 export const asks = (text: string, ...options: string[]) => ({ text, options })
 
 export function setup() {
-  const store = new Store(join(temporaryFolder(), 'vecdo.db'))
+  const file = join(temporaryFolder(), 'vecdo.db')
+  const store = new Store(file)
   onTestFinished(() => store.close())
   const clock = { now: NOW }
   vi.spyOn(Date, 'now').mockImplementation(() => clock.now)
@@ -132,6 +133,7 @@ export function setup() {
   return {
     ...{
       store,
+      file,
       clock,
       accountId,
       project,

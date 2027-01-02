@@ -1,5 +1,6 @@
 import iconClock from '../assets/icon-clock-12.svg'
 import iconDone from '../assets/icon-done-12.svg'
+import iconMarked from '../assets/icon-marked-12.svg'
 import iconNext from '../assets/icon-next-12.svg'
 import iconPause from '../assets/icon-pause-12.svg'
 import iconProblem from '../assets/icon-problem-12.svg'
@@ -19,8 +20,9 @@ import { type MarkIs, NAME_OF_MARK } from './task-marks.ts'
  * shape of its own, so that no two differ by their colour alone.
  *
  * The check has the colour of the account that worked on the task last too, as the owner asked on 2026-12-23; `done` is
- * another colour for it, where no account stands behind it. `says`: what it says in words, where that is more than its name,
- * or nothing where the words stand beside it.
+ * another colour for it, where no account stands behind it. One that the user marked as done themselves has the check in a
+ * disc and no colour of an agent, because it is their word and not the work of an agent that says so. `says`: what it says
+ * in words, where that is more than its name, or nothing where the words stand beside it.
  */
 export function TaskMark({
   is,
@@ -49,6 +51,7 @@ export function TaskMark({
       {is === 'paused' && <Icon src={iconPause} size={12} colour="var(--text-quiet)" />}
       {is === 'stopped' && <span className={styles.stopped} />}
       {is === 'done' && <Icon src={iconDone} size={12} colour={done} />}
+      {is === 'marked' && <Icon src={iconMarked} size={12} colour="var(--text-soft)" />}
     </span>
   )
 }

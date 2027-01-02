@@ -100,8 +100,11 @@ export function whyItWaits(ask: Ask): WaitsWhy | null {
 /** With which of its choices a question goes on when nobody answers it in time. `null`: it waits for the user. */
 export const lateAnswer = (ask: Ask): string | null => (whyItWaits(ask) === null ? ask.recommended : null)
 
-/** By the id of a chat: the turn at whose end it asked something while this was on. `waits`: the user wants all to wait. */
-export type LateAsked = Record<string, { turnId: string; waits?: true }>
+/**
+ * By the id of a chat: the turn at whose end it asked something while this was on. `waits`: the user wants all to wait.
+ * `from`: since when its questions stand there again, after the user took back that they had ended the work.
+ */
+export type LateAsked = Record<string, { turnId: string; waits?: true; from?: number }>
 
 /** What becomes of what the last answer of a chat asks: when it goes on, and what waits for the user. */
 export type Late = Pick<TaskState, 'goesOn' | 'stays'>
@@ -219,6 +222,17 @@ export class LateAsks {
   }
 
   /**
+   * The user took back that they had ended the work in a chat, so what its last answer asks stands there again. That starts
+   * nothing: they have all of their time to answer anew, however long ago it was asked.
+   */
+  again(chatId: string): void {
+    const row = this.#asked[chatId]
+    if (!row || row.turnId !== this.#store.findChat(chatId)?.lastTurn?.id) return
+    this.#shown.delete(chatId)
+    this.#keep({ ...this.#asked, [chatId]: { ...row, from: this.#now() } })
+  }
+
+  /**
    * When a chat goes on with what its agent recommends of what its last answer asks, and why the rest waits for the user.
    * `null`: nothing here goes on without them at all, like where agents ask first. That somebody else looks at it before
    * them is not looked at here (task-states.ts). `log`: what the log of Vecdo Bot says of what they dropped (`standing`).
@@ -233,7 +247,8 @@ export class LateAsks {
     if (!open) return null
     const { goes, stays } = this.#judge(chat, turn, open, row.waits)
     const calm = Math.max(this.#calmSince, this.#shownSince(id, turn.id, goes.size > 0))
-    const at = Math.max(turn.endedAt + minutes * this.#minuteMs, calm + Math.min(minutes, CALM) * this.#minuteMs)
+    const since = Math.max(turn.endedAt, row.from ?? 0)
+    const at = Math.max(since + minutes * this.#minuteMs, calm + Math.min(minutes, CALM) * this.#minuteMs)
     const goesOn: GoesOn = { at, turnId: turn.id, asks: [...goes.keys()] }
     const waitsYours: WaitsYours = { turnId: turn.id, asks: [...stays].map(([ask, why]) => ({ ask, why })) }
     return { ...(goes.size > 0 ? { goesOn } : {}), ...(stays.size > 0 ? { stays: waitsYours } : {}) }

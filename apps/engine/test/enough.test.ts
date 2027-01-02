@@ -2,14 +2,24 @@ import { randomUUID } from 'node:crypto'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { CONTINUE, type FollowUp, PERMISSION, type Turn, type TurnEvent, withNote } from '@vecdo/protocol'
+import {
+  CONTINUE,
+  ENDED_HERE,
+  type FollowUp,
+  MARKED_DONE,
+  PERMISSION,
+  type Turn,
+  type TurnEvent,
+  withNote,
+} from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { dropLeft, leftToThem } from '../src/asks.ts'
 import type { AskedCheck, EndsCheck } from '../src/checker.ts'
 import { SaidEnough } from '../src/enough.ts'
 import { ENDS_NOW, RESTS_NOW } from '../src/enough-words.ts'
 import { CHECKS_AGAIN, CHECKS_STOP, checksStillFail } from '../src/instructions.ts'
-import type { NewDecision, TurnBy } from '../src/store.ts'
+import { MarkedByUser } from '../src/marked-done.ts'
+import { type NewDecision, Store, type TurnBy } from '../src/store.ts'
 import { DAY, FINISHED, failed, MINUTE, setup } from './states-setup.ts'
 
 // Nobody goes on with what the user stopped but the user (enough.ts): each way to stop the work in a chat with each way to
@@ -55,6 +65,8 @@ function world() {
   /** What the engine was told to do. */
   const did: string[] = []
   const rounds = new Set<string>()
+  /** How many files of a task are in no commit. */
+  const work = { openFiles: 0 }
   /** The files of each task now, and as they were when a turn began. */
   const files = new Map<string, string>()
   const trees = async (id: string) => new Map([['', files.get(id) ?? '']])
@@ -111,7 +123,7 @@ function world() {
         },
       },
       workspaces: {
-        ...{ trees, head: async () => 'h', hasWork: async () => false },
+        ...{ trees, head: async () => 'h', hasWork: async () => false, openFiles: async () => work.openFiles },
         saved: async (_id, turnId) => new Map([['', files.get(turnId) ?? '']]),
       },
       pulls: { of: (id) => made.github.list.filter(({ workspaceId }) => workspaceId === id) },
@@ -119,8 +131,9 @@ function world() {
         waiting: (id) => store.listFollowUps().filter(({ chatId, status }) => chatId === id && status === 'waiting'),
         change: ({ id }) => store.changeFollowUp(id, { status: 'cancelled' }),
       },
-      letDo: { closeAll: () => [] },
-      waits: { list: () => [], drop: () => {} },
+      letDo: { closeAll: () => [], openAgain: () => {} },
+      lateAsks: { again: () => {} },
+      waits: { list: () => [], drop: () => {}, back: () => {} },
       goingOn: { ended: () => {}, paused: () => {} },
       decider: { ended: () => {} },
       wakes: { passOn: () => {} },
@@ -229,7 +242,7 @@ function world() {
   }
   return {
     ...{ ...made, says, read, besides, did, rounds, begins, wrote, adds, ends, answers, after, mayBegin, followUp },
-    ...{ worked, lines, restart, settled, asked, enough: () => enough, botId: bot.chatId },
+    ...{ worked, lines, restart, settled, asked, work, enough: () => enough, botId: bot.chatId },
   }
 }
 type World = ReturnType<typeof world>
@@ -447,6 +460,16 @@ const LETS: [string, (world: World, chatId: string) => Promise<unknown>][] = [
     },
   ],
   ['taking it back', async ({ enough }, chatId) => enough().press(chatId, false)],
+  [
+    'taking it back while its agent just answers what they asked there',
+    async ({ wrote, enough, ends, read }, chatId) => {
+      const turn = wrote(chatId, 'What did you change?')
+      enough().press(chatId, false)
+      await ends(turn)
+      // They have said it, so nobody has to find out whether their question asked for work.
+      expect(read.asked).toEqual([])
+    },
+  ],
   [
     'words to Vecdo Bot that ask for work there',
     async ({ says, read, wrote, enough, botId, ends, answers }, chatId) => {
@@ -719,6 +742,35 @@ const LEAVES: [string, (world: World, chatId: string) => Promise<unknown>][] = [
     async ({ enough, store }, chatId) => {
       expect(enough().wants(chatId, 'Something broke.')).toBe('asked')
       enough().press(chatId, true, store.getChat(chatId).goOn?.at)
+    },
+  ],
+  [
+    'marking it as done while its agent answers a question of theirs, and taking that back',
+    async ({ wrote, enough, after, settled }, chatId) => {
+      const turn = wrote(chatId, 'ဘာတွေ ပြင်ခဲ့လဲ?')
+      enough().press(chatId, true)
+      await after(turn, { type: 'turn.stopped', by: 'user' })
+      enough().press(chatId, false)
+      await settled()
+    },
+  ],
+  [
+    'marking it as done while its agent answers a question of theirs, and taking that back before it has ended',
+    async ({ wrote, enough, after }, chatId) => {
+      const turn = wrote(chatId, 'ဘာတွေ ပြင်ခဲ့လဲ?')
+      enough().press(chatId, true)
+      enough().press(chatId, false)
+      await after(turn, { type: 'turn.stopped', by: 'user' })
+    },
+  ],
+  [
+    'marking it as done, and taking that back while its agent answers a question of theirs',
+    async ({ wrote, enough, ends, settled }, chatId) => {
+      enough().press(chatId, true)
+      await settled()
+      const turn = wrote(chatId, 'ဘာတွေ ပြင်ခဲ့လဲ?')
+      enough().press(chatId, false)
+      await ends(turn)
     },
   ],
 ]
@@ -1497,9 +1549,8 @@ test('something for which it would have to go on asks them once, and it stays st
   expect(enough().wants(chatId, 'It broke.')).toBeNull()
   // Red already when they stopped it: that they knew, or could see.
   enough().pullEnded(pull(workspaceId, 12, 'red'), chatId)
-  clock.now += MINUTE
-  enough().press(chatId, true)
-  enough().pullEnded(pull(workspaceId, 12, 'red', { since: clock.now - MINUTE }), chatId)
+  await inItsChat(made, chatId, good)
+  enough().pullEnded(pull(workspaceId, 12, 'red', { since: clock.now - 2 * MINUTE }), chatId)
   expect(goOn()).toBeUndefined()
 
   clock.now += MINUTE
@@ -1529,7 +1580,7 @@ test('something for which it would have to go on asks them once, and it stays st
   github.list = []
   says.asked.push({ says: 'yes' })
   await answers(chatId, 'Repair it', { does: true })
-  enough().press(chatId, true)
+  await inItsChat(made, chatId, good)
   expect(enough().asksUser(chatId, 'Vecdo Bot', 'The shop is down')).toContain('Vecdo asks the user once')
   expect(goOn()?.why).toBe('Vecdo Bot says that it has to go on: “The shop is down”')
   // Its agent hears why, when they let it.
@@ -1537,6 +1588,552 @@ test('something for which it would have to go on asks them once, and it stays st
   expect(enough().note(chatId, 'resume', { text: '' })).toContain('The shop is down')
   await answers(chatId, 'Go on')
   expect(enough().note(chatId, 'user', { text: 'And more' })).toBe('')
+})
+
+test('one that they marked as done comes back with no question of its own, whatever becomes of its pull request', async () => {
+  const { worked, enough, pull, store, clock, stands, github, lines, settled, mayBegin } = world()
+  const { chatId, workspaceId } = await worked()
+  const becomes = (state: 'running' | 'red') => {
+    clock.now += MINUTE
+    const now = pull(workspaceId, 12, state)
+    github.list = [now]
+    enough().pullEnded(now, chatId)
+  }
+  becomes('running')
+  enough().press(chatId, true)
+  await settled()
+  expect(lines(chatId)).toEqual([
+    'You marked this as done. Left as it is: what changed last was not reviewed; #12 is not merged, and its checks still run. It goes on only when you write here what you want.',
+  ])
+  // That it failed after that is at the pull request itself. Nobody is asked, and the task stays where they put it.
+  becomes('red')
+  expect(store.getChat(chatId)).not.toHaveProperty('goOn')
+  expect(stands(chatId)).toMatchObject({ is: 'done', what: MARKED_DONE, byUser: true })
+  expect(mayBegin(chatId)).toEqual([])
+  // Only an agent that says why has them asked, and "Mark as done" answers that too: it does not go on.
+  enough().asksUser(chatId, 'Vecdo Bot', 'The shop is down')
+  expect(stands(chatId)).toMatchObject({ is: 'needs', what: 'You stopped it. Does it go on?' })
+  clock.now += MINUTE
+  enough().press(chatId, true)
+  await settled()
+  expect(stands(chatId)).toMatchObject({ is: 'done', byUser: true })
+  expect(lines(chatId)).toHaveLength(1)
+  // Taken back, it asks that once more, because that is how it stood.
+  enough().press(chatId, false)
+  expect(stands(chatId)).toMatchObject({ is: 'needs', what: 'You stopped it. Does it go on?' })
+  expect(mayBegin(chatId)).toEqual([])
+})
+
+test('an Undo of that gives back what it took away itself, and what they had ended with words before it stays ended', async () => {
+  const made = world()
+  const { worked, enough, store, clock, followUp, mayBegin, lines, settled, stands } = made
+  const { chatId } = await worked()
+  const planned = (title: string) => store.addFollowUp(followUp(chatId, title)).id
+  const statesOf = (...ids: string[]) => ids.map((id) => store.getFollowUp(id).status)
+  const first = planned('Look at the logs')
+  await inItsChat(made, chatId, good)
+  const [ended = ''] = lines(chatId)
+  expect(ended).toMatch(/^You ended the work here\. Left as it is: .*its follow-up “Look at the logs” is cancelled/)
+  const second = planned('Look at the shop')
+  clock.now += MINUTE
+  enough().press(chatId, true)
+  await settled()
+  expect(statesOf(first, second)).toEqual(['cancelled', 'cancelled'])
+  expect(stands(chatId)).toMatchObject({ is: 'done', what: MARKED_DONE, byUser: true })
+
+  // What they had written holds again, and its line is the newest of the chat once more.
+  enough().press(chatId, false)
+  expect(statesOf(first, second)).toEqual(['cancelled', 'waiting'])
+  expect(stands(chatId)).toMatchObject({ is: 'done', what: ENDED_HERE })
+  expect(lines(chatId)).toEqual([ended, expect.stringMatching(/^You marked this as done\./), ended])
+  expect(mayBegin(chatId)).toEqual([])
+  // Only when they take that back too, all is as it was before both.
+  enough().press(chatId, false)
+  expect(statesOf(first, second)).toEqual(['waiting', 'waiting'])
+  expect(mayBegin(chatId)).toEqual(ALL)
+})
+
+/** They ended the work with words, which cancelled a follow-up, and have asked something there since. */
+async function endedAndAsked(made: World, question: string) {
+  const { worked, store, followUp, wrote, lines } = made
+  const { chatId, workspaceId } = await worked()
+  const planned = (title: string) => store.addFollowUp(made.followUp(chatId, title)).id
+  const statesOf = (...ids: string[]) => ids.map((id) => store.getFollowUp(id).status)
+  const first = store.addFollowUp(followUp(chatId, 'Look at the logs')).id
+  await inItsChat(made, chatId, good)
+  const [ended = ''] = lines(chatId)
+  return { chatId, workspaceId, planned, statesOf, first, ended, turn: wrote(chatId, question) }
+}
+const MARKED = expect.stringMatching(/^You marked this as done\./)
+const TAKEN_BACK = expect.stringMatching(/^You took back that this is done\./)
+const ENDED = expect.stringMatching(/^You ended the work here\./)
+
+/** What they may do with one whose mark they took back, and which that had cut off while it answered them. */
+const THEN: [string, (world: World, chatId: string) => Promise<unknown>, { reads: string[]; open: boolean }][] = [
+  [
+    'ask something more',
+    ({ answers }, chatId) => answers(chatId, 'And the size?'),
+    { reads: ['Which file has the colour?', 'And the size?'], open: false },
+  ],
+  [
+    'ask for work',
+    ({ says, answers }, chatId) => {
+      says.asked.push({ says: 'yes' })
+      return answers(chatId, 'Then paint it green', { does: true })
+    },
+    { reads: ['Which file has the colour?', 'Then paint it green'], open: true },
+  ],
+  ['press Continue', ({ answers }, chatId) => answers(chatId, CONTINUE), { reads: [], open: true }],
+  [
+    'let one step of it go on',
+    async ({ begins, ends }, chatId) => {
+      const turn = begins(chatId, 'letDo', 'Publish the page')
+      if (turn) await ends(turn, { does: true })
+    },
+    { reads: [], open: false },
+  ],
+]
+test.each(THEN)(
+  'one that they mark as done while it answers them in work that they had ended stays ended, also when they take that back and %s',
+  async (_, does, { reads, open }) => {
+    const made = world()
+    const { enough, clock, after, settled, stands, mayBegin, lines, read, restart } = made
+    const { chatId, planned, statesOf, first, ended, turn } = await endedAndAsked(made, 'Which file has the colour?')
+    const second = planned('Look at the shop')
+    clock.now += MINUTE
+    enough().press(chatId, true)
+    await after(turn, { type: 'turn.stopped', by: 'user' })
+    // The press has a line of its own, with what it took away itself, and nobody reads anything for it.
+    expect(lines(chatId)).toEqual([
+      ended,
+      expect.stringMatching(
+        /^You marked this as done\. Left as it is: .*its follow-up “Look at the shop” is cancelled/,
+      ),
+    ])
+    expect(stands(chatId)).toMatchObject({ is: 'done', what: MARKED_DONE, byUser: true })
+
+    // Taken back, what it was cut off from stays so, and its task says that. Nobody goes on there, and no AI reads anything
+    // for an Undo, also not for the next engine.
+    clock.now += MINUTE
+    enough().press(chatId, false)
+    await settled()
+    for (const isAnew of [false, true]) {
+      if (isAnew) await restart()
+      expect(statesOf(first, second)).toEqual(['cancelled', 'waiting'])
+      expect(stands(chatId)).toMatchObject({ is: 'stopped' })
+      expect(mayBegin(chatId)).toEqual([])
+      expect(lines(chatId)).toEqual([ended, MARKED, TAKEN_BACK])
+    }
+    expect([read.asked, read.ends.length]).toEqual([[], 1])
+
+    // Then it is what they say there, and with that the words are read that nobody had answered.
+    await does(made, chatId)
+    await settled()
+    expect(read.asked).toEqual(reads.length > 0 ? [reads] : [])
+    expect(mayBegin(chatId)).toEqual(open ? ALL : [])
+    if (open) return
+    expect(stands(chatId)).toMatchObject({ is: 'done', what: ENDED_HERE })
+    expect(lines(chatId)).toEqual([ended, MARKED, TAKEN_BACK, ENDED])
+    // And that end they can take back as well, with what it had cancelled.
+    enough().press(chatId, false)
+    await settled()
+    expect(statesOf(first, second)).toEqual(['waiting', 'waiting'])
+    expect(mayBegin(chatId)).toEqual(ALL)
+  },
+)
+
+test('an end that holds there still is taken back with one more Undo, and the same Undo twice is one', async () => {
+  const made = world()
+  const { enough, clock, after, settled, store, mayBegin, lines } = made
+  const { chatId, planned, statesOf, first, ended, turn } = await endedAndAsked(made, 'Which file has the colour?')
+  const second = planned('Look at the shop')
+  clock.now += MINUTE
+  const at = clock.now
+  enough().mark(chatId, at)
+  await after(turn, { type: 'turn.stopped', by: 'user' })
+  for (const _ of ['here', 'in another window']) {
+    expect(enough().takesBack(store.getChat(chatId), at)).toBeNull()
+    expect(statesOf(first, second)).toEqual(['cancelled', 'waiting'])
+    expect(mayBegin(chatId)).toEqual([])
+  }
+  enough().press(chatId, false)
+  await settled()
+  expect(statesOf(first, second)).toEqual(['waiting', 'waiting'])
+  expect(mayBegin(chatId)).toEqual(ALL)
+  // The line before the last one says that it is over, so that one may not be the newest any more.
+  expect(lines(chatId)).toEqual([ended, MARKED, TAKEN_BACK, expect.stringMatching(/^You opened the work here again\./)])
+})
+
+test.each(KINDS)(
+  'one that they %s and mark as done while it works on something new comes back cut off, and goes on when they say so',
+  async (kind, stops) => {
+    const made = world()
+    const { worked, enough, wrote, after, settled, stands, mayBegin, lines, restart, read, answers } = made
+    const { chatId } = await worked()
+    await stops(made, chatId)
+    const asked = read.ends.length
+    const turn = wrote(chatId, 'Now add a footer')
+    enough().press(chatId, true)
+    await after(turn, { type: 'turn.stopped', by: 'user' })
+    enough().press(chatId, false)
+    await settled()
+    // Its task says that it was cut off, and not that it is done, and nobody begins there by themselves.
+    for (const isAnew of [false, true]) {
+      if (isAnew) await restart()
+      expect(stands(chatId)).toMatchObject({ is: 'stopped' })
+      expect(made.store.getChat(chatId)).not.toHaveProperty('enough')
+      expect(mayBegin(chatId)).toEqual([])
+      expect(lines(chatId)).toEqual([...(kind === 'ended' ? [ENDED] : []), MARKED, TAKEN_BACK])
+    }
+    await answers(chatId, CONTINUE)
+    expect(mayBegin(chatId)).toEqual(ALL)
+    expect([read.asked, read.ends.length]).toEqual([[], asked])
+  },
+)
+
+test('what they asked in ended work and a limit holds up is answered after the reset, also when they mark it and take that back', async () => {
+  const made = world()
+  const { enough, after, settled, mayBegin, answers, read, lines } = made
+  const { chatId, ended, turn } = await endedAndAsked(made, 'Which file has the colour?')
+  await after(turn, failed('limit'))
+  const waits = mayBegin(chatId)
+  enough().press(chatId, true)
+  await settled()
+  expect(mayBegin(chatId)).toEqual([])
+  enough().press(chatId, false)
+  await settled()
+  // As before the press only that goes on, and nobody has read it yet.
+  expect(mayBegin(chatId)).toEqual(waits)
+  expect(waits).toEqual(['vecdo', 'resume', 'moved'])
+  expect(read.asked).toEqual([])
+  await answers(chatId, CONTINUE, { by: 'vecdo' })
+  expect(read.asked).toEqual([['Which file has the colour?']])
+  expect(mayBegin(chatId)).toEqual([])
+  expect(lines(chatId)).toEqual([ended, MARKED, TAKEN_BACK, ENDED])
+})
+
+/** How they take a mark back: with the Undo of its press, or of whatever end holds there, like in a terminal. */
+const UNDOS: [string, (world: World, chatId: string, at: number) => void][] = [
+  [
+    'the Undo of that press',
+    ({ enough, store }, chatId, at) => {
+      // One that is about another press than this one takes nothing back.
+      expect(enough().takesBack(store.getChat(chatId), at - 1)).not.toBeNull()
+      expect(enough().takesBack(store.getChat(chatId), at)).toBeNull()
+    },
+  ],
+  ['an Undo that names none', ({ enough }, chatId) => void enough().press(chatId, false)],
+]
+const BEFORE = [
+  ['had been open before', false],
+  ['they had ended with words before', true],
+] as const
+test.each(
+  UNDOS.flatMap(([name, undoes]) => BEFORE.map(([before, isEnded]) => [name, before, undoes, isEnded] as const)),
+)('%s takes the mark off a task that %s, also while its agent answers them', async (_, __, undoes, isEnded) => {
+  const made = world()
+  const { worked, wrote, ends, enough, clock, settled, stands, mayBegin, lines } = made
+  const { chatId } = await worked()
+  if (isEnded) await inItsChat(made, chatId, good)
+  clock.now += MINUTE
+  const at = clock.now
+  enough().mark(chatId, at)
+  await settled()
+  const turn = wrote(chatId, 'Which file has the colour?')
+  undoes(made, chatId, at)
+  expect(lines(chatId).at(-1)).toEqual(TAKEN_BACK)
+  await ends(turn)
+  expect(mayBegin(chatId)).toEqual(isEnded ? [] : ALL)
+  if (isEnded) expect(stands(chatId)).toMatchObject({ is: 'done', what: ENDED_HERE })
+  else expect(stands(chatId)).not.toHaveProperty('byUser')
+  expect(lines(chatId)).toEqual(isEnded ? [ENDED, MARKED, TAKEN_BACK, ENDED] : [MARKED, TAKEN_BACK])
+})
+
+test('words in its chat that end it once more leave it marked as done, and an Undo gives back what stood before', async () => {
+  const made = world()
+  const { worked, enough, store, clock, followUp, settled, stands, lines, mayBegin } = made
+  const { chatId } = await worked()
+  const planned = (title: string) => store.addFollowUp(followUp(chatId, title)).id
+  const statesOf = (...ids: string[]) => ids.map((id) => store.getFollowUp(id).status)
+  const first = planned('Look at the logs')
+  await inItsChat(made, chatId, good)
+  const second = planned('Look at the shop')
+  clock.now += MINUTE
+  enough().press(chatId, true)
+  await settled()
+  await inItsChat(made, chatId, good)
+  expect(stands(chatId)).toMatchObject({ is: 'done', what: MARKED_DONE, byUser: true })
+  // Nothing was done for these words, so the chat says nothing anew.
+  expect(lines(chatId)).toEqual([ENDED, MARKED])
+  enough().press(chatId, false)
+  await settled()
+  expect(statesOf(first, second)).toEqual(['cancelled', 'waiting'])
+  expect(stands(chatId)).toMatchObject({ is: 'done', what: ENDED_HERE })
+  expect(mayBegin(chatId)).toEqual([])
+})
+
+test('what its chat says anew is how all stands then, with what the end itself took away and nothing that is over', async () => {
+  const made = world()
+  const { worked, store, followUp, pull, answers, lines, work } = made
+  const { chatId, workspaceId } = await worked()
+  store.addFollowUp(followUp(chatId))
+  pull(workspaceId, 12, 'running')
+  work.openFiles = 2
+  await inItsChat(made, chatId, good)
+  const taken = 'its follow-up “Look at the logs” is cancelled'
+  const as = 'You ended the work here. Left as it is: what changed last was not reviewed; #12 is not merged'
+  const goesOn = 'It goes on only when you write here what you want.'
+  expect(lines(chatId)).toEqual([`${as}, and its checks still run; 2 files are not committed; ${taken}. ${goesOn}`])
+  expect(store.getChat(chatId).enough).toMatchObject({ files: 2 })
+
+  // Its agent does more than answer, so the chat says once more what is left.
+  pull(workspaceId, 12, 'green')
+  work.openFiles = 0
+  await answers(chatId, 'Why do the checks take so long?', { does: true })
+  const left = ['what changed last was not reviewed', '#12 is not merged', taken]
+  expect(lines(chatId).at(-1)).toBe(`${as}; ${taken}. ${goesOn}`)
+  expect(store.getChat(chatId).enough).toEqual({ at: expect.any(Number), left })
+  expect(lines(chatId)).toHaveLength(2)
+})
+
+/** What goes on in a chat when they mark it as done. Gives the turn that the press cuts off, if one runs. */
+const MEANWHILE: [string, (world: World, chatId: string) => Promise<Turn | null>][] = [
+  ['while nothing goes on there', async () => null],
+  ['while its agent answers what they asked', async ({ wrote }, chatId) => wrote(chatId, 'What did you change?')],
+  [
+    'while what they asked waits for a limit',
+    async ({ wrote, after }, chatId) => {
+      await after(wrote(chatId, 'What did you change?'), failed('limit'))
+      return null
+    },
+  ],
+  [
+    'after its agent has answered what they asked',
+    async ({ answers }, chatId) => {
+      await answers(chatId, 'What did you change?')
+      return null
+    },
+  ],
+  [
+    'while its agent does one more thing that they wanted first',
+    async ({ says, wrote, enough }, chatId) => {
+      const turn = wrote(chatId, 'Leave it, but push it first')
+      says.ends.push({ ...now, more: true })
+      await enough().itself(turn)
+      return turn
+    },
+  ],
+  [
+    'while its agent does one more thing that they wanted before it ends for good',
+    async ({ says, wrote, enough }, chatId) => {
+      const turn = wrote(chatId, 'It is good, but push it first')
+      says.ends.push({ ...good, more: true })
+      await enough().itself(turn)
+      return turn
+    },
+  ],
+  [
+    'while its agent ends, as they told it there',
+    async ({ says, wrote, enough }, chatId) => {
+      const turn = wrote(chatId, 'It is good, stop here')
+      says.ends.push(good)
+      await enough().itself(turn)
+      return turn
+    },
+  ],
+]
+const HELD: typeof KINDS = [
+  ['left open', async () => {}],
+  ...KINDS,
+  [
+    'marked as done',
+    async ({ enough, settled }, chatId) => {
+      enough().press(chatId, true)
+      await settled()
+    },
+  ],
+]
+test.each(HELD.flatMap(([kind, stops]) => MEANWHILE.map(([when, goesOn]) => [kind, when, stops, goesOn] as const)))(
+  'one that they %s is as it was once they mark it as done %s and take that back',
+  async (_, __, stops, goesOn) => {
+    const made = world()
+    const { worked, store, enough, clock, followUp, mayBegin, after, settled, restart, lines } = made
+    const { chatId } = await worked()
+    const planned = ['before', 'after'].map((title) => followUp(chatId, title))
+    store.addFollowUp(planned[0] as FollowUp)
+    await stops(made, chatId)
+    store.addFollowUp(planned[1] as FollowUp)
+    clock.now += MINUTE
+    const runs = await goesOn(made, chatId)
+    const asked = () => [made.read.ends.length, made.read.asked.length]
+    const askedBefore = asked()
+    /** How they had stopped it, without what only says how far the engine is with that. */
+    const stopOf = () => {
+      const { is, from, more, untold, said, left, files, ...kept } = store.enoughKept(chatId) ?? {}
+      return is === 'over' ? {} : kept
+    }
+    const plans = () => planned.map(({ id }) => store.getFollowUp(id).status)
+    const before = { stop: stopOf(), plans: plans(), may: mayBegin(chatId) }
+    const isMarked = enough().isMarked(chatId)
+    const kept = store.enoughKept(chatId)
+    clock.now += MINUTE
+    enough().press(chatId, true)
+    expect([enough().isMarked(chatId), mayBegin(chatId)]).toEqual([true, []])
+    // Marked already, a press does nothing, so there is nothing of it to take back.
+    if (isMarked) return expect(store.enoughKept(chatId)).toEqual(kept)
+    if (runs) await after(runs, { type: 'turn.stopped', by: 'user' })
+    await settled()
+    const marked = lines(chatId)
+    enough().press(chatId, false)
+    await settled()
+    const isAsNow = () => {
+      expect({ stop: stopOf(), plans: plans() }).toEqual({ stop: before.stop, plans: before.plans })
+      // Nobody may begin there who might not before. What was cut off stays so, so nobody goes on with that either.
+      expect(mayBegin(chatId)).toEqual(runs && before.may.length < ALL.length ? [] : before.may)
+    }
+    isAsNow()
+    // All of it is said and found out by then, so the next engine finds nothing else. No AI was asked for any of it.
+    expect(store.enoughsToSettle()).toEqual(before.may.length === 3 && !runs ? [chatId] : [])
+    const said = lines(chatId)
+    await restart()
+    isAsNow()
+    expect(lines(chatId)).toEqual(said)
+    expect(asked()).toEqual(askedBefore)
+    // One line more says how it stands now, and none that it is open again where it is not.
+    const isOpen = before.may.length === ALL.length
+    expect(said.slice(0, -1)).toEqual(marked)
+    expect(said.at(-1)).toMatch(isOpen ? /is open again/ : /(goes on by itself until|goes on only when) you/)
+    expect(said.filter((line) => line.includes('is open again'))).toHaveLength(isOpen ? 1 : 0)
+    // One more takes back what they had done before that as well, until nothing holds there, and the chat says each.
+    for (let more = said.length; more < said.length + 2 && mayBegin(chatId).length < ALL.length; more++) {
+      enough().press(chatId, false)
+      await settled()
+      expect(lines(chatId)).toHaveLength(more + 1)
+    }
+    expect(mayBegin(chatId)).toEqual(ALL)
+    expect(lines(chatId).at(-1)).toMatch(/(is open|work here|go on) again/)
+  },
+)
+
+const RESTS = 'so nothing goes on by itself until you let it, or write here what you want.'
+const GOES_ON = 'so it goes on only when you write here what you want.'
+/** What the chat says of how one stands that they had stopped before, so that nobody takes it for open. */
+const STANDS_AS: Record<string, string> = {
+  'left open': 'What was open is open again, and nothing started by that.',
+  stopped: `You had stopped the work here before that, ${RESTS}`,
+  paused: `You had paused the work here before that, ${RESTS}`,
+  ended: `You had ended the work here before that, ${GOES_ON}`,
+  'marked as done': `You had marked it as done before that, ${GOES_ON}`,
+}
+test.each(HELD)(
+  'once they take back that it is done, the chat says how one stands that they had %s',
+  async (kind, stops) => {
+    const made = world()
+    const { worked, wrote, enough, clock, after, settled, lines } = made
+    const { chatId } = await worked()
+    await stops(made, chatId)
+    const turn = wrote(chatId, 'What did you change?')
+    clock.now += MINUTE
+    enough().press(chatId, true)
+    await after(turn, { type: 'turn.stopped', by: 'user' })
+    enough().press(chatId, false)
+    await settled()
+    expect(lines(chatId).at(-1)).toBe(`You took back that this is done. ${STANDS_AS[kind]}`)
+  },
+)
+
+test.each(HELD.slice(0, 3))(
+  'once they take back an end that they gave it with words, the chat says how one stands that they had %s',
+  async (kind, stops) => {
+    const made = world()
+    const { worked, enough, clock, settled, lines } = made
+    const { chatId } = await worked()
+    await stops(made, chatId)
+    clock.now += MINUTE
+    await inItsChat(made, chatId, good)
+    enough().press(chatId, false)
+    await settled()
+    expect(lines(chatId).at(-1)).toBe(
+      kind === 'left open'
+        ? 'You opened the work here again. What was cut off does not start by itself: write here what you want.'
+        : `You took back that the work here is over. ${STANDS_AS[kind]}`,
+    )
+  },
+)
+
+test('a follow-up comes back however many were cancelled in other tasks since', async () => {
+  const { worked, enough, store, followUp } = world()
+  const [{ chatId }, other] = [await worked(), await worked('Mail')]
+  const { id } = store.addFollowUp(followUp(chatId))
+  enough().press(chatId, true)
+  for (let n = 1; n <= 201; n++) {
+    const one = followUp(other.chatId)
+    store.addFollowUp({ ...one, dueAt: one.dueAt + n * MINUTE, status: 'cancelled' })
+  }
+  enough().press(chatId, false)
+  expect(store.getFollowUp(id).status).toBe('waiting')
+})
+
+test.each([
+  ['marked as done', false],
+  ['taken back', true],
+])(
+  'many at once are written and told together, not each for itself, and the next engine knows all that are %s',
+  async (_, isBack) => {
+    const { worked, enough, store, file, clock } = world()
+    const chatIds: string[] = []
+    for (let n = 1; n <= 27; n++) chatIds.push((await worked(`Shop ${n}`)).chatId)
+    const marked = new MarkedByUser({
+      ...{ store, enough: enough(), runner: { does: () => null }, decider: { isMerging: () => false } },
+      ...{ stateOf: () => undefined, now: () => clock.now },
+    })
+    let told = 0
+    store.onChange(({ kind }) => {
+      if (kind === 'pause') told += 1
+    })
+    const { done, left } = marked.mark({ chatIds })
+    expect([done.map(({ id }) => id), left]).toEqual([chatIds, []])
+    // In parts of 25: a thousand had held the engine for half a minute, in which it heard nobody.
+    expect(told).toBe(2)
+    if (isBack) expect(marked.takeBack({ chats: done })).toEqual({ done: chatIds, left: [] })
+    expect(told).toBe(isBack ? 4 : 2)
+    enough().close()
+    store.close()
+    const next = new Store(file)
+    onTestFinished(() => next.close())
+    expect(next.chatsWithEnough().toSorted()).toEqual(isBack ? [] : chatIds.toSorted())
+  },
+)
+
+test('words of theirs that end it, whenever they are read, leave it marked as done, and nobody asks them then either', async () => {
+  const made = world()
+  const { worked, wrote, says, enough, store, clock, settled, stands, lines, github, pull, botId, mayBegin, ends } =
+    made
+  const { chatId, workspaceId } = await worked()
+  enough().paused([chatId])
+  // They wrote it to Vecdo Bot, and marked the task before that had read it. Later they write the same once more.
+  const earlier = wrote(botId, 'Shop က ကောင်းပြီ၊ ဒီအတိုင်းထား')
+  clock.now += MINUTE
+  const at = clock.now
+  enough().mark(chatId, at)
+  await settled()
+  says.ends.push(good)
+  await enough().ofOther(earlier, chatId)
+  await ends(earlier)
+  expect(store.enoughOf(chatId)?.at).toBe(at)
+  await toTheBot(made, chatId, good)
+  expect(stands(chatId)).toMatchObject({ is: 'done', what: MARKED_DONE, byUser: true })
+  expect(lines(chatId).filter((line) => line.startsWith('You marked this as done.'))).toHaveLength(1)
+
+  clock.now += MINUTE
+  const red = pull(workspaceId, 12, 'red')
+  github.list = [red]
+  enough().pullEnded(red, chatId)
+  expect(store.getChat(chatId)).not.toHaveProperty('goOn')
+  // It rested before they marked it, and so it does again.
+  enough().press(chatId, false)
+  expect(store.enoughKept(chatId)).toMatchObject({ is: 'stands', how: 'pause' })
+  expect(mayBegin(chatId)).toEqual([])
 })
 
 test('they are asked once its agent has ended its step, because until then nothing rests that could go on', async () => {

@@ -103,11 +103,12 @@ In the app, ··· on a task, or a right click, has **Hide**, **Archive** and **
 
 A task that works or waits for you is not archived or deleted: stop it first.
 
-**Many at once.** In the sidebar, on the Board, on the page of a project and under **Hidden and archived** you choose tasks in the same way: the box of the task under the mouse, ⌘-click for one more (Ctrl on Windows and Linux), Shift-click for all up to that one. **Select all**, or ⌘A, takes all that the list shows, within its filter, and Esc lets go of them. The Decision Box in the sidebar has the same boxes, and is a list by itself for that. A plain click opens a task, as always. With the keyboard, ⌘Return ticks the task that has the focus, and ⇧↑ and ⇧↓ take along the one before or after it. The bar that then stands under the page says how many they are and has what can be done with them: **Hide**, **Show**, **Archive**, **Restore**, **Pause**, **Resume**, another **Account**, **Model** or **Effort**, and **Delete**. So does ··· on one of them.
+**Many at once.** In the sidebar, on the Board, on the page of a project and under **Hidden and archived** you choose tasks in the same way: the box of the task under the mouse, ⌘-click for one more (Ctrl on Windows and Linux), Shift-click for all up to that one. **Select all**, or ⌘A, takes all that the list shows, within its filter, and Esc lets go of them. The Decision Box in the sidebar has the same boxes, and is a list by itself for that. A plain click opens a task, as always. With the keyboard, ⌘Return ticks the task that has the focus, and ⇧↑ and ⇧↓ take along the one before or after it. The bar that then stands under the page says how many they are and has what can be done with them: **Done**, **Hide**, **Show**, **Archive**, **Restore**, **Pause**, **Resume**, another **Account**, **Model** or **Effort**, and **Delete**. So does ··· on one of them.
 
 - A button is there only when it means something to one of them, and says for how many it is when these are not all, like "Pause 2". What a main chat split off goes along when you tick that beside the number; Hide and Show always take it.
 - Only what you see is meant. What a filter, a fold or another page leaves out stays ticked and is counted as "not shown", but nothing is done with it.
 - One line says what was done, with one **Undo** for all of it. A task that could not go stays as it was, and is listed there with why, like one that began to work a moment ago; the others go on without it. When something cannot be taken back, the line says so, and Undo is still there.
+- **Done** is for those of which you want nothing more, see [What you stop stays stopped](#what-you-stop-stays-stopped). Where something still runs in some of them, you read once for all of them what ends.
 - Another account, model or effort is for what comes next: a task that works changes after the step that runs, and none that rests is started. No task gets a model that its account does not have. Where an account does not run the model of some, you say with which one they go on there, and an API key says that it costs money.
 - **Resume** goes on with only these, and says of each that waits for the limit of its account when it goes on.
 - **Delete** asks first, once for all of them, with the name of each and what Vecdo finds in git and on the disk: which files and commits go for good, what becomes of its branches, and which of their commits are not merged. **Archive instead** is beside it. A task that changed after you read that stays.
@@ -288,14 +289,22 @@ Going on after a limit, going on after a restart and staying awake are on at fir
 
 You decide when work is over, also when something is left. Say it in the chat of the task, also when its agent asks you something else, or to Vecdo Bot, in your own words and in any language: a check in a clean session reads what you mean, and no list of words does. It ends in one of two ways.
 
-- **For good**, like "good, I like it, stop here", "no more review" or "not needed any more". Its checks, its review and the fixes for it end, also those that run, its follow-ups are cancelled, and nobody is woken for what is left. Code, branch and pull request stay as they are, and a line of the chat says what was not checked, reviewed or merged, with **Undo**. A goal of Vecdo Bot shows that you ended it, not that it failed. The small button with the check mark beside the message box does the same, wherever something would go on there without you.
+- **For good**, like "good, I like it, stop here", "no more review" or "not needed any more". Its checks, its review and the fixes for it end, also those that run, its follow-ups are cancelled, and nobody is woken for what is left. Code, branch and pull request stay as they are, and a line of the chat says what was not checked, reviewed or merged, with **Undo**. A goal of Vecdo Bot shows that you ended it, not that it failed. **Mark as done** does the same with one press, see below.
 - **For now**, with Stop, **Pause**, "hold on" or "leave it till tomorrow", or with **Stop and leave it as it is** where its checks go on failing. Stop ends at once what runs, the others let that step end first, and the rest waits.
 
 Nobody goes on with either but you: not Vecdo Bot, not another task, no follow-up, no red check on GitHub, no limit that resets and no restart. It goes on when you ask for work in that task, press **Continue** or **Resume** there, or tell Vecdo Bot to go on with this one. **Resume all** and words like "go on with everything" leave it as it is, and a question of yours there is only answered. What you write while a limit or a restart holds the task up counts too: it is read before anything goes on there. With an end or a Stop, what you had allowed before counts no more, like to merge it once it is green.
 
 When it would have to go on, like because the checks of its pull request failed or a follow-up is due, its chat asks you once and says why: **Go on** or **Leave it as it is**. Until you answer nothing starts, and the same is not asked again. You are asked the same way when Vecdo cannot tell whether you wanted it to stop. While you handed over everything, that is one line on the list of Vecdo Bot.
 
-In the terminal: `vecdo enough <task>`, `vecdo enough <task> undo` and `vecdo resume <task>`.
+**Mark as done** is for a task that still lists something as left, or asks you what you do not want to answer. It ends that card in the chat, and is the small check mark beside the message box, in ··· on the task, and in the bar for many at once. No agent starts and no AI reads anything for it. The questions leave the Decision Box, the Board and the list of Vecdo Bot in the same moment, and what was left stays in the chat in grey, to read.
+
+- It allows nothing. What waits for a yes gets none, and the pull request, the branch and the files stay as they are. The line of the chat says so, like when a pull request is still open or files are not committed.
+- Where an agent, a check, a job in the background or a merge still runs, you read first what ends by it. What is quiet is done at once.
+- Of a main chat whose tasks go on, you say whether these are done too or go on.
+- **Undo** puts every question back where it was, and starts nothing. What was cut off does not run again by itself, and what you had ended, stopped or paused before is so again.
+- To Vecdo Bot you say it in your own words, also for many tasks at once.
+
+In the terminal, `vecdo enough <task>` marks a task as done. Where something runs, or tasks that it split off are not done yet, it says so and asks first. In a script nobody can answer, so there it changes nothing then. With `--anyway` it asks nothing: what runs there ends, and the tasks that it split off go on. `vecdo enough <task> undo` takes it back, and `vecdo resume <task>` goes on with what you stopped.
 
 ## Accounts and limits
 
@@ -334,6 +343,7 @@ Every task that has begun has a mark in front of its name, the same wherever it 
 | Red ring with a stroke | **Stopped by a problem.** Its turn failed, checks failed, its pull request has conflicts, or nothing moves in it any more. The line says which. |
 | Two bars, a square | **Paused**, or **stopped**. |
 | Check | **Done.** Nothing in it is open: no question to you, no check that failed, no pull request that is still open, no task of its own that goes on. A small list beside the time: its last answer also mentions something that nobody has to do. |
+| Grey disc with a check | **You marked it as done**, or said so. Nobody goes on there until you write there, and its chat says what was left. |
 
 A merged pull request says that its work is in the main branch, not that anybody has it already: that is the next release.
 
@@ -346,7 +356,7 @@ A merged pull request says that its work is in the main branch, not that anybody
 | **Needs you** | What asks you: first where an agent waits, then what only you can do, then questions, then what goes on by itself with what its agent recommends when you do not answer, the next one first. Under them, and not in its number, what is set aside for you while its task goes on, and what a problem stopped. |
 | **Working** | What an agent works on, what Vecdo Bot looks at before you are asked, and what goes on soon. The mark at its name moves as long as an agent works in one of them. |
 | **Watching** | What goes on by itself, by what it waits for. First the pull requests whose checks passed and that nobody merged yet, at the end what is paused, was stopped or did not begin. |
-| **Done** | What has nothing open, by what became of its pull request. |
+| **Done** | What has nothing open, by what became of its pull request, and what you said is done. |
 
 What waits for the same stands in one frame, which says it once. A press on a card opens the chat of its task, where you answer; a step that was set aside opens the list where you let it go or drop it. You can look at several projects at once, and at several goals of Vecdo Bot. That leaves other tasks out, but never what needs you: it is one line at the end of **Needs you**. What nothing happened in for more than a week is folded at the end of its column, once there are more than three, and never what still goes on.
 
@@ -500,7 +510,7 @@ Write what should be done and press enter. What the screen shows of a task while
 | `/status`, `/diff` | where the task is, and what it has changed, also what is not committed |
 | `/stop`, `/retry`, `/continue`, `/undo` | stop the agent, send the last message again, go on after an interruption, put the files back |
 | `/pause`, `/unpause` | hold the task once the step that runs has ended, or everything that works with `/pause all`, and go on with it, after `/pause all` with everything but what you stopped or paused by itself |
-| `/enough` | it is good as it is: end the work here, or take that back with `/enough undo` |
+| `/enough` | mark the task as done as it is, or take that back with `/enough undo` |
 | `/docs` | answer whether documents are brought up to date with finished work: `/docs yes`, `no` or `always` |
 | `/decisions` | what needs you, in all tasks |
 | `/copy`, `/clear` | copy the last answer, clear the screen (also ctrl+l) |

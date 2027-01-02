@@ -518,6 +518,40 @@ test('when a limit resets, those that wait for it go on one after the other', as
   await vi.waitFor(async () => expect((await now()).waits).toEqual([]), { timeout: 5_000 })
 })
 
+test('one marked as done while it waits for its limit goes on at no reset, also when that is taken back after it', async () => {
+  const plan = newPlan()
+  // Its CLI names no time, so the limit is over when this test says so, however long a slow computer takes until then.
+  plan.resetsAt = null
+  const { client, chats, turnsOf, held } = await several(['before', 'after'], { plan })
+  const waits = () => [...held].filter((key) => key.startsWith('wait:'))
+  await vi.waitFor(() => expect(waits()).toHaveLength(2), { timeout: 10_000 })
+  const { done, asks } = await client().request('chat.done', { chatIds: [...chats.values()] })
+  // Nobody works there, so they are asked nothing first.
+  expect([done.map(({ id }) => id), asks]).toEqual([[...chats.values()], []])
+  expect(waits()).toEqual([])
+  // Taken back before the reset, it waits for that as it did.
+  await client().request('chat.notDone', { chats: done.slice(0, 1) })
+  await vi.waitFor(() => expect(waits()).toHaveLength(1), { timeout: 10_000 })
+  plan.limited = false
+  plan.used = 10
+  await vi.waitFor(async () => expect(await turnsOf('before')).toHaveLength(2), { timeout: 20_000 })
+  expect(await turnsOf('after')).toHaveLength(1)
+
+  await client().request('chat.notDone', { chats: done.slice(1) })
+  const last = async () => (await collect(client(), chats.get('after') ?? '')).at(-1)?.event
+  await vi.waitFor(
+    async () =>
+      expect(await last()).toMatchObject({
+        ...{ type: 'notice', stays: true },
+        text: expect.stringMatching(/^Its limit reset while you had ended the work here.* Press Continue to go on\.$/),
+      }),
+    { timeout: 10_000 },
+  )
+  await new Promise((resolve) => setTimeout(resolve, SECOND))
+  expect(await turnsOf('after')).toHaveLength(1)
+  expect(waits()).toEqual([])
+})
+
 test('the reset of a login is the last of its used-up limits that count for the model', () => {
   const now = 1_000_000
   const account = (limits: { model: string | null; usedPercent: number; resetsAt: number | null }[]) =>

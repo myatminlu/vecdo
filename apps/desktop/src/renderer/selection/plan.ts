@@ -1,4 +1,5 @@
 import type { Chat } from '@vecdo/protocol'
+import { canMark, doneMeans } from '../done/plan.ts'
 import { isAway, isHidden } from '../shell/hiding.ts'
 import { canPause, isWorking } from '../shell/pause-plan.ts'
 import type { Task } from '../shell/plan.ts'
@@ -9,7 +10,7 @@ import type { Chosen } from './store.ts'
 // check it. What the engine then finds when the turn of each comes counts more than what stands here.
 
 /** What the bar does to tasks at once, in its order. Account, model and effort are apart, because each is a choice. */
-export const ACTS = ['hide', 'show', 'archive', 'restore', 'pause', 'resume', 'change', 'remove'] as const
+export const ACTS = ['done', 'hide', 'show', 'archive', 'restore', 'pause', 'resume', 'change', 'remove'] as const
 export type Act = (typeof ACTS)[number]
 
 const isArchived = ({ workspace }: Task): boolean => workspace.archivedAt !== null
@@ -33,6 +34,8 @@ function whyNot(act: Act, task: Task, pausing: readonly string[]): string | null
   if (act === 'remove') return isWorking(chat) ? BUSY : null
   if (isArchived(task)) return 'archived'
   switch (act) {
+    case 'done':
+      return canMark(task) ? null : chat.lastTurn ? 'done already' : 'without a message yet'
     case 'hide':
       return isAway(task) ? 'hidden already' : null
     case 'show':
@@ -116,6 +119,7 @@ export type CanDo = Record<Act, Task[]>
 export function canDo(chosen: readonly Task[], now: Now): CanDo {
   const of = (act: Act) => chosen.filter((task) => whyNot(act, task, now.pausing) === null)
   return {
+    done: of('done'),
     hide: hiddenWith(of('hide'), now, true),
     show: hiddenWith(of('show'), now, false),
     archive: of('archive'),
@@ -131,6 +135,7 @@ export const tasksWords = (count: number): string => `${count} ${count === 1 ? '
 
 /** What each does, in the tooltip of its button. `one`: it is for a single task. */
 const DOES: Record<Act, (one: boolean) => string> = {
+  done: doneMeans,
   hide: (one) =>
     one
       ? 'Out of the lists, until you show it again or it needs you. Nothing of it stops or goes.'

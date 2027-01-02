@@ -2385,6 +2385,12 @@ export class Workspaces {
     return false
   }
 
+  /** How many files in the folders of a task are not committed, each new one counted by itself. */
+  async openFiles(id: string): Promise<number> {
+    const open = await Promise.all(this.#parts(id).map(({ path }) => notCommitted(path, 'all').catch(() => [])))
+    return open.flat().length
+  }
+
   /**
    * What a task has that would be missed when its folders go, for cleaning up finished tasks, as the owner asked on
    * 2026-12-17: read from git and the folders themselves, never from what an agent or a chat says. What cannot be read
