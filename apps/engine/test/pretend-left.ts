@@ -38,6 +38,8 @@ export class PretendComputer implements MarkEyes {
   uses: Use[] = []
   readonly abroad = new Set<number>()
   readonly windows = new Set<number>()
+  /** What is also asked by a socket in a folder. */
+  readonly sockets = new Set<number>()
   /** Where a connection ended a moment ago. */
   readonly closed = new Set<number>()
   booted: MarkedSimulator[] = []
@@ -85,6 +87,12 @@ export class PretendComputer implements MarkEyes {
     this.uses.push({ to, by })
   }
 
+  /** A simulator of Apple begins, with the program of the system that leads to all that runs in it. */
+  boots(id: string, mark: string | null, keep = false): number {
+    this.booted.push({ id, name: 'iPhone 18', mark, keep })
+    return this.start('/Library/Developer/launchd_sim', { simulator: true, shows: false })
+  }
+
   #marks(): Map<number, Marked> {
     return new Map(
       [...this.all.values()]
@@ -98,7 +106,7 @@ export class PretendComputer implements MarkEyes {
 
   #around = () => ({
     listens: new Map([...this.all.values()].filter(({ listens }) => listens.length > 0).map((o) => [o.id, o.listens])),
-    ...{ uses: this.uses, abroad: this.abroad, windows: this.windows },
+    ...{ uses: this.uses, abroad: this.abroad, windows: this.windows, sockets: this.sockets },
   })
 
   #programs = (): Programs => ({
@@ -164,7 +172,7 @@ export function setup({ more = [] as LeftSource[] } = {}) {
 
   const project = (name: string, { isComputer = false, repositories = [] as string[] } = {}) => {
     const { id } = store.addProject({
-      ...{ id: randomUUID(), name, path: `/dev/${name}`, git: true, branch: 'main', computer: isComputer },
+      ...{ id: randomUUID(), name, path: join('/dev', name), git: true, branch: 'main', computer: isComputer },
     } as never)
     if (repositories.length > 0) store.setRepositories(id, repositories)
     return id
@@ -173,7 +181,7 @@ export function setup({ more = [] as LeftSource[] } = {}) {
   const shop = project('shop')
   const task = (name = 'The API', { projectId = shop, leadChatId = null as string | null } = {}) => {
     const id = randomUUID()
-    const path = `/work/${id}`
+    const path = join('/work', id)
     store.addWorkspace({ id, projectId, name, branch: `vecdo/${id}`, path, base: null, copy: false, leadChatId })
     const chatId = store.createChat({ id: randomUUID(), workspaceId: id, title: name }).id
     const { [TASK_MARK]: mark = null } = marks.of(chatId)

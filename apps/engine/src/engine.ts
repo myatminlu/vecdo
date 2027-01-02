@@ -1257,7 +1257,8 @@ export async function startEngine(
       ? new LeftContainers({
           ...{ docker, folder: join(dataDir, 'docker', 'started'), computer: eyes },
           used: (ports) => docked.hands.used(ports),
-          chatOf: (task) => store.listChats(task).at(-1)?.id ?? null,
+          // The one that worked last, also of a task that is deleted: one without a turn could not say what became of them.
+          chatOf: (task) => store.endsOfTurns(task)?.[1].chatId ?? null,
         })
       : null
   const leftBehind = new LeftBehind({

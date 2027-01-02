@@ -31,6 +31,8 @@ interface Made {
   /** The same by `--mount type=tmpfs`. */
   mounts: string[]
   execs: string[]
+  /** What it got in its environment. */
+  env: string[]
   cores: number | null
 }
 
@@ -44,17 +46,18 @@ class PretendContainers {
   asked = 0
   /** Whether it runs, sleeps as far as anybody can tell without waking it, or does not answer. */
   is: 'on' | 'off' | 'asleep' | 'silent' | 'broken' = 'on'
-  /** The ports to which somebody is connected, and whether a docker command runs. */
+  /** The ports to which somebody is connected, and whether a docker command runs. `null`: nobody can tell. */
   readonly used = new Set<number>()
-  command = false
-  beforeStop: (() => void) | null = null
+  command: boolean | null = false
+  /** What it says to an order to stop one of these, by their names. `null`: nothing. */
+  readonly refuses = new Map<string, number | null>()
   #heard: Parameters<DockerFilter['onStarted']>[0] = () => {}
 
   make(name: string, more: Partial<Made> = {}): Made {
     const made: Made = {
       ...{ id: idOf(this.all.length + 1), name, image: 'postgres:17', project: null, startedAt: Date.now() },
       ...{ running: true, ports: [], inside: [], networks: ['bridge'], mode: 'bridge', rm: false },
-      ...{ tmpfs: [], mounts: [], execs: [], cores: 0.01, ...more },
+      ...{ tmpfs: [], mounts: [], execs: [], env: [], cores: 0.01, ...more },
     }
     this.all.push(made)
     return made
@@ -76,12 +79,14 @@ class PretendContainers {
       if (this.is === 'silent') throw new Error('Docker does not answer')
       if (this.is === 'broken') return { status: 500, json: null, said: 'It broke' }
       if (path === '/containers/json') return { status: 200, json: this.#list(), said: '' }
-      const [, name = '', what = ''] = /^\/containers\/([\w.-]+)\/(json|stop\?t=\d+)$/.exec(path) ?? []
+      const [, name = '', what = ''] = /^\/containers\/([\w.-]+)\/(json|stop\?t=-?\d+)$/.exec(path) ?? []
       const one = this.all.find(({ id, name: called }) => id === name || called === name)
       if (method === 'GET' && what === 'json')
         return one ? { status: 200, json: inspected(one), said: '' } : { status: 404, json: null, said: 'No such' }
-      this.beforeStop?.()
       this.done.push(`${method} ${one?.name} ${what}`)
+      const refuses = this.refuses.get(one?.name ?? '')
+      if (refuses === null) throw new Error('Docker does not answer')
+      if (refuses !== undefined) return { status: refuses, json: null, said: 'It cannot' }
       if (one) one.running = false
       return { status: one ? 204 : 404, json: null, said: '' }
     },
@@ -108,11 +113,13 @@ class PretendContainers {
     containers: async (): Promise<Container[]> =>
       this.all.map(({ name, cores }) => ({ name, cores, memory: 1, task: null, folder: null })),
   }
-  readonly isUsed = async (ports: number[]) => this.command || ports.some((port) => this.used.has(port))
+  readonly isUsed = async (ports: number[]) =>
+    this.command === null ? null : this.command || ports.some((port) => this.used.has(port))
 }
 
 const inspected = (one: Made) => ({
-  ...{ Id: one.id, Name: `/${one.name}`, Config: { Image: one.image, ExposedPorts: of(one.inside, {}) } },
+  ...{ Id: one.id, Name: `/${one.name}` },
+  Config: { Image: one.image, ExposedPorts: of(one.inside, {}), Env: ['PATH=/usr/bin', ...one.env] },
   State: { Status: one.running ? 'running' : 'exited', StartedAt: new Date(one.startedAt).toISOString() },
   HostConfig: {
     Annotations: one.project ? { 'vecdo.project': one.project, 'vecdo.task': 'whose' } : null,
@@ -135,7 +142,7 @@ function setup(folder = join(temporaryFolder(), 'docker', 'started')) {
   let chatOf = (_: string): string | null => null
   const more = [source((task) => chatOf(task))]
   const made = setupOf({ more })
-  chatOf = (task) => made.store.listChats(task).at(-1)?.id ?? null
+  chatOf = (task) => made.store.endsOfTurns(task)?.[1].chatId ?? null
   const task = made.task()
   const its = { id: task.id, projectId: made.shop }
   const database = (name = 'shop-db', more: Partial<Made> = {}) =>
@@ -153,6 +160,9 @@ function setup(folder = join(temporaryFolder(), 'docker', 'started')) {
 const STOPPED = (what: string) =>
   `Vecdo stopped what this task had left running, because nobody had used it for 30 minutes: ${what}. Write here when you need it again, and its agent starts it.`
 
+const STAYS = (what: string) =>
+  `Still running from this task: the container ${what}, which nobody uses now. Vecdo leaves it, because its data may be gone once it stops. Write here when its agent should stop it.`
+
 test('a container that a task left is stopped after half an hour, and never removed', async () => {
   const { containers, database, task, its, make, pass, log, notes } = setup()
   const made = database()
@@ -164,8 +174,8 @@ test('a container that a task left is stopped after half an hour, and never remo
   await pass(30 * MINUTE)
   expect(containers.done).toEqual([])
   await pass(3 * MINUTE)
-  // With a whole minute to write what it has.
-  expect(containers.done).toEqual(['POST shop-db stop?t=60'])
+  // A database never by force, however long it still writes.
+  expect(containers.done).toEqual(['POST shop-db stop?t=-1'])
   expect(task.told()).toEqual([STOPPED('the container shop-db on port 5433')])
   expect(log()).toMatchObject([{ title: 'Stop the container shop-db on port 5433?', by: 'left' }])
   // It is still there, with all that is in it, and nothing else is asked of Docker once nobody runs.
@@ -188,7 +198,7 @@ test('the next engine knows which containers the tasks of the one before it star
   task.ends({ type: 'turn.stopped', by: 'engine' })
   make()
   await pass(33 * MINUTE)
-  expect(containers.done).toEqual(['POST shop-db stop?t=60'])
+  expect(containers.done).toEqual(['POST shop-db stop?t=-1'])
 })
 
 test('one that the user started, or started again, is theirs, also when a task made it', async () => {
@@ -208,7 +218,7 @@ test('one that the user started, or started again, is theirs, also when a task m
   // In a terminal of theirs: it runs since another moment.
   later.startedAt = Date.now()
   await pass(6 * HOUR)
-  expect(containers.done).toEqual(['POST shop-db stop?t=60'])
+  expect(containers.done).toEqual(['POST shop-db stop?t=-1'])
   expect(notes()).toEqual([])
 })
 
@@ -241,7 +251,7 @@ test('all tasks of a project may need its containers', async () => {
   expect(containers.done).toHaveLength(1)
 })
 
-test('somebody who is connected, a docker command and a shell in it keep it', async () => {
+test('somebody who is connected, a docker command and a shell in it keep it, and where nobody can tell too', async () => {
   const { containers, database, task, its, make, pass } = setup()
   task.begin()
   const made = database()
@@ -252,9 +262,11 @@ test('somebody who is connected, a docker command and a shell in it keep it', as
   await pass(2 * HOUR)
   expect(containers.done).toEqual([])
   containers.used.clear()
-  containers.command = true
-  await pass(2 * HOUR)
-  expect(containers.done).toEqual([])
+  for (const command of [true, null]) {
+    containers.command = command
+    await pass(2 * HOUR)
+    expect(containers.done).toEqual([])
+  }
   containers.command = false
   made.execs.push('a-shell')
   await pass(2 * HOUR)
@@ -280,14 +292,36 @@ test('what would be gone with its end stays, and its chat says so once', async (
   make()
   task.ends()
   await pass(3 * HOUR)
-  expect(containers.done).toEqual(['POST shop-tmp stop?t=60'])
-  const stays = (what: string) =>
-    `Still running from this task: the container ${what}, which nobody uses now. Vecdo leaves it, because its data goes once it stops. Write here when its agent should stop it.`
-  expect(task.told().toSorted()).toEqual(
-    [stays('shop-db on port 5433'), stays('shop-test on port 5434'), stays('shop-more on port 5435')]
-      .concat(STOPPED('the container shop-tmp on port 5436'))
-      .toSorted(),
-  )
+  expect(containers.done).toEqual(['POST shop-tmp stop?t=-1'])
+  const stays = ['shop-db on port 5433', 'shop-test on port 5434', 'shop-more on port 5435'].map(STAYS)
+  expect(task.told().toSorted()).toEqual([...stays, STOPPED('the container shop-tmp on port 5436')].toSorted())
+})
+
+test('one that everybody knows by its port as keeping all in the memory stays, with the database that it may ask', async () => {
+  const { containers, database, task, its, make, pass } = setup()
+  task.begin()
+  await containers.start(database(), its)
+  const aws = { ports: [4567], inside: ['4510/tcp', '4566/tcp'], image: 'localstack/localstack' }
+  await containers.start(database('shop-aws', aws), its)
+  make()
+  task.ends()
+  await pass(6 * HOUR)
+  expect(containers.done).toEqual([])
+  expect(task.told()).toEqual([STAYS('shop-aws on port 4567')])
+})
+
+test('what its agent was told to keep stays, and no other word in its environment does that', async () => {
+  const { containers, database, task, its, make, pass } = setup()
+  task.begin()
+  await containers.start(database('shop-db', { env: ['VECDO_KEEP=1'] }), its)
+  await containers.start(database('shop-mail', { ports: [1025], env: ['VECDO_KEEP=0'] }), its)
+  await containers.start(database('shop-cache', { ports: [6380], env: ['NOT_VECDO_KEEP=1', 'VECDO_KEEPS=1'] }), its)
+  make()
+  task.ends()
+  await pass(6 * HOUR)
+  expect(containers.done).toEqual(['POST shop-mail stop?t=-1', 'POST shop-cache stop?t=-1'])
+  // Nobody has to be told of what the user asked for.
+  expect(task.told()).toHaveLength(1)
 })
 
 test('a server and its database in a network of their own end together, the database last', async () => {
@@ -306,8 +340,77 @@ test('a server and its database in a network of their own end together, the data
   expect(containers.done).toEqual([])
   containers.used.clear()
   await pass(36 * MINUTE)
-  expect(containers.done).toEqual(['POST shop-web-1 stop?t=60', 'POST shop-db-1 stop?t=60'])
+  // What is no database has a minute.
+  expect(containers.done).toEqual(['POST shop-web-1 stop?t=60', 'POST shop-db-1 stop?t=-1'])
   expect(task.told()).toEqual([STOPPED('the container shop-db-1 and the container shop-web-1 on port 8080')])
+})
+
+test('a database goes on for a server of its project, in a container of its own or in none', async () => {
+  const { computer, containers, database, task, its, make, pass } = setup()
+  task.begin()
+  await containers.start(database(), its)
+  const web = containers.make('shop-web', { project: its.projectId, image: 'shop-web', ports: [8080] })
+  await containers.start(web, its)
+  const server = task.leaves('/opt/homebrew/bin/node', { listens: [5173] })
+  make()
+  task.ends()
+  // Its page is open, and the pool of the server has let its connections to the database go.
+  const chrome = computer.start('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')
+  computer.use(server, chrome)
+  await pass(3 * HOUR)
+  expect(containers.done).toEqual(['POST shop-web stop?t=60'])
+  computer.ends(chrome)
+  web.running = true
+  await containers.start(web, its)
+  containers.used.add(8080)
+  await pass(3 * HOUR)
+  expect(computer.done).toEqual([`SIGTERM ${server}`])
+  expect(containers.done).toHaveLength(1)
+  containers.used.clear()
+  await pass(36 * MINUTE)
+  expect(containers.done.slice(1)).toEqual(['POST shop-web stop?t=60', 'POST shop-db stop?t=-1'])
+})
+
+test.each([
+  ['refuses', 500],
+  ['says nothing of', null],
+] as const)(
+  'a container whose end Docker %s is told as one that did not end, and so is its database',
+  async (_, refuses) => {
+    const { containers, database, task, its, make, pass } = setup()
+    const networks = ['shop_default']
+    task.begin()
+    await containers.start(database('shop-db-1', { networks, ports: [] }), its)
+    const web = containers.make('shop-web-1', { networks, project: its.projectId, image: 'shop-web', ports: [8080] })
+    await containers.start(web, its)
+    containers.refuses.set('shop-web-1', refuses)
+    make()
+    task.ends()
+    await pass(6 * HOUR)
+    // Once, and the database that it may still need goes on.
+    expect(containers.done).toEqual(['POST shop-web-1 stop?t=60'])
+    expect(task.told()).toEqual([
+      'What this task had left running did not end: the container shop-db-1 and the container shop-web-1 on port 8080.',
+    ])
+  },
+)
+
+test('a tunnel in a container keeps all that its chat left', async () => {
+  const { computer, containers, database, task, its, make, pass } = setup()
+  task.begin()
+  await containers.start(database(), its)
+  const image = 'docker.io/cloudflare/cloudflared:2026.12.0'
+  const tunnel = containers.make('shop-tunnel', { project: its.projectId, image, ports: [2000] })
+  await containers.start(tunnel, its)
+  const server = task.leaves('/opt/homebrew/bin/node', { listens: [5173] })
+  make()
+  task.ends()
+  await pass(6 * HOUR)
+  expect([...containers.done, ...computer.done]).toEqual([])
+  // The user ended it.
+  tunnel.running = false
+  await pass(36 * MINUTE)
+  expect([...computer.done, ...containers.done]).toEqual([`SIGTERM ${server}`, 'POST shop-db stop?t=-1'])
 })
 
 test('one that is in a network with a container of somebody else stays', async () => {
@@ -323,7 +426,7 @@ test('one that is in a network with a container of somebody else stays', async (
   make()
   task.ends()
   await pass(6 * HOUR)
-  expect(containers.done).toEqual(['POST shop-mail stop?t=60'])
+  expect(containers.done).toEqual(['POST shop-mail stop?t=-1'])
 })
 
 test('two in one network that are of tasks of two projects stay, because nobody knows who needs them', async () => {
@@ -375,6 +478,8 @@ test('one at work stays, and so does one that nobody can connect to, or of which
   task.begin()
   await containers.start(database('shop-import', { cores: 2.1 }), its)
   await containers.start(database('shop-worker', { ports: [], inside: [], image: 'shop-worker' }), its)
+  // Somebody may reach it by its address, of which nobody sees anything.
+  await containers.start(database('shop-cache', { ports: [], inside: ['6379/tcp'] }), its)
   await containers.start(database('shop-db', { ports: [5434], cores: null }), its)
   make()
   task.ends()
@@ -407,9 +512,80 @@ test.each(['off', 'asleep', 'silent', 'broken'] as const)(
     task.begin()
     task.ends()
     await pass(36 * MINUTE)
-    expect(containers.done).toEqual(['POST shop-db stop?t=60'])
+    expect(containers.done).toEqual(['POST shop-db stop?t=-1'])
   },
 )
+
+test('while Docker says nothing for a while, it is seen all the same who is connected to one', async () => {
+  const { computer, containers, database, task, its, make, pass } = setup()
+  task.begin()
+  await containers.start(database(), its)
+  make()
+  task.ends()
+  await pass(20 * MINUTE)
+  containers.is = 'silent'
+  await pass(4 * MINUTE)
+  computer.closed.add(5433)
+  await pass(MINUTE)
+  computer.closed.clear()
+  await pass(4 * MINUTE)
+  containers.is = 'on'
+  await pass(20 * MINUTE)
+  expect(containers.done).toEqual([])
+  await pass(12 * MINUTE)
+  expect(containers.done).toEqual(['POST shop-db stop?t=-1'])
+})
+
+test('before the folders of a task go Docker is asked nothing, and its containers end once nobody uses them', async () => {
+  const { store, containers, database, task, its, make, pass } = setup()
+  task.begin()
+  await containers.start(database(), its)
+  const web = containers.make('shop-web', { project: its.projectId, image: 'shop-web', ports: [8080] })
+  await containers.start(web, its)
+  const behind = make()
+  task.ends()
+  const { asked } = containers
+  const over = behind.leaves(store.getWorkspace(task.id))
+  await pass(5_000)
+  await over
+  expect(containers.asked).toBe(asked)
+  // Also of one that was deleted.
+  store.deleteWorkspace(task.id)
+  containers.used.add(8080)
+  await pass(HOUR)
+  expect(containers.done).toEqual([])
+  containers.used.clear()
+  await pass(12 * MINUTE)
+  expect(containers.done).toEqual(['POST shop-web stop?t=60', 'POST shop-db stop?t=-1'])
+})
+
+test('when Vecdo ends for good, a container has less time, because somebody waits for that', async () => {
+  const { containers, database, task, its, make, pass } = setup()
+  task.begin()
+  await containers.start(database(), its)
+  const web = containers.make('shop-web', { project: its.projectId, image: 'shop-web', ports: [8080] })
+  await containers.start(web, its)
+  const behind = make()
+  task.ends()
+  await pass(2 * MINUTE)
+  const over = behind.close(true)
+  await pass(5_000)
+  await over
+  expect(containers.done).toEqual(['POST shop-web stop?t=10', 'POST shop-db stop?t=-1'])
+})
+
+test('of a task with several chats the one that worked last says what became of its containers', async () => {
+  const { store, containers, database, task, its, make, pass } = setup()
+  task.begin()
+  await containers.start(database(), its)
+  make()
+  task.ends()
+  // One that the user opened and wrote nothing in could not say it.
+  store.createChat({ id: idOf(7), workspaceId: task.id, title: 'A new chat' })
+  await pass(33 * MINUTE)
+  expect(containers.done).toEqual(['POST shop-db stop?t=-1'])
+  expect(task.told()).toHaveLength(1)
+})
 
 test('without a container of a task Docker is never asked', async () => {
   const { containers, task, make, pass } = setup()
@@ -436,8 +612,9 @@ test('one that somebody started anew or uses right before the end is not stopped
     const { ask } = containers.docker
     let asked = 0
     containers.docker.ask = async (method, path, ...rest) => {
+      const now = ++asked
       const said = await ask(method, path, ...rest)
-      if (++asked === at) changes(containers, made)
+      if (now === at) changes(containers, made)
       return said
     }
     await pass(3 * MINUTE)
@@ -448,7 +625,11 @@ test('one that somebody started anew or uses right before the end is not stopped
   }
   await begins(4, (_, made) => Object.assign(made, { startedAt: Date.now() }))
   await begins(4, (_, made) => made.execs.push('a-shell'))
+  // It ended by itself, or Docker says nothing any more.
+  await begins(4, (_, made) => Object.assign(made, { running: false }))
+  await begins(4, (containers) => Object.assign(containers, { is: 'silent' }))
   await begins(5, (containers) => void containers.used.add(5433))
+  await begins(5, (containers) => Object.assign(containers, { command: null }))
 })
 
 test('the names that an agent chose stand among the words of Vecdo only as plain ones', async () => {

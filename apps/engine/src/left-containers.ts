@@ -4,8 +4,9 @@ import { type ComputerEyes, canAskDocker } from './computer-look.ts'
 import type { DockerFilter } from './docker-filter.ts'
 import { PROJECT_LABEL } from './docker-rules.ts'
 import { type Found, type Left, NOTHING } from './left-programs.ts'
-import { isTunnel, type Named, type Stays } from './left-rules.ts'
+import { isInMemory, isTunnel, type Named, type Stays } from './left-rules.ts'
 import { isKnownInside } from './missing-service.ts'
+import { isKept, KEEP_MARK } from './program-marks.ts'
 
 // The containers that tasks left running, as left-behind.ts hears of them. They only end: none is removed, and no volume.
 //
@@ -29,13 +30,16 @@ interface Info {
   startedAt: string
   /** The project whose task made it. */
   project: string | null
-  /** The ports of this computer that lead into it, and all in which something listens. */
+  /** The ports of this computer that lead into it. */
   ports: number[]
-  inside: string[]
-  /** A command runs in it, like a shell, or ended a moment ago. */
+  /** By the port in it at which everybody knows one: a database, or something else that has data for others. */
+  isBase: boolean
+  /** A command runs in it, like a shell. */
   entered: boolean
   /** What is in it goes as soon as it ends: Docker removes it then with its own volumes, or its data is in the memory. */
   loses: boolean
+  /** An agent was told to keep it, by what it got in its environment (`VECDO_KEEP=1`). Nothing else of that is kept here. */
+  kept: boolean
 }
 
 interface Listed {
@@ -54,7 +58,7 @@ interface Inspected {
     Tmpfs?: Record<string, string> | null
   } | null
   Mounts?: { Type?: string; Destination?: string }[] | null
-  Config?: { Image?: string; ExposedPorts?: Record<string, unknown> | null } | null
+  Config?: { Image?: string; ExposedPorts?: Record<string, unknown> | null; Env?: string[] | null } | null
   NetworkSettings?: { Ports?: Record<string, { HostPort?: string }[] | null> | null } | null
   ExecIDs?: string[] | null
 }
@@ -78,13 +82,17 @@ function infoOf(said: Inspected | null): Info | null {
   const published = Object.values(NetworkSettings?.Ports ?? {}).flatMap((to) => to ?? [])
   const inMemory = (said.Mounts ?? []).flatMap(({ Type, Destination }) => (Type === 'tmpfs' ? [Destination ?? ''] : []))
   const held = [...inMemory, ...Object.keys(HostConfig?.Tmpfs ?? {})].some((path) => !FOR_A_WHILE.test(path))
+  // As "5432/tcp".
+  const inside = Object.keys(Config?.ExposedPorts ?? {})
+  const isKeep = (one: string) => one.startsWith(`${KEEP_MARK}=`) && isKept(one.slice(KEEP_MARK.length + 1))
   return {
     ...{ id: Id, name: Name.replace(/^\//, ''), image: Config?.Image ?? '', startedAt: State.StartedAt },
     project: HostConfig?.Annotations?.[PROJECT_LABEL] ?? null,
     ports: [...new Set(published.map(({ HostPort }) => Number(HostPort)))].filter((port) => port > 0),
-    inside: Object.keys(Config?.ExposedPorts ?? {}),
+    isBase: isKnownInside(inside),
     entered: (said.ExecIDs ?? []).length > 0,
-    loses: HostConfig?.AutoRemove === true || held,
+    loses: HostConfig?.AutoRemove === true || held || isInMemory(inside.map((port) => Number.parseInt(port, 10))),
+    kept: (Config?.Env ?? []).some(isKeep),
   }
 }
 
@@ -214,22 +222,23 @@ export class LeftContainers {
     const [first] = all as [Info, ...Info[]]
     const ports = all.flatMap((one) => one.ports)
     const busy = all.map(({ name }) => cores.get(name) ?? null)
-    const serves = all.some((one) => one.ports.length > 0 || isKnownInside(one.inside))
     // A list of what speaks against it, the first counts.
     const against: [boolean, Stays][] = [
       // One of somebody else is in the same network, or one of a task of another project.
       [all.length < ids.length || all.some(({ project }) => project !== first.project), 'foreign'],
+      [all.some(({ kept }) => kept), 'kept'],
       [all.some(({ loses }) => loses), 'data'],
       [all.some(({ entered }) => entered), 'terminal'],
       [busy.includes(null), 'unknown'],
-      [!serves, 'job'],
+      // By no port of this computer, so nobody sees who reaches it in another way, like by its address.
+      [ports.length === 0, 'job'],
     ]
     const isUsed = (await this.#used(ports)) !== false
     return {
       ...{ key: `container ${first.id}`, startedAt: Math.max(...all.map((one) => Date.parse(one.startedAt))) },
       ...{ chatId: this.#chatOf(runs.get(first.id)?.task ?? '') ?? '', named: all.map(namedOf), folder: null },
-      ...{ ports, words: [] },
-      stays: against.find(([is]) => is)?.[1] ?? null,
+      ...{ ports, words: [], stays: against.find(([is]) => is)?.[1] ?? null },
+      ...{ isBase: all.some((one) => one.isBase), asks: all.some((one) => !one.isBase && one.ports.length > 0) },
       ...{ shared: all.some(({ image }) => isTunnel(image.replace(/^.*\/|[:@].*$/g, ''))), ofProject: true },
       cores: busy.reduce<number>((sum, one) => sum + (one ?? 0), 0),
       ...{ ids: new Set<number>(), users: new Set(isUsed ? [0] : []) },
@@ -237,19 +246,25 @@ export class LeftContainers {
     }
   }
 
-  /** Ends the containers of a group, each once it is still the run that was looked at: a database after what uses it. */
+  /**
+   * Ends the containers of a group, each once it is still the run that was looked at. A database goes after what asks it,
+   * and not where that did not end, and never by force: Docker waits for it then, however long it writes.
+   */
   async #end(all: readonly Info[], ports: number[], may: () => boolean, seconds: number): Promise<boolean | null> {
-    const now = await Promise.all(all.map(({ id }) => this.#inspect(id)))
-    if (now.some((one, n) => one?.startedAt !== all[n]?.startedAt || one?.entered)) return null
+    const now = await Promise.all(all.map(({ id }) => this.#inspect(id))).catch(() => null)
+    if (!now || now.some((one, n) => one?.startedAt !== all[n]?.startedAt || one?.entered)) return null
     if ((await this.#used(ports)) !== false || !may()) return null
-    const stop = async ({ id }: Info) => {
-      const path = `/containers/${id}/stop?t=${seconds}`
-      const { status } = await this.#docker.ask('POST', path, seconds * 1_000 + SAYS_MS)
-      return status < 300 || status === 304 || status === 404
+    const stop = async ({ id, isBase }: Info) => {
+      const path = `/containers/${id}/stop?t=${isBase ? -1 : seconds}`
+      // Nobody knows what became of one of which Docker says nothing.
+      const said = await this.#docker.ask('POST', path, seconds * 1_000 + SAYS_MS).catch(() => null)
+      return said !== null && (said.status < 300 || said.status === 304 || said.status === 404)
     }
-    const data = all.filter(({ inside }) => isKnownInside(inside))
-    const others = await Promise.all(all.filter((one) => !data.includes(one)).map(stop))
-    return [...others, ...(await Promise.all(data.map(stop)))].every(Boolean)
+    for (const isBase of [false, true]) {
+      const ended = await Promise.all(all.filter((one) => one.isBase === isBase).map(stop))
+      if (!ended.every(Boolean)) return false
+    }
+    return true
   }
 }
 

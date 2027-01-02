@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { TaskState } from '@vecdo/protocol'
-import { expect, test } from 'vitest'
+import { expect, onTestFinished, test, vi } from 'vitest'
 import { didSomething } from '../src/enough-did.ts'
+import type { Left } from '../src/left-programs.ts'
 import { APP, ENGINE, HOUR, MINUTE, setup } from './pretend-left.ts'
 
 // When Vecdo stops what a task left running, and when it does not, with programs and a clock that are made up. What is
@@ -9,6 +12,8 @@ import { APP, ENGINE, HOUR, MINUTE, setup } from './pretend-left.ts'
 // engine really does it with programs of this computer is in left-engine.test.ts.
 
 const NODE = '/opt/homebrew/bin/node'
+const POSTGRES = '/opt/pg/bin/postgres'
+const EMULATOR = '/sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64'
 const STOPPED =
   'Vecdo stopped what this task had left running, because nobody had used it for 30 minutes: node on port 5173. Write here when you need it again, and its agent starts it.'
 
@@ -56,9 +61,10 @@ test('what one agent started ends with all that belongs to it, and for sure when
   make()
   task.ends()
   await pass(33 * MINUTE)
+  // The first one is asked once, because many take a second time as an order to end at once.
   expect(computer.done).toEqual([
     `SIGTERM ${npm}`,
-    ...[npm, server, worker].map((id) => `SIGTERM ${id}`),
+    ...[server, worker].map((id) => `SIGTERM ${id}`),
     ...[npm, worker].map((id) => `SIGKILL ${id}`),
   ])
   expect(task.told()).toEqual([STOPPED])
@@ -79,13 +85,13 @@ test('a database is never ended for sure, and what does not end is told once and
   const { computer, make, pass, log } = made
   const task = made.task()
   task.begin()
-  const database = task.leaves('/opt/pg/bin/postgres', { listens: [5433], deaf: ['SIGTERM'] })
+  const database = task.leaves(POSTGRES, { listens: [5433], deaf: ['SIGTERM'] })
   // Java says nothing of what it runs, but its port does.
   const search = task.leaves('/usr/bin/java', { listens: [9200], deaf: ['SIGTERM'] })
   make()
   task.ends()
   await pass(3 * HOUR)
-  expect(computer.done.toSorted()).toEqual([database, database, search, search].map((id) => `SIGTERM ${id}`))
+  expect(computer.done.toSorted()).toEqual([database, search].map((id) => `SIGTERM ${id}`))
   expect(task.told()).toEqual([
     'What this task had left running did not end: postgres on port 5433 and java on port 9200.',
   ])
@@ -96,7 +102,7 @@ test('a database is never ended for sure, and what does not end is told once and
   computer.use(other.leaves(NODE, { listens: [5173] }), computer.start('/usr/bin/curl'))
   other.ends()
   await pass(3 * HOUR)
-  expect(computer.done).toHaveLength(4)
+  expect(computer.done).toHaveLength(2)
   expect(task.told()).toHaveLength(1)
 })
 
@@ -140,6 +146,27 @@ test('what began in work that the user stopped goes soon, and what was there bef
   ])
   await pass(26 * MINUTE)
   expect(computer.done).toEqual([`SIGTERM ${since}`, `SIGTERM ${before}`])
+
+  // Also when they have not read it, because they said themselves that they want no more of it.
+  const unread = left()
+  unread.make()
+  unread.task.ends({ type: 'turn.stopped', by: 'user' }, false)
+  await unread.pass(8 * MINUTE)
+  expect(unread.computer.done).toEqual([`SIGTERM ${unread.server}`])
+})
+
+test.each([
+  ['the agent of another task', { byTask: true }],
+  ['Vecdo Bot', { byTask: true, byBot: true }],
+])('a stop by %s is none of the user, who may still look at it', async (_, by) => {
+  const { computer, task, server, make, pass } = left()
+  make()
+  task.ends({ type: 'turn.stopped', by: 'user', ...by })
+  await pass(29 * MINUTE)
+  expect(computer.done).toEqual([])
+  await pass(4 * MINUTE)
+  expect(computer.done).toEqual([`SIGTERM ${server}`])
+  expect(task.told()).toEqual([STOPPED])
 })
 
 test('a new engine finds what the one before it left, like after a crash', async () => {
@@ -192,7 +219,7 @@ test('sooner while this computer is short of memory', async () => {
   expect(unread.computer.done).toEqual([`SIGTERM ${unread.server}`])
 })
 
-test('of a task that is archived it goes as soon as it is known that nobody uses it', async () => {
+test('of a task that is archived it goes once nobody used it for some minutes', async () => {
   const { store, computer, task, server, make, pass } = left()
   store.archiveWorkspace(task.id, Date.now())
   make()
@@ -202,12 +229,65 @@ test('of a task that is archived it goes as soon as it is known that nobody uses
   await pass(HOUR)
   expect(computer.done).toEqual([])
   computer.ends(user)
+  await pass(5 * MINUTE)
+  expect(computer.done).toEqual([])
   await pass(6 * MINUTE)
   expect(computer.done).toEqual([`SIGTERM ${server}`])
   // Nobody writes there any more, so nobody is told to.
   expect(task.told()).toEqual([
     'Vecdo stopped what this task had left running, because the task is archived: node on port 5173.',
   ])
+})
+
+test('what all of a project may use waits for its other tasks, also when its own is archived', async () => {
+  const made = left()
+  const { store, computer, task, server, make, pass } = made
+  const database = task.leaves(POSTGRES, { listens: [5433] })
+  const other = made.add('The tests')
+  other.begin()
+  other.ends()
+  store.archiveWorkspace(task.id, Date.now())
+  make()
+  task.ends()
+  await pass(25 * MINUTE)
+  expect(computer.done).toEqual([`SIGTERM ${server}`])
+  await pass(7 * MINUTE)
+  expect(computer.done).toEqual([`SIGTERM ${server}`, `SIGTERM ${database}`])
+
+  // Where all of them are archived, nobody is left who could need it.
+  const last = left()
+  const its = last.task.leaves(POSTGRES, { listens: [5433] })
+  last.store.archiveWorkspace(last.task.id, Date.now())
+  last.make()
+  last.task.ends()
+  await last.pass(10 * MINUTE)
+  expect(last.computer.done).toEqual([`SIGTERM ${last.server}`, `SIGTERM ${its}`])
+  const alone = setup()
+  const only = alone.task()
+  only.begin()
+  only.leaves(POSTGRES, { listens: [5433] })
+  alone.store.archiveWorkspace(only.id, Date.now())
+  alone.make()
+  only.ends()
+  await alone.pass(10 * MINUTE)
+  expect(only.told()).toEqual([
+    'Vecdo stopped what this task had left running, because all tasks that could use it are archived: postgres on port 5433.',
+  ])
+})
+
+test.each(['turn.failed', 'turn.paused'] as const)('it looks after a turn that ended with %s too', async (type) => {
+  const made = setup()
+  const { computer, make, pass } = made
+  const task = made.task()
+  task.begin()
+  make()
+  // Nothing is left by then, so nobody looks any more.
+  await pass(5 * MINUTE)
+  const server = task.leaves(NODE, { listens: [5173] })
+  const message = { reason: 'error', message: 'It broke' }
+  task.ends((type === 'turn.failed' ? { type, ...message } : { type, by: 'user', kept: 0 }) as never)
+  await pass(33 * MINUTE)
+  expect(computer.done).toEqual([`SIGTERM ${server}`])
 })
 
 test('a first look does not say whether something is at work, so it ends nothing', async () => {
@@ -225,7 +305,7 @@ test('nothing that the user started is touched, nor what another Vecdo did', asy
   const { computer, task, make, pass } = left()
   const mine = [
     computer.start(NODE, { listens: [3000], folder: '/dev/blog' }),
-    computer.start('/opt/pg/bin/postgres', { listens: [5432], folder: '/opt/pg/data' }),
+    computer.start(POSTGRES, { listens: [5432], folder: '/opt/pg/data' }),
     // A copy of the data has the same chats, and its programs the marks of that one.
     computer.start(NODE, { listens: [3001], mark: `bbbbbbbbbbbb:${task.chatId}`, folder: task.path }),
     // A chat that nobody knows, like one of a task that was deleted.
@@ -245,9 +325,9 @@ test('nothing that the user started is touched, nor what another Vecdo did', asy
 
 test('a server of the user in the folder of a task may need what the task left', async () => {
   const { store, shop, computer, task, server, make, pass } = left()
-  const database = task.leaves('/opt/pg/bin/postgres', { listens: [5433] })
+  const database = task.leaves(POSTGRES, { listens: [5433] })
   // The user tries the work of the task in a terminal, and nothing is connected to the database at any look.
-  const own = computer.start(NODE, { listens: [4000], folder: `${task.path}/apps/web`, terminal: true })
+  const own = computer.start(NODE, { listens: [4000], folder: join(task.path, 'apps', 'web'), terminal: true })
   make()
   task.ends()
   await pass(3 * HOUR)
@@ -260,6 +340,52 @@ test('a server of the user in the folder of a task may need what the task left',
   computer.ends(inProject)
   await pass(36 * MINUTE)
   expect(computer.done).toEqual([`SIGTERM ${server}`, `SIGTERM ${database}`])
+
+  // A project can have several repositories, each in a folder of its own.
+  const many = setup()
+  const folder = join('/dev', 'shop-web')
+  const its = many.task('The API', { projectId: many.project('many', { repositories: [folder] }) })
+  its.begin()
+  its.leaves(POSTGRES, { listens: [5433] })
+  many.computer.start(NODE, { listens: [4000], folder: join(folder, 'app'), terminal: true })
+  many.make()
+  its.ends()
+  await many.pass(3 * HOUR)
+  expect(many.computer.done).toEqual([])
+})
+
+test('a database of the user beside it needs nothing that the task left', async () => {
+  const { computer, task, server, make, pass } = left()
+  // Some of them write over what they were started with, so that one of a task looks as if somebody else began it.
+  computer.start('/opt/homebrew/bin/redis-server', { listens: [6379], folder: task.path })
+  make()
+  task.ends()
+  await pass(33 * MINUTE)
+  expect(computer.done).toEqual([`SIGTERM ${server}`])
+})
+
+test('a part that somebody else began in it keeps it only for as long as that is there', async () => {
+  const { computer, task, server, make, pass } = left()
+  const theirs = computer.start(NODE, { parent: server, mark: null, folder: task.path })
+  make()
+  task.ends()
+  await pass(30)
+  Object.assign(computer.all.get(theirs) ?? {}, { started: Date.now() + HOUR })
+  await pass(3 * HOUR)
+  expect(computer.done).toEqual([])
+  computer.ends(theirs)
+  await pass(28 * MINUTE)
+  expect(computer.done).toEqual([])
+  await pass(8 * MINUTE)
+  expect(computer.done).toEqual([`SIGTERM ${server}`])
+})
+
+test('a server in a temporary folder is of a task too', async () => {
+  const { computer, task, server, make, pass } = left(setup(), { folder: join(tmpdir(), 'try') })
+  make()
+  task.ends()
+  await pass(33 * MINUTE)
+  expect(computer.done).toEqual([`SIGTERM ${server}`])
 })
 
 test('where nobody can tell who else serves in the folders of a task, nothing ends', async () => {
@@ -377,8 +503,7 @@ test('what only the second of two looks finds waits for the next ones', async ()
   let emulator = 0
   computer.marks = () => {
     // A look, who serves there, and then the second look. Of an emulator one would say enough: it is never at work.
-    if (++asked === 3)
-      emulator = task.leaves('/sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64', { listens: [5554], started })
+    if (++asked === 3) emulator = task.leaves(EMULATOR, { listens: [5554], started })
     return marks()
   }
   for (let n = 0; n < 60 && computer.done.length === 0; n++) await pass(10_000)
@@ -443,12 +568,19 @@ test('another task that works now and names its port keeps it', async () => {
   other.say({ type: 'tool.started', id: '1', kind: 'command', title: 'curl http://localhost:5173/health' } as never)
   await pass(3 * HOUR)
   expect(computer.done).toEqual([])
-  // Once it has ended, and of a longer number that only has this one in it.
+  // Also in the turn after that, in which it says nothing of it.
   other.ends()
   other.begin()
+  await pass(3 * HOUR)
+  expect(computer.done).toEqual([])
+  // Once it has ended, half an hour later: it may have used it until then.
   other.ends()
-  await pass(36 * MINUTE)
+  await pass(25 * MINUTE)
+  expect(computer.done).toEqual([])
+  await pass(12 * MINUTE)
   expect(computer.done).toEqual([`SIGTERM ${server}`])
+
+  // Not for a longer number that only has this one in it.
 
   const beside = left()
   const busy = beside.add('The tests')
@@ -475,9 +607,8 @@ test('an emulator and a simulator stay while a task of any project works with on
   const task = made.task()
   const other = made.task('The app', { projectId: made.project('app') })
   task.begin()
-  const emulator = task.leaves('/sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64', { listens: [5554] })
-  computer.booted.push({ id: 'SIM-1', name: 'iPhone 18', mark: task.mark })
-  computer.start('/Library/Developer/launchd_sim', { simulator: true, shows: false })
+  const emulator = task.leaves(EMULATOR, { listens: [5554] })
+  computer.boots('SIM-1', task.mark)
   make()
   task.ends()
   other.begin()
@@ -498,8 +629,7 @@ test('an emulator and a simulator stay while a task of any project works with on
   const apple = setup()
   const [its, beside] = [apple.task(), apple.task('The app', { projectId: apple.project('app') })]
   its.begin()
-  apple.computer.booted.push({ id: 'SIM-2', name: 'iPhone 18', mark: its.mark })
-  apple.computer.start('/Library/Developer/launchd_sim', { simulator: true, shows: false })
+  apple.computer.boots('SIM-2', its.mark)
   apple.make()
   its.ends()
   beside.begin()
@@ -537,49 +667,53 @@ test('before a window or a terminal somebody may sit, so the clock begins once t
   expect(computer.done).toEqual([`SIGTERM ${server}`])
 })
 
-test('an emulator gets a minute to keep its state, and less while somebody waits for it', async () => {
-  const file = '/sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64'
+test('an emulator gets a minute to keep its state, less while somebody waits for it, and is never forced', async () => {
   const made = setup()
   const task = made.task()
   task.begin()
-  const emulator = task.leaves(file, { listens: [5554], deaf: ['SIGTERM'] })
+  const emulator = task.leaves(EMULATOR, { listens: [5554], deaf: ['SIGTERM'] })
+  const helper = task.leaves('/sdk/emulator/crashpad_handler', { parent: emulator })
   made.make()
   task.ends()
   /** When each signal came. */
   const at: number[] = []
-  const { signal } = made.computer
-  made.computer.signal = (...is) => {
-    at.push(Date.now())
-    signal(...is)
+  const notes = ({ computer }: ReturnType<typeof setup>) => {
+    const { signal } = computer
+    computer.signal = (...is) => {
+      at.push(Date.now())
+      signal(...is)
+    }
   }
+  notes(made)
   await made.pass(36 * MINUTE)
-  expect(made.computer.done).toEqual([`SIGTERM ${emulator}`, `SIGTERM ${emulator}`, `SIGKILL ${emulator}`])
-  const waits = () => at.slice(1).map((one, n) => one - (at[n] as number))
-  expect(waits()).toEqual([60_000, 15_000])
+  expect(made.computer.done).toEqual([emulator, helper].map((id) => `SIGTERM ${id}`))
+  expect((at[1] as number) - (at[0] as number)).toBe(MINUTE)
+  expect(made.computer.all.has(emulator)).toBe(true)
+  expect(task.told()).toEqual(['What this task had left running did not end: an emulator of Android.'])
 
   // The folders of its task go, and who pressed that looks at it.
   const other = setup()
   const its = other.task()
   its.begin()
-  its.leaves(file, { listens: [5554], deaf: ['SIGTERM'] })
+  its.leaves('/work/crashpad_handler', { parent: its.leaves(EMULATOR, { listens: [5554], deaf: ['SIGTERM'] }) })
   const behind = other.make()
   its.ends()
   at.length = 0
-  const { signal: send } = other.computer
-  other.computer.signal = (...is) => {
-    at.push(Date.now())
-    send(...is)
-  }
-  const over = behind.leaves(other.store.getWorkspace(its.id))
+  notes(other)
+  let isOver = 0
+  const over = behind.leaves(other.store.getWorkspace(its.id)).then(() => {
+    isOver = Date.now()
+  })
   await other.pass(MINUTE)
   await over
-  expect(waits()).toEqual([20_000, 3_000])
+  expect((at[1] as number) - (at[0] as number)).toBe(20_000)
+  expect(isOver - (at[1] as number)).toBe(3_000)
 })
 
 test('a database that a task left is for all tasks of its project, and its server only for itself', async () => {
   const made = left()
   const { computer, task, server, make, pass } = made
-  const database = task.leaves('/opt/pg/bin/postgres', { listens: [5433] })
+  const database = task.leaves(POSTGRES, { listens: [5433] })
   const other = made.add('The tests')
   make()
   task.ends()
@@ -598,7 +732,7 @@ test('a database that a task left is for all tasks of its project, and its serve
 test('of two that need each other none goes before the other', async () => {
   const made = left()
   const { computer, task, server, make, pass } = made
-  const database = task.leaves('/opt/pg/bin/postgres', { listens: [5433] })
+  const database = task.leaves(POSTGRES, { listens: [5433] })
   // Its server holds a connection to it for as long as both run.
   computer.use(database, server)
   const user = computer.start('/usr/bin/curl')
@@ -611,6 +745,85 @@ test('of two that need each other none goes before the other', async () => {
   await pass(36 * MINUTE)
   expect(computer.done.toSorted()).toEqual([`SIGTERM ${server}`, `SIGTERM ${database}`].toSorted())
   expect(task.told()).toEqual([STOPPED.replace('node on port 5173', 'node on port 5173 and postgres on port 5433')])
+})
+
+test('a database is used for as long as a server of its project is, whose pool let its connections go', async () => {
+  const made = left()
+  const { computer, task, server, make, pass } = made
+  // Another task began it, and the page of this one is open in the browser of the user.
+  const first = made.add('Set up the database')
+  first.begin()
+  const database = first.leaves(POSTGRES, { listens: [5433] })
+  first.ends()
+  // That of another project has nothing to do with it.
+  const elsewhere = made.add('A page', { projectId: made.project('blog') })
+  elsewhere.begin()
+  const other = elsewhere.leaves(POSTGRES, { listens: [5434] })
+  elsewhere.ends()
+  const user = computer.start('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')
+  computer.use(server, user)
+  make()
+  task.ends()
+  await pass(5 * HOUR)
+  expect(computer.done).toEqual([`SIGTERM ${other}`])
+  computer.ends(user)
+  await pass(30 * MINUTE)
+  expect(computer.done).toHaveLength(1)
+  await pass(7 * MINUTE)
+  // First what asks it.
+  expect(computer.done).toEqual([`SIGTERM ${other}`, `SIGTERM ${server}`, `SIGTERM ${database}`])
+  expect(first.told()).toEqual([STOPPED.replace('node on port 5173', 'postgres on port 5433')])
+})
+
+test('a database stays for what was to be kept, for what is at work, and for a server that does not end', async () => {
+  for (const more of [{ keep: true }, { cores: 1 }, { listens: [], cores: 1 }, { deaf: ['SIGTERM', 'SIGKILL'] }]) {
+    const { computer, task, make, pass } = left(setup(), more)
+    const database = task.leaves(POSTGRES, { listens: [5433] })
+    make()
+    task.ends()
+    await pass(6 * HOUR)
+    expect(computer.done).not.toContain(`SIGTERM ${database}`)
+    expect(computer.all.has(database)).toBe(true)
+  }
+  // But not for what nobody can connect to and that is not at work, like one that waits for changes of files.
+  const { computer, task, server, make, pass } = left(setup(), { listens: [] })
+  const database = task.leaves(POSTGRES, { listens: [5433] })
+  make()
+  task.ends()
+  await pass(33 * MINUTE)
+  expect(computer.done).toEqual([`SIGTERM ${database}`])
+  expect(computer.all.has(server)).toBe(true)
+})
+
+test('a database that is asked by its socket stays for its project, and its chat says so once', async () => {
+  const made = left()
+  const { store, computer, task, server, make, pass } = made
+  const database = task.leaves(POSTGRES, { listens: [5433] })
+  computer.sockets.add(database)
+  const other = made.add('The tests')
+  const first = make()
+  task.ends()
+  await pass(6 * HOUR)
+  expect(computer.done).toEqual([`SIGTERM ${server}`])
+  const stays =
+    'Still running from this task: postgres on port 5433, to which nobody is connected now. Vecdo leaves it, because it cannot see who asks it for a moment by its socket. Write here when its agent should stop it.'
+  expect(task.told()).toEqual([STOPPED, stays])
+  // Nor does another engine say it again, or end it when Vecdo ends for good.
+  await first.close()
+  const second = make()
+  await pass(3 * HOUR)
+  expect(task.told()).toEqual([STOPPED, stays])
+  const over = second.close(true)
+  await pass(20_000)
+  await over
+  expect(computer.done).toHaveLength(1)
+  // Once no task of its project is there, nobody is who would ask it.
+  const third = make()
+  store.archiveWorkspace(other.id, Date.now())
+  store.archiveWorkspace(task.id, Date.now())
+  await Promise.all([pass(5_000), third.leaves(store.getWorkspace(other.id))])
+  await pass(10 * MINUTE)
+  expect(computer.done).toEqual([`SIGTERM ${server}`, `SIGTERM ${database}`])
 })
 
 test('a tunnel, by which somebody elsewhere may look at it at any time, keeps all that its chat left', async () => {
@@ -643,13 +856,24 @@ test('what keeps a processor busy may be at work: it stays, and its chat says so
   expect(computer.all.has(render)).toBe(true)
 })
 
+test('what a server began may be at work too', async () => {
+  const { computer, task, server, make, pass } = left()
+  task.leaves('/opt/homebrew/bin/esbuild', { parent: server, cores: 1 })
+  make()
+  task.ends()
+  await pass(3 * HOUR)
+  expect(computer.done).toEqual([])
+  expect(task.told()).toHaveLength(1)
+  expect(task.told()[0]).toContain('node on port 5173, which keeps a processor busy.')
+})
+
 test('a browser without a window and an emulator have nothing that they could be at, however busy they are', async () => {
   const made = setup()
   const { computer, make, pass } = made
   const task = made.task()
   task.begin()
   const browser = task.leaves('/work/shop/chrome-headless-shell', { cores: 1, listens: [9222] })
-  const emulator = task.leaves('/sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64', { cores: 2, listens: [5554] })
+  const emulator = task.leaves(EMULATOR, { cores: 2, listens: [5554] })
   make()
   task.ends()
   await pass(36 * MINUTE)
@@ -665,12 +889,96 @@ test('a computer that slept says nothing of who used it meanwhile', async () => 
   task.ends()
   await pass(25 * MINUTE)
   // Nothing of Vecdo ran for hours, and the clock went on.
-  const { setSystemTime } = (await import('vitest')).vi
-  setSystemTime(Date.now() + 8 * HOUR)
+  vi.setSystemTime(Date.now() + 8 * HOUR)
   await pass(25 * MINUTE)
   expect(computer.done).toEqual([])
   await pass(12 * MINUTE)
   expect(computer.done).toEqual([`SIGTERM ${server}`])
+})
+
+test('a clock that is put back says nothing of who used it either, and it is looked at all the same', async () => {
+  const { computer, task, server, make, pass } = left()
+  make()
+  task.ends()
+  await pass(25 * MINUTE)
+  vi.setSystemTime(Date.now() - 8 * HOUR)
+  await pass(25 * MINUTE)
+  expect(computer.done).toEqual([])
+  await pass(12 * MINUTE)
+  expect(computer.done).toEqual([`SIGTERM ${server}`])
+})
+
+test('a look that the system did not answer changes nothing of how long nobody used it', async () => {
+  const { computer, task, server, make, pass } = left()
+  make()
+  task.ends()
+  await pass(12 * MINUTE)
+  // It is still seen all the time where connections end.
+  computer.silent.add('around')
+  await pass(6 * MINUTE)
+  computer.silent.delete('around')
+  await pass(12 * MINUTE)
+  expect(computer.done).toEqual([])
+  await pass(5 * MINUTE)
+  expect(computer.done).toEqual([`SIGTERM ${server}`])
+  expect(task.told()).toEqual([STOPPED])
+})
+
+test('a look that fails is made again, and there is only one at a time', async () => {
+  const { store, computer, task, server, make, pass } = left()
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+  onTestFinished(() => errors.mockRestore())
+  const behind = make()
+  task.ends()
+  const listing = vi.spyOn(store, 'listWorkspaces').mockImplementationOnce(() => {
+    throw new Error('It broke')
+  })
+  onTestFinished(() => listing.mockRestore())
+  await pass(MINUTE)
+  expect(errors).toHaveBeenCalledOnce()
+  await pass(37 * MINUTE)
+  expect(computer.done).toEqual([`SIGTERM ${server}`])
+  expect(behind.look()).toBe(behind.look())
+})
+
+test('what nobody can end holds up nothing else, and its chat says that it did not end', async () => {
+  const things: Left[] = []
+  const made = left(setup({ more: [{ look: async () => ({ left: things, apps: new Set<number>() }) }] }))
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+  onTestFinished(() => errors.mockRestore())
+  const ends = vi.fn(async () => Promise.reject(new Error('Docker does not answer')))
+  things.push({
+    ...{ key: 'container 1', startedAt: Date.now(), chatId: made.task.chatId, stays: null, shared: false },
+    ...{ named: [{ name: 'the container shop-db', ports: [5433] }], ports: [5433], words: [], folder: null },
+    ...{ ofProject: true, isBase: false, asks: false, cores: 0, ids: new Set<number>(), users: new Set<number>() },
+    end: ends,
+  })
+  const { computer, task, server, make, pass } = made
+  make()
+  task.ends()
+  await pass(3 * HOUR)
+  expect(computer.done).toEqual([`SIGTERM ${server}`])
+  expect(task.told()).toEqual([
+    `${STOPPED} What this task had left running did not end: the container shop-db on port 5433.`,
+  ])
+  // It is left alone after that.
+  expect(ends).toHaveBeenCalledOnce()
+  expect(errors).toHaveBeenCalledOnce()
+})
+
+test('a task that is deleted while what it left ends keeps no other from hearing of theirs', async () => {
+  const made = left()
+  const { store, computer, task, make, pass } = made
+  const other = made.add('A page')
+  other.begin()
+  other.leaves(NODE, { listens: [3000] })
+  other.ends()
+  make()
+  task.ends()
+  computer.beforeSignal = () => store.deleteWorkspace(task.id)
+  await pass(33 * MINUTE)
+  expect(computer.done).toHaveLength(2)
+  expect(other.told()).toEqual([STOPPED.replace('5173', '3000')])
 })
 
 test.each(['marks', 'around', 'programs', 'folders'] as const)(
@@ -737,6 +1045,26 @@ test('of one that ended just before, its number means nothing', async () => {
   expect(log()).toEqual([])
 })
 
+test('no signal goes out, and nothing counts as ended, while the system does not say what runs', async () => {
+  const { computer, task, server, make, pass, log } = left()
+  make()
+  task.ends()
+  await pass(30 * MINUTE)
+  const { marks } = computer
+  let asked = 0
+  // Only right before the signal.
+  computer.marks = () => (++asked === 5 ? Promise.resolve(null) : marks())
+  await pass(3 * MINUTE)
+  expect(asked).toBeGreaterThan(4)
+  expect(computer.done).toEqual([])
+  expect([...task.told(), ...log()]).toEqual([])
+  // A moment later it goes, and from then on nobody says whether it did.
+  computer.beforeSignal = () => computer.silent.add('marks')
+  await pass(6 * MINUTE)
+  expect(computer.done).toEqual([`SIGTERM ${server}`])
+  expect(task.told()).toEqual(['What this task had left running did not end: node on port 5173.'])
+})
+
 // ---- The app of the user ----
 
 test('a page in the background of the app does not keep a server, but one that the user looks at does', async () => {
@@ -755,7 +1083,43 @@ test('a page in the background of the app does not keep a server, but one that t
   expect(computer.done).toEqual([`SIGTERM ${server}`])
 })
 
+test('the agent of another task, which talks to the engine too, is no page of the app', async () => {
+  const made = left()
+  const { computer, task, server, make, pass } = made
+  const other = made.add('The tests', { projectId: made.project('another') })
+  other.begin()
+  const agent = other.leaves('/Users/saya/.local/bin/claude', { parent: ENGINE })
+  computer.use(ENGINE, agent)
+  computer.use(server, agent)
+  make()
+  task.ends()
+  await pass(3 * HOUR)
+  expect(computer.done).toEqual([])
+  computer.ends(agent)
+  await pass(36 * MINUTE)
+  expect(computer.done).toEqual([`SIGTERM ${server}`])
+})
+
 // ---- The work of a main chat ----
+
+test('a page that a part of some work left is looked at while the main chat is on the screen', async () => {
+  const made = setup()
+  const { shown, computer, make, pass } = made
+  const main = made.task('The shop')
+  const part = made.task('Its page', { leadChatId: main.chatId })
+  for (const one of [main, part]) one.begin()
+  const server = part.leaves(NODE, { listens: [5173] })
+  const network = computer.start('/Applications/Vecdo.app/Contents/Frameworks/Vecdo Helper', { parent: APP })
+  for (const to of [ENGINE, server]) computer.use(to, network)
+  shown.add(main.chatId)
+  make()
+  for (const one of [part, main]) one.ends()
+  await pass(3 * HOUR)
+  expect(computer.done).toEqual([])
+  shown.clear()
+  await pass(36 * MINUTE)
+  expect(computer.done).toEqual([`SIGTERM ${server}`])
+})
 
 test('what a part of some work left waits for the main chat, whose answer the user still has to read', async () => {
   const made = setup()
@@ -789,6 +1153,20 @@ test('what a part of some work left waits for the main chat, whose answer the us
   expect(other.computer.done).toEqual([`SIGTERM ${its}`])
 })
 
+test('a run of an automation, which nobody reads for hours, does not wait for the user either', async () => {
+  const { store, accountId, shop, computer, task, server, make, pass } = left()
+  const schedule = { days: [1], times: ['09:00'] }
+  const { id: nightly } = store.saveAutomation({
+    ...{ id: randomUUID(), projectId: shop, name: 'Nightly', prompt: 'Look', schedule, accountId },
+    ...{ model: 'opus', branch: null },
+  } as never)
+  store.markRun(task.id, nightly)
+  make()
+  task.ends({ type: 'turn.finished' }, false)
+  await pass(33 * MINUTE)
+  expect(computer.done).toEqual([`SIGTERM ${server}`])
+})
+
 test('a task of Vecdo Bot, which reads its answers, waits for no user', async () => {
   const made = setup()
   const { store, computer, make, pass } = made
@@ -815,11 +1193,7 @@ test('a simulator that a task booted is shut down, and one of the user never', a
   const { computer, make, pass, log } = made
   const task = made.task()
   task.begin()
-  const boots = (id: string, mark: string | null) => {
-    computer.booted.push({ id, name: 'iPhone 18', mark })
-    return computer.start('/Library/Developer/launchd_sim', { simulator: true, shows: false })
-  }
-  const its = boots('SIM-1', task.mark)
+  const its = computer.boots('SIM-1', task.mark)
   const inIt = computer.start('/Library/Developer/SpringBoard', { parent: its, mark: task.mark, cores: 1 })
   make()
   task.ends()
@@ -845,8 +1219,7 @@ test('a simulator that a task booted is shut down, and one of the user never', a
   const both = setup()
   const [first, second] = [both.task(), both.task('The app', { projectId: both.project('app') })]
   first.begin()
-  both.computer.booted.push({ id: 'SIM-3', name: 'iPhone 18', mark: first.mark })
-  const its3 = both.computer.start('/Library/Developer/launchd_sim', { simulator: true, shows: false })
+  const its3 = both.computer.boots('SIM-3', first.mark)
   const app = both.computer.start('/Library/Developer/App', { parent: its3, mark: second.mark })
   both.make()
   first.ends()
@@ -862,8 +1235,7 @@ test('a simulator that a task booted is shut down, and one of the user never', a
   before.begin()
   before.ends()
   await late.pass(HOUR)
-  late.computer.booted.push({ id: 'SIM-4', name: 'iPhone 18', mark: before.mark })
-  late.computer.start('/Library/Developer/launchd_sim', { simulator: true, shows: false })
+  late.computer.boots('SIM-4', before.mark)
   late.make()
   await late.pass(6 * HOUR)
   expect(late.computer.done).toEqual([])
@@ -872,8 +1244,7 @@ test('a simulator that a task booted is shut down, and one of the user never', a
   const users = setup()
   const other = users.task()
   other.begin()
-  users.computer.booted.push({ id: 'SIM-2', name: 'iPhone 18', mark: null })
-  const root = users.computer.start('/Library/Developer/launchd_sim', { simulator: true, shows: false })
+  const root = users.computer.boots('SIM-2', null)
   users.computer.start('/Library/Developer/App', { parent: root, mark: other.mark })
   users.make()
   other.ends()
@@ -885,7 +1256,7 @@ test('a simulator that a task booted is shut down, and one of the user never', a
 
 test('before the folders of a task go, what works in them ends, whatever the clock says', async () => {
   const { store, computer, task, server, make, pass, log } = left()
-  const watcher = task.leaves(NODE, { folder: `${task.path}/apps/web` })
+  const watcher = task.leaves(NODE, { folder: join(task.path, 'apps', 'web') })
   const atWork = task.leaves('/usr/bin/python3', { cores: 1 })
   const elsewhere = task.leaves(NODE, { listens: [3000], folder: '/tmp/try' })
   const kept = task.leaves(NODE, { listens: [3001], keep: true })
@@ -913,6 +1284,130 @@ test('before the folders of a task go, what works in them ends, whatever the clo
   expect(computer.done).toHaveLength(length)
 })
 
+test('a database in the folders goes with them, unless what asks it is used or kept', async () => {
+  const goes = async (more: Parameters<ReturnType<ReturnType<typeof setup>['task']>['leaves']>[1], isUsed = false) => {
+    const made = left()
+    const { store, computer, task, server, make, pass } = made
+    const databases = [
+      task.leaves(POSTGRES, { listens: [5433] }),
+      // With its socket in the folder, which goes too.
+      task.leaves('/opt/homebrew/bin/redis-server', { listens: [6380] }),
+    ]
+    computer.sockets.add(databases[1] as number)
+    // The server of another task of its project, in which nobody works now.
+    const other = made.add('A page')
+    other.begin()
+    const its = other.leaves(NODE, { listens: [3000], ...more })
+    other.ends()
+    if (isUsed) computer.use(its, computer.start('/usr/bin/curl'))
+    const behind = make()
+    task.ends()
+    const over = behind.leaves(store.getWorkspace(task.id))
+    await pass(20_000)
+    await over
+    expect(computer.done[0]).toBe(`SIGTERM ${server}`)
+    expect(computer.all.has(its)).toBe(true)
+    vi.useRealTimers()
+    return databases.filter((id) => computer.done.includes(`SIGTERM ${id}`)).length
+  }
+  // Its files are gone in a moment, so it does not wait for what rests.
+  expect(await goes({})).toBe(2)
+  expect(await goes({}, true)).toBe(0)
+  expect(await goes({ keep: true })).toBe(0)
+  expect(await goes({ cores: 1 })).toBe(0)
+})
+
+test('a page in the browser of the app, which shows the task that goes, keeps none of it', async () => {
+  const { store, shown, computer, task, server, make, pass } = left()
+  const network = computer.start('/Applications/Vecdo.app/Contents/Frameworks/Vecdo Helper', { parent: APP })
+  for (const to of [ENGINE, server]) computer.use(to, network)
+  shown.add(task.chatId)
+  const behind = make()
+  task.ends()
+  const over = behind.leaves(store.getWorkspace(task.id))
+  await pass(20_000)
+  await over
+  expect(computer.done).toEqual([`SIGTERM ${server}`])
+})
+
+test('what is left of a task that was deleted ends too, once nobody uses it', async () => {
+  const made = left()
+  const { store, computer, task, server, make, pass, log } = made
+  const folder = join(tmpdir(), 'try')
+  const elsewhere = task.leaves(NODE, { listens: [3000], folder })
+  const database = task.leaves(POSTGRES, { listens: [5433], folder })
+  const kept = task.leaves(NODE, { listens: [3001], folder, keep: true })
+  const first = make()
+  task.ends()
+  await pass(MINUTE)
+  // Somebody else began this one after the end of its work, with its mark.
+  const later = task.leaves(NODE, { listens: [3002], folder })
+  const curl = computer.start('/usr/bin/curl')
+  computer.use(server, curl)
+  const over = first.leaves(store.getWorkspace(task.id))
+  await pass(20_000)
+  await over
+  expect(computer.done).toEqual([])
+  const other = made.add('The tests')
+  other.begin()
+  store.deleteWorkspace(task.id)
+  await pass(3 * MINUTE)
+  expect(computer.done).toEqual([])
+  // Nobody else needs what is only its own.
+  await pass(6 * MINUTE)
+  expect(computer.done).toEqual([`SIGTERM ${elsewhere}`])
+  computer.ends(curl)
+  // Also for the next engine.
+  await first.close()
+  make()
+  await pass(10 * MINUTE)
+  expect(computer.done).toEqual([`SIGTERM ${elsewhere}`, `SIGTERM ${server}`])
+  // Its database stays for the others of its project, and for what may ask it and goes on.
+  other.ends()
+  await pass(3 * HOUR)
+  expect(computer.done).toHaveLength(2)
+  for (const id of [kept, later]) {
+    expect(computer.all.has(id)).toBe(true)
+    computer.ends(id)
+  }
+  // Nobody had used these either, all that time.
+  await pass(7 * MINUTE)
+  expect(computer.done.slice(2)).toEqual([`SIGTERM ${database}`])
+  // Its log went with it, and no chat of another one hears of it.
+  expect(log()).toEqual([])
+  expect(other.told()).toEqual([])
+})
+
+test('when a whole project was removed, what its tasks left ends after that', async () => {
+  const made = setup()
+  const { store, computer, make, pass } = made
+  const projectId = made.project('blog')
+  const [task, other] = [made.task('The API', { projectId }), made.task('A page', { projectId })]
+  for (const one of [task, other]) one.begin()
+  const folder = join(tmpdir(), 'try')
+  const database = task.leaves(POSTGRES, { listens: [5433], folder })
+  const server = other.leaves(NODE, { listens: [3000], folder })
+  const beside = computer.start(NODE, { listens: [4000], folder: join('/dev', 'blog') })
+  make()
+  for (const one of [task, other]) one.ends()
+  for (const one of [task, other]) store.deleteWorkspace(one.id)
+  store.removeProject(projectId)
+  await pass(12 * MINUTE)
+  expect(computer.done).toEqual([`SIGTERM ${server}`, `SIGTERM ${database}`])
+  expect(computer.all.has(beside)).toBe(true)
+})
+
+test('a program whose chat this Vecdo never had is left alone', async () => {
+  const { computer, task, marks, make, pass } = left()
+  const stranger = computer.start(NODE, { listens: [3000], folder: task.path, ...{ mark: null } })
+  const nobody = Object.values(marks.of(randomUUID()))[0] ?? null
+  Object.assign(computer.all.get(stranger) ?? {}, { mark: nobody })
+  make()
+  task.ends()
+  await pass(6 * HOUR)
+  expect(computer.all.has(stranger)).toBe(true)
+})
+
 test('what ends already gets nothing more from somebody else who wants its end', async () => {
   const { store, computer, task, server, make, pass, log } = left(setup(), { deaf: ['SIGTERM'] })
   const behind = make()
@@ -920,15 +1415,15 @@ test('what ends already gets nothing more from somebody else who wants its end',
   const both = [0, 1].map(() => behind.leaves(store.getWorkspace(task.id)))
   await pass(20_000)
   await Promise.all(both)
-  expect(computer.done).toEqual([`SIGTERM ${server}`, `SIGTERM ${server}`, `SIGKILL ${server}`])
+  expect(computer.done).toEqual([`SIGTERM ${server}`, `SIGKILL ${server}`])
   expect(log()).toHaveLength(1)
 })
 
 test('what all of a project use does not end with the folders of one task while another one goes on', async () => {
   const made = left()
   const { store, states, computer, task, server, make, pass } = made
-  const database = task.leaves('/opt/pg/bin/postgres', { listens: [5433] })
-  const emulator = task.leaves('/sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64', { listens: [5554] })
+  const database = task.leaves(POSTGRES, { listens: [5433] })
+  const emulator = task.leaves(EMULATOR, { listens: [5554] })
   const other = made.add('The tests')
   const elsewhere = made.add('A page', { projectId: made.project('blog') })
   const behind = make()
@@ -947,9 +1442,27 @@ test('what all of a project use does not end with the folders of one task while 
   states.set(other.chatId, { is: 'watched', until: Date.now() + 10 * MINUTE } as unknown as TaskState)
   await goes()
   expect(computer.done).toHaveLength(1)
-  states.clear()
+  // One that is archived goes on with nothing, whatever it waits for.
+  store.archiveWorkspace(other.id, Date.now())
   await goes()
   expect(computer.done.toSorted()).toEqual([server, database, emulator].map((id) => `SIGTERM ${id}`).toSorted())
+})
+
+test('where nobody can tell how busy something is, it goes on also without its folders', async () => {
+  const { store, computer, task, make, pass } = left()
+  const behind = make()
+  task.ends()
+  // Two looks at once say nothing of what was between them, like where the clock stands still.
+  const at = Date.now()
+  const { programs } = computer.computer
+  computer.computer.programs = async () => {
+    const said = await programs()
+    return said && { ...said, at }
+  }
+  const over = behind.leaves(store.getWorkspace(task.id))
+  await pass(20_000)
+  await over
+  expect(computer.done).toEqual([])
 })
 
 test('an archive never fails for it, and takes no more than some seconds', async () => {

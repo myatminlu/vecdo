@@ -7,7 +7,8 @@ import type { Around, Marked, Marks } from './program-marks.ts'
 
 // Which programs a task left running, and which of these are never stopped, whatever the clock says (left-behind.ts).
 // Nothing here looks at the computer or ends anything: it only judges what was seen at one moment. Where it cannot tell
-// for sure, a program stays. What is known by its name is only ever a reason to leave something, or what it is called.
+// for sure, a program stays. What is known by its name is only ever a reason to leave something, or what it is called, but
+// for an emulator and a browser without a window: these have nothing to do of their own once nobody is connected to them.
 
 /** All that was seen at one moment. */
 export interface Seen {
@@ -28,14 +29,16 @@ export interface Tree {
 }
 
 /**
- * Why a tree stays. `foreign`: somebody else started it, or a part of it. `unknown`: the system did not say all of it.
- * `system`: the system keeps it running. `terminal`, `window`: somebody may sit before it. `kept`: its agent was told to
- * keep it. `machine`: what containers run in, the shells of others, or `adb`, which all share. `elsewhere`: it does not
- * work where tasks do, so it was set up for the user. `data`: what is in it would be gone with its end. `job`: nobody can
- * connect to it, so it may be at work and end by itself.
+ * Why a tree stays. `foreign`: somebody else started it. `guest`: somebody else has a part in it, which may end before it
+ * does. `unknown`: the system did not say all of it. `system`: the system keeps it running. `terminal`, `window`: somebody
+ * may sit before it. `kept`: its agent was told to keep it. `machine`: what containers run in, the shells of others, or
+ * `adb`, which all share. `elsewhere`: it does not work where tasks do, so it was set up for the user. `data`: what is in
+ * it would be gone with its end. `socket`: a database that is also asked by a socket in a folder, where nobody sees who
+ * was there for a moment. `job`: nobody can connect to it, so it may be at work and end by itself.
  */
 export type Stays =
   | 'foreign'
+  | 'guest'
   | 'unknown'
   | 'system'
   | 'terminal'
@@ -44,6 +47,7 @@ export type Stays =
   | 'machine'
   | 'elsewhere'
   | 'data'
+  | 'socket'
   | 'job'
 
 /** What containers run in with the command for them, and what keeps the shells of others. */
@@ -53,12 +57,21 @@ const MACHINE =
 const TUNNEL =
   /^(cloudflared|ngrok|ssh|autossh|sshd.*|mosh.*|tailscaled?|bore|frpc|zrok|devtunnel|chisel|wstunnel|gost|kubectl)$/i
 export const isTunnel = (name: string): boolean => TUNNEL.test(name)
+/** What keeps data, by the whole names of their servers: what only talks to one, like `mysqldump`, is at work. */
 const DATABASE =
-  /^(postgres|postmaster|mysqld.*|mariadbd.*|mongo[ds]|redis-server|valkey-server|memcached|clickhouse.*|cockroach|etcd|influxd.*|surreal|minio|beam\.smp)$/i
+  /^(postgres|postmaster|mysqld(-debug)?|mariadbd|mongo[ds]|redis-server|valkey-server|memcached|clickhouse(-server)?|cockroach|etcd|influxd|surreal|minio)$/i
+export const isNamedDatabase = (one: Pick<Running, 'file'>): boolean => DATABASE.test(fileName(one))
 /** A browser. One that began by itself and has no window is one whose agent is gone. */
 const BROWSER = /^(google chrome.*|chrome|chromium.*|chrome-headless-shell|headless_shell|firefox.*|microsoft edge.*)$/i
 /** What keeps every device and emulator of Android connected, whoever uses them. It takes next to nothing. */
 const ADB = /^adb$/
+
+/**
+ * The ports at which everybody knows what has its data only in the memory: LocalStack, Temporal while somebody develops, a
+ * chain of Ethereum for tests, Jupyter, which takes the next one where one is taken, and the accounts of Firebase.
+ */
+const IN_MEMORY = [4566, 7233, 8545, 8888, 8889, 8890, 8891, 8892, 9099]
+export const isInMemory = (ports: readonly number[]): boolean => ports.some((port) => IN_MEMORY.includes(port))
 
 const fileName = ({ file }: Pick<Running, 'file'>) => file.replace(/^.*\//s, '')
 
@@ -122,8 +135,18 @@ export const isShared = (tree: Tree, { abroad }: Around): boolean =>
   !isIdleAnyway(tree) && tree.all.some((one) => abroad.has(one.id) || isTunnel(fileName(one)))
 
 /** What keeps data, by its name or by the port at which everybody knows it, also when it runs in something like Java. */
-export const isDatabase = ({ all }: Tree, { listens }: Around): boolean =>
-  all.some((one) => DATABASE.test(fileName(one)) || isKnownInside(listens.get(one.id) ?? []))
+const hasData = (one: Running, { listens }: Around) => isNamedDatabase(one) || isKnownInside(listens.get(one.id) ?? [])
+export const isDatabase = ({ all }: Tree, around: Around): boolean => all.some((one) => hasData(one, around))
+/** Whether others connect to something in it that is no database, like a web server. */
+const servesMore = ({ all }: Tree, around: Around) =>
+  all.some((one) => around.listens.has(one.id) && !hasData(one, around))
+
+/**
+ * Whether it may ask a database of its project, also where it is not connected to it at the moment: a pool lets its
+ * connections go after some seconds. What keeps data itself does not, nor what only runs the apps of others.
+ */
+export const mayAsk = (tree: Tree, around: Around): boolean =>
+  !isIdleAnyway(tree) && !ADB.test(fileName(tree.top)) && (!isDatabase(tree, around) || servesMore(tree, around))
 
 /** Whether all tasks of a project may use it, like its database or an emulator. */
 export const isOfProject = (tree: Tree, around: Around): boolean => isEmulator(tree) || isDatabase(tree, around)
@@ -149,7 +172,8 @@ export function whyItStays(
   const ofTask = new Set<number>()
   for (const one of tree.all) {
     const is = markOf(one, marks)
-    if (!one.own) return 'foreign'
+    const ofOthers = one === tree.top ? 'foreign' : 'guest'
+    if (!one.own) return ofOthers
     if (!is) return 'unknown'
     if (is.bySystem) return 'system'
     if (is.terminal) return 'terminal'
@@ -160,16 +184,19 @@ export function whyItStays(
     // Of another chat, or of another Vecdo, but of one that the task itself started, like for a test.
     const isBelow = ofTask.has(one.parent)
     const chatId = is.mark === null ? null : chatOf(is.mark)
-    if (is.mark !== null && chatId !== tree.chatId && !(chatId === null && isBelow)) return 'foreign'
+    if (is.mark !== null && chatId !== tree.chatId && !(chatId === null && isBelow)) return ofOthers
     // It shows with what it began, which has no mark. What started it may have left that out, like turbo does. But what
     // takes orders may have started it for somebody else, like the daemon of pm2, and then mostly when nobody worked here.
-    if (is.mark === null && is.shows && !(isBelow && isFromTurn(one.started))) return 'foreign'
+    if (is.mark === null && is.shows && !(isBelow && isFromTurn(one.started))) return ofOthers
     if (is.mark !== null || isBelow) ofTask.add(one.id)
     const counts = one === tree.top || around.listens.has(one.id) || (is.shows && is.mark === null)
     if (counts && !(one.folder && isPlace(one.folder))) return 'elsewhere'
   }
-  const serves = tree.all.some(({ id }) => around.listens.has(id)) || isDatabase(tree, around) || isIdleAnyway(tree)
-  return serves ? null : 'job'
+  const hasPort = tree.all.some(({ id }) => around.listens.has(id))
+  const hasSocket = tree.all.some((one) => around.sockets.has(one.id) && hasData(one, around))
+  if (!hasPort && !hasSocket && !isIdleAnyway(tree)) return 'job'
+  if (tree.all.some(({ id }) => isInMemory(around.listens.get(id) ?? []))) return 'data'
+  return hasSocket && !servesMore(tree, around) ? 'socket' : null
 }
 
 /**

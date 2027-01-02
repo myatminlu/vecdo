@@ -5,9 +5,11 @@ import {
   isDatabase,
   isEmulator,
   isIdleAnyway,
+  isNamedDatabase,
   isOfProject,
   isShared,
   markOf,
+  mayAsk,
   type Named,
   namedIn,
   type Seen,
@@ -36,6 +38,10 @@ export interface Left {
   shared: boolean
   /** All tasks of its project may use it, like a database, and not only its own. */
   ofProject: boolean
+  /** A database, or something with one: what it has is asked for also by what is not connected to it at the moment. */
+  isBase: boolean
+  /** It may be what asks such a one, like a web server. */
+  asks: boolean
   /**
    * How many processors it kept busy since the look before, and 0 for what has nothing that it could be at. `null`: nobody
    * can tell yet.
@@ -138,14 +144,17 @@ export class LeftPrograms {
     }
   }
 
-  /** The folders in which somebody else runs a server, like the user in a terminal. `null`: nobody can tell. */
+  /**
+   * The folders in which somebody else runs a server, like the user in a terminal. `null`: nobody can tell. A database
+   * needs nothing that a task left, and some, like Redis, write over their environment, so that one of a task looks as if
+   * it was of somebody else.
+   */
   async servers(): Promise<ReadonlySet<string> | null> {
     const { eyes, computer, marks: ofVecdo } = this.#parts
     const [marks, programs, around] = await Promise.all([eyes.marks(), computer.programs(), eyes.around()])
     if (!marks || !programs?.placed || !around) return null
-    const others = programs.all.filter(
-      (one) => around.listens.has(one.id) && ofVecdo.chatOf(markOf(one, marks)?.mark ?? null) === null,
-    )
+    const serving = programs.all.filter((one) => around.listens.has(one.id) && !isNamedDatabase(one))
+    const others = serving.filter((one) => ofVecdo.chatOf(markOf(one, marks)?.mark ?? null) === null)
     return new Set(others.flatMap(({ folder }) => folder ?? []))
   }
 
@@ -156,16 +165,17 @@ export class LeftPrograms {
       isPlace: (folder: string) => this.#parts.isPlace(chatId, folder),
       isFromTurn: (started: number) => this.#parts.isFromTurn(chatId, started),
     }
-    const isData = isDatabase(tree, seen.around)
+    const isBase = isDatabase(tree, seen.around)
     return {
       ...{ key: `program ${top.id}`, startedAt: top.started, chatId, folder: top.folder },
       ...{ named: namedIn(tree, seen.around), stays: whyItStays(tree, seen, marks.chatOf, work) },
       ...{ shared: isShared(tree, seen.around), ofProject: isOfProject(tree, seen.around) },
+      ...{ isBase, asks: mayAsk(tree, seen.around) },
       cores: isIdleAnyway(tree) ? 0 : seen.busy && all.reduce((sum, { id }) => sum + (seen.busy?.get(id) ?? 0), 0),
       ports: all.flatMap(({ id }) => seen.around.listens.get(id) ?? []),
       words: isEmulator(tree) ? WITH_EMULATOR : [],
       ...{ ids: new Set(all.map(({ id }) => id)), users: usersOf(tree, seen) },
-      end: (may, soon) => this.#endTree(tree, isData, may, soon === true),
+      end: (may, soon) => this.#endTree(tree, isBase, may, soon === true),
     }
   }
 
@@ -182,7 +192,7 @@ export class LeftPrograms {
     const chats = new Set(all.filter(({ id }) => inside.has(id)).map((one) => markOf(one, marks)?.mark ?? null))
     const users = new Set(around.uses.filter(({ to, by }) => inside.has(to) && !inside.has(by)).map(({ by }) => by))
     const found = roots.length > 0 ? ((await eyes.simulators()) ?? []) : []
-    return found.flatMap(({ id, mark }): Left[] => {
+    return found.flatMap(({ id, mark, keep }): Left[] => {
       const chatId = ofVecdo.chatOf(mark)
       if (chatId === null) return []
       // With several nobody can tell which programs are in which, so all of them count for each.
@@ -193,7 +203,8 @@ export class LeftPrograms {
         {
           ...{ key: `simulator ${id}`, startedAt: Math.min(...roots.map(({ started }) => started)), chatId },
           ...{ named: [{ name: 'a simulator of Apple', ports: [] }], folder: null, shared: false, ofProject: true },
-          ...{ stays: !isOwn ? 'unknown' : isShown ? 'window' : null, cores: 0, ports: [], words: WITH_SIMULATOR },
+          ...{ stays: !isOwn ? 'unknown' : keep ? 'kept' : isShown ? 'window' : null, cores: 0, ports: [] },
+          ...{ words: WITH_SIMULATOR, isBase: false, asks: false },
           ...{ ids: new Set<number>(), users: isShared ? new Set([...users, 0]) : users },
           end: async (may) => {
             if (!may()) return null
@@ -208,18 +219,20 @@ export class LeftPrograms {
   }
 
   /**
-   * Ends a tree: politely the first program, which ends what it started, then each of them by itself, and then for sure,
-   * but never what has data (`isData`), which may still write. An emulator keeps its state first, which takes a while.
+   * Ends a tree: politely the first program, which ends what it started, then each of the others by itself, and then for
+   * sure, but never what has data (`isBase`) or an emulator, which may still write. The first one is asked only once,
+   * because many take a second time as an order to end at once. An emulator keeps its state first, which takes a while.
    */
-  async #endTree(tree: Tree, isData: boolean, may: () => boolean, soon: boolean): Promise<boolean | null> {
+  async #endTree(tree: Tree, isBase: boolean, may: () => boolean, soon: boolean): Promise<boolean | null> {
     const { politeMs, endsMs, emulatorMs } = this.#parts.times
     const upTo = (ms: number, mostMs = SOON_MS) => (soon ? Math.min(ms, mostMs) : ms)
     if (!(await this.#signal([tree.top], 'SIGTERM', may))) return null
     const firstMs = isEmulator(tree) ? upTo(emulatorMs, SOON_EMULATOR_MS) : upTo(politeMs)
     if (await this.#areGone(tree.all, firstMs)) return true
-    await this.#signal(tree.all, 'SIGTERM')
+    await this.#signal(tree.all.slice(1), 'SIGTERM')
     if (await this.#areGone(tree.all, upTo(endsMs))) return true
-    if (!isData) await this.#signal(tree.all, 'SIGKILL')
+    if (isBase || isEmulator(tree)) return false
+    await this.#signal(tree.all, 'SIGKILL')
     return this.#areGone(tree.all, LAST_MS)
   }
 

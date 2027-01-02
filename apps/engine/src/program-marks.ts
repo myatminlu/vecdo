@@ -14,8 +14,10 @@ import { isWindows, realPath, systemProgram } from './platform.ts'
 
 /** Whose work a program is of: `<whose data>:<chat>`. Its name has none of the words by which CLIs leave something out. */
 export const TASK_MARK = 'VECDO_TASK'
-/** What an agent gives a program that the user wants to keep, as `VECDO_KEEP=1`: Vecdo never stops it by itself. */
+/** What an agent gives something that the user wants to keep, as `VECDO_KEEP=1`: Vecdo never stops it by itself. */
 export const KEEP_MARK = 'VECDO_KEEP'
+/** Whether what stands behind `VECDO_KEEP=` asks for that. */
+export const isKept = (value: string): boolean => !['', '0'].includes(value)
 /** What stands before a variable that `simctl boot` hands on to a simulator of Apple. */
 const FOR_SIMULATOR = 'SIMCTL_CHILD_'
 
@@ -75,6 +77,8 @@ export interface Around {
   abroad: Set<number>
   /** The programs with a window, or with a sign of their own on the screen. */
   windows: Set<number>
+  /** The programs that are also asked by a socket in a folder, where a short visit leaves no trace, unlike at a port. */
+  sockets: Set<number>
 }
 export interface Use {
   to: number
@@ -86,6 +90,7 @@ export interface MarkedSimulator {
   id: string
   name: string
   mark: string | null
+  keep: boolean
 }
 
 /** How the engine sees and ends what was left, which the tests replace. `null`: nobody can tell, never that nothing is. */
@@ -106,13 +111,6 @@ export interface MarkEyes {
 
 const quick = { ms: 8_000 }
 const orNull = <T>(ask: Promise<T>): Promise<T | null> => ask.catch(() => null)
-
-/** What a program of the system says. Each of these always has something to tell, so nothing at all is no answer. */
-async function told(file: string, args: string[]): Promise<string> {
-  const out = await said(file, args, quick)
-  if (out.trim() === '') throw new Error(`${file} said nothing`)
-  return out
-}
 
 const numbersOf = (text: string) => [...text.matchAll(/\bpid=(\d+)/g)].map(([, id]) => Number(id))
 
@@ -173,7 +171,8 @@ const endedAt = (found: Iterable<RegExpExecArray>, base: number): Set<number> =>
  * Asks macOS for the marks of all programs of the user at one moment, in less than a hundredth of a second. The calls are
  * those of `OWN` in computer-look.ts, with getsid (310) and sysctl (202) for what a program was started with
  * (KERN_PROCARGS2, 49): the number of its words, its file, its words and then its environment. Where that is missing,
- * macOS keeps it back. What launchd started itself is in its session, 1.
+ * macOS keeps it back. A program that gives itself a longer title writes it over some of both, so what is to be kept is
+ * looked for in all of it. What launchd started itself is in its session, 1.
  */
 const MARKS = `my ($max, $length, @most) = ("\\0" x 4, pack('Q', 4), 1, 8);
 my $which = pack 'i2', @most;
@@ -195,12 +194,12 @@ for my $id (unpack 'i*', substr $list, 0, $bytes) {
     my $words = unpack 'i', $all;
     $all = substr $all, 4;
     $all =~ s/^[^\\0]*\\0+//;
-    my @all = split /\\0/, $all, -1;
-    splice @all, 0, $words;
-    for (@all) {
+    my $at = 0;
+    for (split /\\0/, $all, -1) {
+      $keep = 1 if /^${KEEP_MARK}=[^0]/;
+      next if $at++ < $words;
       $shows = 1 if /^[A-Za-z_]\\w*=/;
       $mark = $1 if /^${TASK_MARK}=([\\w:-]{1,120})\\z/;
-      $keep = 1 if /^${KEEP_MARK}=[^0]/;
     }
   }
   my $has = $terminal != 0 && $terminal != 0xffffffff;
@@ -238,7 +237,7 @@ export function macTcpIn(out: string): End[] {
  * What `lsof -U -Fpdn` prints: of each socket its own address (`d`), and its name or the address of the other end
  * (`n->…`). Only the end of a server has a name, also for each connection that it took.
  */
-export function macSocketsIn(out: string): Use[] {
+export function macSocketsIn(out: string): Pick<Around, 'uses' | 'sockets'> {
   const named = new Map<string, number[]>()
   const clients: { id: number; to: string }[] = []
   let [id, address] = [0, '']
@@ -250,7 +249,10 @@ export function macSocketsIn(out: string): Use[] {
     else if (line.startsWith('n->')) clients.push({ id, to: value.slice(2) })
     else if (line.startsWith('n/')) named.set(address, [...(named.get(address) ?? []), id])
   }
-  return clients.flatMap(({ id, to }) => (named.get(to) ?? []).map((of): Use => ({ to: of, by: id })))
+  return {
+    uses: clients.flatMap(({ id, to }) => (named.get(to) ?? []).map((of): Use => ({ to: of, by: id }))),
+    sockets: new Set([...named.values()].flat()),
+  }
 }
 
 /** `netstat -anp tcp`, which writes a port after a full stop. Something always listens, or macOS kept the list back. */
@@ -263,6 +265,17 @@ export const macEndedIn = (out: string): Set<number> | null =>
 export function macWindowsIn(out: string): Set<number> {
   const all = [...out.matchAll(/^\s*pid = (\d+)\b.*?\btype="(\w+)"/gm)]
   return new Set(all.filter(([, , type]) => type !== 'BackgroundOnly').map(([, id]) => Number(id)))
+}
+
+/**
+ * Who uses what of a Mac, from what `lsof` says of TCP and of sockets, and `lsappinfo`. Something always listens, some
+ * program always has a socket, and an app always a window: where there is none, it was not said, and nobody can tell.
+ */
+export function macAroundIn(tcp: string, sockets: string, apps: string): Around | null {
+  const [ends, named, windows] = [macTcpIn(tcp), macSocketsIn(sockets), macWindowsIn(apps)]
+  if (ends.length === 0 || sockets.trim() === '' || windows.size === 0) return null
+  const { uses, ...joined } = joinedTcp(ends)
+  return { ...joined, windows, sockets: named.sockets, uses: [...uses, ...named.uses] }
 }
 
 /** The id of a simulator, and nothing else that `simctl` understands, like "all". */
@@ -288,30 +301,28 @@ const mac: MarkEyes = {
   // Nothing of the environment of the engine changes what the script does.
   marks: () => orNull(said(systemProgram('perl'), ['-e', MARKS], { ...quick, env: {} }).then(marksIn)),
   async around() {
-    const lsof = (args: string[]) => told(systemProgram('lsof'), ['-nP', '-a', '-u', String(uid), ...args])
+    const lsof = (args: string[]) => said(systemProgram('lsof'), ['-nP', '-a', '-u', String(uid), ...args], quick)
     const all = await orNull(
       Promise.all([
-        lsof(['-iTCP', '-sTCP:LISTEN,ESTABLISHED', '-Fpn']).then(macTcpIn),
-        lsof(['-U', '-Fpdn']).then(macSocketsIn),
-        told(systemProgram('lsappinfo'), ['list']).then(macWindowsIn),
+        lsof(['-iTCP', '-sTCP:LISTEN,ESTABLISHED', '-Fpn']),
+        lsof(['-U', '-Fpdn']),
+        said(systemProgram('lsappinfo'), ['list'], quick),
       ]),
     )
-    // Something always listens, and an app always has a window: where there is none, it was not said.
-    if (!all || all[0].length === 0 || all[2].size === 0) return null
-    const [tcp, sockets, windows] = all
-    const { uses, ...joined } = joinedTcp(tcp)
-    return { ...joined, uses: [...uses, ...sockets], windows }
+    return all && macAroundIn(...all)
   },
-  ended: () => orNull(told(systemProgram('netstat'), ['-anp', 'tcp']).then(macEndedIn)),
+  ended: () => orNull(said(systemProgram('netstat'), ['-anp', 'tcp'], quick).then(macEndedIn)),
   async simulators() {
     const simctl = (args: string[]) => said(systemProgram('xcrun'), ['simctl', ...args], quick)
     const found = await orNull(simctl(['list', 'devices', 'booted', '--json']).then(simulatorIdsIn))
     if (!found) return null
     return Promise.all(
       found.map(async (one) => {
-        // One without this variable says nothing, or that there is none.
-        const mark = (await simctl(['getenv', one.id, TASK_MARK]).catch(() => '')).trim()
-        return { ...one, mark: A_MARK.test(mark) ? mark : null }
+        // One without a variable says nothing, or that there is none.
+        const of = async (name: string) => (await simctl(['getenv', one.id, name]).catch(() => '')).trim()
+        const mark = await of(TASK_MARK)
+        if (!A_MARK.test(mark)) return { ...one, mark: null, keep: false }
+        return { ...one, mark, keep: isKept(await of(KEEP_MARK)) }
       }),
     )
   },
@@ -353,7 +364,7 @@ export function linuxMarkIn(
     over: /^[ZXx]/.test(fields[0] ?? ''),
     mark: A_MARK.test(of(TASK_MARK)) ? of(TASK_MARK) : null,
     shows: env.some((each) => /^[A-Za-z_]\w*=/.test(each)),
-    keep: !['', '0'].includes(of(KEEP_MARK)),
+    keep: isKept(of(KEEP_MARK)),
     terminal: terminal !== 0,
     bySystem: unit.endsWith('.service') && unit !== ownUnit && !/^user@\d+\.service$/.test(unit),
     simulator: false,
@@ -381,21 +392,30 @@ export const linuxEndedIn = (out: string): Set<number> | null =>
 const SCREEN = /\.X11-unix\/X\d+$|\/wayland-\d+$/
 
 /** `ss -xanpH`: both ends of a connection have a number, and that of a server has a name. */
-export function linuxSocketsIn(out: string): Pick<Around, 'uses' | 'windows'> {
+export function linuxSocketsIn(out: string): Pick<Around, 'uses' | 'windows' | 'sockets'> {
   const all = out.split('\n').flatMap((line) => {
     const [, name = '', own = '', other = ''] =
       /^u_\w+\s+\S+\s+\d+\s+\d+\s+(.*?)\s+(\d+)\s+\S.*?\s+(\d+)(?:\s+users:\(.*)?\s*$/.exec(line.trim()) ?? []
     return own ? [{ name: name === '*' ? '' : name, own, other, ids: numbersOf(line) }] : []
   })
   const byNumber = new Map(all.map((one) => [one.own, one]))
-  const [uses, windows] = [[] as Use[], new Set<number>()]
+  const [uses, windows, sockets] = [[] as Use[], new Set<number>(), new Set<number>()]
   for (const { name, other, ids } of all) {
+    if (name) for (const id of ids) sockets.add(id)
     if (!name || other === '0') continue
     const clients = byNumber.get(other)?.ids ?? []
     if (SCREEN.test(name)) for (const id of clients) windows.add(id)
     for (const to of ids) for (const by of clients.length > 0 ? clients : [0]) uses.push({ to, by })
   }
-  return { uses, windows }
+  return { uses, windows, sockets }
+}
+
+/** Who uses what of a Linux, from what `ss` says of TCP and of sockets, of which there are always some, as on a Mac. */
+export function linuxAroundIn(tcp: string, sockets: string): Around | null {
+  const ends = linuxTcpIn(tcp)
+  if (ends.length === 0 || sockets.trim() === '') return null
+  const [{ uses, ...joined }, named] = [joinedTcp(ends), linuxSocketsIn(sockets)]
+  return { ...joined, ...named, uses: [...uses, ...named.uses] }
 }
 
 async function linuxMarks(): Promise<Map<number, Marked>> {
@@ -423,11 +443,9 @@ const linux: MarkEyes = {
   signal,
   marks: () => orNull(linuxMarks()),
   async around() {
-    const ss = (args: string) => told(systemProgram('ss'), [args])
-    const all = await orNull(Promise.all([ss('-tanpH').then(linuxTcpIn), ss('-xanpH').then(linuxSocketsIn)]))
-    if (!all || all[0].length === 0) return null
-    const { uses, ...joined } = joinedTcp(all[0])
-    return { ...joined, uses: [...uses, ...all[1].uses], windows: all[1].windows }
+    const ss = (args: string) => said(systemProgram('ss'), [args], quick)
+    const all = await orNull(Promise.all([ss('-tanpH'), ss('-xanpH')]))
+    return all && linuxAroundIn(...all)
   },
   // A computer without IPv6 has no second one.
   ended: () =>

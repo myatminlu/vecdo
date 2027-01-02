@@ -7,10 +7,12 @@ import { spawn } from '../src/processes.ts'
 import {
   joinedTcp,
   KEEP_MARK,
+  linuxAroundIn,
   linuxEndedIn,
   linuxMarkIn,
   linuxSocketsIn,
   linuxTcpIn,
+  macAroundIn,
   macEndedIn,
   macSocketsIn,
   macTcpIn,
@@ -132,8 +134,7 @@ TIME-WAIT 0   0          127.0.0.1:3000      127.0.0.1:40102`),
   expect(linux.abroad.size).toBe(0)
 })
 
-test('who is connected by a socket in a folder, where only the server has a name', () => {
-  const mac = macSocketsIn(`p30
+const MAC_SOCKETS = `p30
 f5
 d0xaa
 n/tmp/vecdo/app.sock
@@ -147,20 +148,63 @@ n->0xbb
 p32
 f3
 d0xdd
-n->0xee`)
-  expect(mac).toEqual([{ to: 30, by: 31 }])
+n->0xee`
 
-  const linux =
-    linuxSocketsIn(`u_str LISTEN 0      511    /tmp/app.sock 1001            * 0     users:(("node",pid=30,fd=18))
+const LINUX_SOCKETS = `u_str LISTEN 0      511    /tmp/app.sock 1001            * 0     users:(("node",pid=30,fd=18))
 u_str ESTAB  0      0      /tmp/app.sock 1002            * 1003  users:(("node",pid=30,fd=19))
 u_str ESTAB  0      0                  * 1003            * 1002  users:(("curl",pid=31,fd=5))
 u_str ESTAB  0      0      @/tmp/.X11-unix/X0 1004       * 1005  users:(("Xorg",pid=40,fd=9))
 u_str ESTAB  0      0                  * 1005            * 1004  users:(("code",pid=41,fd=7))
 u_str ESTAB  0      0      /run/user/1000/wayland-0 1006 * 1007
-u_str ESTAB  0      0                  * 1007            * 1006  users:(("foot",pid=42,fd=7))`)
+u_str ESTAB  0      0                  * 1007            * 1006  users:(("foot",pid=42,fd=7))
+u_str ESTAB  0      0      /tmp/db.sock 1008             * 1009  users:(("postgres",pid=50,fd=8))
+u_str ESTAB  0      0                  * 1009            * 1008`
+
+test('who is connected by a socket in a folder, where only the server has a name', () => {
+  // Which programs are asked that way counts too, because of who was there for a moment nothing is left to see.
+  expect(macSocketsIn(MAC_SOCKETS)).toEqual({ uses: [{ to: 30, by: 31 }], sockets: new Set([30]) })
+
+  const linux = linuxSocketsIn(LINUX_SOCKETS)
   expect(linux.uses).toContainEqual({ to: 30, by: 31 })
+  // A program of another user, like of the system, is somebody too.
+  expect(linux.uses).toContainEqual({ to: 50, by: 0 })
+  expect([...linux.sockets]).toEqual([30, 40, 50])
   // What shows its windows through the screen of the user has some.
   expect([...linux.windows]).toEqual([41, 42])
+})
+
+test('where a part of it was not said, nobody can tell who uses what', () => {
+  const tcp = 'p10\nf20\nn*:5173\nf21\nn127.0.0.1:5173->127.0.0.1:61000\np11\nf9\nn127.0.0.1:61000->127.0.0.1:5173'
+  const apps = 'bundleID="com.google.Chrome"\n    pid = 401 type="Foreground" flavor=3'
+  expect(macAroundIn(tcp, MAC_SOCKETS, apps)).toEqual({
+    ...{ listens: new Map([[10, [5173]]]), abroad: new Set(), windows: new Set([401]), sockets: new Set([30]) },
+    uses: [
+      { to: 10, by: 11 },
+      { to: 30, by: 31 },
+    ],
+  })
+  for (const [one, other, third] of [
+    ['', MAC_SOCKETS, apps],
+    [tcp, '\n', apps],
+    [tcp, MAC_SOCKETS, ''],
+    // Nobody has a window, like where nobody is signed in.
+    [tcp, MAC_SOCKETS, apps.replace('Foreground', 'BackgroundOnly')],
+  ] as const)
+    expect(macAroundIn(one, other, third)).toBeNull()
+
+  const ss = `LISTEN 0 511 *:3000 *:* users:(("node",pid=20,fd=18))
+ESTAB 0 0 [::ffff:192.168.1.7]:3000 [::ffff:192.168.1.7]:40100 users:(("node",pid=20,fd=21))
+ESTAB 0 0 192.168.1.7:40100 192.168.1.7:3000 users:(("curl",pid=21,fd=5))`
+  const linux = linuxAroundIn(ss, LINUX_SOCKETS)
+  // An address of IPv4 is the same one where the server takes it by a socket of IPv6.
+  expect(linux?.uses).toEqual([{ to: 20, by: 21 }, ...linuxSocketsIn(LINUX_SOCKETS).uses])
+  expect(linux?.abroad.size).toBe(0)
+  expect([...(linux?.sockets ?? [])]).toEqual([30, 40, 50])
+  for (const [one, other] of [
+    ['', LINUX_SOCKETS],
+    [ss, ''],
+  ] as const)
+    expect(linuxAroundIn(one, other)).toBeNull()
 })
 
 test('where a connection has just ended', () => {
@@ -313,3 +357,21 @@ test('the eyes of this system know a program by its mark, whoever started it, an
   expect(await gone).toEqual([null, 'SIGTERM'])
   await vi.waitFor(async () => expect((await eyes.marks())?.has(pid)).toBe(false), SOON)
 }, 120_000)
+
+test('a long title, which a program writes over what it was started with, hides no wish to keep it', async () => {
+  const eyes = markEyes()
+  if (!eyes) return // on Windows nothing is looked at
+  const marks = marksOf(temporaryFolder())
+  const script = "process.title = 'x'.repeat(500); console.log('has it'); setInterval(() => {}, 1_000)"
+  // Of its words one is left, so macOS counts some of the variables behind them as words.
+  const env = { [KEEP_MARK]: '1', A: 'a', B: 'b', C: 'c', D: 'd', ...marks.of(CHAT) }
+  const child = spawn(process.execPath, ['-e', script, 'a', 'b'], { env, detached: true })
+  onTestFinished(() => void child.kill('SIGKILL'))
+  await once(createInterface({ input: child.stdout }), 'line')
+  const is = await vi.waitFor(async () => {
+    const one = (await eyes.marks())?.get(child.pid ?? 0)
+    return one ?? expect.fail()
+  }, SOON)
+  expect(marks.chatOf(is.mark)).toBe(CHAT)
+  expect(is.keep).toBe(true)
+}, 60_000)

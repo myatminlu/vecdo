@@ -5,6 +5,7 @@ import {
   isOfProject,
   isShared,
   leftSince,
+  mayAsk,
   namedIn,
   type Stays,
   type Tree,
@@ -117,11 +118,12 @@ test('another program that got the number of one that ended has not its mark', (
 test.each<[string, string, Partial<One>, Stays | null]>([
   ['a server', '/opt/homebrew/bin/node', { listens: [5173] }, null],
   ['a server in a folder below', '/opt/homebrew/bin/node', { listens: [5173], folder: '/work/shop/apps/web' }, null],
-  ['a database by its name, also when it only has a socket', '/opt/pg/bin/postgres', {}, null],
+  ['a database at its port', '/opt/pg/bin/postgres', { listens: [5433] }, null],
+  ['what has no port, whatever it is called', '/opt/pg/bin/postgres', {}, 'job'],
   ['a browser without a window', '/work/shop/chrome-headless-shell', {}, null],
   ['an emulator', '/Users/saya/Library/Android/sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64', {}, null],
   ['what nobody can connect to, like a test run or a render', '/opt/homebrew/bin/node', {}, 'job'],
-  ['another user as whom it runs', '/usr/bin/node', { listens: [80], own: false }, 'foreign'],
+  ['another user as whom it runs', '/usr/bin/node', { listens: [80], own: false }, 'guest'],
   ['what the system keeps running', '/usr/bin/node', { listens: [80], bySystem: true }, 'system'],
   ['somebody who sits before its terminal', '/usr/bin/node', { listens: [80], terminal: true }, 'terminal'],
   ['what its agent was told to keep', '/usr/bin/node', { listens: [80], keep: true }, 'kept'],
@@ -131,6 +133,8 @@ test.each<[string, string, Partial<One>, Stays | null]>([
   ['what holds all devices of Android', '/Users/saya/sdk/platform-tools/adb', { listens: [5037] }, 'machine'],
   ['what works elsewhere, so that it was set up', '/usr/bin/node', { listens: [80], folder: '/dev/shop' }, 'elsewhere'],
   ['a folder that the system does not say', '/usr/bin/node', { listens: [80], folder: null }, 'elsewhere'],
+  ['Jupyter, whose kernels have all only in the memory', '/usr/bin/python3', { listens: [8888] }, 'data'],
+  ['a chain of Ethereum for tests', '/Users/saya/.foundry/bin/anvil', { listens: [8545] }, 'data'],
   ['what began when nobody worked there', '/usr/bin/node', { listens: [80], ...LATER }, 'foreign'],
 ])('%s', (_, file, more, stays) => {
   const { it, leaves, why, trees } = computer()
@@ -142,6 +146,62 @@ test.each<[string, string, Partial<One>, Stays | null]>([
     expect(trees().map(idsOf)).toEqual([[top, one]])
   }
   expect(why()).toBe(stays)
+})
+
+test('only what servers of databases are called says that one has data, never what is only called alike', () => {
+  const of = (file: string, more: Partial<One> = {}) => {
+    const { it, leaves, only, why } = computer()
+    const id = leaves(file, more)
+    if (more.listens === undefined) it.sockets.add(id)
+    return { why: why(), isOfProject: isOfProject(only(), it.seen().around) }
+  }
+  for (const name of ['postgres', 'mysqld', 'mariadbd', 'mongod', 'redis-server', 'clickhouse-server', 'minio'])
+    expect(of(`/opt/homebrew/bin/${name}`, { listens: [61_234] })).toEqual({ why: null, isOfProject: true })
+  // At work, like a copy of a whole database, also when they have a socket of their own.
+  for (const name of ['mysqldump', 'mysqld_safe', 'mongodump', 'mongosh', 'pg_dump', 'redis-cli', 'beam.smp'])
+    expect(of(`/opt/homebrew/bin/${name}`)).toEqual({ why: 'job', isOfProject: false })
+})
+
+test('a database that is also asked by its socket stays, because nobody sees who was there for a moment', () => {
+  const { it, leaves, why } = computer()
+  const database = leaves('/opt/pg/bin/postgres', { listens: [5433] })
+  expect(why()).toBeNull()
+  it.sockets.add(database)
+  expect(why()).toBe('socket')
+  // Also one that has nothing else.
+  Object.assign(it.all.get(database) ?? {}, { listens: [] })
+  expect(why()).toBe('socket')
+
+  // A server that has one beside its port, like for its own parts, is none. Nor is what starts one with its database.
+  const other = computer()
+  const server = other.leaves('/opt/homebrew/bin/node', { listens: [5173] })
+  other.it.sockets.add(server)
+  expect(other.why()).toBeNull()
+  other.it.sockets.add(other.leaves('/opt/pg/bin/postgres', { parent: server, listens: [5433] }))
+  expect(other.why()).toBeNull()
+})
+
+test('what may ask a database without being connected to it at the moment', () => {
+  const of = (file: string, more: Partial<One> = {}, below?: [string, Partial<One>]) => {
+    const { it, leaves, only } = computer()
+    const top = leaves(file, more)
+    if (below) leaves(below[0], { parent: top, ...below[1] })
+    return mayAsk(only(), it.seen().around)
+  }
+  const postgres: [string, Partial<One>] = ['/opt/pg/bin/postgres', { listens: [5433] }]
+  expect(of('/opt/homebrew/bin/node', { listens: [5173] })).toBe(true)
+  expect(of('/opt/homebrew/bin/node')).toBe(true)
+  // A server that began its database itself asks others as well, but what only led to one does not.
+  expect(of('/opt/homebrew/bin/node', { listens: [5173] }, postgres)).toBe(true)
+  expect(of('/bin/sh', {}, postgres)).toBe(false)
+  expect(of(...postgres)).toBe(false)
+  expect(of('/usr/bin/java', { listens: [9200] })).toBe(false)
+  for (const file of [
+    '/work/shop/chrome-headless-shell',
+    '/sdk/platform-tools/adb',
+    '/sdk/emulator/qemu-system-x86_64',
+  ])
+    expect(of(file, { listens: [5554] })).toBe(false)
 })
 
 test('a program with a window stays, with all that belongs to it', () => {
@@ -164,17 +224,22 @@ test('a tree with a part of somebody else stays whole', () => {
     return why()
   }
   expect(part({})).toBeNull()
-  // Of another chat of this Vecdo.
-  expect(part({ mark: OTHER })).toBe('foreign')
+  // Of another chat of this Vecdo. It may end before the rest does.
+  expect(part({ mark: OTHER })).toBe('guest')
   // A Vecdo that the task itself started, like for a test, with what that one's agents run.
   expect(part({ mark: OTHER_VECDO })).toBeNull()
   // What started it left the mark out, like turbo does, while the agent worked. Since then the user may have asked what the
   // task left for something, like the daemon of pm2.
   expect(part({ mark: null })).toBeNull()
-  expect(part({ mark: null, ...LATER })).toBe('foreign')
+  expect(part({ mark: null, ...LATER })).toBe('guest')
   // With the mark it is of the task also later, like a server that starts itself anew when a file changes.
   expect(part({ ...LATER })).toBeNull()
-  expect(part({ mark: null, folder: '/dev/shop' })).toBe('elsewhere')
+  // What serves something elsewhere was set up there, and what left the mark out may have been. What only helps was not.
+  expect(part({ folder: '/dev/shop' })).toBe('elsewhere')
+  expect(part({ mark: null, listens: [], folder: '/dev/shop' })).toBe('elsewhere')
+  expect(part({ listens: [], folder: '/dev/shop' })).toBeNull()
+  // Only the `adb` that all share is left alone, and not one that somebody began for itself.
+  expect(part({ file: '/sdk/platform-tools/adb' })).toBeNull()
 
   // What began with an environment that has no mark did not come from the task, whatever it started later.
   const { leaves, why } = computer()
@@ -185,6 +250,11 @@ test('a tree with a part of somebody else stays whole', () => {
   const above = other.leaves('/opt/homebrew/bin/node', { mark: OTHER_VECDO, listens: [5173] })
   other.leaves('/opt/homebrew/bin/node', { parent: above })
   expect(other.why()).toBe('foreign')
+  // Nor what runs as another user, like by `sudo`, whatever it began.
+  const root = computer()
+  const sudo = root.it.start('/usr/bin/sudo', { own: false })
+  root.leaves('/opt/homebrew/bin/node', { parent: sudo, listens: [80] })
+  expect(root.why()).toBe('foreign')
 })
 
 test('a part of which the system says nothing lets all of it stay', () => {
@@ -243,7 +313,7 @@ test('what all tasks of a project may use: databases, by their names and ports, 
     return isOfProject(only(), it.seen().around)
   }
   expect(of('/opt/homebrew/bin/node', { listens: [5173] })).toBe(false)
-  expect(of('/opt/pg/bin/postgres')).toBe(true)
+  expect(of('/opt/pg/bin/postgres', { listens: [5433] })).toBe(true)
   // Elasticsearch and Kafka are only called java.
   expect(of('/usr/bin/java', { listens: [9200, 9300] })).toBe(true)
   expect(of('/usr/bin/java', { listens: [8080] })).toBe(false)
