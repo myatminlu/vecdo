@@ -183,12 +183,22 @@ interface Now {
 }
 
 /** The composer of a task whose words are kept under the key of its chat, with the voice of the window around it. */
-function Screen({ now, voice, sent }: { now: Now; voice: Voice; sent: (text: string) => void }) {
+function Screen({
+  now,
+  voice,
+  sent,
+  enough,
+}: {
+  now: Now
+  voice: Voice
+  sent: (text: string) => void
+  enough: ReactNode
+}) {
   const [text, setText] = useState('')
   const [draftKey, setChat] = useState('chat:one')
   Object.assign(now, { text, set: setText, chat: setChat })
   const composed = createElement(window_.Composer, {
-    ...{ text, onText: setText, draftKey, placeholder: 'Message', account: null, model: null, left: null },
+    ...{ text, onText: setText, draftKey, placeholder: 'Message', account: null, model: null, left: null, enough },
     onSend: () => {
       sent(text)
       setText('')
@@ -197,7 +207,7 @@ function Screen({ now, voice, sent }: { now: Now; voice: Voice; sent: (text: str
   return createElement(window_.VoiceContext.Provider, { value: voice }, composed)
 }
 
-async function composer(settings: Partial<VoiceSettings> = {}) {
+async function composer(settings: Partial<VoiceSettings> = {}, enough: ReactNode = null) {
   const { VoiceControl } = window_
   const own = engine()
   const openTask = vi.fn()
@@ -213,10 +223,12 @@ async function composer(settings: Partial<VoiceSettings> = {}) {
     ...{ control, settings: { ...VOICE_DEFAULTS, ...settings }, onSettings, onSystemSettings: () => {} },
     onOpenTask: openTask,
   }
-  const holder = await draw(createElement(Screen, { now, voice, sent }))
+  const holder = await draw(createElement(Screen, { now, voice, sent, enough }))
   const box = holder.querySelector('[data-composer]') as HTMLElement
   return {
     ...{ engine: own, control, voice, sent, onSettings, openTask, box },
+    /** Its buttons, in their order. */
+    buttons: () => [...holder.querySelectorAll('button')].map((one) => one.getAttribute('aria-label')),
     text: () => now.text,
     set: (text: string) => act(async () => now.set(text)),
     /** The same composer shows another chat, as the screen of a task does. */
@@ -236,6 +248,13 @@ async function composer(settings: Partial<VoiceSettings> = {}) {
     },
   }
 }
+
+test('no microphone comes into the place of a button that goes with its press, like the one that marks a task as done', async () => {
+  const { buttons } = await composer({}, createElement('button', { type: 'button', 'aria-label': 'Mark as done' }))
+  // All of them stand at the right, so when one goes, only what is left of it moves.
+  const right = ['Mark as done', 'Dictate', 'Talk']
+  expect(buttons().filter((name) => name !== null && right.includes(name))).toEqual(right)
+})
 
 test('what the user says is written where the cursor is, and only they send it', async () => {
   const screen = await composer()

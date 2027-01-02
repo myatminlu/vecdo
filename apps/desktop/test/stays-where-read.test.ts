@@ -1,5 +1,12 @@
 // @vitest-environment jsdom
-import { type ChatEvent, type Decision, STATUS_FENCE, type TurnEvent } from '@vecdo/protocol'
+import {
+  type ChatEvent,
+  type Decision,
+  MARK_DONE,
+  type MarkedDone,
+  STATUS_FENCE,
+  type TurnEvent,
+} from '@vecdo/protocol'
 import { act } from 'react'
 import { afterEach, beforeAll, expect, onTestFinished, test } from 'vitest'
 import type { Task } from '../src/renderer/shell/plan.ts'
@@ -215,3 +222,24 @@ test.each(CHATS)(
     }
   },
 )
+
+test('that a task is marked as done shows at the end, and pulls nobody who went up while it was on its way', async () => {
+  const status = JSON.stringify({ decide: { title: 'Yours', items: [{ text: 'Which colour?', options: ['Blue'] }] } })
+  for (const goesUp of [true, false]) {
+    const { promise, resolve } = Promise.withResolvers<MarkedDone>()
+    const task = taskOf(`list-${++run}`, 'The long list')
+    const { box, below, goes, comes, press } = await shows(task, {
+      ...{ works: false, last: `Built.\n\n\`\`\`${STATUS_FENCE}\n${status}\n\`\`\`` },
+      answers: { 'chat.done': () => promise },
+    })
+    // They read further up, and press it beside the message box. The line of it has Undo.
+    goes(-500)
+    await press(MARK_DONE)
+    if (goesUp) goes(-200)
+    const { scrollTop } = box
+    await act(async () => resolve({ done: [{ id: task.chat.id, at: 9 }], left: [], asks: [] }))
+    await comes({ type: 'notice', text: 'You marked this as done.', enough: { on: true, left: [], pressed: true } })
+    if (goesUp) expect(box.scrollTop).toBe(scrollTop)
+    else expect(below()).toBe(0)
+  }
+})

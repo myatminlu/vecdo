@@ -1,5 +1,5 @@
 import { createInterface } from 'node:readline/promises'
-import { Writable } from 'node:stream'
+import { type Readable, Writable } from 'node:stream'
 import { text } from 'node:stream/consumers'
 import type { Decision } from '@vecdo/protocol'
 
@@ -20,6 +20,32 @@ export async function readAnswer(decision: Decision, signal: AbortSignal): Promi
     for (;;) {
       const typed = await terminal.question('Number or your own words: ', { signal })
       if (typed.trim()) return parseAnswer(decision, typed)
+    }
+  } catch {
+    return null
+  } finally {
+    terminal.close()
+  }
+}
+
+/**
+ * Reads which of the numbered choices above it the user takes. Nothing but one of these numbers takes one, and anything
+ * else is asked again. Enter alone, ctrl+c, ctrl+d and an input that ends take none.
+ */
+export async function readNumber(
+  question: string,
+  count: number,
+  { input, output }: { input: Readable; output: Writable } = { input: process.stdin, output: process.stdout },
+): Promise<number | null> {
+  const terminal = createInterface({ input, output })
+  // A question whose terminal is closed may else wait forever.
+  const closed = new AbortController()
+  terminal.on('close', () => closed.abort())
+  try {
+    for (;;) {
+      const typed = (await terminal.question(question, { signal: closed.signal })).trim()
+      if (!typed) return null
+      if (/^\d+$/.test(typed) && Number(typed) >= 1 && Number(typed) <= count) return Number(typed)
     }
   } catch {
     return null

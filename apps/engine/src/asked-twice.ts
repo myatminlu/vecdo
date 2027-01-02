@@ -9,7 +9,7 @@ import type { Method } from '@vecdo/protocol'
 /** Of these alone the answers are kept: what only looks is looked at anew, and nothing like a secret stays anywhere. */
 const KEPT: ReadonlySet<Method> = new Set([
   ...(['workspace.hide', 'workspace.archive', 'workspace.restore', 'workspace.delete', 'chat.switchMany'] as const),
-  ...(['workspace.archiveMany', 'workspace.restoreMany', 'workspace.deleteMany'] as const),
+  ...(['workspace.archiveMany', 'workspace.restoreMany', 'workspace.deleteMany', 'chat.done', 'chat.notDone'] as const),
 ])
 
 /** So many answers are kept, in memory alone: a client that lost its connection asks soon, and for few. */

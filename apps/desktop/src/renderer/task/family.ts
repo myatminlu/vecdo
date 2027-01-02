@@ -1,8 +1,18 @@
-import { type ArtifactKind, type ChatEvent, letDoLine, type Quote, wentOnLine, writerOf } from '@vecdo/protocol'
+import {
+  type ArtifactKind,
+  type ChatEvent,
+  letDoLine,
+  type Quote,
+  type StatusKind,
+  wentOnLine,
+  writerOf,
+} from '@vecdo/protocol'
 import { shownOf } from '../composer/chips.ts'
+import { isMarked } from '../done/plan.ts'
 import type { Member } from '../shell/lead.ts'
 import type { Read } from '../state/feed.ts'
 import { type HandedOver, handedOverOf } from './delivered.ts'
+import { ENDS_WITH_IT, STAYS_ENDED } from './enough.ts'
 import type { Shown } from './shown.ts'
 import { type Block, seqOf } from './transcript.ts'
 
@@ -11,8 +21,8 @@ import { type Block, seqOf } from './transcript.ts'
 
 /** What happened in a task of a main chat, for one line of the main chat. */
 export type FamilyEvent =
-  /** What it said at the end of a turn. */
-  | { kind: 'said'; text: string }
+  /** What it said at the end of a turn. `over`: what of its status is over, because the user ended the work after it. */
+  | { kind: 'said'; text: string; over?: readonly StatusKind[] }
   /**
    * A message to it, from the user or from the agent of the main chat, with the one that it replies to. `sending`: the
    * engine does not have it yet.
@@ -139,7 +149,8 @@ export function familyLines(
         // One that only answered, while the user lets its work rest, says what it said as after any turn.
         if (event.type === 'turn.finished' || event.still) {
           answered()
-          if (said) lines.push({ ...here, kind: 'said', text: said })
+          const isCut = event.type === 'turn.finished' && event.cut === 'rests'
+          if (said) lines.push({ ...here, kind: 'said', text: said, ...(isCut ? { over: STAYS_ENDED } : {}) })
           handOver(at)
           break
         }
@@ -193,6 +204,9 @@ export function familyLines(
   // A turn that still runs, like one that waits for its jobs, which may take hours: what it handed over so far.
   const running: { at: number; seq: number } | null = handedOver
   if (running && running.seq > start) handOver(running.at)
+  // What its last answer leaves waits for nobody once the user ended the work, here as in its own chat.
+  const last = lines.findLast(({ kind }) => kind === 'said' || kind === 'to')
+  if (last?.kind === 'said' && isMarked(member.task.chat)) last.over = ENDS_WITH_IT
   return begun ? lines : []
 }
 

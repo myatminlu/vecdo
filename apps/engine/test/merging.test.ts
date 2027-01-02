@@ -7,7 +7,7 @@ import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
-import { notMerged } from '../src/enough-words.ts'
+import { ENDS_THERE, notMerged } from '../src/enough-words.ts'
 import { GitHub, repositoryOf } from '../src/github.ts'
 import { DECIDER_INSTRUCTIONS, DECIDER_NEXT_INSTRUCTIONS, REVIEW_INSTRUCTIONS } from '../src/instructions.ts'
 import { Workspaces } from '../src/workspaces.ts'
@@ -992,9 +992,9 @@ test('when the user writes in the chat while it waits for GitHub, the merge is t
 })
 
 test.each([
-  ['end the work', undefined, { on: true }],
-  ['pause it', 'pause' as const, null],
-])('when they %s while it waits for GitHub, nothing is merged, also once all is green', async (_, how, enough) => {
+  ['end the work', undefined],
+  ['pause it', 'pause' as const],
+])('when they %s while it waits for GitHub, nothing is merged, also once all is green', async (_, how) => {
   const { say, runs, merges, events, client, workspace, changePlan } = await setup({
     waitMs: 60_000,
     plan: { checkRuns: [{ id: 1, name: 'check (ubuntu-latest)', status: 'in_progress', conclusion: null }] },
@@ -1003,9 +1003,17 @@ test.each([
   await vi.waitFor(() => expect(stepOf(cards(events).at(-1), 'github')?.text).toBe('0 of 1 checks done'), {
     timeout: 20_000,
   })
-  const id = (await client.request('chat.list', {})).find((one) => one.workspaceId === workspace.id)?.id ?? ''
-  if (enough) await client.request('chat.enough', { id, ...enough })
-  else await client.request('pause.start', { id: randomUUID(), chatIds: [id] })
+  const chat = (await client.request('chat.list', {})).find((one) => one.workspaceId === workspace.id)
+  const id = chat?.id ?? ''
+  // Its turn is over, so only this says that something ends with it.
+  const turnId = chat?.lastTurn?.id ?? ''
+  const asks = [{ id, ends: [ENDS_THERE.merges], turnId }]
+  if (how) await client.request('pause.start', { id: randomUUID(), chatIds: [id] })
+  else {
+    expect(await client.request('chat.done', { chatIds: [id] })).toEqual({ done: [], left: [], asks })
+    const ended = await client.request('chat.done', { chatIds: [id], ends: [turnId] })
+    expect(ended).toMatchObject({ done: [{ id }], asks: [] })
+  }
   await vi.waitFor(async () => expect((await runs()).at(-1)?.merge?.state).toBe('left'), { timeout: 20_000 })
   expect((await runs()).at(-1)?.merge?.why).toBe(notMerged({ how }))
   changePlan({ checkRuns: [{ id: 1, name: 'check (ubuntu-latest)', status: 'completed', conclusion: 'success' }] })

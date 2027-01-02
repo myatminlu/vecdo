@@ -140,6 +140,7 @@ export const LeftCard = memo(function LeftCard({
   over = NOT_OVER,
   elsewhere = null,
   pulls = NO_PULLS,
+  foot = null,
 }: {
   id: string
   left: CardLeft | null
@@ -182,6 +183,8 @@ export const LeftCard = memo(function LeftCard({
   elsewhere?: { at: number; text: string } | null
   /** The pull requests of the task, as GitHub says. */
   pulls?: readonly TaskPull[] | undefined
+  /** What can be done with all of its things at once, instead of an answer, at the end of the card while it asks. */
+  foot?: ReactNode
 }) {
   if (left === null) return <Words text={text} open={open} />
   return (
@@ -208,6 +211,7 @@ export const LeftCard = memo(function LeftCard({
       over={over}
       elsewhere={elsewhere}
       pulls={pulls}
+      foot={foot}
     />
   )
 })
@@ -308,6 +312,7 @@ function Things({
   over,
   elsewhere,
   pulls,
+  foot,
 }: {
   id: string
   left: CardLeft
@@ -331,6 +336,7 @@ function Things({
   over: readonly (Over | null)[]
   elsewhere: { at: number; text: string } | null
   pulls: readonly TaskPull[]
+  foot: ReactNode
 }) {
   const { decisionId } = left
   // A point of the agent that the Decider left to the user keeps its link and its sign-in.
@@ -480,6 +486,8 @@ function Things({
         shown={shown}
         focus={hadFocus.current}
         onShow={() => setShown(!shown)}
+        // Something else may still be open there, like another pull request.
+        foot={lastOver && !decisionId ? foot : null}
       />
     )
   }
@@ -499,6 +507,8 @@ function Things({
         // Not when it gave way: then the card below that asks its things takes the focus, when it had it.
         focus={hadFocus.current && !(again && !wentOut)}
         onShow={() => setShown(!shown)}
+        // All of it skipped starts nothing, and something else may still be open there, like its pull request.
+        foot={open && !decisionId && answeredCount(given, count) === 0 ? foot : null}
       />
     )
   }
@@ -777,6 +787,12 @@ function Things({
           >
             {problem || kept?.failed ? 'Try again' : count > 1 ? 'Send the answers' : 'Send the answer'}
           </button>
+        </div>
+      )}
+      {/* Not under Send: who has answered all of it wants it to go. */}
+      {foot && state !== 'ready' && (
+        <div className={styles.foot} data-copy="skip">
+          {foot}
         </div>
       )}
     </section>
@@ -1117,6 +1133,7 @@ function Quiet({
   shown,
   focus,
   onShow,
+  foot,
 }: {
   left: CardLeft
   answers: Answers
@@ -1128,6 +1145,8 @@ function Quiet({
   /** The card had the focus when it went quiet: its Show takes it, so that it is not lost. */
   focus: boolean
   onShow: () => void
+  /** As at the end of the whole card. */
+  foot: ReactNode
 }) {
   const show = useRef<HTMLButtonElement>(null)
   // Only when the focus was lost with the card: not when the user went on to write meanwhile, like in the composer.
@@ -1156,6 +1175,11 @@ function Quiet({
         >
           {shown ? 'Hide' : 'Show'}
         </button>
+        {foot && (
+          <span className={styles.quietFoot} data-copy="skip">
+            {foot}
+          </span>
+        )}
       </div>
       {shown && (
         <ol className={styles.list}>

@@ -326,6 +326,43 @@ test('what the tasks did comes into the main chat in the order it happened, with
   ])
 })
 
+test('what the last answer of a task leaves is over in its main chat too once the user marked that task as done', () => {
+  const { main, tasks } = family()
+  const chats = tasks.map(({ chat }) => chat)
+  const [member] = membersOf(main.workspace.id, tasks, chats)
+  if (!member) throw new Error('No task')
+  const { task } = member
+  const marked = { ...member, task: { ...task, chat: { ...task.chat, enough: { at: 400, left: [] } } } }
+  const rests = {
+    ...member,
+    task: { ...task, chat: { ...task.chat, enough: { at: 400, left: [], now: true as const } } },
+  }
+  const events = [
+    at(1, 100, { type: 'turn.started', text: 'Build the page' }),
+    at(2, 110, { type: 'text.delta', text: 'The page is there. Which day?' }),
+    at(3, 120, { type: 'turn.finished' }),
+    at(4, 200, { type: 'turn.started', text: 'Monday' }),
+    at(5, 210, { type: 'text.delta', text: 'It is Monday now. Which hour?' }),
+    at(6, 220, { type: 'turn.finished' }),
+  ]
+  const overIn = (of: typeof member, more: ChatEvent[] = []) =>
+    familyLines(of, [...events, ...more], new Map()).flatMap((line) =>
+      line.kind === 'said' ? [line.over ?? null] : [],
+    )
+  expect(overIn(member)).toEqual([null, null])
+  expect(overIn(marked)).toEqual([null, ['left', 'decide', 'running']])
+  // Not where they only let it rest, nor once they wrote there what they want.
+  expect(overIn(rests)).toEqual([null, null])
+  expect(overIn(marked, [at(7, 500, { type: 'turn.started', text: 'At nine' })])).toEqual([null, null])
+  // What it waited for ended with that, and stays so after an Undo.
+  const cut = [
+    at(7, 300, { type: 'turn.started', text: 'At nine' }),
+    at(8, 310, { type: 'text.delta', text: 'It is built now.' }),
+    at(9, 320, { type: 'turn.finished', cut: 'rests' }),
+  ]
+  expect(overIn(member, cut)).toEqual([null, null, ['running']])
+})
+
 test('a main chat shows what a task said also after the checks and the review of Vecdo, which come after its answer', () => {
   const { main, tasks } = family()
   const [member] = membersOf(

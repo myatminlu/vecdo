@@ -155,7 +155,7 @@ const onlyKeeps = (field: HTMLElement) => field.closest('[data-keeps]') !== null
  * Return closed what was open over a field, which has the keys again. Its second press, and the key held down a little
  * longer, were meant for what was there: nobody sends an unfinished message by that, or runs half a command.
  */
-function endsReturn(field: HTMLElement): void {
+export function endsReturn(field: HTMLElement): void {
   const until = performance.now() + MEANT_MS
   const key = (event: KeyboardEvent) => {
     const isSame = event.key === 'Enter' && !event.shiftKey && (event.repeat || beganAt(event) < until)

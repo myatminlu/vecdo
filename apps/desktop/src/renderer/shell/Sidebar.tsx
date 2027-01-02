@@ -37,7 +37,7 @@ import { Menu, type MenuRow, type MenuSection } from '../parts/Menu.tsx'
 import { AccountTile, accountColour, HiddenMark, Icon, projectIcon } from '../parts/parts.tsx'
 import { useSortable } from '../parts/sortable.ts'
 import { TaskMark } from '../parts/TaskMark.tsx'
-import { leftLine, markOf, notesOf, standsWords } from '../parts/task-marks.ts'
+import { leftLine, markOf, notesOf, saysDone, standsWords } from '../parts/task-marks.ts'
 import { isSecondHalf } from '../parts/useMeant.ts'
 import { useRowMenu } from '../parts/useRowMenu.tsx'
 import { Lead, SELECT_LINE, SelectBox, usePlace } from '../selection/Selection.tsx'
@@ -924,7 +924,7 @@ function ProjectRows({
                   <div className={styles.members}>
                     {own.map(({ task: member, number }) => {
                       const memberUnread = isUnreadChat(member.chat, seeing.includes(member.chat.id))
-                      const memberReadDone = markOf(member.chat) === 'done' && !memberUnread
+                      const memberReadDone = saysDone(markOf(member.chat)) && !memberUnread
                       return (
                         <div key={member.workspace.id} className={`${styles.memberLine} ${SELECT_LINE}`}>
                           <SelectBox id={member.workspace.id} title={member.chat.title} />
@@ -1027,7 +1027,7 @@ function TaskRow({
 }) {
   const { workspace, chat } = task
   const is = markOf(chat)
-  const readDone = is === 'done' && !unread
+  const readDone = saysDone(is) && !unread
   const left = leftLine(chat)
   return (
     <div className={`${styles.taskLine} ${SELECT_LINE} ${menuOpen ? styles.taskLineOpen : ''}`}>
