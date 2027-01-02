@@ -18,6 +18,11 @@
   white-space: nowrap;
 }
 
+/* A whole sentence, which a line of the menu has no room for. */
+.reason {
+  composes: meta quiet from "../type.module.css";
+}
+
 .quietUi {
   composes: ui quiet from "../type.module.css";
   white-space: nowrap;

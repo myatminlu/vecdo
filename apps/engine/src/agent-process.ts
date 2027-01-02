@@ -483,12 +483,14 @@ export function whyItDoesNotRun(error: (Error & Partial<ExecFileException>) | nu
  * Where a CLI is and the version it says, `null` when it is not installed or the chosen program is gone. One that is there
  * but does not run, like the half of a file, throws with why. Of one that may only be slow or held for a moment, like
  * while a virus scanner looks at a new program, nothing is known: it has no version, and nobody hears that it is broken.
+ * `more`: what its programs get beside (`ownEnv` of the adapters).
  */
 export async function detectCli(
   name: string,
   chosen: string | null = null,
   places: string[] = [],
   timeout = 15_000,
+  more: Record<string, string> = {},
 ): Promise<{ path: string; version: string | null } | null> {
   let path: string
   try {
@@ -498,7 +500,7 @@ export async function detectCli(
   }
   const { error, stdout } = await new Promise<{ error: ExecFileException | null; stdout: string }>((resolve) => {
     try {
-      execFile(path, ['--version'], { timeout, env: cleanEnv({}) }, (error, stdout) => resolve({ error, stdout }))
+      execFile(path, ['--version'], { timeout, env: cleanEnv(more) }, (error, stdout) => resolve({ error, stdout }))
     } catch (error) {
       resolve({ error: error as ExecFileException, stdout: '' }) // like a file that something holds, or a damaged one
     }

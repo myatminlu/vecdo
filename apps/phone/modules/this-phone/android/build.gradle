@@ -1,0 +1,21 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'dev.vecdo.thisphone'
+version = '1.0.0'
+
+android {
+  namespace "dev.vecdo.thisphone"
+  defaultConfig {
+    versionCode 1
+    versionName "1.0.0"
+  }
+}
+
+dependencies {
+  implementation 'com.facebook.react:react-android'
+  // The one that the app has anyway, from `expo-image-picker`.
+  implementation 'androidx.activity:activity:1.11.0'
+}

@@ -27,7 +27,7 @@ import { Backups } from '../src/backups.ts'
 import { startEngine } from '../src/engine.ts'
 import { findPrograms } from '../src/platform.ts'
 import { Store } from '../src/store.ts'
-import { Workspaces } from '../src/workspaces.ts'
+import { START_FETCH_MS, Workspaces } from '../src/workspaces.ts'
 import {
   addAccount,
   collect,
@@ -1530,33 +1530,50 @@ test('workspace.create fetches outside the project lock so local branch checkout
   const { repository, client, project } = await setup()
   git(repository, 'branch', 'local-only')
 
-  const fetchStarted = Promise.withResolvers<void>()
-  const releaseFetch = Promise.withResolvers<void>()
+  // A server that hears of each fetch, and answers none before it may.
+  let heard = Promise.withResolvers<void>()
+  let release = Promise.withResolvers<void>()
   const server = createServer((_request, response) => {
-    fetchStarted.resolve()
-    void releaseFetch.promise.then(() => {
+    heard.resolve()
+    void release.promise.then(() => {
       response.writeHead(404).end('Not found')
     })
   })
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
   onTestFinished(() => {
-    releaseFetch.resolve()
+    release.resolve()
     server.closeAllConnections()
     server.close()
   })
   const { port } = server.address() as AddressInfo
   git(repository, 'remote', 'add', 'origin', `http://127.0.0.1:${port}/shop.git`)
 
-  const slow = client.request('workspace.create', {
-    id: randomUUID(),
-    projectId: project.id,
-    name: 'Slow fetch task',
-  })
+  // A task that waits for the server right now. Vecdo gives up a fetch after a while, which counts from the start of git:
+  // on a slow runner of CI git was once so late that the server heard of it only then. Such a task waits for nothing any
+  // more and says nothing here, so there is another one.
+  const waiting = async () => {
+    for (;;) {
+      const asked = Date.now()
+      const slow = client.request('workspace.create', {
+        id: randomUUID(),
+        projectId: project.id,
+        name: 'Slow fetch task',
+      })
+      const waits = await Promise.race([
+        heard.promise.then(() => Date.now() - asked < START_FETCH_MS - 2_000),
+        slow.then(() => false),
+      ])
+      if (waits) return { slow }
+      release.resolve()
+      await slow
+      heard = Promise.withResolvers()
+      release = Promise.withResolvers()
+    }
+  }
+  const { slow } = await waiting()
 
-  await fetchStarted.promise
-  // While `slow` is waiting on the remote fetch, creating a task on an existing local branch does not wait for `slow`.
-  // On a slow runner of CI it may take longer than `slow` waits for the server before it gives up, so what counts is
-  // which is done first: one that waited for `slow` could only end after it.
+  // Creating a task on an existing local branch does not wait for `slow` meanwhile. It may itself take longer than `slow`
+  // waits for the server, so what counts is which is done first: one that waited for `slow` could only end after it.
   const making = client.request('workspace.create', {
     id: randomUUID(),
     projectId: project.id,
@@ -1574,7 +1591,7 @@ test('workspace.create fetches outside the project lock so local branch checkout
   const fast = await making
   expect(fast.branch).toBe('local-only')
 
-  releaseFetch.resolve()
+  release.resolve()
   const finishedSlow = await slow
   expect(finishedSlow.base).toBe(git(repository, 'rev-parse', 'HEAD'))
 })

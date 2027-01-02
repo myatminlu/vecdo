@@ -1,0 +1,15 @@
+diff --git a/out/AppUpdater.js b/out/AppUpdater.js
+index 9c9a71674b19da4c3bb775712a969b35e548f62a..0d99195eaa054e68b81f976431052d1a04db12a1 100644
+--- a/out/AppUpdater.js
++++ b/out/AppUpdater.js
+@@ -383,8 +383,8 @@ class AppUpdater extends events_1.EventEmitter {
+             this.clientPromise = this.configOnDisk.value.then(it => (0, providerFactory_1.createClient)(it, this, this.createProviderRuntimeOptions()));
+         }
+         const client = await this.clientPromise;
+-        const stagingUserId = await this.stagingUserIdPromise.value;
+-        client.setRequestHeaders(this.computeFinalHeaders({ "x-user-staging-id": stagingUserId }));
++        // Vecdo: without the random number of this installation, which only a server with staged rollouts needs.
++        client.setRequestHeaders(this.computeFinalHeaders({}));
+         return {
+             info: await client.getLatestVersion(),
+             provider: client,

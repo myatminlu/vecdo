@@ -1,0 +1,108 @@
+name: Phone
+
+# The app for the phone, which is installed, built and checked on its own: nobody else waits for it, and it runs only when
+# something of it changed. No key and no account is used, nothing is signed for a store, and nothing goes to one.
+# A merge does not start it: what goes in was checked in its pull request, and where a merge starts something that Vecdo
+# does not know as harmless, like these builds, it merges no task by itself (`apps/engine/src/goes-live.ts`).
+on:
+  pull_request:
+    paths: ["apps/phone/**", ".github/workflows/phone.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# As in ci.yml: a new commit of a pull request stops the run of the one before it.
+concurrency:
+  group: phone-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  EXPO_NO_TELEMETRY: 1
+  MAESTRO_CLI_NO_ANALYTICS: 1
+
+jobs:
+  # Its types, its rules and its words. The tests run with what the root installed.
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            apps/phone/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --dir apps/phone install --frozen-lockfile
+      - run: pnpm phone:check
+
+  # As users would get it, but signed with the key for tests that is the same everywhere.
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+          cache-dependency-path: apps/phone/pnpm-lock.yaml
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+      - run: pnpm --dir apps/phone install --frozen-lockfile
+      - working-directory: apps/phone
+        run: pnpm exec expo prebuild --platform android --no-install
+      - working-directory: apps/phone/android
+        run: ./gradlew :app:assembleRelease -PreactNativeArchitectures=x86_64 --console=plain
+      - run: node apps/phone/scripts/apk.mts apps/phone/android/app/build/outputs/apk/release/app-release.apk
+
+  # On the newest iPhone and its system, because a guard of a Mac opens no simulator. What it looks like is in the pictures
+  # of each run (`phone-ios`).
+  ios:
+    # Xcode 27, on a Mac that costs nothing for a public repository.
+    runs-on: xcode-27
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+          cache-dependency-path: apps/phone/pnpm-lock.yaml
+      # Maestro, which presses and looks like a user, runs on Java.
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+      - run: pnpm --dir apps/phone install --frozen-lockfile
+      - working-directory: apps/phone
+        run: pnpm exec expo prebuild --platform ios --no-install
+      - working-directory: apps/phone/ios
+        run: pod install
+      - working-directory: apps/phone/ios
+        run: >
+          xcodebuild -workspace Vecdo.xcworkspace -scheme Vecdo -configuration Release
+          -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build
+          ARCHS=arm64 ONLY_ACTIVE_ARCH=YES -quiet build
+      # One version of it, whose content is known.
+      - run: |
+          curl -fsSL -o maestro.zip https://github.com/mobile-dev-inc/maestro/releases/download/cli-2.14.0/maestro.zip
+          echo "8ec4d45b57d8fe1cabac5063fba93fe8badd1b0768a01918be2c192b28b96500  maestro.zip" | shasum -a 256 -c
+          unzip -q maestro.zip -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/maestro/bin" >> "$GITHUB_PATH"
+      - run: bash apps/phone/e2e/iphone.sh apps/phone/ios/build/Build/Products/Release-iphonesimulator/Vecdo.app
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: phone-ios
+          path: apps/phone/e2e/shots
+          if-no-files-found: ignore
+          retention-days: 14

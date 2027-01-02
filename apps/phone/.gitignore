@@ -1,0 +1,10 @@
+# What Expo and the builds make. `expo prebuild` makes the two native projects out of app.json, plugins/ and modules/, so
+# nobody changes them by hand.
+.expo/
+expo-env.d.ts
+/ios/
+/android/
+/modules/*/android/build/
+dist/
+*.tsbuildinfo
+/e2e/shots/

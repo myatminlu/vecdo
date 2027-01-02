@@ -42,6 +42,7 @@ import {
   lackWords,
   leftNow,
   letDoLine,
+  limitsProblemWords,
   loginChanged,
   type McpLogin,
   type McpServer,
@@ -77,6 +78,8 @@ import {
   triedInWords,
   triggerWords,
   unguardedWords,
+  WITHOUT_METRICS,
+  WITHOUT_TELEMETRY,
   type Workspace,
   waitingFor,
   waitsWords,
@@ -226,7 +229,8 @@ export function printAccounts(accounts: Account[], notes: Map<string, string>): 
       const { sure, at } = leftNow(account, info.models.find((model) => model.isDefault)?.id ?? null)
       const old = sure ? '' : warn(at === null ? 'could not be read' : `not sure, as of ${ago(at)} ago:`)
       const none = at === null && !sure ? '' : 'no limits reported'
-      const said = [old, limits.join(dim(', ')) || none].filter(Boolean).join(' ')
+      const why = sure ? null : limitsProblemWords(account)
+      const said = [old, limits.join(dim(', ')) || none, why && dim(why)].filter(Boolean).join(' ')
       console.log(`${name}  ${dim((info.plan ?? '').padEnd(6))} ${said}${describePause(account)}`)
     }
   }
@@ -325,6 +329,29 @@ export function describeAgents(agents: Agent[], chosen: Settings['cliPaths'] = {
         : 'not signed in'
     return `${name}${login} · ${version ?? 'unknown version'} · ${home(path)}${program ? ', chosen by you' : ''}`
   })
+}
+
+/**
+ * Whether Claude Code sends Anthropic how it is used and its errors. Nothing of an engine that does not say it, which
+ * turns nothing off. What Vecdo itself was started with counts more than the setting (`Agent.telemetryOff`).
+ */
+export function describeTelemetry(claudeTelemetry: Settings['claudeTelemetry'], agents: Agent[]): string[] {
+  if (claudeTelemetry === undefined) return []
+  const { metrics, errors } = agents.find(({ family }) => family === 'claude')?.telemetryOff ?? {}
+  const by = [metrics, errors].filter((name) => typeof name === 'string')
+  const begins = 'An agent that works now follows a change from its next turn.'
+  if (!claudeTelemetry)
+    return [
+      `Claude Code sends Anthropic no usage metrics and no error reports. ${begins} ${dim('Change it: vecdo agents telemetry on')}`,
+    ]
+  const all = 'usage metrics and error reports'
+  const started = `because Vecdo was started with ${by.join(' and ')}`
+  if (metrics && errors) return [`Claude Code sends Anthropic no ${all}, ${started}. ${dim(WITHOUT_METRICS)}`]
+  const sends = metrics ? 'error reports' : errors ? 'usage metrics' : all
+  const not = by.length > 0 ? `, but no ${metrics ? 'usage metrics' : 'error reports'}, ${started}` : ''
+  return [
+    `Claude Code sends Anthropic ${sends}${not}. ${dim(`${metrics ? WITHOUT_METRICS : WITHOUT_TELEMETRY} Change it: vecdo agents telemetry off`)}`,
+  ]
 }
 
 /** The branches of a repository, newest first, and which folder has each. Plain lines, for the terminal and the screen. */

@@ -1,0 +1,34 @@
+# Vecdo was just opened anew: waits until what has the id SHOWS is there. Vecdo has 90 seconds for that.
+# On an iPhone they count from the first line that Vecdo writes itself, because the Mac of GitHub once held a start back
+# for 99 seconds before that line. One that runs for 90 seconds and shows nothing is a fault there too.
+appId: dev.vecdo.phone
+---
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - extendedWaitUntil:
+          visible:
+            id: ${SHOWS}
+          timeout: 90000
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - extendedWaitUntil:
+          visible:
+            id: ${SHOWS}
+          timeout: 90000
+          optional: true
+      - runFlow:
+          when:
+            notVisible:
+              id: ${SHOWS}
+          commands:
+            - takeScreenshot: not-open-yet
+            - evalScript: ${output.runs = parseInt(http.get('http://localhost:8931/runs').body, 10)}
+            - assertTrue: ${output.runs < 90}
+            - extendedWaitUntil:
+                visible:
+                  id: ${SHOWS}
+                timeout: ${(90 - output.runs) * 1000}
