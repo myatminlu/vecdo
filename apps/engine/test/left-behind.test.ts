@@ -798,6 +798,24 @@ test('a database is used for as long as a server of its project is, whose pool l
   expect(first.told()).toEqual([STOPPED.replace('node on port 5173', 'postgres on port 5433')])
 })
 
+test('the time of a database begins only once nobody works with the server that asks it', async () => {
+  const { computer, task, server, make, pass, ...made } = left()
+  const database = task.leaves(POSTGRES, { listens: [5433] })
+  // Of another project, so that it is no task that may ask the database itself.
+  const other = made.add('The blog', { projectId: made.project('blog') })
+  make()
+  task.ends()
+  other.begin()
+  other.say({ type: 'tool.started', id: '1', kind: 'command', title: 'curl http://localhost:5173/health' } as never)
+  await pass(3 * HOUR)
+  other.ends()
+  computer.ends(server)
+  await pass(24 * MINUTE)
+  expect(computer.done).toEqual([])
+  await pass(12 * MINUTE)
+  expect(computer.done).toEqual([`SIGTERM ${database}`])
+})
+
 test('what stands behind a page that somebody has open is used with it, like its API, also by another task', async () => {
   const made = left()
   const { computer, task, server, make, pass } = made
@@ -1629,6 +1647,22 @@ test('an emulator needs no folder, and who works with it may be of another proje
   other.ends()
   await pass(36 * MINUTE)
   expect(computer.done).toEqual([`SIGTERM ${server}`, `SIGTERM ${emulator}`])
+})
+
+test('an emulator does not end with the folders of its task, but once nobody used it after that', async () => {
+  const made = setup()
+  const { store, computer, make, pass } = made
+  const task = made.task()
+  task.begin()
+  const emulator = task.leaves(EMULATOR, { listens: [5554, 5555] })
+  const behind = make()
+  task.ends()
+  await pass(3 * MINUTE)
+  await goes(made, behind, task)
+  expect(computer.done).toEqual([])
+  store.archiveWorkspace(task.id, Date.now())
+  await pass(12 * MINUTE)
+  expect(computer.done).toEqual([`SIGTERM ${emulator}`])
 })
 
 test('a server in the folders that another task works with just now goes on without them', async () => {
