@@ -330,6 +330,11 @@ export class Decider {
     }
   }
 
+  /** Whether it is about to merge the pull request of a chat, once the engine has proven that all of it is green. */
+  isMerging(chatId: string): boolean {
+    return [...this.#merges.values()].some((merge) => merge.chatId === chatId)
+  }
+
   /** After a question was answered. When it was the user, the Decider learns how far it would have agreed. */
   answered(decision: Decision): void {
     // Its own answer, or the one Vecdo gave because nobody answered in time, or Vecdo Bot, are not the user's.

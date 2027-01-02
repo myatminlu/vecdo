@@ -14,7 +14,8 @@
 }
 
 .section + .section,
-.section + .after {
+.section + .after,
+.foot {
   border-top: 1px solid var(--line-soft);
 }
 
@@ -36,6 +37,11 @@
 
 .section[data-kind="other"] {
   --kind: var(--status-other);
+}
+
+/* What was left when the user ended the work: as readable as before, but in the grey of what asks nobody. */
+.section[data-over] {
+  --kind: var(--text-quiet);
 }
 
 /* The head of a section: its title may wrap, see `.head > .icon`. It has the line of its title, for `1lh`. */
@@ -84,7 +90,7 @@
   height: 1lh;
 }
 
-.section[data-kind="running"] .icon svg {
+.section[data-kind="running"]:not([data-over]) .icon svg {
   animation: vecdo-turn 2.4s linear infinite;
   --draws: 30ms;
 }
@@ -95,7 +101,7 @@
   }
 }
 
-:root[data-motion="less"] .section[data-kind="running"] .icon svg {
+:root[data-motion="less"] .section[data-kind="running"]:not([data-over]) .icon svg {
   animation: none;
 }
 
@@ -130,6 +136,11 @@
   overflow-wrap: anywhere;
 }
 
+.section[data-over] .title,
+.section[data-over] .text {
+  color: var(--text-quiet);
+}
+
 .reply {
   composes: meta main from "../type.module.css";
   flex: none;
@@ -142,6 +153,13 @@
 
 .reply:hover {
   border-color: var(--status-decide);
+}
+
+/* What can be done with all of it, where the card ends. */
+.foot {
+  display: flex;
+  justify-content: flex-end;
+  padding: 7px 14px;
 }
 
 .coming {

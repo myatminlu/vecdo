@@ -41,6 +41,7 @@ import { editText } from './edit.ts'
 import { describeLog, LOG_ROWS, logAsJson } from './log.ts'
 import { describePausing, pauseFrom } from './pause-time.ts'
 import {
+  askDone,
   bold,
   describeAgents,
   describeApplied,
@@ -147,8 +148,9 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo watch <task>                      show a task from the start
   vecdo diff <task> [file]                what the task has changed, also what is not committed
   vecdo stop <task>
-  vecdo enough <task>                     it is good as it is: its checks, review and fixes end, and nothing goes on
-                                          there by itself until you write there. Take it back: vecdo enough <task> undo
+  vecdo enough <task>                     mark it as done as it is: its checks, review and fixes end, and nothing goes on
+                                          there by itself until you write there. It asks first where something runs.
+                                          Take it back: vecdo enough <task> undo
   vecdo docs                              whether finished work asks once to bring documents of this project up to date, like
                                           the README, and which tasks ask now. Change it: vecdo docs ask, always or never
   vecdo docs <task> yes                   its agent does that on the branch of the task. Or: no, or always in this project
@@ -273,7 +275,8 @@ Options
                          With --undo: before or folder
       --undo             for "apply": take the changes of the task out of the folder again
       --anyway           for "git connect": also when tasks have changes that are not in the folder yet.
-                         For "ask full on": you have read the risk
+                         For "ask full on": you have read the risk. For "enough": what runs there ends, without a
+                         question, and the tasks that it split off go on
       --container <command>  for "ci set": a command that Vecdo runs in a Linux container with a copy of the commit (more than once for several)
       --image <image>    for "ci set --container": the image of that container, like node:26
 `
@@ -308,6 +311,9 @@ const OPTIONS = {
 } as const
 
 const { values: options, positionals } = readArguments()
+
+/** A person is there to read what stands on the screen, and to answer it. */
+const isInteractive = process.stdin.isTTY && process.stdout.isTTY
 
 /** Takes what a task put into its folder out again. A file that was changed in the folder since needs --keep. */
 async function unapply(client: EngineClient, workspace: Workspace): Promise<void> {
@@ -908,7 +914,8 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
 
   async enough(client, [name, back]) {
     if (back !== undefined && back !== 'undo') throw new Error('Say "vecdo enough <task>", or with "undo" after it.')
-    console.log(await endTask(client, await findTask(client, name), { on: back !== 'undo' }))
+    const how = { on: back !== 'undo', anyway: options.anyway === true, ...(isInteractive ? { ask: askDone } : {}) }
+    console.log(await endTask(client, await findTask(client, name), how))
   },
 
   /** The documents that finished work leaves behind: the setting of the project, what is offered, and the answer to it. */
@@ -1581,7 +1588,6 @@ async function takeOver(client: EngineClient): Promise<void> {
 }
 
 async function main([name, ...args]: string[]): Promise<void> {
-  const isInteractive = process.stdin.isTTY && process.stdout.isTTY
   if (options.help || (name === undefined && !isInteractive)) return console.log(HELP)
   if (name === 'quit') {
     const isStopped = await stopEngine(undefined, undefined, { forGood: true })

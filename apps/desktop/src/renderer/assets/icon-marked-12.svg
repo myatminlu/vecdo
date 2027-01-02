@@ -1,0 +1,9 @@
+<svg preserveAspectRatio="none" overflow="visible" style="display: block;" width="12" height="12" viewBox="0 0 12 12" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g id="Icon/Marked">
+<mask id="Check" maskUnits="userSpaceOnUse" x="0" y="0" width="12" height="12">
+<rect width="12" height="12" fill="#FFFFFF"/>
+<path d="M3.7 6.2L5.4 7.8L8.4 4.5" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" stroke="#000000"/>
+</mask>
+<circle cx="6" cy="6" r="5.5" fill="#8E8E98" mask="url(#Check)"/>
+</g>
+</svg>

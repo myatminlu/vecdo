@@ -33,6 +33,9 @@ const watches = (title: string, waitsFor: TaskState['waitsFor'], at = NOW, pulls
 const rests = (title: string, is: Extract<TaskIs, 'paused' | 'stopped' | 'new'>, at = NOW) =>
   task(title, stands(is, { at }))
 
+const marked = (title: string, at = NOW, pulls: PullIs[] = []) =>
+  task(title, stands('done', { at, byUser: true }), { pulls: pulls.map((is, n) => pull(n + 1, is)) })
+
 test('"Watching" says that nobody has to do anything, how many wait for something and how many rest', () => {
   const tasks = [
     ...[watches('Mail', 'checks'), watches('Stock', 'limit'), watches('Dates', 'time')],
@@ -86,6 +89,17 @@ test('"Done" says that nothing is open, and how many finished today and before',
   expect(cardOf('done', [])).toEqual(['Nothing is done yet.'])
 })
 
+test('of what the user said is done it is not said that nothing is open there', () => {
+  const open = marked('Checkout', NOW, ['green'])
+  expect(cardOf('done', [over('Icons'), open, marked('Search', NOW - 9 * DAY)])).toEqual([
+    'Nothing is open in these tasks, or you said that they are done.',
+    'done 1 finished today',
+    'marked 2 are done because you said so',
+  ])
+  expect(cardOf('done', [open])).toEqual(['You said that these are done.', 'marked 1 is done because you said so'])
+  expect(meaningOf(columnOf('done', [over('Icons'), open]), NOW)?.all).toBeNull()
+})
+
 test('the numbers are together always that of the column, and where others need or work nothing is said', () => {
   const ages = [0, HOUR, 3 * DAY, 8 * DAY, 40 * DAY]
   const waitsFor = [
@@ -102,9 +116,10 @@ test('the numbers are together always that of the column, and where others need 
   ] as const
   const makes: ((title: string, at: number) => Task)[] = [
     ...waitsFor.map((what) => (title: string, at: number) => watches(title, what, at)),
-    ...(['green', 'none', 'draft'] as const).map(
-      (is) => (title: string, at: number) => watches(title, 'pull', at, [is]),
-    ),
+    ...(['green', 'none', 'draft'] as const).flatMap((is) => [
+      (title: string, at: number) => watches(title, 'pull', at, [is]),
+      (title: string, at: number) => marked(title, at, [is]),
+    ]),
     ...(['paused', 'stopped', 'new'] as const).map((is) => (title: string, at: number) => rests(title, is, at)),
     ...(['merged', 'closed'] as const).map(
       (is) => (title: string, at: number) => over(title, at, { pulls: [pull(1, is)] }),
@@ -300,6 +315,12 @@ test('without a task of today "Done" says only that nothing is open, and an empt
   const { line } = await beside(list([over('Old', NOW - 2 * DAY)]))
   expect(line('done')?.textContent).toBe('Nothing is open in these tasks.')
   expect(line('watches')?.textContent).toBe('Nothing waits by itself.')
+})
+
+test('the line of what the user said is done names it beside what finished', async () => {
+  setSideView({ open: ['done'], groups: {} })
+  const { line } = await beside(list([over('Icons'), marked('Search')]))
+  expect(line('done')?.textContent).toBe('1 finished today · 1 is done because you said so')
 })
 
 test('the goals say what each mark at their name means, in the card and in the line', async () => {

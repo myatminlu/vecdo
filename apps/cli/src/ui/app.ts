@@ -36,6 +36,7 @@ import {
   FAMILY_NAMES,
   type FileChange,
   FULL_PERMISSION,
+  GO_ON_ANSWERS,
   hasFullPermission,
   isPaused,
   LOW_LEFT,
@@ -71,6 +72,7 @@ import {
 } from '../print.ts'
 import { focusIn, Reading } from '../reading.ts'
 import {
+  type AskDone,
   createTask,
   cutOffTasks,
   defaultModel,
@@ -886,7 +888,7 @@ class App {
     {
       name: 'enough',
       argument: '[undo]',
-      description: 'good as it is: checks, review and fixes end, and nothing goes on here by itself',
+      description: 'mark this task as done: checks, review and fixes end, and nothing goes on here by itself',
       run: (word) => this.#enough(word?.trim() ?? ''),
       // Only once some of it is typed: enter after "/enough " is no undo.
       complete: (prefix) =>
@@ -1368,12 +1370,22 @@ class App {
     this.#tui.requestRender()
   }
 
-  /** The user is satisfied with the open task, or takes that back. */
+  /** The user marks the open task as done, or takes that back. */
   async #enough(word: string): Promise<void> {
     if (!this.#task) return this.#transcript.say('Open a task first: /tasks')
     if (word && word !== 'undo') throw new Error('Say "/enough", or "/enough undo"')
-    this.#transcript.say(await endTask(this.#client, this.#task, { on: word !== 'undo', screen: true }))
+    const how = { on: word !== 'undo', ask: this.#askDone, screen: true }
+    this.#transcript.say(await endTask(this.#client, this.#task, how))
     this.#tui.requestRender()
+  }
+
+  /** What ends with it they read first. What the list shows at first changes nothing, so that one more enter does no harm. */
+  #askDone: AskDone = async ({ title, lines, answers }) => {
+    this.#transcript.say(lines.join('\n'))
+    const items = answers.map(({ label, means }) => ({ value: label, label, ...(means && { description: means }) }))
+    const leave = { value: '', label: GO_ON_ANSWERS.leave }
+    const chosen = await this.#pick(title, [...items, leave], leave.value)
+    return answers.find(({ label }) => label === chosen) ?? null
   }
 
   /** What the user says to the offer about documents that stands here. */

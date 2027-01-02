@@ -294,6 +294,18 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
     ...askedNow('End the work in a task, as it is good enough for them', 'Undo in that chat'),
     own: true,
   },
+  // One for all that they name. What ends by it the bot tells them first (bot-app.ts). On a phone it is no more than "wait".
+  'chat.done': {
+    ...askedNow(
+      'Mark tasks as done, many at once: no agent goes on there, and what is open or asked in them is left as it is',
+      'chat.notDone, with the time that it was done',
+    ),
+    takes: ({ chatIds }, { id, lastTurn }) => (lastTurn ? chatIds.includes(id) : null),
+  },
+  'chat.notDone': askedNow(
+    'Take back that tasks are marked as done: what was open or asked in them stands there again, and nothing starts',
+    'chat.done',
+  ),
   // An offer is newer than what they wrote before it.
   'chat.docs': askedNow('Answer whether a task brings documents of its project up to date'),
   'pause.get': looks('Say what is paused'),
