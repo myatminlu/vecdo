@@ -1280,10 +1280,13 @@ test('the agent of another task, which talks to the engine too, is no page of th
 
 // ---- The work of a main chat ----
 
-test('a page that a part of some work left is looked at while the main chat is on the screen', async () => {
+test.each([
+  ['', undefined],
+  [', also one of another project', 'This computer'],
+])('a page that a part of some work left is looked at while the main chat is on the screen%s', async (_, where) => {
   const made = setup()
   const { shown, computer, make, pass } = made
-  const main = made.task('The shop')
+  const main = made.task('The shop', where ? { projectId: made.project(where, { isComputer: true }) } : {})
   const part = made.task('Its page', { leadChatId: main.chatId })
   for (const one of [main, part]) one.begin()
   const server = part.leaves(NODE, { listens: [5173] })
@@ -1636,6 +1639,28 @@ test('a server in the folders that another task works with just now goes on with
   await pass(2 * MINUTE)
   await goes(made, behind, task)
   expect(computer.done).toEqual([])
+})
+
+test('what did not end before is not asked again when its folders go', async () => {
+  const made = left(setup(), { deaf: ['SIGTERM'] })
+  const { computer, task, server, make, pass } = made
+  const behind = make()
+  task.ends()
+  await pass(36 * MINUTE)
+  expect(task.told()).toEqual(['What this task had left running did not end: node on port 5173.'])
+  await goes(made, behind, task)
+  expect(computer.done).toEqual([`SIGTERM ${server}`])
+})
+
+test('what nobody can connect to ends with its folders, also beside a page that somebody has open', async () => {
+  const made = left()
+  const { computer, task, server, make } = made
+  const watcher = task.leaves(NODE)
+  computer.use(server, computer.start('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'))
+  const behind = make()
+  task.ends()
+  await goes(made, behind, task)
+  expect(computer.done).toEqual([`SIGTERM ${watcher}`])
 })
 
 test('what another task left in the folders of one that goes ends by its own clock, and its chat says so', async () => {

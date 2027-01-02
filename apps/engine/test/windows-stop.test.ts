@@ -124,11 +124,9 @@ async function underAnEngineWithoutConsole() {
     stdio: ['ignore', 'pipe', 'ignore'],
     windowsHide: true,
   })
-  onTestFinished(() => {
-    try {
-      execFileSync('taskkill.exe', ['/PID', String(parent.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
-    } catch {} // it has ended, as it should
-  })
+  // By the handle that Node.js has of it: it has ended, as it should, and its number may be the one of another program by
+  // now. What it started ends with it.
+  onTestFinished(() => void parent.kill())
   const line = await new Promise<string>((resolve) => createInterface({ input: parent.stdout }).once('line', resolve))
   const pid = Number(line)
   expect(pid).toBeGreaterThan(0)

@@ -597,6 +597,32 @@ test('before the folders of a task go Docker is asked nothing, and its container
   expect(containers.done).toEqual(['POST shop-web stop?t=60', 'POST shop-db stop?t=-1'])
 })
 
+test('of what works in the folders of a task that go, only a database has Docker asked who may need it', async () => {
+  const { store, add, computer, containers, task, its, make, pass } = setup()
+  task.begin()
+  const web = containers.make('shop-web', { project: its.projectId, image: 'shop-web', ports: [8080] })
+  await containers.start(web, its)
+  const other = add('The page')
+  other.begin()
+  const server = other.leaves('/opt/homebrew/bin/node', { listens: [5173] })
+  const base = task.leaves('/opt/homebrew/opt/redis/bin/redis-server', { listens: [6379] })
+  const behind = make()
+  for (const one of [task, other]) one.ends()
+  const goes = async ({ id }: { id: string }) => {
+    const over = behind.leaves(store.getWorkspace(id))
+    await pass(20_000)
+    await over
+  }
+  const { asked } = containers
+  await goes(other)
+  expect(computer.done).toEqual([`SIGTERM ${server}`])
+  expect(containers.asked).toBe(asked)
+  // The server in the container may ask it, and somebody uses that one.
+  containers.used.add(8080)
+  await goes(task)
+  expect(computer.all.has(base)).toBe(true)
+})
+
 test('when Vecdo ends for good, a container has less time, because somebody waits for that', async () => {
   const { containers, database, task, its, make, pass } = setup()
   task.begin()
