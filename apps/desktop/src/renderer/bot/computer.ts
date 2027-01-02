@@ -7,7 +7,9 @@ import {
   computerSays,
   computerTones,
   diskText,
+  isMachine,
   type LeftProgram,
+  leftWords,
   memoryText,
   percentOf,
   programsText,
@@ -158,12 +160,16 @@ export interface PlainRow {
   title?: string
 }
 
-/** What finished tasks left running, the longest there first. Each opens its task by its key. */
+/**
+ * What finished tasks left running, the longest there first. Each opens its task by its key. With its programs also the
+ * containers and simulators that its "Stop" ends, so that nothing ends of which the row has no word.
+ */
 export const leftRows = ({ at, left }: ComputerLook): (PlainRow & { own: LeftProgram[] })[] | null =>
-  left?.map((task) => ({
-    ...{ key: task.workspaceId, name: task.name, about: aboutOf(task, task.project) },
-    ...{ word: ageText(at - task.since), own: task.own ?? [] },
-  })) ?? null
+  left?.map((task) => {
+    const { own = [] } = task
+    const about = joined([aboutOf(task, task.project), leftWords(own.filter(isMachine))], ' · ')
+    return { key: task.workspaceId, name: task.name, about, word: ageText(at - task.since), own }
+  }) ?? null
 
 /** What becomes of it, by the setting of Vecdo: an engine from before that does not say it and ends nothing. */
 export const leftSays = (ends: boolean | undefined): string =>

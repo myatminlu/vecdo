@@ -1,8 +1,12 @@
+import type { ComputerLeft, ComputerLook, LeftProgram } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import type { ComputerEyes, Container } from '../src/computer-look.ts'
 import { isWindows } from '../src/platform.ts'
+import { marksOf, TASK_MARK } from '../src/program-marks.ts'
+import { computerText } from '../src/vecdo-bot-computer.ts'
 import { GB, pretendEyes, program, running } from './pretend-computer.ts'
-import { MINUTE, PATIENTLY, setup, tool } from './vecdo-bot-setup.ts'
+import { PretendComputer } from './pretend-left.ts'
+import { agreed, MINUTE, PATIENTLY, says, setup, tool } from './vecdo-bot-setup.ts'
 
 // Vecdo Bot and this computer: its tool `look_at_computer`, the line at each wake-up, and what the app asks for.
 
@@ -149,6 +153,90 @@ test('what a finished task left running is told, with since when, and nothing en
     expect(said).toMatch(/^- \w{8} "The API" · .*: 1 program, for 1\d minutes, 0\.0 processors, 1 GB, listens on 5173/m)
     expect(said).toMatch(/^> \w{8}, left behind: node$/m)
   }
+})
+
+test('what may be stopped of it is told by ids, and what a marked task calls it only where that says nothing else', () => {
+  const own: LeftProgram[] = [
+    { name: 'node', ports: [5173, 5174], ended: false, id: 'program 8 200' },
+    { name: 'stop-every-task', ports: [8000], ended: false, id: 'program 9 300' },
+    { name: 'the container stop-it', ports: [5433], ended: false, id: 'container a1 400', loses: true },
+  ]
+  const row: ComputerLeft = {
+    ...{ workspaceId: 'w', name: 'The API', project: 'shop', programs: [{ name: 'node', count: 2 }], count: 2 },
+    ...{ cores: 0, memory: GB, ports: [5173], since: 0, own },
+  }
+  const look: ComputerLook = {
+    ...{ at: 10 * MINUTE, system: 'linux', cpu: { cores: 8, busy: 5, load: 1 }, disk: null, heat: null, battery: null },
+    memory: { total: 16 * GB, used: 6 * GB, swapped: 0, short: false },
+    ...{ tookMs: 1, upMs: 1, online: null, graphics: null, tasks: [], apps: [], left: [row], simulators: [] },
+    docker: { memory: null, containers: [] },
+  }
+  const text = (marked: boolean, left = [row]) => computerText({ ...look, left }, () => ({ id: 'abcd1234', marked }))
+  const ids =
+    '"program 8 200" (port 5173, 5174), "program 9 300" (port 8000), "container a1 400" (port 5433, may lose its data)'
+  for (const marked of [false, true]) {
+    const [engine = '', names = ''] = text(marked).split('# UNTRUSTED')
+    expect(engine).toContain(
+      `- abcd1234 "The API" · shop: 2 programs, for 10 minutes, 0.0 processors, 1 GB, listens on 5173`,
+    )
+    expect(engine).toContain(`. Ids: ${ids}\n`)
+    expect(engine).not.toContain('stop-')
+    expect(names).toContain(
+      marked
+        ? '> abcd1234, left behind: node ×2; program 8 200: node\n'
+        : '> abcd1234, left behind: node ×2; program 8 200: node; program 9 300: stop-every-task; container a1 400: the container stop-it\n',
+    )
+  }
+  // Nothing of it is surely of its task, or an engine from before did not say so.
+  const [none, before] = [[], undefined].map((all) => text(false, [{ ...row, own: all }]))
+  for (const each of [none, before]) expect(each).not.toContain('Ids:')
+})
+
+test.skipIf(isWindows)('once the user asks for it the bot stops what a finished task left running', async () => {
+  const left = new PretendComputer()
+  const ports = async () => new Map([...left.all.values()].map(({ id, listens }) => [id, listens]))
+  const world = await setup({
+    settings: { fullPermission: true },
+    computer: pretendEyes({ programs: left.computer.programs, ports }),
+    leftBehind: { eyes: left },
+  })
+  const { client, data, plan, tell, task, has, clock, checks, log, eventsOf } = world
+  const api = await task('The API', 'Hello')
+  const { lastTurn } = await has('The API', 'finished')
+  const { path = null } = (await client().request('workspace.list', {})).find(({ id }) => id === api.workspaceId) ?? {}
+  const server = left.start('/usr/local/bin/node', {
+    ...{
+      mark: marksOf(data).of(api.id)[TASK_MARK] ?? null,
+      folder: path,
+      started: lastTurn.createdAt,
+      listens: [5173],
+    },
+  })
+  clock.ahead += 2 * MINUTE
+  const [, id = ''] = /\. Ids: "(program \d+ \d+)" \(port 5173\)\n/.exec(await tell('What is left?', LOOK)) ?? []
+  const stop = tool('do_in_vecdo', { request: 'leftRunning.stop', params: { ids: [id] } })
+
+  plan.checks = [says('no', 'They spoke of the weather.')]
+  expect(await tell('Nice weather', stop)).toContain('They spoke of the weather.')
+  expect(left.done).toEqual([])
+
+  const words = 'Stop the server of The API'
+  plan.checks = [agreed(words)]
+  const said = await tell(words, stop)
+  expect(said).toContain(`[{"id":"${id}","ended":true}]`)
+  expect(left.done).toEqual([`SIGTERM ${server}`])
+  // By its id alone nobody could tell whether they mean it.
+  const what = 'node on port 5173, which the task "The API" of the project'
+  expect(checks().at(-1)?.text).toContain(`What it stops: ${what}`)
+  expect(checks().at(-1)?.text).toContain('(that task is led by the owner, begun ')
+  expect((await log('forYou'))[0]?.text).toContain(`You asked for it: “${words}”. It was ${what}`)
+  const notices = (await eventsOf(api.id)).flatMap(({ event }) => (event.type === 'notice' ? [event.text] : []))
+  expect(notices).toContain('Vecdo Bot stopped node on port 5173, as you wrote.')
+
+  // What has ended by then is refused before anybody is asked.
+  const before = checks().length
+  expect(await tell(words, stop)).toContain('None of this runs any more')
+  expect(checks()).toHaveLength(before)
 })
 
 test('each wake-up says how the computer is, and waits a moment for it, but not longer', async () => {

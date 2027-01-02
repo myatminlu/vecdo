@@ -26,6 +26,9 @@ export function leftWords(all: readonly Named[]): string {
   return listed(alike.map(([one, { length }]) => (length > 1 ? `${length} × ${one}` : one)))
 }
 
+/** A container or a simulator, which stands nowhere among the programs of its task. */
+export const isMachine = ({ id = 'program' }: Pick<LeftProgram, 'id'>): boolean => !id.startsWith('program')
+
 /**
  * What the user asks for with one press, as a reply to the line that names it. The words are always these: their app signs
  * them as written by the user, and what a program or a container is called an agent chooses.

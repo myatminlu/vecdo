@@ -47,7 +47,7 @@ export function StopLeft({ programs, onStop }: { programs: readonly LeftProgram[
         data-sure={is === 'sure' || undefined}
         disabled={is === 'busy' || is === 'stopped'}
         aria-label={is === 'sure' ? `Stop ${named}, its data may be gone then` : `Stop ${named}`}
-        title={is === 'sure' ? 'What is only in it is gone once it stops' : undefined}
+        title={is === 'sure' ? 'What is only in it is gone once it stops' : `Stops ${named}`}
         onClick={(event) => {
           if (isSecondHalf(event)) return
           if (loses && is === 'there') setIs('sure')

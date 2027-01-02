@@ -431,10 +431,10 @@ export class LeftBehind {
     return { left: seen.flatMap((one) => one.left), apps, all: seen.length === found.length }
   }
 
-  /** What the user can stop by hand, by the task that started it, for the tab Computer. */
-  async list(): Promise<Map<string, LeftProgram[]>> {
+  /** What the user can stop by hand, by the task that started it, for the tab Computer. `ids`: only these of it. */
+  async list(ids?: readonly string[]): Promise<Map<string, LeftProgram[]>> {
     const { left } = await this.#seen()
-    const mine = left.filter(({ stays }) => BY_HAND.includes(stays))
+    const mine = left.filter((one) => BY_HAND.includes(one.stays) && (ids?.some((id) => isIt(id, one)) ?? true))
     const byTask = Map.groupBy(mine, ({ chatId }) => this.#taskOf(chatId)?.id ?? '')
     return new Map([...byTask].map(([task, all]) => [task, all.flatMap((one) => toldOf(one, false))]))
   }

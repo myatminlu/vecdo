@@ -274,6 +274,8 @@ export async function setup({
   trash = undefined as Trash | undefined,
   /** The Docker that Vecdo opens for the work of a project, a made up one. Without it nothing is opened. */
   services = undefined as NonNullable<Parameters<typeof startEngine>[2]>['services'],
+  /** How the engine sees and ends what its tasks left running, on a made up computer. Without it nothing is looked for. */
+  leftBehind = undefined as NonNullable<Parameters<typeof startEngine>[2]>['leftBehind'],
 } = {}) {
   const real = Date.now.bind(Date)
   // It begins at the next noon, whenever the tests run: at midnight a day of the bot is over, with what it counts and
@@ -409,6 +411,7 @@ export async function setup({
         ...(userSkills ? { userSkills } : {}),
         ...(trash ? { trash } : {}),
         ...(services ? { services } : {}),
+        ...(leftBehind ? { leftBehind } : {}),
       },
     )
   let engine = await open()

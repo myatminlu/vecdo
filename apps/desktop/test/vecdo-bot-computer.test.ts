@@ -370,19 +370,29 @@ test('a click opens its tab beside the chat, with what uses it by task and by ap
 })
 
 test('what a finished task left can be stopped there, where its task surely started it', async () => {
-  const own = [{ name: 'node', ports: [5174], ended: false, id: 'program 7 100' }]
+  const own = [
+    { name: 'node', ports: [5174], ended: false, id: 'program 7 100' },
+    { name: 'the container mine-db', ports: [5433], ended: false, id: 'container a1 200' },
+  ]
   const [mine, unknown] = [
     { ...task('Mine', use({ node: 1 }, 0, 0.2, [5174])), since: 0, own },
     { ...task('Of nobody', use({ vim: 1 }, 0, 0.1)), since: 0, own: [] },
   ]
-  const { holder, rows, openTab, click, opened, stopped } = await shown({ look: { ...LOOK, left: [mine, unknown] } })
+  const { holder, openTab, click, opened, stopped } = await shown({ look: { ...LOOK, left: [mine, unknown] } })
   await openTab()
   const section = holder.querySelector('section[aria-label="Left behind by finished tasks"]') as HTMLElement
   const buttons = () => [...section.querySelectorAll('button')].map((one) => one.textContent)
-  expect(rows('Left behind by finished tasks')).toHaveLength(2)
+  // All that the button ends stands in its row, also what is no program of it, and for the pointer on the button itself.
+  const ends = 'node on port 5174 and the container mine-db on port 5433'
+  expect(section.querySelector('[title^="Mine"] span span:last-child')?.textContent).toBe(
+    'ဆိုင် · node · port 5174 · the container mine-db on port 5433',
+  )
+  expect(section.querySelector('[title^="Of nobody"] span span:last-child')?.textContent).toBe('ဆိုင် · vim')
   expect(buttons().filter((one) => one === 'Stop')).toHaveLength(1)
-  await click(section.querySelector('button[aria-label="Stop node on port 5174"]') as HTMLButtonElement)
-  expect(stopped).toEqual([{ ids: ['program 7 100'] }])
+  const button = section.querySelector(`button[aria-label="Stop ${ends}"]`) as HTMLButtonElement
+  expect(button.title).toBe(`Stops ${ends}`)
+  await click(button)
+  expect(stopped).toEqual([{ ids: ['program 7 100', 'container a1 200'] }])
   expect(buttons()).toContain('Stopped')
   // That is no press on its row, which opens the task.
   expect(opened).toEqual([])

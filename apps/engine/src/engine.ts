@@ -838,7 +838,10 @@ export async function startEngine(
       place: inTheirPlace,
       ...{ order, services, enough },
       steps: leftSteps,
-      app: new BotApp({ store, place: inTheirPlace, pauses, runner, bot: vecdoBot }),
+      app: new BotApp({
+        ...{ store, place: inTheirPlace, pauses, runner, bot: vecdoBot },
+        running: (ids) => leftBehind.list(ids),
+      }),
       now: options.vecdoBot?.now,
     }),
   })

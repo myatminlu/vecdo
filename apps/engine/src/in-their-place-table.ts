@@ -325,7 +325,7 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
   'leftRunning.stop': {
     place: ({ data }) => (data ? 'askedNow' : 'asked'),
     does: 'Stop what a task left running, like a server',
-    has: 'by the ids in `own` of computer.look',
+    has: 'by the ids that look_at_computer says',
     back: 'Write in its task, and its agent starts it again',
     butNot: ({ data }) => (data ? ', but not its data, which may be gone once it stops' : ''),
   },
