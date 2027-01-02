@@ -616,6 +616,25 @@ test('without a network a site stays, because it could not come back, and a page
   expect(site.isCrashed()).toBe(true)
 })
 
+test('a page that answers late, as on a busy computer, rests all the same', async () => {
+  const page = open('shop')
+  const late = (answer: unknown) => () => new Promise((resolve) => setTimeout(() => resolve(answer), 20_000))
+  page.says = late({ pressed: false, holds: false, x: 0, y: 0 })
+  page.loses = late(false)
+  await pass(4 * HOUR + 6 * MINUTE)
+  expect(ended).toHaveLength(1)
+})
+
+test('what the page before it said does not hold the one that came meanwhile', async () => {
+  const page = open('shop')
+  page.loses = () => new Promise((resolve) => setTimeout(() => resolve(true), 20_000))
+  await pass(4 * HOUR + 5_000)
+  page.loses = false
+  page.arrives('http://localhost:3000/cart')
+  await pass(HOUR)
+  expect(ended).toHaveLength(1)
+})
+
 test('used while it is asked, it stays', async () => {
   const page = open('shop')
   let answer: (says: unknown) => void = () => {}

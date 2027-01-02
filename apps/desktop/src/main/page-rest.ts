@@ -17,6 +17,11 @@ import { isLocal, opensInBrowser, type PressedKey } from '../shared/browser.ts'
 export const REST_MS = 4 * 60 * 60_000
 /** How often Vecdo looks which pages may rest. */
 export const REST_LOOK_MS = 5 * 60_000
+/**
+ * How long a page has to say whether something in it would be lost. Nobody waits for it, and one that nobody used for
+ * hours comes back from the disk first, on a computer that may be very busy: at a load of 130 it took 1.5 seconds.
+ */
+export const ANSWER_MS = 30_000
 /** How far the mouse goes, held down, until it drew or moved something. A click moves a little too. */
 const DREW_PX = 8
 

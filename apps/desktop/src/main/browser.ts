@@ -34,6 +34,7 @@ import {
   withinTime,
 } from '../shared/browser.ts'
 import {
+  ANSWER_MS,
   couldRest,
   drawing,
   isUnheard,
@@ -439,13 +440,17 @@ export class Browsers {
     const mayRest = () => this.#usedAt.get(tab) === used && contents.getURL() === url && this.#mayRest(tab, view)
     if (this.#now() - used < this.#restMs || !mayRest()) return
     const ask = (code: string): Promise<unknown> =>
-      withinTime(contents.executeJavaScriptInIsolatedWorld(AGENT_WORLD, [{ code }]), this.#devtoolsMs)
+      withinTime(contents.executeJavaScriptInIsolatedWorld(AGENT_WORLD, [{ code }]), ANSWER_MS)
     const { pressed, holds, x, y } = (await ask(restScript())) as RestSays
     // What was put into a frame of the page without a key, like from the menu, no script of Vecdo sees.
     if (holds || !mayRest() || (pressed && contents.mainFrame.frames.length > 0)) return
     // Asked once: one that says so, or that stands still at it, like at a question to the user, is left alone.
-    if (await ask(leaveScript()).catch(() => true)) this.#holding.add(tab)
+    const isLost = await ask(leaveScript()).catch(() => true)
     if (!mayRest()) return
+    if (isLost) {
+      this.#holding.add(tab)
+      return
+    }
     const program = contents.getOSProcessId()
     // Never 0, which a page without a program has: that would end Vecdo itself.
     if (!Number.isInteger(program) || program <= 0) return

@@ -8,6 +8,7 @@
 //   pnpm --filter @vecdo/desktop browser-test            # a small window in a corner of the screen, without the focus
 //   pnpm --filter @vecdo/desktop browser-test --hidden   # the window stays hidden, like one that the user closed
 //   pnpm --filter @vecdo/desktop browser-test --sign-ins # only what sites see of the browser, and sign-ins; hidden
+//   pnpm --filter @vecdo/desktop browser-test --rests    # only which pages rest and which stay; hidden
 //
 // It needs no data of Vecdo and keeps its storage in a temporary folder, which it removes. It ends with 1 and says what
 // failed when something does.
@@ -18,7 +19,8 @@ import { join } from 'node:path'
 import { app, BrowserWindow, nativeImage, screen } from 'electron'
 
 const onlySignIns = process.argv.includes('--sign-ins')
-const hidden = onlySignIns || process.argv.includes('--hidden')
+const onlyRests = process.argv.includes('--rests')
+const hidden = onlySignIns || onlyRests || process.argv.includes('--hidden')
 // No keychain of this computer: Chromium would ask it for the key of its cookies, and macOS could show a dialog.
 app.commandLine.appendSwitch('use-mock-keychain')
 // What earlier runs left: Chromium writes into its folder until the app has ended, so each run removes the folders of
@@ -75,10 +77,11 @@ if (location.pathname === '/long/unsaved') onbeforeunload = () => 'There is some
 
 /** An order in two steps, the first of which goes away, with a list and an editor that the page made itself. */
 const ORDER = `<!doctype html><title>Order</title>
-<form id="first"><input aria-label="Name"><select id="size" aria-label="Size"><option>S<option>M</select></form>
+<form id="first"><input id="who" aria-label="Name"><select id="size" aria-label="Size"><option>S<option>M</select></form>
 <ul role="listbox"><li role="option" tabindex="0" onclick="window.colour = 'Red'">Red</li></ul>
 <div id="note" contenteditable="true" aria-label="Note"></div>
-<button onclick="first.remove()">Next</button><button onclick="window.menu = true">Menu</button><a href="/long">Long</a>
+<button onclick="window.step = who.value; first.remove()">Next</button><button onclick="window.menu = true">Menu</button>
+<a href="/long" onclick="sessionStorage.wrote = who.value">Long</a>
 <canvas style="position: absolute; left: 10px; top: 300px; touch-action: none" width="200" height="100"></canvas>
 <script>window.keys = ''
 addEventListener('keydown', ({ key }) => (window.keys += key))
@@ -231,6 +234,7 @@ async function run() {
     window.setIgnoreMouseEvents(true)
   }
   if (onlySignIns) return signIns(window, base)
+  if (onlyRests) return rests(window, base)
   const browsers = new Browsers(window)
   const agent = (tab, command) => runForAgent(browsers, tab, command)
   const width = async (tab) => {
@@ -629,146 +633,107 @@ async function rests(window, base) {
   const key = (tab, keyCode) => {
     for (const type of ['keyDown', 'keyUp']) browsers.existing(tab).sendInputEvent({ type, keyCode })
   }
-  /** What an agent does in an order of its own: the element by its name, and what it writes there, or a click on it. */
-  const order = async (tab, ...does) => {
-    const { text } = await agent(tab, { action: 'open', url: `${base}/order` })
-    for (const [name, words] of does) {
-      const ref = text
-        .split('\n')
-        .find((line) => line.includes(`"${name}"`))
-        ?.match(/\[(e\d+)\]/)?.[1]
-      const how = words === undefined ? { action: 'click' } : { action: 'type', text: words, submit: false }
-      const done = await agent(tab, name.length === 1 ? { action: 'press', key: name } : { ref, ...how })
-      if (!done.ok) check(`an agent does "${name}" in an order`, false, done.error)
-    }
-  }
+  const open = (tab, path) => agent(tab, { action: 'open', url: new URL(path, base).href })
   const script = (tab, code) => agent(tab, { action: 'run', script: code })
+  /** What an agent does in a page: the element by its name, and what it writes there, or a click on it. Or it is a key. */
+  const acts =
+    (...does) =>
+    async (tab) => {
+      for (const [name, words] of does) {
+        const line = (await agent(tab, { action: 'look' })).text.split('\n').find((one) => one.includes(`"${name}"`))
+        const ref = line?.match(/\[(e\d+)\]/)?.[1]
+        if (name.length === 1) await agent(tab, { action: 'press', key: name })
+        else if (words === undefined) await agent(tab, { action: 'click', ref })
+        else await agent(tab, { action: 'type', ref, text: words, submit: false })
+      }
+    }
+  const nothing = async () => {}
 
-  /** What holds a page: what is done in it, and what stands there then. */
+  /** What holds a page: where that is, what is done in it, and what stands there then. */
   const STAYS = [
-    ['an agent chose in a list', () => order('a', ['Size', 'M']), 'size.value', 'M'],
-    ['an agent wrote in a step that is gone', () => order('b', ['Name', 'Aye'], ['Next']), 'document.forms.length', 0],
-    ['a part of its own list was chosen', () => order('c', ['Red']), 'window.colour', 'Red'],
-    ['its own editor took what an agent wrote', () => order('d', ['Note', 'Ring']), 'window.noted', 'Ring'],
-    ['a key of an agent did something', () => order('e', ['b']), 'window.keys', 'b'],
-    [
-      'a script of an agent filled in a field',
-      async () => {
-        await order('f')
-        await script('f', "document.querySelector('input').value = 'Aye'")
-      },
-      "document.querySelector('input').value",
-      'Aye',
-    ],
+    ['an agent chose in a list', '/order', acts(['Size', 'M']), 'size.value', 'M'],
+    ['an agent wrote in a step that is gone', '/order', acts(['Name', 'Aye'], ['Next']), 'window.step', 'Aye'],
+    ['a part of its own list was chosen', '/order', acts(['Red']), 'window.colour', 'Red'],
+    ['its own editor took what an agent wrote', '/order', acts(['Note', 'Ring']), 'window.noted', 'Ring'],
+    ['a key of an agent did something', '/order', acts(['b']), 'window.keys[0]', 'b'],
+    ['a script of an agent filled in a field', '/order', (tab) => script(tab, "who.value = 'Aye'"), 'who.value', 'Aye'],
     [
       'the mouse drew',
-      async () => {
-        await order('g')
-        await mouse('g', ['mousePressed', 50, 390], ['mouseMoved', 70, 360], ['mouseReleased', 90, 340])
-      },
+      '/order',
+      (tab) => mouse(tab, ['mousePressed', 50, 390], ['mouseMoved', 70, 360], ['mouseReleased', 90, 340]),
       'window.drawn > 0',
       true,
     ],
-    [
-      'a finger drew',
-      async () => {
-        await order('h')
-        await finger('h', 390)
-      },
-      'window.drawn > 0',
-      true,
-    ],
-    [
-      'the user pressed a letter, without a field',
-      async () => {
-        await order('i')
-        key('i', 'a')
-        await wait(100)
-      },
-      'window.keys',
-      'a',
-    ],
+    ['a finger drew', '/order', (tab) => finger(tab, 390), 'window.drawn > 0', true],
+    ['the user pressed a letter, without a field', '/order', (tab) => key(tab, 'a'), 'window.keys[0]', 'a'],
     [
       'something was picked in a frame that has closed since',
-      async () => {
-        await agent('j', { action: 'open', url: `${base}/picks` })
-        // A frame may be there later than its page.
-        await until(async () => {
-          await press('j', 40, 20)
-          return inPage('j', "window.file === 'a.txt'")
-        })
-      },
+      '/picks',
+      (tab) => press(tab, 40, 20),
       'window.file',
       'a.txt',
     ],
     [
       'there is the answer to what was sent',
-      async () => {
-        await agent('k', { action: 'open', url: `${base}/form` })
-        await script('k', 'document.forms[0].submit()')
-        await waitForTitle(browsers, 'k', 'POST')
-      },
+      '/form',
+      (tab) => script(tab, 'document.forms[0].submit()'),
       'document.title',
       'POST',
     ],
     [
       // On a site of its own, because such a worker holds all pages of its site.
       'pages of its site share a worker',
-      () => agent('l', { action: 'open', url: `${base.replace('127.0.0.1', 'localhost')}/names` }),
+      `${base.replace('127.0.0.1', 'localhost')}/names`,
+      nothing,
       'document.title',
       'Names',
     ],
-    [
-      'it says that something would be lost',
-      () => agent('m', { action: 'open', url: `${base}/long/unsaved` }),
-      'document.title',
-      'Long',
-    ],
+    ['it says that something would be lost', '/long/unsaved', nothing, 'document.title', 'Long'],
   ]
-  // And what holds none.
+  /** And what holds none. */
   const RESTS = [
-    ['only a menu was opened', () => order('opened', ['Menu'])],
-    [
-      'a script only read',
-      async () => {
-        await order('scripted')
-        await script('scripted', "document.querySelector('input').value")
-      },
-    ],
+    ['only a menu was opened', '/order', acts(['Menu']), 'window.menu', true],
+    ['a script only read', '/order', (tab) => script(tab, 'window.read = who.value'), 'window.read', ''],
     [
       'the mouse only clicked and moved on',
-      async () => {
-        await order('clicked')
-        await press('clicked', 50, 390)
-        await mouse('clicked', ['mouseMoved', 200, 340, 'none'])
+      '/order',
+      async (tab) => {
+        await press(tab, 50, 390)
+        await mouse(tab, ['mouseMoved', 200, 340, 'none'])
       },
+      'navigator.userActivation.hasBeenActive',
+      true,
     ],
+    ['a finger only scrolled', '/long', (tab) => finger(tab, 500), 'scrollY > 0', true],
+    ['the user only pressed a key to read on', '/long', (tab) => key(tab, 'PageDown'), 'scrollY > 0', true],
     [
-      'a finger only scrolled',
-      async () => {
-        await agent('scrolled', { action: 'open', url: `${base}/long` })
-        await wait(300)
-        await finger('scrolled', 500)
-      },
+      'something was written in the page before it',
+      '/order',
+      acts(['Name', 'Aye'], ['Long']),
+      "document.title + ' after ' + sessionStorage.wrote",
+      'Long after Aye',
     ],
-    [
-      'the user only pressed a key to read on',
-      async () => {
-        await agent('paged', { action: 'open', url: `${base}/long` })
-        key('paged', 'PageDown')
-      },
-    ],
-    ['something was written in the page before it', () => order('went', ['Name', 'Aye'], ['Long'])],
   ]
-  const held = STAYS.map((_, n) => String.fromCharCode('a'.charCodeAt(0) + n))
-  const free = ['opened', 'scripted', 'clicked', 'scrolled', 'paged', 'went']
+  const held = STAYS.map((_, n) => `held-${n}`)
+  const free = RESTS.map((_, n) => `free-${n}`)
   // While their agents work none of them rests, so that a busy computer has time for all of this.
   browsers.atWork([...held, ...free, 'asks', 'leads', 'read', 'agent'])
-  for (const [, does] of [...STAYS, ...RESTS]) await does()
+  /** Done until it stands there: what is pressed before a page was drawn for the first time Chromium drops. */
+  const done = async (tab, [, path, does, code, kept]) => {
+    await open(tab, path)
+    const isSo = async () => (await inPage(tab, code).catch(() => null)) === kept
+    await until(async () => {
+      await does(tab)
+      return until(isSo, 1_000)
+    }, 30_000)
+  }
+  await Promise.all([...STAYS.map((one, n) => done(held[n], one)), ...RESTS.map((one, n) => done(free[n], one))])
 
-  await agent('asks', { action: 'open', url: `${base}/asks` })
-  await press('asks', 30, 25)
-  await until(() => heard.length > 0)
+  await open('asks', '/asks')
+  await until(async () => {
+    await press('asks', 30, 25)
+    return until(() => heard.length > 0, 1_000)
+  })
   const signIn = heard[0]?.[2]
   await agent('leads', { action: 'open', url: `${base}/leads` })
   browsers.go('read', `${base}/red`)
@@ -778,6 +743,7 @@ async function rests(window, base) {
   await agent('agent', { action: 'open', url: `${base}/long` })
   browsers.place(null, null)
   await wait(REST)
+  const stood = await Promise.all(RESTS.map(([, , , code], n) => inPage(free[n], code)))
   check(
     'none rests while its agent works',
     [...held, ...free, 'read', 'agent'].every((tab) => program(tab) > 0),
@@ -794,11 +760,13 @@ async function rests(window, base) {
     state.title === 'Long' && state.url === `${base}/long` && state.canGoBack && state.problem === null,
     JSON.stringify(state),
   )
-  for (const [n, [what, , code, kept]] of STAYS.entries()) {
+  for (const [n, [what, , , code, kept]] of STAYS.entries()) {
     const stands = program(held[n]) > 0 ? await inPage(held[n], code) : 'its program has ended'
     check(`it stays when ${what}`, stands === kept, String(stands))
   }
-  for (const [n, [what]] of RESTS.entries()) check(`it rests when ${what}`, program(free[n]) === 0)
+  for (const [n, [what, , , , stoodThere]] of RESTS.entries()) {
+    check(`it rests when ${what}`, stood[n] === stoodThere && program(free[n]) === 0, String(stood[n]))
+  }
   check(
     'one whose window for a sign-in with another site is still open stays, and so does that',
     program('asks') > 0 && program(signIn) > 0 && program(signIn) !== program('asks'),
