@@ -36,6 +36,8 @@ interface Info {
   isBase: boolean
   /** A command runs in it, like a shell. */
   entered: boolean
+  /** Its data is only in the memory. Some write it down when they are asked to end, like the emulators of Firebase. */
+  inMemory: boolean
   /** What is in it goes as soon as it ends: Docker removes it then with its own volumes, or its data is in the memory. */
   loses: boolean
   /** An agent was told to keep it, by what it got in its environment (`VECDO_KEEP=1`). Nothing else of that is kept here. */
@@ -80,10 +82,11 @@ function infoOf(said: Inspected | null): Info | null {
   const { Id = '', Name = '', State, HostConfig, Config, NetworkSettings } = said ?? {}
   if (!said || !ID.test(Id) || State?.Status !== 'running' || !State.StartedAt) return null
   const published = Object.values(NetworkSettings?.Ports ?? {}).flatMap((to) => to ?? [])
-  const inMemory = (said.Mounts ?? []).flatMap(({ Type, Destination }) => (Type === 'tmpfs' ? [Destination ?? ''] : []))
-  const held = [...inMemory, ...Object.keys(HostConfig?.Tmpfs ?? {})].some((path) => !FOR_A_WHILE.test(path))
+  const mounts = (said.Mounts ?? []).flatMap(({ Type, Destination }) => (Type === 'tmpfs' ? [Destination ?? ''] : []))
+  const held = [...mounts, ...Object.keys(HostConfig?.Tmpfs ?? {})].some((path) => !FOR_A_WHILE.test(path))
   // As "5432/tcp".
   const inside = Object.keys(Config?.ExposedPorts ?? {})
+  const inMemory = held || isInMemory(inside.map((port) => Number.parseInt(port, 10)))
   const isKeep = (one: string) => one.startsWith(`${KEEP_MARK}=`) && isKept(one.slice(KEEP_MARK.length + 1))
   return {
     ...{ id: Id, name: Name.replace(/^\//, ''), image: Config?.Image ?? '', startedAt: State.StartedAt },
@@ -91,7 +94,8 @@ function infoOf(said: Inspected | null): Info | null {
     ports: [...new Set(published.map(({ HostPort }) => Number(HostPort)))].filter((port) => port > 0),
     isBase: isKnownInside(inside),
     entered: (said.ExecIDs ?? []).length > 0,
-    loses: HostConfig?.AutoRemove === true || held || isInMemory(inside.map((port) => Number.parseInt(port, 10))),
+    inMemory,
+    loses: HostConfig?.AutoRemove === true || inMemory,
     kept: (Config?.Env ?? []).some(isKeep),
   }
 }
@@ -251,8 +255,9 @@ export class LeftContainers {
 
   /**
    * Ends the containers of a group, each once it is still the run that was looked at, and only for the user themselves
-   * also while somebody is connected to it. A database goes after what asks it, and not where that did not end, and never
-   * by force: Docker waits for it then, however long it writes.
+   * also while somebody is connected to it. A database goes after what asks it, and not where that did not end. Neither it
+   * nor what has its data in the memory ends by force: Docker waits for it then, however long it writes. What Docker
+   * removes once it ends, it ends as any other, because that is gone either way.
    */
   async #end(
     all: readonly Info[],
@@ -264,8 +269,8 @@ export class LeftContainers {
     if (!now || now.some((one, n) => one?.startedAt !== all[n]?.startedAt || one?.entered)) return null
     if ((!byHand && (await this.#used(ports)) !== false) || !may()) return null
     const seconds = soon ? SOON_S : ENDS_S
-    const stop = async ({ id, isBase }: Info) => {
-      const path = `/containers/${id}/stop?t=${isBase ? -1 : seconds}`
+    const stop = async ({ id, isBase, inMemory }: Info) => {
+      const path = `/containers/${id}/stop?t=${isBase || inMemory ? -1 : seconds}`
       // Nobody knows what became of one of which Docker says nothing.
       const said = await this.#docker.ask('POST', path, seconds * 1_000 + SAYS_MS).catch(() => null)
       return said !== null && (said.status < 300 || said.status === 304 || said.status === 404)

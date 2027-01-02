@@ -773,6 +773,34 @@ test('by hand what its agent was told to keep hides neither its data nor a shell
   expect(containers.done).toEqual(['POST shop-db stop?t=-1'])
 })
 
+test('by hand what has its data in the memory is never forced either, unlike what Docker only removes', async () => {
+  const { containers, database, task, its, make, pass } = setup()
+  task.begin()
+  const web = { inside: ['8080/tcp'], image: 'shop-web' }
+  for (const made of [
+    database('shop-aws', { ports: [4567], inside: ['4510/tcp', '4566/tcp'], image: 'localstack/localstack' }),
+    database('shop-flow', { ports: [7234], inside: ['7233/tcp', '8233/tcp'], image: 'temporalio/temporal' }),
+    database('shop-held', { ...web, ports: [8081], tmpfs: ['/data'] }),
+    database('shop-mount', { ...web, ports: [8082], mounts: ['/data'] }),
+    // What is in this one goes with its end either way, and many never end when they are only asked to.
+    database('shop-once', { ...web, ports: [8083], rm: true }),
+  ])
+    await containers.start(made, its)
+  const behind = make()
+  task.ends()
+  await pass(2 * MINUTE)
+  const all = (await behind.list()).get(task.id) ?? []
+  expect(all.map(({ loses }) => loses)).toEqual([true, true, true, true, true])
+  const over = behind.stop(
+    all.map(({ id = '' }) => id),
+    { data: true },
+  )
+  await pass(5_000)
+  expect((await over).every(({ ended }) => ended)).toBe(true)
+  const gently = ['shop-aws', 'shop-flow', 'shop-held', 'shop-mount'].map((name) => `POST ${name} stop?t=-1`)
+  expect(containers.done.toSorted()).toEqual([...gently, 'POST shop-once stop?t=10'])
+})
+
 test('by hand one ends also where Docker does not say how busy it is, and not where it says nothing', async () => {
   const { containers, database, task, its, make, pass } = setup()
   task.begin()
