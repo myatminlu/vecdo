@@ -264,7 +264,8 @@ export class Merging {
       ...{ kind: 'fix', why, work, merge: null, commit: head },
       ...(hasAll && { number: pr.number, pushed: pr.headRefOid }),
     })
-    if (!clean) return fix('Not everything is committed.', commitFirst(await this.#workspaces.openFiles(workspaceId)))
+    if (!clean)
+      return fix('Not everything is committed.', commitFirst(await this.#workspaces.openFileNames(workspaceId)))
     if (!hasAll) return left(`Pull request #${pr.number} has commits that the task does not have.`)
     if (!isSame) return fix('The newest commits are not pushed.', PUSH_FIRST)
     return { kind: 'found', repo, pr, login, branch, base, head, methods }

@@ -58,6 +58,7 @@ import type { LetDo } from './let-do.ts'
 import { may, needOf, refusal } from './levels.ts'
 import type { LocalSetup } from './local-setup.ts'
 import type { Many } from './many.ts'
+import type { MarkedByUser } from './marked-done.ts'
 import type { McpServers } from './mcp-servers.ts'
 import type { Moves } from './moves.ts'
 import type { Pauses } from './pauses.ts'
@@ -122,6 +123,7 @@ interface Parts {
   many: Many
   inTheirPlace: InTheirPlace
   enough: SaidEnough
+  marked: MarkedByUser
   docs: DocsOffers
   computer: Computer
   pauses: Pauses
@@ -284,6 +286,7 @@ class Connection implements Viewer, Speaker {
       letDo,
       switches,
       enough,
+      marked,
       docs,
       switching,
       many,
@@ -586,7 +589,10 @@ class Connection implements Viewer, Speaker {
       'folder.describe': ({ path }) => runner.describeFolder(path),
       'folder.look': ({ path }) => engine.look(path),
       'turn.stop': ({ id }) => runner.stop(id, 'user'),
-      'chat.enough': ({ id, on, asked }) => states.withState(enough.press(id, on, asked)),
+      'chat.enough': ({ id, on, asked }) =>
+        states.withState(on && asked === undefined ? marked.press(id) : enough.press(id, on, asked)),
+      'chat.done': (params) => marked.mark(params),
+      'chat.notDone': (params) => marked.takeBack(params),
       'chat.docs': (params) => states.withState(docs.answer(params)),
       'pause.get': () => pauses.state(),
       'pause.look': ({ chatIds }) => ({ tasks: pauses.look(chatIds) }),

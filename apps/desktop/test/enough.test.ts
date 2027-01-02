@@ -1,8 +1,16 @@
 // @vitest-environment jsdom
-import { type Chat, type ChatEvent, CONTINUE, type GoOn, type TurnEvent } from '@vecdo/protocol'
+import {
+  type Chat,
+  type ChatEvent,
+  CONTINUE,
+  type GoOn,
+  MARK_DONE,
+  type MarkedDone,
+  type TurnEvent,
+} from '@vecdo/protocol'
 import { act } from 'react'
 import { afterAll, afterEach, beforeAll, expect, onTestFinished, test, vi } from 'vitest'
-import { canEnd, END_HERE, goesOnHow, inRounds, lastEnough } from '../src/renderer/task/enough.ts'
+import { canEnd, goesOnHow, inRounds, lastEnough } from '../src/renderer/task/enough.ts'
 import { activityLine, checkWords, transcript } from '../src/renderer/task/transcript.ts'
 import { MEANT_MS } from '../src/renderer/voice/presses.ts'
 import { account, engineOf, fillPage, openWindow, settle, stopsClock, taskOf } from './chat-window.ts'
@@ -159,20 +167,21 @@ async function shown(
 test('one press ends the work here, once, and the line in the chat has Undo', async () => {
   const over = eventsOf(started(), says('It is built.'), { type: 'turn.finished' })
   let ends = () => {}
-  const waits = new Promise<void>((resolve) => {
-    ends = resolve
+  const waits = new Promise<MarkedDone>((resolve) => {
+    ends = () => resolve({ done: [{ id: 'shop', at: 9 }], left: [], asks: [] })
   })
   const watches = stands('watches', { waitsFor: 'pull', what: '#12 is not merged yet' })
-  const { engine, sent, press, button, has, text, holder } = await shown({ state: watches }, over, {
-    'chat.enough': async () => waits,
+  const { engine, sent, press, button, has, text, holder, editor } = await shown({ state: watches }, over, {
+    'chat.done': async () => waits,
   })
   // Without words: what it does the pointer and a screen reader are told.
-  expect(button(END_HERE).textContent).toBe('')
-  expect(button(END_HERE).title).toContain('nothing goes on by itself until you write here')
-  await press(END_HERE)
-  expect(button(END_HERE).disabled).toBe(true)
-  await press(END_HERE)
-  expect(sent('chat.enough')).toEqual([{ id: 'shop', on: true }])
+  expect(button(MARK_DONE).textContent).toBe('')
+  expect(button(MARK_DONE).title).toContain('nothing goes on in it any more, until you write there again')
+  await press(MARK_DONE)
+  // Never off, which would take the keys from it, and a second press asks for nothing.
+  expect([button(MARK_DONE).getAttribute('aria-busy'), button(MARK_DONE).disabled]).toEqual(['true', false])
+  await press(MARK_DONE)
+  expect(sent('chat.done')).toEqual([{ chatIds: ['shop'] }])
 
   // The engine says so before it answers.
   act(() => {
@@ -181,9 +190,11 @@ test('one press ends the work here, once, and the line in the chat has Undo', as
   })
   await act(async () => ends())
   await settle()
-  expect(has(END_HERE)).toBe(false)
+  expect(has(MARK_DONE)).toBe(false)
   expect(text()).toContain(ENDED)
-  expect(holder.querySelector('[role="alert"]')).toBeNull()
+  // That line says it, so the window does not say it once more, and the keys are where the user writes.
+  expect([holder.querySelector('[role="alert"]'), text().includes('is marked as done')]).toEqual([null, false])
+  expect(document.activeElement).toBe(editor())
 
   await press('Undo')
   expect(sent('chat.enough').at(-1)).toEqual({ id: 'shop', on: false })
@@ -193,7 +204,7 @@ test('one press ends the work here, once, and the line in the chat has Undo', as
   })
   await settle()
   // What was taken back stays in the chat, and nothing is left to take back.
-  expect([has('Undo'), has(END_HERE)]).toEqual([false, true])
+  expect([has('Undo'), has(MARK_DONE)]).toEqual([false, true])
   expect(text()).toContain('You opened the work here again.')
 })
 
@@ -202,24 +213,26 @@ test('while its work is reviewed the button gives way to Send as soon as the use
   const lastTurn = { ...taskOf('shop', 'Shop').chat.lastTurn, status: 'running' } as Chat['lastTurn']
   const works = { status: 'running', state: stands('works'), lastTurn } as const
   const { has, types } = await shown(works, reviewed)
-  expect([has(END_HERE), has('Stop'), has('Send')]).toEqual([true, true, false])
+  expect([has(MARK_DONE), has('Stop'), has('Send')]).toEqual([true, true, false])
   types('Now also by price')
   await settle()
-  expect([has(END_HERE), has('Stop'), has('Send')]).toEqual([false, true, true])
+  expect([has(MARK_DONE), has('Stop'), has('Send')]).toEqual([false, true, true])
   types('')
   await settle()
-  expect([has(END_HERE), has('Stop'), has('Send')]).toEqual([true, true, false])
+  expect([has(MARK_DONE), has('Stop'), has('Send')]).toEqual([true, true, false])
 })
 
 test('why the button did not end it is said, and it can be pressed again', async () => {
   const over = eventsOf(started(), says('It is built.'), { type: 'turn.finished' })
-  const { press, button, text } = await shown({ state: stands('needs', { waitsFor: 'answer' }) }, over, {
-    'chat.enough': () => Promise.reject(new Error('The connection to the engine was lost.')),
+  const { press, button, sent, text } = await shown({ state: stands('needs', { waitsFor: 'answer' }) }, over, {
+    'chat.done': () => Promise.reject(new Error('The engine does not know this chat.')),
   })
-  await press(END_HERE)
+  await press(MARK_DONE)
   await settle()
-  expect(text()).toContain('The connection to the engine was lost.')
-  expect(button(END_HERE).disabled).toBe(false)
+  expect(text()).toContain('The engine does not know this chat.')
+  expect(button(MARK_DONE).getAttribute('aria-busy')).toBeNull()
+  await press(MARK_DONE)
+  expect(sent('chat.done')).toHaveLength(2)
 })
 
 test('Undo stands only beside the newest line, and only while the engine says that it holds', async () => {
@@ -228,8 +241,8 @@ test('Undo stands only beside the newest line, and only while the engine says th
     [...holder.querySelectorAll('button')].filter(({ textContent }) => textContent === 'Undo').length
   const holds = await shown({ enough: { at: 5, left: [] }, state: stands('done') }, twice)
   expect(undos(holds.holder)).toBe(1)
-  expect(lastEnough(transcript(twice))).toBe('5')
-  expect(lastEnough(transcript(twice.slice(0, 4)))).toBeNull()
+  const newest = (count: number) => lastEnough(transcript(twice.slice(0, count)))
+  expect([newest(5)?.key, newest(5)?.on, newest(4)?.on, newest(2)]).toEqual(['5', true, false, null])
   // Work of theirs came after it, and the line only tells what was.
   const over = await shown({ state: stands('done') }, twice)
   expect(undos(over.holder)).toBe(0)

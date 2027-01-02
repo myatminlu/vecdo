@@ -12,6 +12,7 @@ import {
   goalStandsWords,
   isStepOver,
   lasted,
+  MARKED_DONE,
   RESTS_HERE,
   type StepNow,
   stoppedBy,
@@ -523,7 +524,8 @@ export class BotGoals {
       const tested = this.#testedOf(chat, pull)
       const isFine = status === 'finished' && !notFine(events, at, pull, null, tested.github)
       const isTested = isFine && tested.here !== 'failed' && (tested.here === 'passed' || tested.github)
-      return { ...step(isTested ? 'done' : 'untested', ENDED_HERE, enough.at), ended: true }
+      const what = enough.pressed ? MARKED_DONE : ENDED_HERE
+      return { ...step(isTested ? 'done' : 'untested', what, enough.at), ended: true }
     }
     if (status === 'stopped') {
       const by = this.#store.stoppedByAgent([chat]).get(chat.id)

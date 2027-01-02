@@ -10,7 +10,9 @@ import {
   RequestError,
   type Turn,
 } from '@vecdo/protocol'
+import { AFew } from './a-few.ts'
 import { allows } from './aside.ts'
+import { openAsks, stillOpen } from './asks.ts'
 import type { BotWaits } from './bot-waits.ts'
 import type { AskedCheck, Checker, EndsCheck } from './checker.ts'
 import type { Decider } from './decider.ts'
@@ -19,27 +21,35 @@ import { type LeftParts, leftAsItIs } from './enough-left.ts'
 import {
   ASKED_THEM,
   agentSays,
+  BOT_GOES_ON,
+  DONE_AGAIN,
+  ENDED_THERE,
   ENDS_AFTER,
   ENDS_NOW,
   type EnoughTold,
   endedLine,
   goesOnAsk,
   isStoppedThere,
+  NOTHING_YET,
+  notAnswered,
   notEnded,
   notSure,
   ONLY_THEY,
   ONLY_TYPED,
+  PASSED_MEANWHILE,
   pullFailed,
   RESTS_AFTER,
   RESTS_NOW,
   RESTS_UNSURE,
   saidIn,
   seriousLeft,
+  seriousThere,
   wasStopped,
 } from './enough-words.ts'
 import type { FollowUps } from './follow-ups.ts'
 import type { GoingOn } from './going-on.ts'
 import { CHECKS_STOP, isOwnQuestion, unreadIn } from './instructions.ts'
+import type { LateAsks } from './late-asks.ts'
 import type { LetDo } from './let-do.ts'
 import { isOpen, membersOf } from './managing.ts'
 import { withoutSecrets } from './masking.ts'
@@ -73,7 +83,9 @@ import type { Workspaces } from './workspaces.ts'
 //
 // - For good, because they are satisfied or want nothing more of it (`press`, and words that say so): its checks, its
 //   review and its fixes end, also those that run, and nobody is woken for what is left. Code, branch and pull request
-//   stay as they are, and one line of its chat says what was not checked, reviewed or merged.
+//   stay as they are, and one line of its chat says what was not checked, reviewed or merged. With a press, which marks it
+//   as done (marked-done.ts), no agent begins and no AI reads anything, also not for its Undo, and nothing of it comes
+//   back to them.
 // - For now (Stop, Pause, "hold on"): the step that runs ends first, and all of the rest waits. So does one of which nobody
 //   can tell whether they meant it: they are asked, once.
 //
@@ -114,6 +126,8 @@ const ANSWERED = 1_500
 
 /** So often the same words are read beside what runs when nobody can: each time that may wait for minutes. */
 const TRIES = 2
+/** So many tasks are looked through at once for what stays as it is there. */
+const LOOKS_AT_ONCE = 4
 
 /** So many turns that were cut off one after the other are looked through for what the user said in them. */
 const CUT_OFF = 20
@@ -182,6 +196,8 @@ interface Ends {
   toBot?: boolean
   /** The agent to which they said it stops the one that works there at once, as with Stop (`stop_task`). */
   cuts?: boolean
+  /** They marked it as done with a press. */
+  pressed?: boolean
 }
 
 /** What another agent may do in a chat that the user stopped, because they ask for it in the turn of that one. */
@@ -197,11 +213,12 @@ export interface EnoughParts {
   store: Store
   checker: Pick<Checker, 'ends' | 'asked'>
   runner: Pick<Runner, 'enough' | 'took' | 'inRounds' | 'hasChecks' | 'pause' | 'stop'>
-  workspaces: Pick<Workspaces, 'trees' | 'saved' | 'head' | 'hasWork'>
+  workspaces: Pick<Workspaces, 'trees' | 'saved' | 'head' | 'hasWork' | 'openFiles'>
   pulls: Pick<BotPulls, 'of'>
   followUps: Pick<FollowUps, 'waiting' | 'change'>
-  letDo: Pick<LetDo, 'closeAll'>
-  waits: Pick<BotWaits, 'list' | 'drop'>
+  letDo: Pick<LetDo, 'closeAll' | 'openAgain'>
+  lateAsks: Pick<LateAsks, 'again'>
+  waits: Pick<BotWaits, 'list' | 'drop' | 'back'>
   goingOn: Pick<GoingOn, 'ended' | 'paused'>
   decider: Pick<Decider, 'ended'>
   wakes: Pick<Wakes, 'passOn'>
@@ -227,6 +244,9 @@ const noOf = (kept: EnoughKept | null): number | undefined =>
 /** Whether the user stopped it, and it has not gone on since. */
 const holdsStill = (kept: EnoughKept | null): kept is EnoughKept => kept !== null && kept.is !== 'over'
 
+/** The end that they gave it for good, also while its agent answers what they wrote there since. */
+const endIn = (kept: EnoughKept | null): EnoughKept | null => (holdsStill(kept) && !kept.how ? kept : null)
+
 export class SaidEnough {
   readonly #parts: EnoughParts
   readonly #store: Store
@@ -247,6 +267,10 @@ export class SaidEnough {
   readonly #waited = new Map<string, number>()
   /** What another agent may do in a chat although the user stopped the work there, until it has written there. */
   readonly #let = new Map<string, Lets>()
+  /** The turns that end because the user marked their tasks as done, until they have, or somebody writes into them. */
+  readonly #quiet = new Set<string>()
+  /** Finds out what stays as it is, in the folders of a few tasks at once, because many may be marked as done together. */
+  readonly #looks = new AFew(LOOKS_AT_ONCE)
   #closed = false
 
   constructor(parts: EnoughParts) {
@@ -260,6 +284,7 @@ export class SaidEnough {
       before: (workspaceId, turnId) => workspaces.saved(workspaceId, turnId).catch(() => null),
       now: (workspaceId) => workspaces.trees(workspaceId).catch(() => null),
       hasWork: (workspaceId) => workspaces.hasWork(workspaceId).catch(() => false),
+      openFiles: (workspaceId) => workspaces.openFiles(workspaceId).catch(() => 0),
       hasChecks: (workspaceId) => runner.hasChecks(workspaceId),
     }
   }
@@ -282,27 +307,66 @@ export class SaidEnough {
   // ---- What the user presses ----
 
   /**
-   * The user pressed in the app that it is enough, or takes back what holds there. The same twice changes nothing.
-   * `asked`: they leave it as it is, as the question of that time offered it (`wants`).
+   * The user marks the work in a chat as done, or takes back what holds there. The same twice changes nothing. `asked`:
+   * they leave it as it is, as the question of that time offered it (`wants`).
    */
   press(chatId: string, on: boolean, asked?: number): Chat {
     const chat = this.#store.getChat(chatId)
-    const stands = this.#store.stopOf(chatId)
     if (asked !== undefined) {
-      if (stands?.asks?.at === asked) this.leaves(chatId)
+      if (this.#store.stopOf(chatId)?.asks?.at === asked) this.leaves(chatId)
       return this.#store.getChat(chatId)
     }
-    if (on ? this.#store.enoughOf(chatId) : !stands) return chat
-    if (!on && stands) this.#undo(chat, stands)
+    const kept = this.#store.enoughKept(chatId)
+    // It holds also while its agent just answers what they wrote there since.
+    const holds = holdsStill(kept) ? kept : null
+    if (on ? this.isMarked(chatId) : !holds) return chat
+    if (!on && holds) this.#undo(chat, holds)
     else {
-      const invalid = (message: string) => new RequestError('invalid', message)
-      const { name, archivedAt } = this.#store.getWorkspace(chat.workspaceId)
-      if (this.#parts.bot.is(chatId)) throw invalid('Vecdo Bot goes on until you stop it or turn it off.')
-      if (archivedAt !== null) throw invalid(`"${name}" is archived already`)
-      if (!chat.lastTurn) throw invalid('Nothing was done here yet')
-      this.#ends(chatId, { at: this.#clock(), how: 'good' })
+      const why = this.cannotEnd(chat)
+      if (why) throw new RequestError('invalid', why)
+      this.mark(chatId)
     }
     return this.#store.getChat(chatId)
+  }
+
+  /** Marks a chat as done for the user, where nothing is against it (`cannotEnd`). `at`: the time of all that they mark with it. */
+  mark(chatId: string, at = this.#clock()): void {
+    this.#ends(chatId, { at, how: 'good', pressed: true })
+  }
+
+  /**
+   * Whether the user marked it as done, and nothing came after that, so that doing it once more changes nothing. One that
+   * they had ended with words, and of which they are asked whether it goes on, is not: with this they say that it does not.
+   */
+  isMarked(chatId: string): boolean {
+    const kept = this.#store.isAtRest(chatId) ? this.#store.enoughOf(chatId) : null
+    return kept?.pressed === true && (kept.asks === undefined || kept.asks.settled === true)
+  }
+
+  /** Why the user cannot mark a chat as done. `null`: they can. */
+  cannotEnd({ id, workspaceId, lastTurn }: Chat): string | null {
+    const { name, archivedAt } = this.#store.getWorkspace(workspaceId)
+    if (this.#parts.bot.is(id)) return BOT_GOES_ON
+    if (archivedAt !== null) return `"${name}" is archived already`
+    return lastTurn ? null : NOTHING_YET
+  }
+
+  /** The user takes back the end of that time, and none that they gave it after that. Gives why it stays as it is. */
+  takesBack(chat: Chat, at: number): string | null {
+    const ended = endIn(this.#store.enoughKept(chat.id))
+    // Said twice, like in two windows, it is taken back already, and what they had ended before it stays ended.
+    if (!ended || ended.at < at) return null
+    if (ended.at > at) return DONE_AGAIN
+    this.#undo(chat, ended)
+    return null
+  }
+
+  /**
+   * Whether a turn ends because the user marked its task as done, so that nobody is woken by it, also after an Undo. Not one
+   * into which they wrote something new since.
+   */
+  isQuiet(turnId: string): boolean {
+    return this.#quiet.has(turnId)
   }
 
   /**
@@ -758,17 +822,27 @@ export class SaidEnough {
 
   /** The work of a chat is over for good, with what is left as it is. */
   #finishes(chatId: string, ends: Ends): void {
-    const { at, words = null, more = false, here = false, itself = false, toBot = false } = ends
+    const { at, words = null, more = false, here = false, itself = false, toBot = false, pressed = false } = ends
     const { runner, bot } = this.#parts
     const chat = this.#store.getChat(chatId)
     const runs = chat.lastTurn?.status === 'running' ? chat.lastTurn : null
-    const before = this.#store.enoughOf(chatId)
     const kept = this.#store.enoughKept(chatId)
-    // They had ended it, wrote there again, and now say so once more.
-    const once = kept?.is === 'asked' && !kept.how ? kept : null
-    const was = holdsStill(kept) ? (kept.how ?? kept.was) : undefined
-    const no = before || once ? kept?.no : noOf(kept)
-    const { followUps, left } = this.#dropsAll(chat)
+    // They had ended it before that, and it stands, or they wrote there again and now say so once more.
+    const last = endIn(kept)
+    const before = last?.is === 'stands' ? last : null
+    const no = last ? last.no : noOf(kept)
+    // What they see of it as a question now, they do not any more.
+    const asks = pressed ? stillOpen(openAsks(this.#store, chat)).length : 0
+    const dropped = this.#dropsAll(chat)
+    const left = [...(asks > 0 ? [notAnswered(asks)] : []), ...dropped.left]
+    // Words that end it once more are the same end. A press is one of its own: its Undo gives back what it took away itself,
+    // and how they had stopped or ended it before holds again, also where its agent just answered them.
+    const first = pressed ? null : last
+    const earlier = first ? beforeOf(first) : holdsStill(kept) ? cutOff(kept, chat.lastTurn) : undefined
+    // What they marked as done stays so, also where words of theirs that end it are read after that.
+    const isMarked = pressed || last?.pressed === true
+    const isUnread = pressed ? (chat.readSeq ?? chat.lastSeq) < chat.lastSeq : last?.unread === true
+    if (pressed && runs) this.#ignores(runs)
     // Its agent reads that itself, or does what they want first already.
     const isWithIt = here || (runs !== null && !runner.inRounds(runs.id))
     this.#store.setEnough(chatId, {
@@ -777,27 +851,35 @@ export class SaidEnough {
       at: Math.max(before?.at ?? 0, more ? at - 1 : at),
       ...(no ? { no } : {}),
       ...(words ? { words: saidIn(words) } : {}),
-      ...(was ? { was } : {}),
+      ...(isMarked ? { pressed: true } : {}),
+      ...(earlier ? { before: earlier } : {}),
+      ...(isUnread ? { unread: true } : {}),
       left: [...(before?.left ?? []), ...left],
-      followUps: [...((before ?? once)?.followUps ?? []), ...followUps],
-      // Said twice it is one line.
-      ...(!before || before.untold || more || left.length > 0 ? { untold: true } : {}),
-      ...(once && !once.untold ? { said: once.left } : {}),
+      took: [...(last ? tookOf(last) : []), ...left],
+      ...(before?.files ? { files: before.files } : {}),
+      followUps: [...(first?.followUps ?? []), ...dropped.followUps],
+      ...withSome('steps', [...(first?.steps ?? []), ...dropped.steps]),
+      ...withSome('held', [...(first?.held ?? []), ...dropped.held]),
+      ...withSome('waits', [...(first?.waits ?? []), ...dropped.waits]),
+      // Said twice it is one line, but that they marked it as done is another one than that they ended it with words.
+      ...(!before || before.untold || more || left.length > 0 || (pressed && !before.pressed) ? { untold: true } : {}),
+      ...(last?.is === 'asked' && !last.untold && !pressed ? { said: last.left } : {}),
       ...(more && isWithIt ? { more: true } : {}),
       ...askedOf(kept),
     })
     this.#passesOn(chatId)
-    const { name } = this.#store.getWorkspace(chat.workspaceId)
+    const name = `"${inLine(this.#store.getWorkspace(chat.workspaceId).name, 80)}"`
     const said = words ? `, as you wrote: “${saidIn(words)}”` : ''
     if (toBot || bot.leads(chatId))
-      bot.noteAction('enough', `You ended the work in "${inLine(name, 80)}"${said}.`, chatId)
-    if (runs) {
-      const unread = runner.enough(runs.id, { itself, more, here })
-      if (!here) this.#unread(chatId, unread)
-    } else
-      this.#tells(chatId).catch((error) =>
-        console.error(`What stays as it is in ${chatId} could not be written down`, error),
+      bot.noteAction(
+        'enough',
+        pressed ? `You marked ${name} as done.` : `You ended the work in ${name}${said}.`,
+        chatId,
       )
+    if (runs) {
+      const unread = runner.enough(runs.id, { itself, more, here, pressed })
+      if (!here) this.#unread(chatId, unread)
+    } else this.#writesDown(chatId)
   }
 
   /**
@@ -840,7 +922,7 @@ export class SaidEnough {
       goingOn.paused([chatId])
       decider.ended(chatId, 'pause')
       const now = this.#store.getChat(chatId)
-      if (!before && now.enough && now.lastTurn) this.#says(now.lastTurn, { on: true, left: [], now: true })
+      if (!before && now.enough && now.lastTurn) this.#says(now.lastTurn, { on: true, left: [], now: true }, now.enough)
     }
   }
 
@@ -855,8 +937,18 @@ export class SaidEnough {
     }
   }
 
-  /** What would go on in a chat by itself, or ask the user, does not any more. Gives what of it the line says. */
-  #dropsAll({ id, workspaceId }: Chat): Pick<EnoughKept, 'followUps' | 'left'> {
+  /** The user marked a task as done whose turn runs: no AI reads what they wrote in it, and nobody is woken by its end. */
+  #ignores(turn: Turn): void {
+    const newest = this.#newest(turn)
+    if (newest) this.#done.set(keyOf(turn.id, turn.chatId), newest.seq)
+    this.#quiet.add(turn.id)
+  }
+
+  /**
+   * What would go on in a chat by itself, or ask the user, does not any more. Gives what of it the line says, and what
+   * comes back when they take that back.
+   */
+  #dropsAll({ id, workspaceId }: Chat): Dropped {
     const { followUps, letDo, waits, goingOn, pulls, decider } = this.#parts
     const cancelled = followUps.waiting(id).filter((one) => {
       try {
@@ -865,27 +957,36 @@ export class SaidEnough {
         return false // it starts right now, so it is a turn of its own
       }
     })
+    const open = new Map(this.#store.listOpenSteps(id).map((step) => [step.id, step.aside]))
     const steps = letDo.closeAll(id, 'You ended the work there.')
     const own = pulls.of(workspaceId)
-    for (const { id: wait, for: what } of waits.list()) {
-      if ('pull' in what && own.some(({ number, repo }) => number === what.pull && repo === what.repo)) waits.drop(wait)
-    }
+    const waited = waits.list().filter(({ for: what }) => {
+      return 'pull' in what && own.some(({ number, repo }) => number === what.pull && repo === what.repo)
+    })
+    for (const wait of waited) waits.drop(wait.id)
     goingOn.ended(id, true)
     decider.ended(id)
-    this.#store.dropHeld(id)
+    const held = this.#store.dropHeld(id)
     const [first] = cancelled
     const left = [
       ...(first && cancelled.length === 1 ? [`its follow-up “${shortly(first.title)}” is cancelled`] : []),
       ...(cancelled.length > 1 ? [`its ${cancelled.length} follow-ups are cancelled`] : []),
       ...notDone(steps.map(({ detail, title }) => detail ?? title)),
     ]
-    return { followUps: cancelled.map((one) => one.id), left }
+    const closed = steps.flatMap((step) => {
+      const aside = open.get(step.id)
+      return aside ? [{ id: step.id, aside }] : []
+    })
+    return { followUps: cancelled.map((one) => one.id), left, steps: closed, held, waits: waited }
   }
 
-  /** What waits for a main chat about its tasks, which hears nothing more, is told to who manages them now, if anybody. */
+  /**
+   * What waits for a main chat about its tasks, which hears nothing more, is told to who manages them now, if anybody. Of
+   * those that the user ended too nobody has to hear.
+   */
   #passesOn(chatId: string): void {
     if (!this.#store.isAtRest(chatId)) return
-    const below = membersOf(this.#store, chatId).map(({ chat }) => chat.id)
+    const below = membersOf(this.#store, chatId).flatMap(({ chat }) => (this.#store.isAtRest(chat.id) ? [] : [chat.id]))
     if (below.length > 0) this.#parts.wakes.passOn(below, null)
   }
 
@@ -898,12 +999,23 @@ export class SaidEnough {
       const isTheirs = event.type === 'message.added' && isOwners(event) && ids.includes(event.id)
       return isTheirs ? [`its agent has not read “${shortly(event.text)}”`] : []
     })
-    if (texts.length > 0) this.#store.setEnough(chatId, { ...kept, left: [...kept.left, ...texts], untold: true })
+    if (texts.length === 0) return
+    const left = [...kept.left, ...texts]
+    this.#store.setEnough(chatId, { ...kept, left, took: [...tookOf(kept), ...texts], untold: true })
   }
 
-  /** The tasks below a chat in which something goes on, for its line. */
+  /** The tasks below a chat in which something goes on, for its line: not one that only ends its step, as they stopped it. */
   #working(chatId: string): string[] {
-    return membersOf(this.#store, chatId).flatMap(({ chat, workspace }) => (isOpen(chat) ? [workspace.name] : []))
+    return membersOf(this.#store, chatId).flatMap(({ chat, workspace }) =>
+      isOpen(chat) && !this.#store.stopOf(chat.id) ? [workspace.name] : [],
+    )
+  }
+
+  /** The same beside whatever it is for. */
+  #writesDown(chatId: string): void {
+    this.#tells(chatId).catch((error) =>
+      console.error(`What stays as it is in ${chatId} could not be written down`, error),
+    )
   }
 
   /** The line of the chat with what stays as it is, once for each end, also when two come to it. */
@@ -911,9 +1023,14 @@ export class SaidEnough {
     const kept = this.#store.enoughOf(chatId)
     const chat = this.#store.findChat(chatId)
     if (!kept?.untold || !chat?.lastTurn) return
-    const found = await leftAsItIs(this.#left, chat).catch((error) => {
-      console.error(`What stays as it is in ${chatId} could not be found out`, error)
-      return { left: [], serious: null }
+    const found = await this.#looks.run(async () => {
+      const nothing = { left: [], serious: null, files: 0 }
+      // The next engine writes it then.
+      if (this.#closed) return nothing
+      return leftAsItIs(this.#left, chat).catch((error) => {
+        if (!this.#closed) console.error(`What stays as it is in ${chatId} could not be found out`, error)
+        return nothing
+      })
     })
     // Said once more, while nothing was done since, it is the line that stands there already.
     const isSaid = kept.said !== undefined && !(await this.#did(chat.lastTurn))
@@ -923,17 +1040,37 @@ export class SaidEnough {
     const [below, ...others] = this.#working(chatId)
     const goOn =
       others.length > 0 ? `its ${others.length + 1} tasks go on` : `its task “${shortly(below ?? '')}” goes on`
-    const { untold, more, said, ...rest } = now
-    const left = isSaid && said ? said : [...new Set([...found.left, ...now.left, ...(below ? [goOn] : [])])]
-    this.#store.setEnough(chatId, { ...rest, left })
+    const { untold, more, said, files, ...rest } = now
+    // Who marked it as done is asked for nothing more, so what its review found stands there too.
+    const serious = found.serious && now.pressed ? [seriousThere(found.serious)] : []
+    // What it said before may be over by now, but for what the end itself took away.
+    const all = new Set([...found.left, ...serious, ...tookOf(now), ...(below ? [goOn] : [])])
+    const left = isSaid && said ? said : [...all]
+    // The line first, so that there is always one in the window, which has its own until this one comes (`untold`).
+    if (!isSaid) this.#says(chat.lastTurn, { on: true, left, ...pressedOf(now) }, now)
+    this.#store.setEnough(chatId, { ...rest, left, ...(found.files > 0 ? { files: found.files } : {}) })
     if (more) this.#passesOn(chatId)
-    if (isSaid) return
-    this.#says(chat.lastTurn, { on: true, left })
-    if (found.serious) this.wants(chatId, seriousLeft(found.serious))
+    if (!isSaid && found.serious && !now.pressed) this.wants(chatId, seriousLeft(found.serious))
   }
 
-  #says(turn: Turn, note: EnoughNote): void {
-    this.#store.append(turn, { type: 'notice', text: endedLine(note), enough: note })
+  /**
+   * Who marks a task as done is through with it, so there is nothing to read in it any more, also not that line. When they
+   * take it back, it is read or not as it was before (`unread`). But what answered them there since is theirs to read, as in
+   * any chat, and only the line itself is nothing new.
+   */
+  #says(
+    turn: Turn,
+    note: EnoughNote,
+    { at, unread, pressed }: Pick<EnoughKept, 'at' | 'unread' | 'pressed'>,
+    isBack = !note.on,
+    before?: EnoughKept,
+  ): void {
+    const { lastSeq, readSeq = 0 } = this.#store.getChat(turn.chatId)
+    this.#store.append(turn, { type: 'notice', text: endedLine(note, before), enough: note })
+    if (!pressed) return
+    const isSince = turn.createdAt > at
+    if (unread && isBack && !isSince) this.#store.unreadChat(turn.chatId)
+    else if (!isSince || readSeq >= lastSeq) this.#store.readChat(turn.chatId, Number.MAX_SAFE_INTEGER)
   }
 
   // ---- What the user is asked ----
@@ -970,10 +1107,13 @@ export class SaidEnough {
     return isStoppedThere(this.#nameOf(chatId), kept, { asked })
   }
 
-  /** GitHub says something new of a pull request. That one fails whose task they stopped is a reason to ask them. */
+  /**
+   * GitHub says something new of a pull request. That one fails whose task they stopped is a reason to ask them, but not
+   * where they marked it as done: its mark shows that.
+   */
   pullEnded({ state, number, since }: Pick<KnownPull, 'state' | 'number' | 'since'>, chatId: string): void {
     const kept = this.#store.stopOf(chatId)
-    if (state === 'red' && kept && since > kept.at) this.wants(chatId, pullFailed(number))
+    if (state === 'red' && kept && !kept.pressed && since > kept.at) this.wants(chatId, pullFailed(number))
   }
 
   #nameOf(chatId: string): string {
@@ -982,23 +1122,79 @@ export class SaidEnough {
 
   // ---- What lets it go on ----
 
+  /**
+   * All stands as it did before, and nothing begins by that: what could go on by now waits for them. Nor does an AI read
+   * anything for it, also not what they had written to work that they had stopped, where the press cut that off.
+   */
   #undo({ id, lastTurn }: Chat, kept: EnoughKept): void {
-    const { how, was, no, followUps, untold, said } = kept
-    // They had stopped it before they ended it, and so it is again.
-    if (was) this.#store.setEnough(id, { ...{ is: 'stands', how: was, at: kept.at, left: [], followUps: [] }, no })
-    else if (how === 'stop') this.#lets(id, kept)
+    const { how, no, followUps, steps = [], held = [], waits = [], untold, said } = kept
+    // They had stopped or ended it before that, and so it is again, also of what they asked there since.
+    const before = beforeOf(kept)
+    const from = [...new Set([...(before?.from ?? []), ...(kept.from ?? [])])]
+    const isAsked = before?.is === 'asked' || kept.is === 'asked'
+    const earlier = before && { ...before, is: isAsked ? ('asked' as const) : before.is, ...withSome('from', from) }
+    // An end after which they wrote nothing there says so itself: its line stands there once more with this, or comes now
+    // that it is known what it left. That of another one comes once it is known what they asked.
+    const isOwn = before !== undefined && !before.how && !isAsked && from.length === 0
+    const isAgain = isOwn && !before.untold
+    const unheard = isOwn ? [] : this.#unheard(id, kept.at)
+    // One that the chat had not said yet is taken back without a word. But of one after which they wrote there, a line may
+    // say that it holds, which an Undo before this one left (`asBefore`).
+    const isSaid = !untold || said !== undefined || (kept.from ?? []).length > 0 || unheard.length > 0
+    if (earlier) {
+      // An agent that answers them right now goes on with that, and at its end it is read as in any chat.
+      const answers = kept.is === 'asked' && lastTurn?.status === 'running'
+      this.#store.setEnough(id, {
+        ...(answers ? { ...earlier, more: undefined } : cutOff(earlier, lastTurn)),
+        ...(isSaid && !earlier.how && !isAgain ? { untold: true, said: undefined } : {}),
+      })
+    } else if (how === 'stop') this.#lets(id, kept)
     else {
-      // The turn that it ended says that they stopped it, which the next start would take for a Stop (`stoppedBefore`).
-      const isCut = lastTurn?.status === 'stopped'
+      // The turn that it ended says that they stopped it, or does so in a moment, which the next start would take for a Stop
+      // (`stoppedBefore`).
+      const isCut = lastTurn?.status === 'stopped' || lastTurn?.status === 'running'
       this.#store.setEnough(id, no || isCut ? { is: 'over', at: no ?? 0, left: [], followUps: [] } : null)
     }
     for (const one of followUps) {
-      const known = this.#store.listFollowUps().find((followUp) => followUp.id === one)
-      if (known?.status === 'cancelled') this.#store.changeFollowUp(one, { status: 'waiting', reason: null })
+      const known = this.#store.findFollowUp(one)
+      if (known?.status !== 'cancelled') continue
+      const isLate = known.dueAt <= this.#clock()
+      const now = isLate ? { status: 'failed' as const, reason: PASSED_MEANWHILE } : { status: 'waiting' as const }
+      this.#store.changeFollowUp(one, { reason: null, ...now })
     }
-    if (!was) this.#parts.goingOn.ended(id, false)
-    // One that the chat had not said yet is taken back without a word.
-    if ((!untold || said) && lastTurn) this.#says(lastTurn, { on: false, left: [], ...(how ? { now: true } : {}) })
+    this.#parts.letDo.openAgain(steps)
+    this.#store.holdAgain(id, held)
+    this.#parts.waits.back(waits)
+    this.#parts.lateAsks.again(id)
+    if (isSaid && lastTurn && (isAgain || !isOwn)) {
+      const note: EnoughNote = isAgain
+        ? { on: true, left: before.left, ...pressedOf(before) }
+        : { on: false, left: unheard, ...(how ? { now: true } : {}), ...pressedOf(kept) }
+      this.#says(lastTurn, note, kept, true, earlier)
+    }
+    // What the chat says of why it does not go on by itself stands below that.
+    if (this.#store.enoughKept(id)?.is !== 'stands') this.#parts.goingOn.ended(id, false)
+    // The line of an end that the press had come before is there now, or at the end of a turn that runs.
+    if (lastTurn?.status !== 'running') this.#writesDown(id)
+  }
+
+  /**
+   * What became of the tasks of a main chat while it was at rest, which its agent was not told. An Undo starts nothing, so
+   * nobody tells it now either, and the user hears that.
+   */
+  #unheard(chatId: string, since: number): string[] {
+    const missed = this.#store
+      .listWakes({ chatId, status: ['dropped'] })
+      .filter(({ reason, endedAt }) => reason === ENDED_THERE && (endedAt ?? 0) >= since)
+    const names = new Map(
+      missed.flatMap(({ about }) => {
+        const chat = this.#store.findChat(about.chatId)
+        // What went on since is told with what comes of that.
+        if (!chat || chat.lastTurn?.id !== about.turnId || this.#store.isAtRest(chat.id)) return []
+        return [[chat.id, this.#nameOf(chat.id)] as const]
+      }),
+    )
+    return [...names.values()]
   }
 
   /**
@@ -1172,6 +1368,8 @@ export class SaidEnough {
     this.#reads(turn, async () => {
       await this.#weighs(turn, true)
       const found = (await this.#isMissed(turn)) ? await this.#takes(turn, 'end', upTo) : null
+      // The line of a press comes after the end of the turn (`#settles`), where an app has its own until then (`untold`).
+      if (this.#store.enoughOf(turn.chatId)?.pressed) return
       // They wrote meanwhile that they want something first, which its agent begins only now: the line comes after that.
       if (!found?.more || this.#newestAt(turn) <= upTo) await this.#tells(turn.chatId)
     })
@@ -1236,6 +1434,8 @@ export class SaidEnough {
   /** Every event that the engine has stored, before who is woken by it hears it. */
   heard({ chatId, turnId, event }: ChatEvent): void {
     if (this.#closed) return
+    // What is written into a turn that ends by their press is work as any other, and so its end is told.
+    if (event.type === 'message.added') this.#quiet.delete(turnId)
     if (event.type === 'turn.started' || event.type === 'message.added') this.#wrote(chatId, turnId, event)
     if (event.type === 'decision.answered') this.#heardAnswer(turnId, event)
     if (event.type !== 'turn.waits' && !ENDS.has(event.type)) return
@@ -1310,7 +1510,7 @@ export class SaidEnough {
     }
     // Only one more thing, or one step of the list: it stays as it is, and the chat says anew what is left.
     if (event.letDo || (isOther && (by?.what === 'more' || by?.what === 'step'))) {
-      this.#store.setEnough(chatId, { ...kept, more: true, untold: kept.how ? undefined : true })
+      this.#store.setEnough(chatId, { ...kept, from: undefined, more: true, untold: kept.how ? undefined : true })
       return
     }
     if (event.type === 'turn.started') {
@@ -1330,8 +1530,7 @@ export class SaidEnough {
 
   /** A turn is over, or the engine began anew after one. `isLeft`: it failed, and somebody may begin there after it. */
   async #settles(turn: Turn, isLeft = false): Promise<void> {
-    // One that failed, paused or broke off may go on: nobody knows yet what it would have done.
-    const isOver = turn.status === 'finished' || turn.status === 'stopped'
+    const isOver = isTurnOver(turn)
     try {
       await this.#weighs(turn, isOver, isLeft)
       if (isOver || !this.#store.enoughOf(turn.chatId)?.more) await this.#tells(turn.chatId)
@@ -1410,6 +1609,7 @@ export class SaidEnough {
   #forgets(turnId: string): void {
     this.#base.delete(turnId)
     this.#work.delete(turnId)
+    this.#quiet.delete(turnId)
     for (const map of [this.#known, this.#done, this.#failed])
       for (const key of [...map.keys()]) if (key.startsWith(turnId)) map.delete(key)
     for (const [chatId, by] of this.#let) if (by.turnId === turnId) this.#let.delete(chatId)
@@ -1459,6 +1659,33 @@ const askedOf = (kept: EnoughKept | null): Pick<EnoughKept, 'asks'> =>
 
 /** Something that somebody wrote, as a few words of a line. */
 const shortly = (text: string): string => inLine(withoutSecrets(text), 60)
+
+/** What a stop took away, of which the first is said in the chat and the others come back with an Undo. */
+type Dropped = Pick<EnoughKept, 'followUps' | 'left'> & Required<Pick<EnoughKept, 'steps' | 'held' | 'waits'>>
+
+/** How they had stopped or ended it before that end. Of a stop for now an older engine kept no more than which one it was. */
+const beforeOf = ({ before, was, at, no }: EnoughKept): EnoughKept | undefined =>
+  before ?? (was && { is: 'stands', how: was, at, left: [], followUps: [], no })
+
+/** What an end took away itself or left unanswered. One that an older engine kept has only all that was left then. */
+const tookOf = ({ took, left }: Pick<EnoughKept, 'took' | 'left'>): string[] => took ?? left
+
+/** Whether a turn is over. One that failed, paused or broke off may go on: nobody knows yet what it would have done. */
+const isTurnOver = ({ status }: Pick<Turn, 'status'>): boolean => status === 'finished' || status === 'stopped'
+
+/**
+ * How they had stopped or ended it, once a press has come over what its agent did there for them: what they had written
+ * there since (`from`), or one more thing that they had wanted first. That is cut off, so it stands again. But what waits,
+ * like for a limit, goes on with it after that.
+ */
+const cutOff = (kept: EnoughKept, turn: Turn | null): EnoughKept =>
+  turn && turn.status !== 'running' && !isTurnOver(turn) ? kept : { ...kept, is: 'stands', more: undefined }
+
+/** Only what there is stands in what is kept. */
+const withSome = <K extends string, T>(name: K, some: T[]): Partial<Record<K, T[]>> =>
+  some.length > 0 ? ({ [name]: some } as Record<K, T[]>) : {}
+
+const pressedOf = ({ pressed }: EnoughKept): Pick<EnoughNote, 'pressed'> => (pressed ? { pressed: true } : {})
 
 /** What was to be done and is not, in a few words. */
 const notDone = (texts: readonly string[]): string[] =>

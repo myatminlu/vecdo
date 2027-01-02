@@ -2,6 +2,7 @@ import type { EngineClient } from '@vecdo/client'
 import { type DoneToMany, type LeftAsItIs, RequestError, type Result } from '@vecdo/protocol'
 import { type ReactNode, useRef, useState } from 'react'
 import { picksNow, savePick } from '../composer/drafts.ts'
+import type { MarkHow } from '../done/useMarkDone.tsx'
 import { hasNothingOpen } from '../parts/task-marks.ts'
 import { isHidden } from '../shell/hiding.ts'
 import type { PutAway } from '../shell/manage.tsx'
@@ -98,6 +99,7 @@ export function useMany({
   selection,
   manage,
   pausing,
+  marking,
   onTaskGone,
   onNote,
   onProblem,
@@ -116,6 +118,8 @@ export function useMany({
     unseen: (tasks: readonly Task[]) => string
   }
   pausing: Pick<Pausing, 'pauseTasks' | 'resumeTasks'>
+  /** "Done", which asks itself what the user has to know first, and says it with Undo (done/). */
+  marking: { mark: (chatIds: readonly string[], how?: MarkHow) => void }
   /** Tasks left the lists. Their tabs close, and they are not chosen any more. */
   onTaskGone: (...workspaceIds: string[]) => void
   onNote: (note: WindowNote) => void
@@ -528,6 +532,11 @@ export function useMany({
     const [one] = these
     if (!one) return
     switch (what) {
+      case 'done':
+        return marking.mark(
+          these.map(({ chat }) => chat.id),
+          { onMarked: () => selection.keepShown() },
+        )
       // The engine takes along what a main chat split off, and it is said by the name of that.
       case 'hide':
       case 'show':

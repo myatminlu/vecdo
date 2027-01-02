@@ -72,7 +72,20 @@ function task(title: string, state: TaskState | undefined, fields: Partial<Chat>
 }
 
 const MARKS: MarkIs[] = [
-  ...(['works', 'looks', 'next', 'needs', 'asks', 'later', 'watches', 'problem', 'paused', 'stopped', 'done'] as const),
+  ...([
+    'works',
+    'looks',
+    'next',
+    'needs',
+    'asks',
+    'later',
+    'watches',
+    'problem',
+    'paused',
+    'stopped',
+    'done',
+    'marked',
+  ] as const),
 ]
 
 test('each mark has a shape of its own and no word on it, and says what it is to the pointer and a screen reader', async () => {

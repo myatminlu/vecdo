@@ -231,7 +231,7 @@ test('what a task has to do before its merge names the pull request only where i
       workspaces: {
         origin: async () => `git@github.com:${REPO}.git`,
         committed: async () => ({ head, clean }),
-        openFiles: async () => [],
+        openFileNames: async () => [],
         contains: async (_workspaceId: string, commit: string) => has.includes(commit),
       },
       ...{ github, ownBranches: { standsOn: async () => null } },

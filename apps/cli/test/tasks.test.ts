@@ -1,8 +1,21 @@
 import { randomUUID } from 'node:crypto'
-import { type Account, type Chat, type Family, goesOnAt, type Model, type TaskState } from '@vecdo/protocol'
+import {
+  type Account,
+  type Chat,
+  type DoneAsk,
+  type Family,
+  goesOnAt,
+  type MarkedDone,
+  type Model,
+  type Params,
+  type TakenBackDone,
+  type TaskState,
+} from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import {
+  type AskDone,
   cutOffTasks,
+  type DoneQuestion,
   endTask,
   goOnAsAsked,
   inSight,
@@ -160,9 +173,9 @@ test('nor does it go on with one that the user stopped or ended, but says how th
 /** A task as the engine says that it stands. */
 const stands = (name: string, status: Chat['status'], state?: Partial<TaskState>): Task =>
   ({
-    workspace: { id: name, name, branch: `vecdo/${name}` },
+    workspace: { id: name, name, branch: `vecdo/${name}`, leadChatId: null, archivedAt: null },
     chat: {
-      ...{ id: name, status, title: name, lastTurn: null, waitingFor: null, updatedAt: 1 },
+      ...{ id: name, workspaceId: name, status, title: name, lastTurn: null, waitingFor: null, updatedAt: 1 },
       ...(state && { state: { is: 'done', what: null, detail: null, at: 1, ...state } }),
     },
   }) as unknown as Task
@@ -214,12 +227,13 @@ test('besides the decisions, what an answer asks and what only the user can do n
   expect(needsOf([stopped]).map(({ text, about }) => [text, about])).toEqual([['You stopped it. Does it go on?', why]])
 })
 
-/** An engine that answers what the test says, and what it was asked. */
+/** An engine that answers what the test says, also by what it is asked, and what it was asked. */
 function engine(answers: Record<string, unknown>) {
   const asked: [string, unknown][] = []
   const request = async (method: string, params: unknown) => {
     asked.push([method, params])
-    return answers[method] ?? []
+    const answer = answers[method] ?? []
+    return typeof answer === 'function' ? answer(params) : answer
   }
   return { client: { request } as unknown as Parameters<typeof resumeTasks>[0], asked }
 }
@@ -253,36 +267,213 @@ test('what the user paused by its name goes on by its name, and "vecdo resume" s
   expect(await pauses(null)).toBe('Go on with everything: vecdo resume')
 })
 
-test('"vecdo enough" ends the work of one task, says what stays as it is, and takes it back', async () => {
+/** What the engine was asked to mark as done, or to take back. */
+const marksIn = (asked: [string, unknown][]) =>
+  asked.filter(([method]) => ['chat.done', 'chat.notDone', 'chat.enough'].includes(method))
+
+test('"vecdo enough" marks one task as done, says what stays as it is, and takes it back', async () => {
   const task = stands('login', 'finished')
-  const { client, asked } = engine({ 'chat.enough': { enough: { at: 1, left: ['The review was cut off'] } } })
-  expect(await endTask(client, task, { on: true })).toBe(
-    'Ended the work of login. Left as it is: The review was cut off. It goes on only when you write there what you want. Take it back: vecdo enough login undo',
-  )
-  const says = async (on: boolean, now: Partial<Chat>) => {
-    const { client, asked } = engine({ 'chat.enough': {}, 'chat.list': [{ ...task.chat, ...now }] })
-    const said = await endTask(client, task, { on, screen: true })
-    return { said, asked: asked.flatMap(([method, params]) => (method === 'chat.enough' ? [params] : [])) }
+  const marked = { ...task.chat, enough: { at: 7, left: ['its review was cut off', '#12 is not merged'] } }
+  const ends = async (result: object, chats: object[] = [marked]) => {
+    const { client, asked } = engine({ 'chat.done': result, 'chat.list': chats, 'workspace.list': [task.workspace] })
+    return { said: await endTask(client, task, { on: true }), asked: marksIn(asked) }
   }
-  const enough = { at: 1, left: [] }
-  expect(await says(false, { enough })).toEqual({
-    said: 'The work of login is open again. What was cut off does not start by itself.',
-    asked: [{ id: 'login', on: false }],
+  const request = ['chat.done', { chatIds: ['login'] }]
+  expect(await ends({ done: [{ id: 'login', at: 7 }], left: [], asks: [] })).toEqual({
+    said: 'Marked login as done. Left as it is: its review was cut off; #12 is not merged. It goes on only when you write there what you want. Take it back: vecdo enough login undo',
+    asked: [request],
   })
-  expect(await says(false, { status: 'stopped' })).toMatchObject({ asked: [{ id: 'login', on: false }] })
-  // Where nothing was ended, nothing is taken back.
-  expect(await says(false, {})).toEqual({ said: 'The work of login is open already.', asked: [] })
-  // While its agent ends the step after which it would rest, the engine is asked, because no chat says that yet.
-  expect(await says(false, { status: 'running' })).toEqual({
-    said: 'The work of login is open.',
-    asked: [{ id: 'login', on: false }],
+  // What is left is there a moment later: until then the command waits for it.
+  const untold = { ...task.chat, enough: { at: 7, left: [], untold: true } }
+  const lists = [[untold], [untold], [marked]]
+  const found = engine({
+    ...{ 'chat.done': { done: [{ id: 'login', at: 7 }], left: [], asks: [] }, 'workspace.list': [task.workspace] },
+    'chat.list': () => lists.shift() ?? [marked],
   })
+  expect(await endTask(found.client, task, { on: true })).toContain('Left as it is: its review was cut off; #12')
+  // One that they marked already, and one that cannot be marked.
+  expect(await ends({ done: [], left: [], asks: [] })).toEqual({
+    ...{ said: 'login is marked as done already. Take it back: vecdo enough login undo', asked: [request] },
+  })
+  const why = '"login" is archived already'
+  await expect(ends({ done: [], left: [{ id: 'login', why }], asks: [] })).rejects.toThrow(why)
+
+  const says = async (on: boolean, now: Partial<Chat>, after = now) => {
+    const lists = [now, after]
+    const { client, asked } = engine({
+      ...{ 'chat.enough': {}, 'chat.notDone': { done: ['login'], left: [] }, 'workspace.list': [task.workspace] },
+      'chat.list': () => [{ ...task.chat, ...(lists.length > 1 ? lists.shift() : lists[0]) }],
+    })
+    return {
+      said: await endTask(client, task, { on, screen: true }),
+      asked: marksIn(asked).map(([, params]) => params),
+    }
+  }
+  const enough = { at: 7, left: [] }
+  // By its time, so that it takes back nothing else, and also where they had stopped or ended it before that.
+  const said = 'login is as it was before. What was cut off does not start by itself.'
+  expect(await says(false, { enough }, {})).toEqual({ said, asked: [{ chats: [{ id: 'login', at: 7 }] }] })
+  for (const rests of [{ status: 'stopped' }, { enough: { ...enough, now: true } }] as const)
+    expect(await says(false, rests)).toEqual({ said, asked: [{ id: 'login', on: false }] })
+  // Where no chat says that, like while its agent ends the step after which it would rest, or answers them in work that
+  // they had ended, only the engine knows it. So it is never told as open: they may have stopped it before that too.
+  for (const status of ['running', 'finished'] as const)
+    expect(await says(false, { status })).toEqual({
+      ...{ said: 'login is as it was before.', asked: [{ id: 'login', on: false }] },
+    })
   // To the question whether it goes on it is the other answer, which the terminal recommends there.
   expect(await says(true, { enough, goOn: { why: 'The checks of #12 failed.', at: 7 } })).toEqual({
     said: 'login stays as it is. It goes on only when you write there what you want.',
     asked: [{ id: 'login', on: true, asked: 7 }],
   })
-  expect(asked.at(-1)).toEqual(['chat.enough', { id: 'login', on: true }])
+})
+
+/** A main chat and two tasks that it split off. `turns`: what runs in each, by its turn, until that was named in `ends`. */
+function family(turns: Record<string, { id: string; does: string }>) {
+  const tasks = [stands('shop', 'finished'), stands('api', 'running'), stands('docs', 'finished')]
+  for (const { workspace } of tasks) workspace.leadChatId = workspace.name === 'shop' ? null : 'shop'
+  const docs = tasks[2] as Task
+  docs.chat.state = {
+    is: 'needs',
+    waitsFor: 'answer',
+    what: null,
+    detail: 'Which colour?',
+    at: 1,
+    asks: { count: 1, at: 1 },
+  }
+  const at = 7
+  const { client, asked } = engine({
+    'workspace.list': tasks.map(({ workspace }) => workspace),
+    'chat.list': () => tasks.map(({ chat }) => chat),
+    'chat.done': ({ chatIds, ends = [], goOnChatIds = [] }: Params<'chat.done'>): MarkedDone => {
+      const asks = tasks.flatMap(({ chat: { id } }): DoneAsk[] => {
+        const isBelow = !chatIds.includes(id)
+        if (isBelow && (!chatIds.includes('shop') || goOnChatIds.includes(id))) return []
+        const turn = turns[id]
+        if (!isBelow && (!turn || ends.includes(turn.id))) return []
+        return [{ id, ends: turn ? [turn.does] : [], turnId: turn?.id ?? null, ...(isBelow ? { below: 'shop' } : {}) }]
+      })
+      if (asks.length > 0) return { done: [], left: [], asks }
+      const marked = tasks.filter(({ chat }) => chatIds.includes(chat.id))
+      for (const { chat } of marked) chat.enough = { at, left: chat.id === 'docs' ? ['1 file is not committed'] : [] }
+      return { done: marked.map(({ chat }) => ({ id: chat.id, at })), left: [], asks: [] }
+    },
+    'chat.notDone': ({ chats }: Params<'chat.notDone'>): TakenBackDone => {
+      for (const { chat } of tasks) if (chats.some(({ id }) => id === chat.id)) delete chat.enough
+      return { done: chats.map(({ id }) => id), left: [] }
+    },
+  })
+  return { client, asked, main: tasks[0] as Task, tasks }
+}
+const AGENT = 'Its agent, in the middle of its work'
+
+test('what ends with it a terminal tells first, and nothing at all is done before the yes to just that', async () => {
+  const turns: Parameters<typeof family>[0] = { api: { id: 't1', does: AGENT } }
+  const { client, asked, tasks } = family(turns)
+  const api = tasks[1] as Task
+  // Where nobody can be asked, like in a script, it says how.
+  await expect(endTask(client, api, { on: true })).rejects.toThrow(
+    [
+      ...['Nothing has changed yet. This ends with it, and undo does not start it again:', `  ${AGENT}`],
+      'Mark it as done all the same: vecdo enough api --anyway',
+    ].join('\n'),
+  )
+  const asks: DoneQuestion[] = []
+  const says =
+    (...answers: (number | null)[]): AskDone =>
+    async (question) => {
+      asks.push(question)
+      const answer = answers.shift() ?? null
+      return answer === null ? null : (question.answers[answer] ?? null)
+    }
+  expect(await endTask(client, api, { on: true, ask: says(null) })).toBe('Nothing has changed.')
+  expect(asks).toEqual([
+    {
+      title: 'Mark api as done?',
+      lines: ['This ends with it, and undo does not start it again:', `  ${AGENT}`],
+      answers: [{ label: 'Mark as done', means: '', requests: [{ chatIds: ['api'], ends: ['t1'] }] }],
+    },
+  ])
+  expect(marksIn(asked)).toEqual([1, 2].map(() => ['chat.done', { chatIds: ['api'] }]))
+
+  // Another turn that began while they read is not what they were told of, so they are asked about that one too.
+  const reads: AskDone = async (question) => {
+    if (asks.length === 1) turns.api = { id: 't2', does: 'Its checks' }
+    return says(0)(question)
+  }
+  expect(await endTask(client, api, { on: true, ask: reads, screen: true })).toBe(
+    'Marked api as done. Take it back: /enough undo',
+  )
+  expect(asks.slice(1).map(({ lines }) => lines[1])).toEqual([`  ${AGENT}`, '  Its checks'])
+  expect(marksIn(asked).slice(2)).toEqual([
+    ['chat.done', { chatIds: ['api'] }],
+    ['chat.done', { chatIds: ['api'], ends: ['t1'] }],
+    ['chat.done', { chatIds: ['api'], ends: ['t1', 't2'] }],
+  ])
+})
+
+test('the tasks that it split off are done too or stay as they are, as they say, and an undo is for all of these', async () => {
+  const turns = { shop: { id: 't0', does: 'Its checks' }, api: { id: 't1', does: AGENT } }
+  const answers = (one: number, { client, main }: ReturnType<typeof family>) =>
+    endTask(client, main, {
+      on: true,
+      ask: async (question) => {
+        expect(question).toMatchObject({
+          lines: [
+            ...['This ends with it, and undo does not start it again:', '  Its checks'],
+            ...['2 tasks that it split off are not done yet:', `  api: ${AGENT}`, '  docs: needs you, Which colour?'],
+          ],
+          answers: [
+            { label: 'Mark all 3 as done', means: 'What runs there ends too' },
+            { label: 'Only this one', means: 'Those stay as they are' },
+          ],
+        })
+        return question.answers[one] ?? null
+      },
+    })
+  const both = family(turns)
+  expect(await answers(0, both)).toBe(
+    'Marked shop and 2 tasks that it split off as done. Left as it is in docs: 1 file is not committed. They go on only when you write there what you want. Take it back: vecdo enough shop undo',
+  )
+  const all = ['shop', 'api', 'docs']
+  expect(marksIn(both.asked).at(-1)).toEqual(['chat.done', { chatIds: all, ends: ['t0', 't1'] }])
+  // One of these that they ended at another time is not of that press.
+  const docs = both.tasks[2] as Task
+  docs.chat.enough = { at: 9, left: [] }
+  expect(await endTask(both.client, both.main, { on: false })).toBe(
+    'shop and 1 task that it split off are as they were before. What was cut off does not start by itself.',
+  )
+  expect(marksIn(both.asked).at(-1)).toEqual(['chat.notDone', { chats: ['shop', 'api'].map((id) => ({ id, at: 7 })) }])
+
+  const alone = family(turns)
+  expect(await answers(1, alone)).toContain('Marked shop as done. It goes on only when')
+  const less = ['chat.done', { chatIds: ['shop'], ends: ['t0'], goOnChatIds: ['api', 'docs'] }]
+  expect(marksIn(alone.asked).at(-1)).toEqual(less)
+
+  // Said beforehand, it is for this one alone, and it says what ended with it, because nobody was told.
+  const before = family(turns)
+  expect(await endTask(before.client, before.main, { on: true, anyway: true })).toBe(
+    'Marked shop as done. This ended with it, and undo does not start it again: Its checks. It goes on only when you write there what you want. Take it back: vecdo enough shop undo',
+  )
+  expect(marksIn(before.asked).at(-1)).toEqual(less)
+})
+
+test('one of several that could not be marked as done is told', async () => {
+  const tasks = [stands('shop', 'finished'), stands('api', 'finished')]
+  const why = '"api" is archived already'
+  const answers = [
+    { done: [], left: [], asks: [{ id: 'api', ends: [], turnId: null, below: 'shop' }] },
+    { done: [{ id: 'shop', at: 7 }], left: [{ id: 'api', why }], asks: [] },
+  ]
+  const { client } = engine({
+    'chat.done': () => answers.shift(),
+    'chat.list': tasks.map(({ chat }) => chat),
+    'workspace.list': tasks.map(({ workspace }) => workspace),
+  })
+  const ask: AskDone = async ({ answers: [all] }) => all ?? null
+  expect(await endTask(client, tasks[0] as Task, { on: true, ask, screen: true })).toBe(
+    `Marked shop as done. One stays as it was: ${why}. Take it back: /enough undo`,
+  )
 })
 
 test('"vecdo continue" goes on with what was stopped as the question about it says', async () => {

@@ -1,3 +1,4 @@
+import { type EnoughNote, MARKED_LINE } from '@vecdo/protocol'
 import { withoutSecrets } from './masking.ts'
 import type { EnoughKept } from './store.ts'
 import { clock } from './vecdo-bot-board.ts'
@@ -122,16 +123,71 @@ export function goesOnAsk(
 
 // ---- The lines of the chat ----
 
-/** The line of the chat: that the user ended the work or lets it rest, with what stayed as it was, or took that back. */
-export function endedLine({ on, left, now }: { on: boolean; left: readonly string[]; now?: true | undefined }): string {
+/** How one stands that they had stopped already before they ended it, once they took only that end back. */
+const asBefore = ({ how, pressed }: Pick<EnoughKept, 'how' | 'pressed'>): string =>
+  `You had ${pressed ? 'marked it as done' : `${did({ how })} the work here`} before that, so ${
+    how
+      ? 'nothing goes on by itself until you let it, or write here what you want'
+      : 'it goes on only when you write here what you want'
+  }.`
+
+/**
+ * The line of the chat: that the user ended the work or lets it rest, with what stayed as it was, or took that back.
+ * `before`: how they had stopped it already, which holds again then.
+ */
+export function endedLine(
+  { on, left, now, pressed }: EnoughNote,
+  before?: Pick<EnoughKept, 'how' | 'pressed'>,
+): string {
   if (now)
     return on
       ? 'You paused the work here. Nothing goes on by itself until you let it, or write here what you want.'
       : 'You let the work here go on again.'
-  if (!on) return 'You opened the work here again. What was cut off does not start by itself: write here what you want.'
-  const as = left.length > 0 ? `Left as it is: ${left.join('; ')}.` : 'Nothing was left open.'
-  return `You ended the work here. ${as} It goes on only when you write here what you want.`
+  if (!on) {
+    const back = pressed
+      ? `You took back that this is done. ${before ? asBefore(before) : 'What was open is open again, and nothing started by that.'}`
+      : before
+        ? `You took back that the work here is over. ${asBefore(before)}`
+        : 'You opened the work here again. What was cut off does not start by itself: write here what you want.'
+    return left.length > 0 ? `${back} Its agent has not heard what became of ${named(left)} meanwhile.` : back
+  }
+  // Where nothing was found it says nothing of it: what the last answer names as left may still stand right above it.
+  const as = left.length > 0 ? ` Left as it is: ${left.join('; ')}.` : ''
+  return `${pressed ? MARKED_LINE : 'You ended the work here.'}${as} It goes on only when you write here what you want.`
 }
+
+// ---- What the user reads before they mark a task as done, and why one stays as it is (marked-done.ts) ----
+
+/** What ends in a task by that, and no Undo brings back, each as a part of a list. */
+export const ENDS_THERE = {
+  works: 'Its agent, in the middle of its work',
+  asks: 'Its agent, which waits for your answer',
+  permits: 'Its agent, which waits for your yes: nothing is allowed by this',
+  rests: 'A command in the background, for which its agent waits',
+  checks: 'Its checks',
+  review: 'Its review',
+  fixes: 'Its agent, which fixes what was found',
+  lined: 'What it was about to go on with',
+  merges: 'The merge of its pull request, for which Vecdo proves right now that everything is green',
+} as const
+export const endsJob = (title: string): string => `“${inLine(withoutSecrets(title), 80)}”, for which its agent waits`
+
+export const BOT_GOES_ON = 'Vecdo Bot goes on until you stop it or turn it off.'
+export const NOTHING_YET = 'Nothing was done here yet'
+export const IS_GONE = 'It is not there any more'
+export const DONE_AGAIN = 'You marked it as done once more after that'
+/** To a request whose answer cannot say what they have to know first (`MarkedByUser.press`). */
+export const TELL_FIRST =
+  'Nothing is marked as done yet, because something still goes on there or in a task that it split off. Mark it in the Vecdo app, which says first what ends'
+
+/** What was asked and nobody answers any more. */
+export const notAnswered = (asks: number): string =>
+  asks === 1 ? 'its question is not answered' : `its ${asks} questions are not answered`
+/** What its review found last, where nobody asks them about that. */
+export const seriousThere = (problem: string): string =>
+  `its review found something serious: “${inLine(withoutSecrets(problem), 200)}”`
+/** Why a follow-up did not start, whose time passed while its task was done. */
+export const PASSED_MEANWHILE = 'Its time passed while its task was done. Start it yourself, or cancel it.'
 
 // ---- Why the user is asked, once, whether it goes on ----
 

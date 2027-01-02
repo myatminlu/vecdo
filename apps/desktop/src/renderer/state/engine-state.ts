@@ -319,7 +319,11 @@ export class EngineState {
       this.#heard((data) => applyDecision(data, decision))
       for (const listener of this.#decisionListeners) listener(decision)
     })
-    await client.watchEngine((change) => this.#heard((data) => applyChange(data, change)))
+    await client.watchEngine((change) => {
+      // What came in a chat before it changed is drawn with that, and not a moment later.
+      if (change.kind === 'chat') this.#feeds.get(change.chat.id)?.now()
+      this.#heard((data) => applyChange(data, change))
+    })
     // The app shows the pages of the browser, also for what agents do in them. An engine before it does not know this.
     if (bridge) {
       client.onBrowser((message) => void this.#browse(message))

@@ -338,6 +338,12 @@ type Running = {
   isLast?: boolean
   /** Its agent has answered and only waits for its commands. */
   resting?: boolean
+  /** The user marked its task as done while it ran (enough.ts), and nobody wrote into it since: nothing follows it. */
+  pressed?: boolean
+  /** What that cut off does not begin anew, also where they take it back before the turn is over. */
+  staysCut?: boolean
+  /** What went on after its agent had answered when they ended the work, and nobody finished. */
+  cut?: Extract<TurnEvent, { type: 'turn.finished' }>['cut']
 }
 
 /** So many turns that were cut off one after the other are looked through for what their agents wrote. */
@@ -1587,6 +1593,8 @@ export class Runner {
     // An agent that opens no files sees the pictures only when they come with the message.
     const attachments = bot ? files.map(({ name, mediaType, path, size }) => ({ name, mediaType, path, size })) : []
     running.messages.push({ id, text: said, attachments, given: false, read: false })
+    // Where they had just marked its task as done, this is work as any other, and so is the turn from here on.
+    running.pressed = false
     this.#give(running)
     // Nobody else reads it before the checks, the review and the fixes are over, or before the turn has ended.
     const isTheirs = by === 'user' || by === 'voice'
@@ -1617,16 +1625,33 @@ export class Runner {
   }
 
   /**
+   * What goes on in a turn now, for who would end it: its agent works, or only waits for its commands, or Vecdo has the
+   * work checked, reviewed or fixed. `null`: nothing that is not ending already.
+   */
+  does(turnId: string): 'works' | 'rests' | 'checks' | 'review' | 'fixes' | null {
+    const running = this.#running.get(turnId)
+    if (!running || running.stoppedBy) return null
+    if (!running.rounds) return running.resting ? 'rests' : 'works'
+    return running.worker ? 'fixes' : running.run ? 'review' : 'checks'
+  }
+
+  /**
    * The user ended the work in the chat of a turn (enough.ts). Its checks, its review and its fixes end at once, and the
    * turn ends as finished, without a new round. An agent that still does its first work is stopped, as with Stop, unless it
    * says so `itself` and ends its answer, or they want this done first (`more`). `here`: they wrote it in this chat, so
    * its agent reads it too. What they wrote and no agent has read is not done any more, but with `more`: gives its ids.
-   * `rests`: they stopped it only for now, so that waits until it goes on.
+   * `rests`: they stopped it only for now, so that waits until it goes on. `pressed`: they marked it as done, so no agent
+   * is told of it, and nothing that ended by it begins anew, also where they take that back before the turn is over.
    */
-  enough(turnId: string, { itself = false, more = false, here = false, rests = false } = {}): string[] {
+  enough(
+    turnId: string,
+    { itself = false, more = false, here = false, rests = false, pressed = false } = {},
+  ): string[] {
     const running = this.#running.get(turnId)
     const turn = this.#store.findTurn(turnId)
-    if (!running || !turn || running.stoppedBy) return []
+    if (!running || !turn) return []
+    if (pressed) Object.assign(running, { pressed: true, staysCut: true })
+    if (running.stoppedBy) return []
     const unread = more || rests ? [] : running.messages.filter(({ read }) => !read)
     for (const { id } of unread) this.took(turnId, id)
     if (running.rounds) this.#endRounds(turnId, running, itself, more && here)
@@ -1648,7 +1673,7 @@ export class Runner {
 
   /** Ends what runs for a turn whose agent has done its work, as the user wants no more of it. */
   #cut(turnId: string, running: Running): void {
-    running.stoppedBy = 'enough'
+    this.#endsHere(turnId, running)
     // A pause that waited for a step has nothing to wait for any more.
     if (running.pausing?.timer) clearTimeout(running.pausing.timer)
     running.pausing = null
@@ -1657,6 +1682,13 @@ export class Runner {
     running.run?.stop()
     running.check?.abort()
     running.wake?.()
+  }
+
+  /** From here on nothing follows in a turn. Its end says what of it nobody finished. */
+  #endsHere(turnId: string, running: Running): void {
+    const does = this.does(turnId)
+    if (does && does !== 'works') running.cut = does
+    running.stoppedBy = 'enough'
   }
 
   /**
@@ -1672,9 +1704,10 @@ export class Runner {
       running.isLast = true
       return
     }
-    running.stoppedBy = 'enough'
+    this.#endsHere(turnId, running)
     this.#decisions.cancel(turnId)
-    const hears = itself || (worker.say?.({ id: randomUUID(), text: FINISH_HERE, attachments: [] }) ?? false)
+    const isTold = () => worker.say?.({ id: randomUUID(), text: FINISH_HERE, attachments: [] }) ?? false
+    const hears = itself || (!running.pressed && isTold())
     const until = Date.now() + (hears ? this.#pauseGraceMs : 0)
     const look = () => {
       if (running.worker !== worker || running.stoppedBy !== 'enough') return clearInterval(looks)
@@ -1798,10 +1831,13 @@ export class Runner {
     return session && this.#isBot(turn.chatId) && session.turnId !== turn.id ? null : session
   }
 
-  /** Gives the agent at work what the user has written meanwhile. What it cannot take now waits for the end of its run. */
+  /**
+   * Gives the agent at work what the user has written meanwhile. What it cannot take now waits for the end of its run, and
+   * so does what comes once it is told to stop: it would end in the middle of that, and nobody would do it.
+   */
   #give(running: Running): void {
-    const { worker } = running
-    if (!worker?.say) return
+    const { worker, stoppedBy } = running
+    if (!worker?.say || stoppedBy) return
     for (const message of running.messages) {
       if (!message.given && !message.read)
         message.given = worker.say({ id: message.id, text: message.text, attachments: message.attachments })
@@ -2353,9 +2389,11 @@ export class Runner {
     this.#checkWorker(turn)
     // It ended without this, and perhaps the user has gone on since: nothing follows from it any more.
     if (running.left) return
-    this.#title(turn, input, 'ended')
     const goOn = this.#goOnAfter.get(turn.id)
     this.#goOnAfter.delete(turn.id)
+    // No AI is asked for anything of a task that they marked as done.
+    if (running.pressed) return
+    this.#title(turn, input, 'ended')
     const ended = this.#store.findTurn(turn.id) ?? turn
     // Neither Vecdo nor the Decider goes on with what the user stopped.
     if (this.#store.stopOf(ended.chatId)) return
@@ -2512,8 +2550,8 @@ export class Runner {
     const settles = () => {
       if (running.stoppedBy !== 'enough') return
       if (running.clock) clearTimeout(running.clock)
-      Object.assign(running, { stoppedBy: null, clock: null, isLast: false })
-      end = { type: 'turn.finished' }
+      end = { type: 'turn.finished', ...(running.cut ? { cut: running.cut } : {}) }
+      Object.assign(running, { stoppedBy: null, clock: null, isLast: false, cut: undefined, staysCut: false })
     }
     /** What becomes of the documents that the work leaves behind, once the turn has ended (docs-offer.ts). */
     let offer: Found = null
@@ -2549,9 +2587,9 @@ export class Runner {
         isChecked = !isEnough()
       }
       running.rounds = false
-      const wasCut = running.stoppedBy === 'enough'
+      // They took it back before it had ended, so what was cut off begins anew, but not for an Undo of theirs alone.
+      const wasCut = running.stoppedBy === 'enough' && !running.staysCut
       settles()
-      // They took it back before it had ended, so what was cut off begins anew.
       if (wasCut && (this.#store.enoughKept(turn.chatId)?.is ?? 'over') === 'over') continue
       // What the user wrote while the checks or the review ran, or what the agent could not take in while it worked.
       if (!goesOn() || !isUnread()) {
@@ -2561,7 +2599,9 @@ export class Runner {
         // This may wait for the env files of other tasks, and what the user writes meanwhile is still in this turn: it is
         // looked for once more after that, and from there on nothing waits until the turn has ended.
         await this.#decisions.settleEnv(turn)
-        if (goesOn() && !isUnread()) offer = (await this.#docs?.finds(turn, changed, ready.readOnly)) ?? null
+        // Who marked it as done is asked for nothing more.
+        if (goesOn() && !isUnread() && !running.pressed)
+          offer = (await this.#docs?.finds(turn, changed, ready.readOnly)) ?? null
         if (goesOn() && !isUnread() && isUnseen) {
           this.#saySecretsInDocs(turn, await this.#secretsInDocs(turn))
           isUnseen = false

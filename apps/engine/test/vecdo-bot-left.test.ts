@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { STATUS_FENCE, todoOf, waitsForUser } from '@vecdo/protocol'
+import { MARKED_DONE, STATUS_FENCE, todoOf, waitsForUser } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { isTheirs } from '../src/asks.ts'
+import { endsJob } from '../src/enough-words.ts'
 import { free } from './full-permission-setup.ts'
 import { shop as shopWithPull } from './merges-setup.ts'
 import {
@@ -535,6 +536,86 @@ test('what the user dropped is gone for every device, and nothing that the bot w
   await start(shop.id, 'Again')
   await afterTurns(world, shop.id, 4)
   await eventually(world, [['Shop', 'May it cost $10?', 'Allow the dialog of macOS']])
+})
+
+test('what tasks ask that the user marks as done leaves the list at once, wakes nobody, and is back there with an Undo', async () => {
+  const world = await unasked()
+  const { task, plan, has, client, woken, botInputs, chats } = world
+  plan.tasks.set('Ship', ends(RUNNER, PAY))
+  plan.tasks.set('Build', rests(PAY))
+  const shop = await task('Shop', 'Ship it')
+  await has('Shop', 'finished')
+  const tests = await task('Tests', 'Build it')
+  const { lastTurn } = await restsNow(world, 'Tests')
+  const both = [
+    ['Tests', 'May it cost $10?'],
+    ['Shop', 'Which runner?', 'May it cost $10?'],
+  ]
+  await woken(3)
+  await eventually(world, both)
+  const [wakes, answered] = [kindsOf(world), botInputs().length]
+  const chatIds = [shop.id, tests.id]
+  // The job of one of them ends for good with it, so they are told that first, and both stay as they are until then.
+  const { asks } = await client().request('chat.done', { chatIds })
+  expect(asks).toEqual([{ id: tests.id, ends: [endsJob('CI')], turnId: lastTurn?.id }])
+  expect(await leftOf(world)).toEqual(both)
+  const { done } = await client().request('chat.done', { chatIds, ends: [lastTurn?.id ?? ''] })
+  expect(await leftOf(world)).toEqual([])
+  await settled()
+  const states = async () => (await chats()).flatMap(({ id, state }) => (chatIds.includes(id) ? [state?.what] : []))
+  expect(await states()).toEqual([MARKED_DONE, MARKED_DONE])
+
+  await client().request('chat.notDone', { chats: done })
+  await vi.waitFor(async () => expect((await leftOf(world)).toSorted()).toEqual(both.toSorted()), PATIENTLY)
+  await settled()
+  expect([kindsOf(world), botInputs().length]).toEqual([wakes, answered])
+  for (const { id } of [shop, tests])
+    expect((await chats()).find((chat) => chat.id === id)?.lastTurn?.text).toMatch(/it$/)
+})
+
+test('the bot marks many tasks as done with one request and only by words of the user, and hears in short which ones', async () => {
+  const world = await free({ on: true })
+  const { plan, task, has, checks, chats, inputs } = world
+  plan.tasks.set('Ask them', ends(PAY))
+  plan.tasks.set('Build', rests(PAY))
+  const [shop, mail] = [await task('Shop', 'Ask them'), await task('Mail', 'Ask them')]
+  await task('Tests', 'Build it')
+  for (const name of ['Shop', 'Mail']) await has(name, 'finished')
+  await restsNow(world, 'Tests')
+  const marks = (...chatIds: string[]) => tool('do_in_vecdo', { request: 'chat.done', params: { chatIds } })
+  const byUser = async () => (await chats()).flatMap(({ title, state }) => (state?.byUser ? [title] : [])).toSorted()
+
+  // What they did not ask for is not done, and nobody is asked about what ends with a task before they know that it does.
+  plan.checks = [says('no', 'They only ask how it is.')]
+  expect(await write(world, 'Shop ဘယ်လိုလဲ', marks('Shop'))).toContain('They only ask how it is.')
+  const read = checks().length
+  const told = await write(world, 'အကုန် ပြီးပြီ', marks('Shop', 'Tests'))
+  expect(told).toContain('Nothing is marked as done yet, because the owner has to know this first:')
+  const job = "'CI', for which its agent waits"
+  expect(told).toContain(job)
+  expect(checks()).toHaveLength(read)
+  expect(await byUser()).toEqual([])
+
+  // Where it says itself at once that this may end, the check reads what ends, and that they were not told of it.
+  const turnId = (await chats()).find(({ title }) => title === 'Tests')?.lastTurn?.id ?? ''
+  plan.checks = [says('no', 'They do not know that its job ends.')]
+  const again = tool('do_in_vecdo', { request: 'chat.done', params: { chatIds: ['Tests'], ends: [turnId] } })
+  expect(await write(world, 'Tests က ပြီးပြီ', again)).toContain('They do not know that its job ends.')
+  expect(checks().at(-1)?.text).toContain(`this ends: ${job} (turn ${turnId})`)
+  expect(await byUser()).toEqual([])
+
+  const words = 'Shop နဲ့ Mail က ရပြီ၊ ဆက်မလုပ်တော့ဘူး'
+  plan.checks = [agreed(words)]
+  const agents = () => inputs.filter(({ onlyHub }) => !onlyHub).length
+  const worked = agents()
+  const heard = await write(world, words, marks('Shop', 'Mail'))
+  expect(heard).toContain(`"done":["${shop.id.slice(0, 8)}","${mail.id.slice(0, 8)}"]`)
+  expect(heard).not.toContain('"not":')
+  // The check was told which ones it takes, and which it leaves.
+  const asked = checks().at(-1)?.text ?? ''
+  for (const name of ['Shop', 'Mail', 'Tests']) expect(asked).toContain(name)
+  expect(await byUser()).toEqual(['Mail', 'Shop'])
+  expect(agents()).toBe(worked)
 })
 
 test('a question that stands only in the Decision Box goes too when the user asks the bot for it', async () => {

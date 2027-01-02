@@ -1272,7 +1272,7 @@ export class Workspaces {
   }
 
   /** What of the task's own folder is not committed, by the names that git has for it. Nothing where it does not say. */
-  async openFiles(workspaceId: string): Promise<string[]> {
+  async openFileNames(workspaceId: string): Promise<string[]> {
     const open = await notCommitted(this.#part(workspaceId).path).catch(() => [])
     return open.map(({ path }) => path)
   }
@@ -2391,6 +2391,12 @@ export class Workspaces {
       if ((await notCommitted(part.path).catch(() => null))?.length !== 0) return true
     }
     return false
+  }
+
+  /** How many files in the folders of a task are not committed, each new one counted by itself. */
+  async openFiles(id: string): Promise<number> {
+    const open = await Promise.all(this.#parts(id).map(({ path }) => notCommitted(path, 'all').catch(() => [])))
+    return open.flat().length
   }
 
   /**
