@@ -103,6 +103,11 @@ interface Opened {
 /** How a request is answered here, not by Docker. */
 type Reply = (status: number, said: string) => void
 
+/** Hears that a task started a container, by the name or the id that it gave. `again`: one that may have been running. */
+type Started = (task: DockerTask, container: string, again: boolean) => void
+/** A name of Docker has only these letters, so that nothing in it has to be read in another way first. */
+const STARTS = /^(?:\/v[\d.]+)?\/containers\/([\w.-]+)\/(re)?start(?:\?|$)/
+
 /**
  * The sockets of the filter, one for each task, in `folder`, which should have a short path. `upstream` finds the socket
  * of Docker each time, since Docker can start after the engine, or the user can change to another one.
@@ -115,6 +120,7 @@ export class DockerFilter {
   readonly #opened = new Map<string, Opened>()
   /** The tasks that this engine already noted as using Docker (`#note`). */
   readonly #noted = new Set<string>()
+  #started: Started = () => {}
 
   constructor(options: {
     folder: string
@@ -197,7 +203,8 @@ export class DockerFilter {
   /**
    * When a task is archived or deleted: its socket goes, and the containers that it left running in its folders stop
    * before the folders go, so that none goes on with them. Only stopped: a container and its data stay, and one that
-   * sees no folder of the task, like a database, goes on, because other tasks of the project may use it. Never throws.
+   * sees no folder of the task, like a database, goes on for as long as other tasks of the project may use it
+   * (left-containers.ts). Never throws.
    * Docker is asked only about a task that asked it something (`#note`): every other one, which is most of them, goes
    * at once, also when Docker is slow or does not answer, and also each task of a project that is removed.
    */
@@ -223,6 +230,18 @@ export class DockerFilter {
       rmSync(used, { force: true })
       this.#noted.delete(workspaceId)
     }
+  }
+
+  /** Who hears which containers the tasks start, once Docker has said that they run (left-containers.ts). */
+  onStarted(listener: Started): void {
+    this.#started = listener
+  }
+
+  /** Asks Docker itself something for the engine. Throws when there is none, or when it does not answer. */
+  ask(method: 'GET' | 'POST', path: string, timeoutMs?: number): ReturnType<typeof askDocker> {
+    const upstream = this.#upstream()
+    if (!upstream) return Promise.reject(new Error(NOT_RUNNING))
+    return askDocker(upstream, method, path, undefined, timeoutMs)
   }
 
   /** Whether a task asked Docker something, now or earlier. */
@@ -319,6 +338,8 @@ export class DockerFilter {
       outgoing.flushHeaders()
       answer.pipe(outgoing)
       answer.on('error', () => outgoing.destroy())
+      const [, container, again] = (method === 'POST' && answer.statusCode === 204 && STARTS.exec(sent.path)) || []
+      if (container) this.#started(opened.task, container, again !== undefined)
     })
     forward.on('error', (error) => reply(502, notRunning(error)))
     // While Docker starts, or when it hangs, it takes a request and says nothing. One that takes long, like a build, goes

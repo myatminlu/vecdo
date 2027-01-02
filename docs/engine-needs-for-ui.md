@@ -50,6 +50,7 @@ From `AGENTS.md`, and what the owner decided:
 | API keys with a budget (part 6) | `Account.kind`, `Account.budget`, `Account.spent`, the `cost` event |
 | Skills and tools | `skill.list`, `mcp.list`, `mcp.add`, `mcp.login`, `mcp.remove` |
 | First launch (part 10) | `agent.list`, `import.scan`, `import.chats`, `import.open`, `Chat.continues` |
+| What the work of a task left running, like a server: that Vecdo stopped it, or that it still runs | `programs` of a `notice` (`name`, `ports`, `ended`). The chat shows its words. A button that starts it again is not there yet: the owner sees it first |
 
 ## What to add
 

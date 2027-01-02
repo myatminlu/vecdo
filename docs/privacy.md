@@ -113,6 +113,7 @@ Nearly all of it is in the folder `vecdo` in your home folder, `~/vecdo` on a Ma
 | What a command took away, and `.env` files as they were before an agent changed them, for Undo | `backups/kept` | 7 days, also when you delete the task. Branches and commits are in the git folder of the row above, and go from there after that |
 | Vecdo's own history of a project folder that has no git: a second copy of its files with earlier versions, but not of folders like `node_modules` | `folders` | Until you press **Remove from Vecdo** on the project. **It stays when you delete a task** |
 | Temporary files of Claude Code, like what its commands in the background printed | `claude-tmp` | Vecdo removes those of a task when its engine starts and nothing in them changed for a week. A folder with very many files can stay |
+| Which containers a task started, and when, so that Vecdo can [stop them](../README.md#what-tasks-leave-running) once nobody uses them | `docker/started` | Until Vecdo sees that the container ended |
 | Notes, your rules, what agents learned, pages that they showed | `context` | Those of a task until you delete it. Rules and memory of a project also stay after **Remove from Vecdo** |
 | Files that you add to messages | `attachments` | Until you delete the task |
 | Passwords and keys of a task | `secrets`, readable only by your account | Until you delete the task |
@@ -124,6 +125,8 @@ Nearly all of it is in the folder `vecdo` in your home folder, `~/vecdo` on a Ma
 | Your key of Google AI Studio for the voice | A file in `device-keys`, sealed with what macOS or Windows keeps for the app. Where the system cannot seal it, it is not written down | Until you remove it in Settings › Voice and spelling |
 
 In your own project, Vecdo makes branches for its tasks and entries for their worktrees in its git, and a line in `.git/info/exclude`. The copies before each message go through its git too, so files of a task that were never committed can stay in your `.git` until your own git cleans up there. Deleting the task does not take them away there. The sign-ins of Claude, ChatGPT and Google are kept by their own programs, not by Vecdo.
+
+On a Mac and on Linux, Vecdo also looks at the programs of your account that run, to find what a task [left running](../README.md#what-tasks-leave-running). It looks for its own marks in the variables that each was started with, and a password can be beside them there. It keeps nothing but these marks, writes nothing of it down and sends nothing.
 
 **Save diagnostics** in Settings › General makes a file for somebody who helps you. Vecdo sends it nowhere. It has parts of the newest task and its log unless you leave the task out, and Vecdo hides the secrets that it finds. Look through it before you send it.
 

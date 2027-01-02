@@ -3678,6 +3678,17 @@ export class Store {
     return row && this.#withActivity(row)
   }
 
+  /** The task of a chat, where that was deleted: whose something is that still runs only this says (left-behind.ts). */
+  deletedTaskOf(chatId: string): Workspace | undefined {
+    const { deletedAt: _, ...columns } = getTableColumns(workspaces)
+    return this.#db
+      .select(columns)
+      .from(workspaces)
+      .innerJoin(chats, eq(chats.workspaceId, workspaces.id))
+      .where(and(eq(chats.id, chatId), isNotNull(workspaces.deletedAt)))
+      .get()
+  }
+
   /** The chats of deleted tasks, which are gone for everyone. */
   #deletedChats() {
     return this.#db
