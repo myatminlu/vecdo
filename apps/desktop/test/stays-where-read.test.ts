@@ -158,18 +158,18 @@ test.each(CHATS)('in the chat of %s what comes meanwhile is a number on the way 
   expect(way()).toBeNull()
   await comes({ type: 'notice', text: 'GitHub says that it is green.' })
   // That is nothing to read, but it is not in sight either.
-  expect([way()?.textContent, way()?.ariaLabel]).toEqual(['', 'Go to the latest message'])
+  expect([way()?.textContent, way()?.ariaLabel]).toEqual(['Latest', 'Go to the latest message'])
   const begins = { type: 'turn.started', accountId: account.id, model: 'opus', effort: null, byBot: true } as const
   await comes({ ...begins, text: 'Look once more' }, says('It is fine.'))
-  expect(way()?.textContent).toBe('1')
+  expect(way()?.textContent).toBe('1 new')
   await comes({ ...begins, text: 'And at the letters' }, says('These too.'), { type: 'turn.finished' })
-  expect([way()?.textContent, way()?.ariaLabel]).toEqual(['2', 'Go to the first of 2 new messages'])
+  expect([way()?.textContent, way()?.ariaLabel]).toEqual(['2 new', 'Go to the first of 2 new messages'])
   goes(below())
   await settle()
   frame()
   expect(way()).toBeNull()
   goes(-400)
-  expect(way()?.textContent).toBe('')
+  expect(way()?.textContent).toBe('Latest')
 })
 
 test.each(CHATS)('in the chat of %s a message of their own goes to the end', async (_, task) => {

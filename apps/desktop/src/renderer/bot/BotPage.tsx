@@ -776,8 +776,8 @@ function BotChat({
 
       <div className={styles.dock}>
         {!empty && (
-          // Over the end it sits over no words, and further up it would. The button to another place stands where it sits.
-          <Perch hides={way !== null || (up !== null && up.end !== 'shows')}>
+          // Over the end it sits over no words, and further up it would.
+          <Perch hides={up !== null && up.end !== 'shows'} middle={way !== null}>
             <Listener size={PERCH_PX} words={text} on={bot.on} />
           </Perch>
         )}

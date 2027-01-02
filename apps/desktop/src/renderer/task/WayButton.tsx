@@ -19,8 +19,8 @@ export function wayWords(way: Way): string {
 
 /**
  * The button above the message box while there is somewhere to go: first to the line of what is new, and then to the end,
- * always the same one in the same place, as the user asked on 2027-01-01. Pixel V says that an agent works there, and the
- * number how much is new. With the keyboard the keys go along.
+ * always the same one in the middle, where nothing else stands, as the user asked on 2027-01-02. To the line it says how
+ * much is new, and to the end how it is there, with what came since. With the keyboard the keys go along.
  */
 export function WayButton({
   way,
@@ -60,8 +60,9 @@ export function WayButton({
         ;(isNew ? onNew : onEnd)(currentTarget === document.activeElement)
       }}
     >
-      {(working || waiting) && <PixelV colour={colour} waiting={waiting} size={12} />}
-      {way.count > 0 && <span className={styles.count}>{shownCount(way.count, isNew && way.more)}</span>}
+      {working && <PixelV colour={colour} waiting={waiting} size={12} />}
+      {!isNew && <span>{waiting ? 'Waits for you' : working ? 'Working' : 'Latest'}</span>}
+      {way.count > 0 && <span className={styles.count}>{shownCount(way.count, isNew && way.more)} new</span>}
       <Icon
         src={iconArrowDown}
         size={12}

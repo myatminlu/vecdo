@@ -185,7 +185,9 @@ async function open(
     /** What the button says: where it leads, how much is new, and which way its arrow points. */
     shows: () => {
       const button = way()
-      return button && [button.dataset.way, button.textContent, button.querySelector('[class*="up"]') ? 'up' : 'down']
+      const words =
+        button && [...button.querySelectorAll(':scope > span:not([aria-hidden])')].map((one) => one.textContent)
+      return button && [button.dataset.way, words?.join(' '), button.querySelector('[class*="up"]') ? 'up' : 'down']
     },
     /** Whether the lists say that something in it is unread. */
     dot: () =>
@@ -287,13 +289,13 @@ test.each(CHATS)(
     await opens()
     expect(below()).toBe(0)
     expect(under()).toMatch(/ 10$/)
-    expect([shows(), way()?.ariaLabel]).toEqual([['new', '3', 'up'], 'Go to the first of 3 new messages'])
+    expect([shows(), way()?.ariaLabel]).toEqual([['new', '3 new', 'up'], 'Go to the first of 3 new messages'])
     // They have opened it, so the lists say nothing more, and the line stays all the same.
     expect([dot(), readTo()]).toEqual([false, [36, 36]])
     await presses(way())
     expect(at()).toBe(40)
     // They have come to it, so the same button leads back to the end, and is not needed there. Nothing came since.
-    expect([shows(), way()?.ariaLabel]).toEqual([['end', '', 'down'], 'Go to the latest message'])
+    expect([shows(), way()?.ariaLabel]).toEqual([['end', 'Latest', 'down'], 'Go to the latest message'])
     await presses(way())
     expect([below(), way(), line() !== null]).toEqual([0, null, true])
   },
@@ -304,13 +306,13 @@ test.each(CHATS)('The chat of %s that nobody has opened yet is read back to its 
   await opens()
   const before = messages().length
   // The line is further up than what is read, so nobody knows yet how much that is.
-  expect([under(), way()?.textContent, shows()?.[2]]).toEqual([null, expect.stringMatching(/^\d\d\+$/), 'up'])
+  expect([under(), way()?.textContent, shows()?.[2]]).toEqual([null, expect.stringMatching(/^\d\d\+ new$/), 'up'])
   expect(way()?.ariaLabel).toMatch(/^Go to the first of more than \d\d new messages$/)
   await presses(way())
   // Nothing stands above the first one, so it is at the very top.
   expect([under(), at()]).toEqual([expect.stringMatching(/ 1$/), 0])
   expect(messages().length).toBeGreaterThan(before)
-  expect(shows()).toEqual(['end', '', 'down'])
+  expect(shows()).toEqual(['end', 'Latest', 'down'])
 })
 
 test.each(CHATS)('In the chat of %s the line goes once they leave it, and once they write in it', async (...of) => {
@@ -339,7 +341,7 @@ test.each([1100, 700])(
     await press('Board')
     await draws()
     await presses(all('[data-card]').find(({ textContent }) => textContent?.includes(LIST)))
-    expect([view().dataset.view, under(), shows()]).toEqual(['beside', 'Look 10', ['new', '3', 'up']])
+    expect([view().dataset.view, under(), shows()]).toEqual(['beside', 'Look 10', ['new', '3 new', 'up']])
     await presses(way())
     expect(at()).toBe(40)
     const { scrollTop } = box()
@@ -406,11 +408,11 @@ test.each(CHATS)('In the chat of %s only what comes while another window is in f
   readElsewhere()
   await answered(15)
   await answered(16)
-  expect([under(), shows(), readTo()]).toEqual([expect.stringMatching(/ 15$/), ['new', '2', 'up'], [42, 48]])
+  expect([under(), shows(), readTo()]).toEqual([expect.stringMatching(/ 15$/), ['new', '2 new', 'up'], [42, 48]])
   // Back in front it is read, and the line says where that began.
   await front(true)
   expect([under(), shows(), dot(), readTo()]).toEqual([
-    ...[expect.stringMatching(/ 15$/), ['new', '2', 'up'], false, [48, 48]],
+    ...[expect.stringMatching(/ 15$/), ['new', '2 new', 'up'], false, [48, 48]],
   ])
 })
 
@@ -456,7 +458,7 @@ test.each(CHATS)(
     await answered(13)
     await answered(14)
     expect([box().scrollTop, under(), shows(), readTo()]).toEqual([
-      ...[scrollTop, expect.stringMatching(/ 13$/), ['new', '2', 'down'], [36, 42]],
+      ...[scrollTop, expect.stringMatching(/ 13$/), ['new', '2 new', 'down'], [36, 42]],
     ])
     // Where the line is, the lists have their dot, also for the chat on the screen and once they are gone from there.
     expect(dot()).toBe(true)
@@ -464,17 +466,17 @@ test.each(CHATS)(
     expect(dot()).toBe(true)
     await opens()
     expect([below(), under(), shows(), dot()]).toEqual([
-      ...[0, expect.stringMatching(/ 13$/), ['new', '2', 'up'], false],
+      ...[0, expect.stringMatching(/ 13$/), ['new', '2 new', 'up'], false],
     ])
     // As long as they have not come to the line it has all that comes.
     await goes(-100)
     await answered(15)
-    expect([under(), shows()?.[1]]).toEqual([expect.stringMatching(/ 13$/), '3'])
+    expect([under(), shows()?.[1]]).toEqual([expect.stringMatching(/ 13$/), '3 new'])
     await presses(way())
     expect(at()).toBe(40)
     // While they have it in sight it stays there, and the way to the end says how much came since they were at that.
     await answered(16)
-    expect([at(), under(), shows()]).toEqual([40, expect.stringMatching(/ 13$/), ['end', '2', 'down']])
+    expect([at(), under(), shows()]).toEqual([40, expect.stringMatching(/ 13$/), ['end', 'Latest 2 new', 'down']])
     await presses(way())
     expect([below(), readTo()]).toEqual([0, [48, 48]])
   },
@@ -484,9 +486,9 @@ test('Whoever jumps over the line has not come to it: the button leads there fro
   const { opens, goes, shows, below } = await open(TASK)
   await opens()
   await goes(-1e6)
-  expect(shows()).toEqual(['new', '3', 'down'])
+  expect(shows()).toEqual(['new', '3 new', 'down'])
   await goes(1e6)
-  expect([below(), shows()]).toEqual([0, ['new', '3', 'up']])
+  expect([below(), shows()]).toEqual([0, ['new', '3 new', 'up']])
 })
 
 test('Who scrolls to the line themselves has come to it, from below as from above, and a line in sight needs no way', async () => {
@@ -495,7 +497,7 @@ test('Who scrolls to the line themselves has come to it, from below as from abov
     await opens()
     await goes(jumps)
     await goes((at() ?? 0) - 300)
-    expect([at(), shows()]).toEqual([300, ['end', '', 'down']])
+    expect([at(), shows()]).toEqual([300, ['end', 'Latest', 'down']])
     close()
   }
   const { opens, front, answered, under, way } = await open(TASK, { read: 12 })
@@ -515,7 +517,7 @@ test.each([
   trial.close()
   const { opens, at, way, presses, shows } = await open(TASK, { read: 11 })
   await opens()
-  expect([at(), shows()]).toEqual([top, seen ? null : ['new', '1', 'up']])
+  expect([at(), shows()]).toEqual([top, seen ? null : ['new', '1 new', 'up']])
   if (seen) return
   await presses(way())
   expect([at(), way()]).toEqual([40, null])
@@ -527,9 +529,9 @@ test('From above they have not come to the line before they can read all of it',
   await goes(-1e6)
   // The chat is 600 px high and faint in its last 32 px, and the line 40 px high here.
   await goes((at() ?? 0) - 548)
-  expect([at(), shows()]).toEqual([548, ['new', '3', 'down']])
+  expect([at(), shows()]).toEqual([548, ['new', '3 new', 'down']])
   await goes(20)
-  expect([at(), shows()]).toEqual([528, ['end', '', 'down']])
+  expect([at(), shows()]).toEqual([528, ['end', 'Latest', 'down']])
 })
 
 test('What comes in the moment after the press does not take them back to the end', async () => {
@@ -567,17 +569,17 @@ test('In a main chat what its tasks say, ask and show is new as well, while they
   await goes(-700)
   const { scrollTop } = box()
   await does(COLOURS, ...answer('It is darker now.'))
-  expect([box().scrollTop, under(), shows()]).toEqual([scrollTop, 'Task colours', ['new', '1', 'down']])
+  expect([box().scrollTop, under(), shows()]).toEqual([scrollTop, 'Task colours', ['new', '1 new', 'down']])
   const gets = await asks(ROWS, 'Delete the old ones?')
   await does(COLOURS, begins('Once more'), { type: 'turn.failed', reason: 'other', message: 'It broke' })
-  expect([box().scrollTop, under(), shows()]).toEqual([scrollTop, 'Task colours', ['new', '3', 'down']])
+  expect([box().scrollTop, under(), shows()]).toEqual([scrollTop, 'Task colours', ['new', '3 new', 'down']])
   // Its tasks have a dot of their own in the lists, and the chat itself has said nothing.
   expect([dot(), readTo()]).toEqual([false, [36, 36]])
   await presses(way())
-  expect([at(), shows()]).toEqual([40, ['end', '3', 'down']])
+  expect([at(), shows()]).toEqual([40, ['end', 'Latest 3 new', 'down']])
   // A question goes from there once it is answered, and the number with it.
   await gets()
-  expect([at(), shows()]).toEqual([40, ['end', '2', 'down']])
+  expect([at(), shows()]).toEqual([40, ['end', 'Latest 2 new', 'down']])
   await presses(way())
   expect([below(), way(), under()]).toEqual([0, null, 'Task colours'])
 
@@ -597,10 +599,10 @@ test('A question that they saw last in a main chat and that is answered by now l
   await gets()
   expect([below() > 2, below() < 160]).toEqual([true, true])
   await does(ROWS, says(LINES.repeat(20)), ENDS)
-  expect(shows()).toEqual(['new', '1', 'down'])
+  expect(shows()).toEqual(['new', '1 new', 'down'])
   await presses(way())
   // The end is near, and what they saw there last is gone: the way there shows all the same.
-  expect([at(), below() > 2, below() < 160, shows()]).toEqual([40, true, true, ['end', '1', 'down']])
+  expect([at(), below() > 2, below() < 160, shows()]).toEqual([40, true, true, ['end', 'Latest 1 new', 'down']])
 })
 
 test('Who comes back to a main chat has the line above what its tasks did since they were there', async () => {
@@ -657,7 +659,7 @@ test('A main chat is read back to the line in its tasks too, and where one of th
   const { opens, presses, way, shows, under, at: top, line, box, view, engine, messages } = await open(MAIN, LATE)
   await opens()
   const before = messages().length
-  expect([line(), shows()]).toEqual([null, ['new', expect.stringMatching(/^\d\d\+$/), 'up']])
+  expect([line(), shows()]).toEqual([null, ['new', expect.stringMatching(/^\d\d\+ new$/), 'up']])
   const { part } = engine.client
   engine.client.part = async (chatId, ...wanted) => {
     if (chatId === ROWS) throw new Error('The connection is lost')
@@ -671,7 +673,7 @@ test('A main chat is read back to the line in its tasks too, and where one of th
   expect([top(), under(), line()?.nextElementSibling?.textContent]).toEqual([
     ...[40, 'Task rows', expect.stringContaining('Row 1.')],
   ])
-  expect([messages().length > before, shows()]).toEqual([true, ['end', '', 'down']])
+  expect([messages().length > before, shows()]).toEqual([true, ['end', 'Latest', 'down']])
 })
 
 /** What they do after they pressed the way to a line, before the chat is read back to it, and how the chat stands then. */
@@ -717,9 +719,9 @@ test.each(CHATS.flatMap((of) => MEANWHILE.map((how) => [of[0], how[0], of, how] 
     expect(below()).toBe(left)
     await comes()
     // It is read by then, and the way is there for who still wants to go.
-    expect([below(), line() !== null, shows()]).toEqual([left, true, ['new', expect.stringMatching(/^\d+$/), 'up']])
+    expect([below(), line() !== null, shows()]).toEqual([left, true, ['new', expect.stringMatching(/^\d+ new$/), 'up']])
     await presses(way())
-    expect(shows()).toEqual(['end', '', 'down'])
+    expect(shows()).toEqual(['end', 'Latest', 'down'])
   },
 )
 
@@ -768,7 +770,7 @@ test.each(['they have not been to', 'they have just been to'])(
     await presses(way())
     await opens('Prices')
     await comes()
-    expect([below(), under(), shows()]).toEqual([0, 'Look 13', ['new', '9', 'up']])
+    expect([below(), under(), shows()]).toEqual([0, 'Look 13', ['new', '9 new', 'up']])
     await opens()
     expect([below(), way()]).toEqual([0, null])
   },
@@ -779,9 +781,9 @@ test('A line that they have come to says nothing of the one in the next chat, wh
   fills('prices', 12, 9)
   await opens()
   await presses(way())
-  expect([at(), shows()]).toEqual([40, ['end', '', 'down']])
+  expect([at(), shows()]).toEqual([40, ['end', 'Latest', 'down']])
   await opens('Prices')
-  expect(shows()).toEqual(['new', '3', 'up'])
+  expect(shows()).toEqual(['new', '3 new', 'up'])
 })
 
 /** So many steps in 90 turns that a chat which shows its end does not keep all of them. */
@@ -803,7 +805,7 @@ test.each([TASK, MAIN].flatMap((of) => [0, -300].map((up) => [of[0], up, of] as 
     await opens()
     await goes(up)
     const before = below()
-    expect([line(), shows()]).toEqual([null, ['new', '1+', 'up']])
+    expect([line(), shows()]).toEqual([null, ['new', '1+ new', 'up']])
     await presses(way())
     expect([below(), line(), way()?.dataset.way ?? null]).toEqual([before, null, up ? 'end' : null])
     // The chat goes on as before, and the button does not come back for these steps.
