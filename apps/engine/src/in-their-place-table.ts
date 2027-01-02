@@ -93,6 +93,13 @@ const LOSES = ({ losing = [] }: Pick<Params<'workspace.archive'>, 'losing'>): bo
 /** Where the app connects GitHub, once the first launch is over. */
 const CLONES = '“Clone a repository” in the folder menu of a new conversation'
 
+/**
+ * What "merge", "deploy" and "publish" in `fullAccess` say. Their names sound like something that is allowed, and they say
+ * the opposite, which both Vecdo Bot and the independent check read the wrong way round on 2027-01-02.
+ */
+export const STAYS_SAYS =
+  '"merge", "deploy" and "publish" in it say where that stays the owner’s own: "all" keeps it from agents in every project, "web" in web frontends, and "nowhere" lets agents do it by themselves'
+
 /** Every request of a client. */
 export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
   hello: inside('Connect'),
@@ -118,7 +125,7 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
   'settings.set': {
     place: (params) => (SPENDS(params) ? 'person' : Object.keys(params).some(isGoverning) ? 'askedNow' : 'asked'),
     does: 'Change settings',
-    has: 'fullAccess: Full access for every project at once, also those added later, and what stays the owner’s own',
+    has: `fullAccess: Full access for every project at once, also those added later, which {"all": true} alone gives. ${STAYS_SAYS}`,
     where: 'Settings › Vecdo Bot, for the API keys that its tasks may use',
     back: 'the values from before, which the log has',
   },

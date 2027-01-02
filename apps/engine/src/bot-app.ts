@@ -30,7 +30,7 @@ import { isEnvFile } from './env-files.ts'
 import { timeOf } from './follow-ups.ts'
 import { JOINT, partOf, stands } from './idea-additions.ts'
 import { type Because, type InTheirPlace, NotInTheirPlace } from './in-their-place.ts'
-import { APP, type AppThing, type Does, REQUESTS, type Row } from './in-their-place-table.ts'
+import { APP, type AppThing, type Does, REQUESTS, type Row, STAYS_SAYS } from './in-their-place-table.ts'
 import { safeJson, withoutSecrets } from './masking.ts'
 import type { Pauses } from './pauses.ts'
 import type { Runner } from './runner.ts'
@@ -282,9 +282,15 @@ export class BotApp {
     const [projects, now] = [this.#store.listProjects(), this.#store.fullAccess()]
     const gives = fullAccess?.all && !now.all ? getsFullAccess(projects) : ''
     const brings = fullAccess ? [gives, staysWords({ ...now, ...fullAccess }, web)].filter(Boolean).join(' ') : ''
+    const names = fullAccess && ['merge', 'deploy', 'publish'].some((what) => what in fullAccess)
     return {
       was: [whoHasFullAccess(projects, now.all), staysWords(now, web)].filter(Boolean).join(' '),
-      known: brings ? [`Vecdo tells the owner of it: ${JSON.stringify(brings)}`] : [],
+      known: [
+        ...(brings ? [`Vecdo tells the owner of it: ${JSON.stringify(brings)}`] : []),
+        ...(names
+          ? [`In "fullAccess", ${STAYS_SAYS}. So "all" is the opposite of allowing it, and only "nowhere" allows it.`]
+          : []),
+      ],
     }
   }
 

@@ -173,6 +173,31 @@ test('one that went on after it was refused is not shown, and what it would have
   expect(await shown()).toMatchObject([{ detail: both, by: 'words' }])
 })
 
+test('its own branch goes from there in every way in which agents wrote it, also where an earlier command had gone into it', async () => {
+  const world = await shop({ isKnown: true })
+  const { client, clone, own, says, went, checks } = world
+  const branch = (await client().request('workspace.list', {})).find(({ id }) => id === own.workspaceId)?.branch ?? ''
+  git(clone, 'branch', branch)
+  const there = clone.replaceAll('\\', '/')
+  const lines = [
+    `git -C ${there} push origin ${branch}`,
+    `cd ${there} && git push origin ${branch}`,
+    `cd ${there} && git push origin ${branch}:${branch}`,
+    `cd ${there}; git push -u origin ${branch}`,
+    `git push origin ${branch}`,
+    `git push origin ${branch}:${branch}`,
+  ]
+  // Its CLI says of the last two that they run in that repository.
+  const said = await says('How far is it?', ...lines.map((line, at) => (at < 4 ? line : `${line} — in: ${clone}`)))
+  expect((await went()).map(([line]) => line)).toEqual(lines)
+  expect(said.split(RAN)).toHaveLength(lines.length + 1)
+  expect(checks()).toEqual([])
+  // What only looks like it is another branch, and the same line in a folder that Vecdo does not know is none of it.
+  const others = [`git -C ${there} push origin ${branch}-2:main`, `cd ${there} && git push origin ${branch}:main`]
+  await says('And now?', ...others)
+  expect(await went()).toHaveLength(lines.length)
+})
+
 test('work of the task goes from a repository in its folder without a word of theirs, and nothing else does', async () => {
   const world = await shop({ isKnown: true })
   const { client, clock, clone, own, says, went, whyNot, checks } = world

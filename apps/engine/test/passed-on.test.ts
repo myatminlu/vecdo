@@ -60,6 +60,14 @@ test('only a message that they wrote themselves is found, by words that stand in
   const theirs = said.replaceAll('\u1037\u103a', '\u103a\u1037').replace('\u1026', '\u1025\u102e')
   const typed = chatWith([theirs])
   for (const words of [said, theirs]) expect(typed.find(words), words).toMatchObject({ seq: 0, text: theirs })
+  // All of a longer message as well, which the bot copied letter by letter as it read it.
+  const long = 'အဓိက root cause က ငါခွင့်ပြုရင်တောင် Vecdo က ငြင်းနေတာ၊ တော်တော် စိတ်ပျက်ဖို့ ကောင်းတယ်။'
+  const asTyped = long.replaceAll('\u1037\u103a', '\u103a\u1037')
+  for (const [words, text] of [
+    [long, asTyped],
+    [asTyped, long],
+  ] as const)
+    expect(chatWith([text]).find(words)).toMatchObject({ seq: 0, text })
   // A short one only as all that they wrote: a few letters stand in anything.
   expect(find('လုပ်ပါ')).toMatchObject({ seq: 50 })
   expect(find('deploy')).toBeNull()
