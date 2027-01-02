@@ -58,12 +58,13 @@ import { type Authority, isScript, triedBefore } from './authority.ts'
 import { BotAfter, JUST_MERGED_MS } from './bot-after.ts'
 import { BotGoals, type GoalsKnown, STEP_LETTERS } from './bot-goals.ts'
 import { BotRounds, byTask, type OpenThing, openText } from './bot-rounds.ts'
-import { BotWaits, waitsText, waitWords } from './bot-waits.ts'
+import { BotWaits, personTime, waitsText, waitWords } from './bot-waits.ts'
 import type { Cards } from './cards.ts'
 import type { Computer } from './computer.ts'
 import { ENDED_THERE, STOPPED_THERE } from './enough-words.ts'
 import type { GitHub } from './github.ts'
 import { cameWords } from './goal-stands.ts'
+import { isHere, lastAway } from './here.ts'
 import { ownerRepliedTo } from './instructions.ts'
 import { type LeftSteps, stepsForBot } from './left-steps.ts'
 import type { LetDo } from './let-do.ts'
@@ -453,7 +454,7 @@ export class VecdoBot implements BotWakes {
       problem,
       board: { ...board, goals: this.#goals.board(todo, tasks, this.#goalsKnown(now, brakes), now) },
       ...(this.#gate ? { learned: this.#gate.learned.get() } : {}),
-      away: time && { from: time.from, to: time.to },
+      away: time && { from: time.from, to: time.to, back: time.here?.back ?? null },
       told,
       goalNews: this.#store.getGoals()?.news ?? null,
     }
@@ -530,17 +531,35 @@ export class VecdoBot implements BotWakes {
     }
   }
 
-  /** What happened while everything was handed over, counted now. `null`: there is nothing that the user has not seen. */
+  /**
+   * What happened while everything was handed over, counted now: of when the user was away last, where their app says when
+   * they are there (here.ts). `null`: there is nothing that they have not seen.
+   */
   away(): BotAway | null {
-    return this.#whileAway(this.#now())?.away ?? null
+    const now = this.#now()
+    const here = this.#store.getAway().time?.here
+    const last = here && lastAway(here, now)
+    return this.#whileAway(now, last?.from, last?.to)?.away ?? null
   }
 
-  #whileAway(now: number, since?: number): ReturnType<typeof whileAway> {
+  /** The user does something in an app. Clients hear of it only when they came back. */
+  userIsHere(): Record<string, never> {
+    const { time } = this.#store.getAway()
+    if (!time) return {}
+    const { chatId } = this.#store.getBot()
+    const before = Math.max(time.from, chatId ? this.#store.lastWordAt(chatId) : 0)
+    const here = isHere(time.here, this.#now(), before)
+    this.#store.changeAway({ time: { ...time, here } })
+    if (here.back !== time.here?.back) this.#touch()
+    return {}
+  }
+
+  #whileAway(now: number, since?: number, until?: number): ReturnType<typeof whileAway> {
     const known = {
       ...{ pulls: this.#pulls.known(), stands: (turnId: string) => this.#stands(turnId, now) },
       ...{ stuckMs: this.#delays.stuckMs, problem: this.#noLogin(now) },
     }
-    return whileAway(this.#store, known, now, since)
+    return whileAway(this.#store, known, now, since, until)
   }
 
   /** Why it has no login to work on by itself, `null` while it has one. */
@@ -1848,7 +1867,7 @@ export class VecdoBot implements BotWakes {
       ...{ news: sum.news, working, title: `Vecdo Bot: ${wrong || `the last ${lasts}`}` },
       text: upperFirst(words.filter((one) => one !== wrong).join(', ')),
       line: (last = '') =>
-        `What happened in ${last}${lasts} while you were not asked, from ${clock(from)} to ${clock(to)}: ${words.join(', ')}.${which}`,
+        `What happened in ${last}${lasts} while you were not asked, from ${personTime(from)} to ${personTime(to)}: ${words.join(', ')}.${which}`,
     }
   }
 

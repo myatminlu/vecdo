@@ -610,6 +610,7 @@ class Connection implements Viewer, Speaker {
       'bot.log': ({ limit, ...some }) => vecdoBot.log(limit, some),
       'bot.away': () => vecdoBot.away(),
       'bot.awaySeen': (params) => vecdoBot.awaySeen(params),
+      'user.here': () => vecdoBot.userIsHere(),
       'bot.dropLeft': (params) => vecdoBot.dropLeft(params),
       'asks.wait': (params) => {
         const chat = lateAsks.wait(params)

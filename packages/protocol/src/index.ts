@@ -5140,9 +5140,10 @@ export const VecdoBot = z.object({
     .optional(),
   /**
    * The time in which everything was handed over and which the user has not put away yet (`bot.awaySeen`), also after it
-   * is over: what happened in it is in `bot.away`. `to`: `null` while it goes on. Older engines do not say it.
+   * is over: what happened in it is in `bot.away`. `to`: `null` while it goes on. `back`: when the user came back last, so
+   * that the numbers are of another time from then on. Older engines do not say it, nor `back`.
    */
-  away: z.object({ from: z.int(), to: z.int().nullable() }).nullable().optional(),
+  away: z.object({ from: z.int(), to: z.int().nullable(), back: z.int().nullable().optional() }).nullable().optional(),
   /** The last summary of a day, for clients to tell once. Older engines do not say it. */
   told: BotTold.nullable().optional(),
   /**
@@ -6202,6 +6203,11 @@ export const methods = {
    * time, or the user has put it away.
    */
   'bot.away': { params: z.object({}), result: BotAway.nullable() },
+  /**
+   * The user does something in an app, which says so now and then and not what: what happened while they were away is
+   * counted by it (`BotAway.from`). It is kept as the last times alone, and only while there is something to tell of that.
+   */
+  'user.here': { params: z.object({}), result: z.object({}) },
   /** "Got it": the user has seen what happened until `to`, so that the next one begins there. */
   'bot.awaySeen': { params: z.object({ to: z.int() }), result: VecdoBot },
   /**

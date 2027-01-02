@@ -164,6 +164,7 @@ import { droppedOf } from './asks.ts'
 import type { AfterState } from './bot-after.ts'
 import type { Wait } from './bot-waits.ts'
 import type { EndedPull } from './ended-pulls.ts'
+import { type Here, wereHere } from './here.ts'
 import type { IdeaAddition } from './idea-additions.ts'
 import { deciderLeaves, isLeftToAgent } from './instructions.ts'
 import type { LateAsked } from './late-asks.ts'
@@ -520,6 +521,8 @@ export interface AwayTime {
   unsaid: string | null
   /** Why Vecdo Bot had no login to work on when it ended, `null` when it had one: later nobody could tell. */
   problem: string | null
+  /** When the user was there in it (here.ts). Nobody kept it in a time that began with an engine from before that. */
+  here?: Here
 }
 
 /** What the engine keeps for when the user comes back, beside `BotState`, which is read all the time. */
@@ -1511,7 +1514,9 @@ export class Store {
         const still = Object.entries(turnedOff).filter(([, at]) => at >= since)
         const own = time && time.to !== null ? [{ from: time.to, to: everything.at }] : []
         const between = [...(time?.between ?? []), ...own]
-        this.changeAway({ time: awaySince(everything.at, since, between), turnedOff: Object.fromEntries(still) })
+        // They pressed it, so they were there then.
+        const begins = { ...awaySince(everything.at, since, between), here: wereHere(everything.at) }
+        this.changeAway({ time: begins, turnedOff: Object.fromEntries(still) })
       } else if (!everything && before && time) {
         this.changeAway({ time: { ...time, to: Math.min(now, before.until ?? now), kept: before.kept, ...end } })
       }
