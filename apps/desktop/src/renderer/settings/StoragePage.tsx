@@ -142,7 +142,7 @@ export function StoragePage({
     onArchived: ({ id }) => {
       onTaskGone(id)
       setNote(
-        `${formatBytes(all.find(({ workspaceId }) => workspaceId === id)?.bytes ?? 0)} freed. The task is archived.`,
+        `${formatBytes(all.find(({ workspaceId }) => workspaceId === id)?.bytes ?? 0)} cleaned up. The task is archived.`,
       )
       measure()
     },
@@ -158,7 +158,10 @@ export function StoragePage({
       .archive({ id: workspaceId, title: titleOf(workspaceId), hidden: task !== undefined && isHidden(task) })
       .then(() => setCleaning(null))
   }
-  const built = all.filter(({ busy, built: size }) => !busy && size > 0)
+  // By the chats as they are now, not as they were when it was measured: the folders of a task that works are left alone.
+  const inWork = new Set(chats.flatMap(({ workspaceId, status }) => (isWorking(status) ? [workspaceId] : [])))
+  const isBusy = (id: string) => inWork.has(id)
+  const built = all.filter(({ workspaceId, built: size }) => !isBusy(workspaceId) && size > 0)
   const builtBytes = built.reduce((sum, { built: size }) => sum + size, 0)
   // The chat of Vecdo Bot is no task, and the engine never archives it.
   const workspaces = data.workspaces.filter(({ id }) => id !== data.bot?.workspaceId)
@@ -170,8 +173,6 @@ export function StoragePage({
     (sum, project) => (project.doubled === undefined ? sum : (sum ?? 0) + project.doubled),
     undefined,
   )
-  // By the chats as they are now, not as they were when it was measured.
-  const inWork = new Set(chats.flatMap(({ workspaceId, status }) => (isWorking(status) ? [workspaceId] : [])))
   const working = (storage?.projects ?? [])
     .filter(
       ({ doubled, projectId }) =>
@@ -298,7 +299,7 @@ export function StoragePage({
               measured={storage.kept}
               busy={cleaning !== null || measuring}
               onFreed={(freed) => {
-                setNote(freed > 0 ? `${formatBytes(freed)} freed.` : 'Nothing was left to free.')
+                setNote(freed > 0 ? `${formatBytes(freed)} cleaned up.` : 'Nothing was left to free.')
                 measure()
               }}
             />
@@ -341,15 +342,19 @@ export function StoragePage({
                               <span className={own.taskDetail}>
                                 {formatBytes(task.bytes)}
                                 {task.built > 0 ? `, of which ${formatBytes(task.built)} installed and built` : ''}
-                                {task.busy ? ' · works now' : ''}
+                                {isBusy(task.workspaceId) ? ' · in the middle of its work' : ''}
                               </span>
                             </span>
-                            {button(`built:${task.workspaceId}`, 'Clean', 'built', task.built > 0 && !task.busy, [
-                              task.workspaceId,
-                            ])}
+                            {button(
+                              `built:${task.workspaceId}`,
+                              'Clean',
+                              'built',
+                              task.built > 0 && !isBusy(task.workspaceId),
+                              [task.workspaceId],
+                            )}
                             <Button
                               look="ghost"
-                              disabled={task.busy || cleaning !== null || measuring}
+                              disabled={isBusy(task.workspaceId) || cleaning !== null || measuring}
                               onClick={() => archive(task.workspaceId)}
                             >
                               {cleaning === `archive:${task.workspaceId}` ? 'Archiving…' : 'Archive'}

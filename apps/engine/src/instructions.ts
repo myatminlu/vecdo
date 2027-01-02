@@ -981,6 +981,8 @@ export interface WakeNews {
   userSaid?: string | null
   /** What Vecdo adds from its database, like to which main chat it belongs (`familyNote`). */
   note?: string | null
+  /** Of one that finished its turn: when it looks at something again by itself, as it planned. */
+  againAt?: string | null
 }
 
 /** How much of the last answer of a task a wake-up shows: its end, which says where it stands. */
@@ -1009,8 +1011,9 @@ const WAKE_STATUS: Record<string, string> = {
  */
 export function wakeText(news: WakeNews[]): string {
   const shown = news.slice(0, WAKE_MOST)
-  const lines = shown.map(({ kind, name, chatId, branch, detail, command, said, userSaid, note }, n) => {
-    const status = WAKE_STATUS[kind] ?? 'has news'
+  const lines = shown.map(({ kind, name, chatId, branch, detail, command, said, userSaid, note, againAt }, n) => {
+    const again = againAt ? `finished its turn, and looks at something again by itself at ${againAt}` : null
+    const status = again ?? WAKE_STATUS[kind] ?? 'has news'
     return [
       `${n + 1}. "${oneLineOf(name, 120)}" (id ${chatId}, branch ${branch}) ${status}.`,
       detail && `   ${kind === 'task.asks' ? 'Its question' : 'Vecdo found'}: ${oneLineOf(detail, 1_500)}`,

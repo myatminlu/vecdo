@@ -123,7 +123,9 @@ test('a chat says that its agent only waits, and what the user has to do, until 
   // One of its commands ended, and nothing else is new.
   play(waits('a'))
   await until((chat) => expect(chat.rests?.jobs).toBe(1))
-  expect((await now()).rests).toEqual({ ...first.rests, jobs: 1 })
+  const { runs } = first.rests ?? {}
+  expect(runs?.map(({ title }) => title)).toEqual(['Job a', 'Job b'])
+  expect((await now()).rests).toEqual({ ...first.rests, jobs: 1, runs: runs?.slice(0, 1) })
 
   // It goes on, looks, and still needs the same: it is the same thing to do, and no news.
   await new Promise((resolve) => setTimeout(resolve, 5))

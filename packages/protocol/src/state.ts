@@ -77,6 +77,11 @@ export const TaskState = z.object({
   /** How many things its answer only mentions, which nobody has to do. */
   notes: z.int().positive().optional(),
   /**
+   * Of one that `watches`: what it waits for does not come by itself either, like a task of it that needs the user. So
+   * nothing goes on in it until somebody does something there, and it stands with what rests, not with what is watched.
+   */
+  rests: z.literal(true).optional().catch(undefined),
+  /**
    * Of one that is done: the user ended it themselves (`Chat.enough`), as it was, so that it never looks like one whose
    * agent has finished everything.
    */
@@ -100,9 +105,31 @@ export const STATE_NAMES: Record<TaskIs, string> = {
   done: 'Done',
 }
 
+/** What a task is called in which nothing goes on and which asks for nothing either, whatever the reason of that is. */
+export const ON_HOLD = 'On hold'
+
+/**
+ * Whether a task is on hold: paused, stopped, not started, or waiting for something that does not come by itself. Nobody
+ * watches it, so it never stands among those that wait for something, as the owner saw on 2027-01-01, when 13 of the 19
+ * tasks under "Watching" were these.
+ */
+export const isOnHold = ({ is, rests }: Pick<TaskState, 'is' | 'rests'>): boolean =>
+  is === 'paused' || is === 'stopped' || is === 'new' || (is === 'watches' && rests === true)
+
+/** What the state of a task is called, where it is said in words: one that only rests is not watched. */
+export const nameOfState = ({ is, rests }: Pick<TaskState, 'is' | 'rests'>): string =>
+  is === 'watches' && rests ? ON_HOLD : STATE_NAMES[is]
+
+/**
+ * Whether a task needs the user only to bring its pull request on, like to merge it: nobody asks them that and no agent
+ * waits for it, so it stands after what somebody does.
+ */
+export const needsForPull = ({ is, waitsFor }: Pick<TaskState, 'is' | 'waitsFor'>): boolean =>
+  is === 'needs' && waitsFor === 'pull'
+
 /**
  * How a pull request stands, as GitHub says it: one of these for each, so that its mark is the same wherever a client shows
- * one. `none`: open, and nothing checks it. `merged` says that it went into its branch, never that anybody has it already.
+ * one. `none`: open, and no checks ran on it. `merged` says that it went into its branch, never that anybody has it already.
  */
 export const PullIs = z.enum(['draft', 'running', 'none', 'green', 'red', 'conflicts', 'merged', 'closed'])
 export type PullIs = z.infer<typeof PullIs>
@@ -118,13 +145,31 @@ export function pullIs({ state, conflicts, draft }: Pick<BotPull, 'state' | 'con
 export const PULL_NAMES: Record<PullIs, string> = {
   draft: 'A draft',
   running: 'Checks run',
-  none: 'Open, without checks',
+  none: 'Open, no checks ran',
   green: 'Checks passed, not merged yet',
   red: 'Checks failed',
   conflicts: 'Has conflicts',
   merged: 'Merged, maybe not released yet',
   closed: 'Closed without being merged',
 }
+
+/**
+ * The same as a sentence about its task, like "Checks run on #12", by the engine and by who shows such a mark beside it: what
+ * is exactly this needs no second word there, and what says more is never left out.
+ */
+export const PULL_STANDS: Record<PullIs, (name: string) => string> = {
+  draft: (name) => `${name} is a draft`,
+  running: (name) => `Checks run on ${name}`,
+  none: (name) => `${name} is open, not merged yet`,
+  green: (name) => `${name} is green, not merged yet`,
+  red: (name) => `Checks failed on ${name}`,
+  conflicts: (name) => `${name} has conflicts`,
+  merged: (name) => `${name} was merged`,
+  closed: (name) => `${name} was closed without being merged`,
+}
+
+/** What there is to do with one that only waits for somebody who merges it. */
+export const toMerge = (name: string): string => `Merge ${name}`
 
 /** A pull request of a task, for whatever links to it. */
 export const TaskPull = z.object({

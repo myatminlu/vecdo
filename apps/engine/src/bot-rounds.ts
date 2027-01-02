@@ -1,13 +1,16 @@
 import { createHash } from 'node:crypto'
-import type { Chat, Decision, PullPlace, Turn, Workspace } from '@vecdo/protocol'
+import type { Chat, Decision, PullPlace, TaskState, Turn, Workspace } from '@vecdo/protocol'
 import { triedBefore } from './authority.ts'
 import { placeWords, pullLine } from './bot-pull-line.ts'
 import { isOpen, isUnderWay, mainOf, managesOf } from './managing.ts'
+import type { PullMoves } from './pull-moves.ts'
 import { type KnownPull, pointsOf, type RoundState, type Store } from './store.ts'
 import { readStep } from './todo-marks.ts'
 import { clock, dayStart, goalsOf } from './vecdo-bot-board.ts'
 import { count, inLine, lowerFirst, shortId } from './vecdo-bot-lines.ts'
+import { isOver } from './vecdo-bot-pulls.ts'
 import { endedAs, hasPassed, notFine } from './while-away.ts'
+import type { Left } from './work-left.ts'
 
 // The round of Vecdo Bot, as the owner asked on 2026-12-26: what was left open in the tasks that it leads, and that nobody
 // would tell it of. It hears when a task ends, asks or fails, and its board shows what works and what finished today, so
@@ -71,8 +74,14 @@ export interface OpenThing {
 /** What only the engine that runs knows of it, besides the database. */
 export interface OpenNow {
   pulls: readonly KnownPull[]
+  /** Who brings an open one on, by all that the engine knows of them. */
+  moves: Pick<PullMoves, 'of'>
   /** Whether Vecdo goes on with a task by itself, like when its limit resets. */
   goesOn: (chatId: string) => boolean
+  /** How a task stands, as every list shows it (task-states.ts). `undefined`: nobody knows. */
+  stateOf: (chat: Chat) => TaskState | undefined
+  /** What of its work did not go in, once its pull requests are over (work-left.ts). `null`: nobody knows. */
+  left: (chat: Chat, pulls: readonly KnownPull[]) => Left | null
   todo: string
   /** Of these turns that finished those without an answer, see `Store.unanswered`. */
   unanswered: (turnIds: string[]) => ReadonlyMap<string, number>
@@ -117,19 +126,23 @@ export function openThings(store: Store, known: OpenNow, now: number): OpenThing
       return open ? [thing('asks', open.id, 'asks something that nobody has answered', open.createdAt, open.title)] : []
     }
     const events = ends.get(turn.id) ?? []
+    const pull = pulls.get(workspace.id)
     const found: OpenThing[] = []
     if (chat.status !== 'finished') {
-      const is = endedAs(turn, events, at, now)
+      // All of its work may have gone in since, however its turn had ended.
+      const is = known.stateOf(chat)?.is === 'done' ? null : endedAs(turn, events, at, now)
       if (is) found.push(thing('ended', turn.id, lowerFirst(is.what), is.at, is.detail ?? null))
     } else {
       const wrote = unanswered.get(turn.id)
-      const is = notFine(events, at, undefined, null, hasPassed(pulls.get(workspace.id), turn.id))
+      // What an open one says is told by itself.
+      const over = pull && isOver(pull) ? [pull] : []
+      const more = { tested: hasPassed(pull, turn.id), left: () => known.left(chat, over) }
+      const is = notFine(events, at, over, more)
       if (wrote !== undefined)
         found.push(thing('unanswered', turn.id, 'ended its turn without a word about what the owner wrote last', wrote))
       if (is) found.push(thing('look', turn.id, lowerFirst(is.what), is.at))
     }
-    const pull = pulls.get(workspace.id)
-    const how = pull && pullLeft(pull, line.get(pull.url), now)
+    const how = pull && !isOver(pull) && pullLeft(pull, { moves: known.moves, place: line.get(pull.url), now })
     if (pull && how) found.push(thing('pull', `${workspace.id}:${pull.sha}:${how.key}`, how.what, pull.since))
     const own = followUps.filter((followUp) => followUp.chatId === chat.id)
     for (const { id, title, reason, status, dueAt } of own) {
@@ -189,20 +202,27 @@ function restingTasks(store: Store, known: OpenNow, now: number): Task[] {
 /** A question for which the bot has neither tried an answer nor left it to the user. */
 const isLeft = (question: Decision): boolean => !triedBefore(question) && !question.suggestion
 
-/** What is open about a pull request, `null` when nothing is: it ended, or its checks still run. */
-function pullLeft(pull: KnownPull, place: PullPlace | undefined, now: number): { key: string; what: string } | null {
-  const { number, state, conflicts, draft, at } = pull
-  if (state === 'merged' || state === 'closed') return null
+/** What is open about an open pull request, `null` when it goes on by itself, like one whose checks run. */
+function pullLeft(
+  pull: KnownPull,
+  { moves, place, now }: { moves: OpenNow['moves']; place: PullPlace | undefined; now: number },
+): { key: string; what: string } | null {
+  const { number, state, conflicts, draft, review, notRun, at } = pull
+  const { is: goes, rests } = moves.of(pull)
+  if (goes === 'waits' && !rests) return null
   const is = [
     conflicts && 'conflicts with the branch that it goes into, so its checks do not run any more',
     state === 'red' && 'has checks that failed',
+    state === 'running' && !conflicts && 'has checks that do not end',
     state === 'green' && !conflicts && 'is green and not merged',
-    state === 'none' && !conflicts && 'is open and has no checks',
+    state === 'none' && !conflicts && `is open and ${notRun ? 'GitHub could not run its checks' : 'has no checks'}`,
+    review === 'changes' && 'has a review that wants changes',
+    review === 'missing' && 'needs a review, for which nobody was asked',
   ].filter(Boolean)
   if (is.length === 0) return null
   const when = now - at > OLD_LOOK_MS ? `, as GitHub said at ${clock(at)}` : ''
-  const goes = place ? placeWords(pull.base, place) : ''
-  const what = `its pull request #${number}${draft ? ', a draft,' : ''} ${is.join(' and ')}${goes && ` (${goes})`}${when}`
+  const line = place ? placeWords(pull.base, place) : ''
+  const what = `its pull request #${number}${draft ? ', a draft,' : ''} ${is.join(' and ')}${line && ` (${line})`}${when}`
   return { key: conflicts ? 'conflicts' : state, what }
 }
 

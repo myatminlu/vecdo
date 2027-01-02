@@ -16,7 +16,9 @@ import { ENDED_NOTE, ENDED_THERE, STOPPED_THERE } from './enough-words.ts'
 import { WAKE_TELLS, type WakeNews, wakeText } from './instructions.ts'
 import { familyNote, mainOf, managesOf } from './managing.ts'
 import { withoutSecrets } from './masking.ts'
+import type { StatesOf } from './stands-words.ts'
 import type { Store, Wake } from './store.ts'
+import { clock } from './vecdo-bot-board.ts'
 import { closedKeyIn, loginFirst } from './vecdo-bot-rules.ts'
 
 // Telling the lead, as the owner decided on 2026-12-19 (phase P0 of Vecdo Bot): a chat that split off tasks is told
@@ -103,6 +105,7 @@ export class Wakes {
   readonly #store: Store
   readonly #start: (params: TurnParams, woke: Woke) => void
   readonly #goesOn: (chatId: string) => GoesOn
+  readonly #stateOf: StatesOf
   readonly #held: (chatId: string) => boolean
   readonly #isQuiet: (turnId: string) => boolean
   readonly #delays: WakeDelays
@@ -127,8 +130,11 @@ export class Wakes {
     delays?: Partial<WakeDelays> | undefined
     now?: (() => number) | undefined
     bot?: BotWakes | undefined
+    /** How a task stands now (task-states.ts). */
+    stateOf: StatesOf
   }) {
     this.#store = parts.store
+    this.#stateOf = parts.stateOf
     this.#bot = parts.bot ?? null
     this.#start = parts.start
     this.#goesOn = parts.goesOn
@@ -545,7 +551,11 @@ export class Wakes {
         note:
           [
             isEnded && ENDED_NOTE,
-            familyNote(this.#store, { chat, workspace: task }, { ofBot, kind: wake.kind, turnId }),
+            familyNote(
+              this.#store,
+              { chat, workspace: task },
+              { ofBot, kind: wake.kind, turnId, stateOf: this.#stateOf },
+            ),
           ]
             .filter(Boolean)
             .join(' ') || null,
@@ -570,7 +580,9 @@ export class Wakes {
     if (wake.kind === 'task.finished') {
       if (!isLast('finished')) return { gone: 'The task went on.' }
       if (patient && this.#deciderThinks(chatId, turnId, wake.createdAt)) return { later: true }
-      return tell(null)
+      const plans = this.#store.listFollowUps().filter((one) => one.chatId === chatId && one.status === 'waiting')
+      const next = isEnded ? undefined : plans.toSorted((a, b) => a.dueAt - b.dueAt)[0]
+      return tell(null, next ? { againAt: clock(next.dueAt) } : {})
     }
     if (wake.kind === 'task.failed') {
       if (!isLast('failed')) return { gone: 'The task went on.' }

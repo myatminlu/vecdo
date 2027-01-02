@@ -111,7 +111,8 @@ export function restartQuestion(
     ? `${one ? 'It goes on by itself' : 'They go on by themselves'} where ${one ? 'it' : 'they'} stopped when Vecdo is back.`
     : `${one ? 'It goes on' : 'They go on'} where ${one ? 'it' : 'they'} stopped with Continue.`
   return {
-    title: `${tasks(running)} ${one ? 'is' : 'are'} working`,
+    // Also those that wait for an answer or for a command: a restart cuts all of them off.
+    title: `${tasks(running)} ${one ? 'is in the middle of its work' : 'are in the middle of their work'}`,
     text: `${stops} ${goesOn}`,
     later: one ? 'When it is done' : 'When they are done',
     now: move ? 'Move now' : 'Restart now',

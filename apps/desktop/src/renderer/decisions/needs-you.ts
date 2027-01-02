@@ -1,4 +1,4 @@
-import { findStatus, GOES_ON_SOON, type GoesOn, goesOnWithAll, STATE_NAMES, type Stood, stateOf } from '@vecdo/protocol'
+import { findStatus, GOES_ON_SOON, type GoesOn, goesOnWithAll, nameOfState, type Stood, stateOf } from '@vecdo/protocol'
 import { leftLine } from '../parts/task-marks.ts'
 import { isAway } from '../shell/hiding.ts'
 import type { BoxEntry } from '../shell/lead.ts'
@@ -67,9 +67,9 @@ export function firstOf(all: readonly Placed[], most: number): readonly Placed[]
 
 /** What the line of a task says once it does not need them any more, by how it stands now. */
 export function sinceWords(chat: Stood): string {
-  const { is } = stateOf(chat)
-  if (is === 'works') return chat.lined ? GOES_ON_SOON : 'Goes on now'
-  return leftLine(chat)?.text ?? STATE_NAMES[is]
+  const state = stateOf(chat)
+  if (state.is === 'works') return chat.lined ? GOES_ON_SOON : 'Goes on now'
+  return leftLine(chat)?.text ?? nameOfState(state)
 }
 
 export type LeftBlock = Extract<Block, { type: 'left' }>

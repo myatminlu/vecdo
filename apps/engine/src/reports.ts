@@ -323,7 +323,7 @@ export function* writesTasks(tasks: ListedTask[]): InPieces {
   const parts: string[] = []
   for (const { workspace, first, last, soon } of tasks) {
     const lines = [
-      `- \`${workspace.branch}\`, ${soon ? GOES_ON_ITSELF : last.status}, ${time(last.createdAt)}: ${cut(oneLine(first.text), 200)}`,
+      `- \`${workspace.branch}\`, ${soon ? GOES_ON_ITSELF : `last turn ${last.status}`}, ${time(last.createdAt)}: ${cut(oneLine(first.text), 200)}`,
     ]
     const others = workspace.repositories.map(({ repository, branch }) => `${repository} on \`${branch}\``)
     if (others.length > 0) lines.push(`  Also changes ${others.join(', ')}`)
@@ -331,7 +331,8 @@ export function* writesTasks(tasks: ListedTask[]): InPieces {
     parts.push(lines.join('\n'))
     yield
   }
-  const hint = 'Newest last. Each one has its own branch.'
+  const hint =
+    'Newest last. Each one has its own branch. That its last turn finished does not say that its work is in the main branch: list_tasks shows how a task stands now.'
   return yield* page('All tasks of this project', hint, parts.length > 0 ? parts : ['None yet.'], '\n')
 }
 

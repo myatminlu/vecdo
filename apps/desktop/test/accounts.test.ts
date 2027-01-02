@@ -62,7 +62,7 @@ test('the page groups the logins by agent, Claude first, and the API keys last',
   expect(groupsOf([])).toEqual([])
 })
 
-test('a line says what is left now and this week, when it resets, and how many tasks the account works on', () => {
+test('a line says what is left now and this week, when it resets, and how the tasks stand that it has', () => {
   // 88% of five hours used in 230 of 300 minutes, the reset in 70: it runs out before, so it is low at 12%.
   const work = login('Work', 'claude', [session(88), week(46)])
   const chats = [chat(work.id, 'running'), chat(work.id, 'waiting'), chat(work.id, 'finished')]
@@ -74,7 +74,10 @@ test('a line says what is left now and this week, when it resets, and how many t
     low: true,
     resets: 'resets 4:10 pm',
     week: '54%',
-    working: '2 tasks',
+    tasks: [
+      { is: 'works', of: 1 },
+      { is: 'needs', of: 1 },
+    ],
     signedIn: true,
   })
   const client = login('Client', 'claude', [])
@@ -84,12 +87,12 @@ test('a line says what is left now and this week, when it resets, and how many t
     low: false,
     resets: '',
     week: '–',
-    working: 'None',
+    tasks: [],
   })
   expect(lineOf(login('Out', 'claude', [], { info: null }), [chat('x', 'running')], now)).toMatchObject({
     plan: 'Not signed in',
     signedIn: false,
-    working: 'None',
+    tasks: [],
   })
   const key = login('Main', 'claude', [], { kind: 'key', budget: 50, spent: 19, info: null })
   expect(lineOf(key, [chat(key.id, 'running')], now)).toEqual({
@@ -100,7 +103,7 @@ test('a line says what is left now and this week, when it resets, and how many t
     low: false,
     resets: 'resets 1 January',
     week: '–',
-    working: '1 task',
+    tasks: [{ is: 'works', of: 1 }],
     signedIn: true,
   })
   expect(workingOn(work, chats)).toBe(2)

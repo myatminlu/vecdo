@@ -423,7 +423,7 @@ export function CleanUpTasks({
         ? `${tasksText(step.gone.length - step.stayed.length)} brought back`
         : step.gone.length > 0
           ? sizesOf(step.gone)
-            ? `${sizesOf(step.gone).replace(/^o/, 'O')} freed`
+            ? `${sizesOf(step.gone).replace(/^o/, 'O')} cleaned up`
             : `${tasksText(step.gone.length)} cleaned up`
           : 'Nothing was cleaned up'
       : 'Clean up finished tasks'

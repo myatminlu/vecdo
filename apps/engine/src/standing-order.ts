@@ -275,7 +275,7 @@ export class StandingOrder {
     }
     const { list, others = [] } = this.#store.getPulls()
     const pulls = [...list, ...others].flatMap((pull) => {
-      if (pull.state === 'merged' || pull.state === 'closed') return []
+      if (pull.state === 'merged' || pull.state === 'closed' || pull.byLog) return []
       const chat = this.#store.listChats(pull.workspaceId).at(-1)
       if (!chat || !covers(chat.id)) return []
       return [`- #${pull.number}${pull.repo ? ` of ${pull.repo}` : ''}, ${pull.state}: ${nameOf(chat.id)}`]

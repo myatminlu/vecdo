@@ -113,12 +113,20 @@ test('an agent reads the projects, tasks and accounts without asking', async () 
   const login = await task('Login page')
   await login.say('Build the login page with a magic link')
   const here = await task('Overview')
+  // Once Vecdo knows that the project is not on GitHub, where a pull request of it could still be open.
+  await vi.waitFor(
+    async () => {
+      const chats = await client.request('chat.list', {})
+      expect(chats.find(({ id }) => id === login.chat.id)?.state?.is).toBe('done')
+    },
+    { timeout: patiently(), interval: 50 },
+  )
 
   const projects = await here.say(tool('list_projects'))
   expect(projects).toContain(`${project.name} (id ${project.id})`)
   expect(projects).toContain('2 tasks')
   const tasks = await here.say(tool('list_tasks'))
-  expect(tasks).toMatch(/- Overview \(this task\) \(id [^)]+\): running/)
+  expect(tasks).toMatch(/- Overview \(this task\) \(id [^)]+\): working/)
   expect(tasks).toMatch(/- Login page \(id [^)]+\): finished, branch \S+, Echo Work echo/)
   expect(tasks).toContain('Asked: Build the login page with a magic link')
   expect(await here.say(tool('read_task', { task: 'login page' }))).toContain(

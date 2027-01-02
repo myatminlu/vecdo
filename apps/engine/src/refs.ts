@@ -26,11 +26,15 @@ function textOf(path: string, limit: number): string | null {
   }
 }
 
-/** The names that lie packed in one file, whole, like refs/heads/main. None of them stands for another one. */
-function packedIn(common: string): string[] {
+/** The lines of the names that lie packed in one file, each with its commit. None of them stands for another one. */
+function packedLines(common: string): string[] {
   const lines = (textOf(join(common, 'packed-refs'), MOST_BYTES) ?? '').split('\n')
-  return lines.filter((line) => HEX.has(line[0] ?? '')).map((line) => line.slice(line.indexOf(' ') + 1).trim())
+  return lines.filter((line) => HEX.has(line[0] ?? ''))
 }
+
+/** Those names, whole, like refs/heads/main. */
+const packedIn = (common: string): string[] =>
+  packedLines(common).map((line) => line.slice(line.indexOf(' ') + 1).trim())
 
 /**
  * What a file of git by a name is: a commit, `other` where it stands for another name, also as a link, or where nobody can
@@ -68,8 +72,16 @@ export function writtenBy(name: string, { gitDir, common }: GitFolders): 'branch
   return fileOf(gitDir, name) === null && fileOf(common, name) === null ? 'nothing' : null
 }
 
+/** The commit that a whole name has, like refs/remotes/origin/main. `null`: there is none, or it stands for another. */
+export function commitOf(common: string, ref: string): string | null {
+  const own = fileOf(common, ref)
+  if (own !== null) return own === 'commit' ? (textOf(join(common, ref), 4_096)?.trim() ?? null) : null
+  const line = packedLines(common).find((one) => one.endsWith(` ${ref}`))
+  return line === undefined ? null : line.slice(0, line.indexOf(' '))
+}
+
 /** Every file below a folder, by its way from there, as far as anybody has so many. */
-function filesBelow(folder: string): string[] {
+export function filesBelow(folder: string): string[] {
   const found: string[] = []
   const open = ['']
   let looked = 0
