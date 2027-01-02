@@ -46,42 +46,18 @@
   font-weight: 600;
 }
 
-.part[data-tone="warn"],
-.value[data-tone="warn"] {
+.part[data-tone="warn"] {
   color: var(--status-waiting);
 }
 
-.part[data-tone="bad"],
-.value[data-tone="bad"] {
+.part[data-tone="bad"] {
   color: var(--status-danger);
-}
-
-.meter {
-  display: block;
-  height: 3px;
-  border-radius: 2px;
-  overflow: hidden;
-  background: var(--bg-control);
-}
-
-.full {
-  display: block;
-  height: 100%;
-  border-radius: 2px;
-  background: var(--status-done);
-}
-
-.full[data-tone="warn"] {
-  background: var(--status-waiting);
-}
-
-.full[data-tone="bad"] {
-  background: var(--status-danger);
 }
 
 /* The tab Computer. Over the whole window it stays in the middle, like the tasks. */
 .view {
   composes: scrollFade from "../fade.module.css";
+  container: computer / inline-size;
   flex: 1;
   min-width: 0;
   min-height: 0;
@@ -102,7 +78,7 @@
   display: flex;
   flex-direction: column;
   gap: 16px;
-  max-width: 720px;
+  max-width: 760px;
   margin: 0 auto;
   padding: 14px 16px 24px;
 }
@@ -130,41 +106,6 @@
 
 .says b {
   font-weight: 600;
-}
-
-.tiles {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(98px, 1fr));
-  gap: 8px;
-}
-
-.tile {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-  padding: 9px 11px 10px;
-  border: 1px solid var(--line-card);
-  border-radius: 10px;
-  background: var(--bg-raised);
-}
-
-.tileName {
-  composes: meta quiet from "../type.module.css";
-}
-
-.value {
-  color: var(--text-main);
-  font: 600 17px / 24px var(--font-ui);
-  font-variant-numeric: tabular-nums;
-}
-
-.note {
-  composes: meta soft from "../type.module.css";
-}
-
-.tile .meter {
-  margin-top: auto;
 }
 
 .hint {
@@ -195,10 +136,10 @@
   font-size: 11px;
 }
 
-/* What it is, and two numbers under their heads. */
+/* What it is, how much of the computer it takes, and two numbers under their heads. */
 .columns {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 76px 76px;
+  grid-template-columns: minmax(0, 1fr) 92px 68px 62px;
   gap: 10px;
   padding: 0 6px 2px;
 }
@@ -238,7 +179,44 @@
 
 .use {
   composes: plain;
-  grid-template-columns: minmax(0, 1fr) 76px 76px;
+  grid-template-columns: minmax(0, 1fr) 92px 68px 62px;
+}
+
+/* Of the whole computer, in the colours that tasks and apps have in the memory. */
+.share {
+  height: 6px;
+  border-radius: 3px;
+  overflow: hidden;
+  background: var(--chart-track);
+}
+
+.share span {
+  display: block;
+  min-width: 2px;
+  height: 100%;
+  border-radius: 0 3px 3px 0;
+  background: var(--chart-system);
+  transition: width 0.4s;
+}
+
+.share[data-of="apps"] span {
+  background: var(--chart-user);
+}
+
+:root[data-motion="less"] .share span {
+  transition: none;
+}
+
+@container computer (max-width: 480px) {
+  .columns,
+  .use {
+    grid-template-columns: minmax(0, 1fr) 68px 62px;
+  }
+
+  .columns [data-bar],
+  .use [data-bar] {
+    display: none;
+  }
 }
 
 /* A row with what can be done with it after it, and under both why that failed. */
@@ -254,6 +232,11 @@
   flex: 1 1 0;
   width: auto;
   min-width: 60%;
+}
+
+/* With nothing after it, it ends where all other rows do. */
+.withPress > .plain:last-child {
+  margin-right: -6px;
 }
 
 .more {

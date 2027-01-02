@@ -5,6 +5,17 @@ import { z } from 'zod'
 // somebody looks. Of a program it says the name, never the words it was started with, which may have a password in them.
 // What a system does not say is `null`, which is never the same as nothing.
 
+/** What was measured at one moment, for the charts of the tab Computer. */
+export const ComputerMoment = z.object({
+  at: z.int(),
+  /** Percent of all processors together: what programs did themselves, and what the system did for them. */
+  user: z.number().min(0).max(100),
+  system: z.number().min(0).max(100),
+  memory: z.number().min(0).nullable(),
+  graphics: z.number().min(0).max(100).nullable(),
+})
+export type ComputerMoment = z.infer<typeof ComputerMoment>
+
 /** How it is now, which takes about a second to measure. All sizes are bytes. */
 export const ComputerNow = z.object({
   at: z.int(),
@@ -13,6 +24,10 @@ export const ComputerNow = z.object({
     cores: z.int().min(1),
     /** Percent of all processors together. */
     busy: z.number().min(0).max(100),
+    /** What of it programs did themselves. The rest the system did for them. Older engines do not say it. */
+    user: z.number().min(0).max(100).optional(),
+    /** What their maker calls them, like "Apple M5 Pro", where the system says it. */
+    name: z.string().optional(),
     /** How many programs ran or waited for a processor in the last minute. Windows does not count them. */
     load: z.number().min(0).nullable(),
   }),
@@ -29,6 +44,13 @@ export const ComputerNow = z.object({
   disk: z.object({ total: z.number().min(0), free: z.number().min(0) }).nullable(),
   /** `high` and `critical`: the system slows the processors down because of it. `celsius`: where the system says it. */
   heat: z.object({ level: z.enum(['normal', 'warm', 'high', 'critical']), celsius: z.number().nullable() }).nullable(),
+  /** Percent of the graphics processor. Older engines say it only with all of it (`ComputerLook`). */
+  graphics: z.number().min(0).max(100).nullable().optional(),
+  /**
+   * What was measured in the last ten minutes, also just now, the oldest first. It has gaps, because nothing is measured
+   * while nobody asks. Older engines do not say it.
+   */
+  history: z.array(ComputerMoment).optional(),
 })
 export type ComputerNow = z.infer<typeof ComputerNow>
 
@@ -105,10 +127,17 @@ export const ComputerLook = ComputerNow.extend({
   battery: z.object({ percent: z.number().min(0).max(100), plugged: z.boolean() }).nullable(),
   /** Whether the internet is there. */
   online: z.boolean().nullable(),
-  /** Percent of the graphics processor. */
   graphics: z.number().min(0).max(100).nullable(),
   tasks: z.array(ComputerTask).nullable(),
   apps: z.array(ComputerApp).nullable(),
+  /**
+   * What all programs of tasks hold of the memory, and what all others do, those of Docker too. Together that may be more
+   * than what is used, because programs share some of it. Older engines do not say it.
+   */
+  holds: z
+    .object({ tasks: z.number().min(0).nullable(), others: z.number().min(0) })
+    .nullable()
+    .optional(),
   left: z.array(ComputerLeft).nullable(),
   simulators: z.array(ComputerSimulator).nullable(),
   /** The Docker of this computer: the containers that run in it, and what it takes for them. */

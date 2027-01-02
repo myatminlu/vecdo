@@ -214,8 +214,10 @@ export function BotPage(props: PageProps) {
   const tabShown = pages.list.find(({ name }) => name === pages.shown) ?? null
   const seesTasks = chatId !== null && board && !tabShown
   const seesOwn = useSideView().open.includes('bot') && seesTasks
-  const computerNow = useComputer(state.client, 'computer.now', seesTasks && onPages !== undefined)
-  const computerLook = useComputer(state.client, 'computer.look', board && tabShown?.kind === 'computer')
+  const seesComputer = board && tabShown?.kind === 'computer'
+  // In its tab too, because a look at all programs comes too seldom for the charts while the computer is busy.
+  const computerNow = useComputer(state.client, 'computer.now', onPages !== undefined && (seesTasks || seesComputer))
+  const computerLook = useComputer(state.client, 'computer.look', seesComputer)
   const stopLeft: StopsLeft = useSteady((ids, data) => stopsLeft(client)(ids, data))
   /** The tabs lie over the chat: over the whole window, or in a narrow one, where nothing of it is left to see. */
   const covered = board && tabs && (whole || !room)

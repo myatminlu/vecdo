@@ -4,6 +4,7 @@ import { type ReactNode, useState } from 'react'
 import { Segmented } from '../parts/parts.tsx'
 import { StopLeft, type StopsLeft } from '../parts/StopLeft.tsx'
 import styles from './Computer.module.css'
+import { ComputerCharts } from './ComputerCharts.tsx'
 import {
   appRows,
   coresText,
@@ -12,7 +13,8 @@ import {
   leftSays,
   machineRows,
   type PlainRow,
-  partsOf,
+  shareOf,
+  shareText,
   sortedBy,
   taskRows,
   UNKNOWN,
@@ -23,18 +25,10 @@ import type { Seen } from './useComputer.ts'
 /** How many rows of a list show before the user asks for all of them. */
 const SHOWN = 12
 
-/** How full something is. Its number is beside it in words. */
-function Meter({ percent, tone }: { percent: number; tone: string | null }) {
-  return (
-    <span className={styles.meter} aria-hidden>
-      <span className={styles.full} data-tone={tone ?? undefined} style={{ width: `${percent}%` }} />
-    </span>
-  )
-}
-
 /**
- * The tab Computer beside the chat of Vecdo Bot: how this computer is and what uses it, by task and by app, what
- * finished tasks left running, and the simulators and containers. Only what a task surely started can be stopped here.
+ * The tab Computer beside the chat of Vecdo Bot: how this computer is and was in the last ten minutes, as charts, and what
+ * uses it, by task and by app, what finished tasks left running, and the simulators and containers. Only what a task
+ * surely started can be stopped here.
  */
 export function ComputerView({
   now,
@@ -78,18 +72,7 @@ export function ComputerView({
           <b>{says.title}</b> {says.text}
         </p>
         <div>
-          <div className={styles.tiles}>
-            {partsOf(latest).map(({ key, name, value, note, percent, tone }) => (
-              <div key={key} className={styles.tile}>
-                <span className={styles.tileName}>{name}</span>
-                <span className={styles.value} data-tone={tone ?? undefined}>
-                  {value}
-                </span>
-                <span className={styles.note}>{note}</span>
-                {percent !== null && <Meter percent={percent} tone={tone} />}
-              </div>
-            ))}
-          </div>
+          <ComputerCharts now={latest} look={look} />
           <p className={styles.hint}>{look ? factsText(look) : (problem ?? 'Looking at what runs…')}</p>
           {look && problem && <p className={styles.hint}>Vecdo could not look again: {problem}</p>}
         </div>
@@ -113,17 +96,19 @@ export function ComputerView({
               </div>
               <div className={styles.columns}>
                 <span />
+                <span data-bar />
                 {sort('cores', 'CPU')}
                 {sort('memory', 'Memory')}
               </div>
               <Rows
                 key={whose}
                 columns
-                rows={rows && sortedBy(rows, by)}
+                rows={rows && sortedBy(rows, by).map((row) => ({ ...row, title: shareText(row, by, latest) }))}
                 none={whose === 'tasks' ? 'No program of a task runs now.' : 'Nothing.'}
                 onOpen={whose === 'tasks' ? onOpenTask : null}
                 end={(row) => (
                   <>
+                    <Share percent={shareOf(row, by, latest)} of={whose} />
                     <span className={styles.number} data-by={by === 'cores' || undefined}>
                       {coresText(row.cores)}
                     </span>
@@ -158,6 +143,16 @@ export function ComputerView({
         )}
       </div>
     </div>
+  )
+}
+
+/** How much of the computer one takes, as a bar, and nothing where nobody knows it. Its row says it in words. */
+function Share({ percent, of }: { percent: number | null; of: 'tasks' | 'apps' }) {
+  if (percent === null) return <span data-bar />
+  return (
+    <span className={styles.share} data-bar data-of={of} aria-hidden="true">
+      <span style={{ width: `${percent}%` }} />
+    </span>
   )
 }
 

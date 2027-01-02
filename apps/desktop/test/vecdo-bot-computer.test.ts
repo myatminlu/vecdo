@@ -4,6 +4,7 @@ import {
   BOT_DEFAULTS,
   type Chat,
   type ComputerLook,
+  type ComputerMoment,
   type ComputerNow,
   type ComputerTask,
   type Project,
@@ -21,7 +22,9 @@ import {
   leftRows,
   machineRows,
   partsOf,
+  shareText,
   sortedBy,
+  swapText,
   taskRows,
   UNKNOWN,
 } from '../src/renderer/bot/computer.ts'
@@ -67,10 +70,16 @@ afterEach(() => {
 })
 
 const GB = 1024 ** 3
+const AT = 1_000_000_000
+/** A moment so many seconds ago. */
+const was = (ago: number, user: number, system: number, memory: number, graphics: number): ComputerMoment => ({
+  ...{ at: AT - ago * 1000, user, system, memory: memory * GB, graphics },
+})
 const NOW: ComputerNow = {
-  ...{ at: 1, system: 'macos', cpu: { cores: 18, busy: 95.2, load: 75.4 } },
+  ...{ at: AT, system: 'macos', cpu: { cores: 18, busy: 95.2, user: 70.1, name: 'Apple M5 Pro', load: 75.4 } },
   memory: { total: 48 * GB, used: 42 * GB, swapped: 13.6 * GB, short: false },
-  ...{ disk: { total: 1000e9, free: 35e9 }, heat: { level: 'high', celsius: null } },
+  ...{ disk: { total: 1000e9, free: 35e9 }, heat: { level: 'high', celsius: null }, graphics: 22 },
+  history: [was(30, 20, 10, 24, 5), was(15, 40, 20, 36, 10), was(0, 70.1, 25.1, 42, 22)],
 }
 const use = (names: Record<string, number>, cores: number, memory: number, ports: number[] = []) => ({
   programs: Object.entries(names).map(([name, count]) => ({ name, count })),
@@ -88,7 +97,7 @@ const [checkout, phone] = [
 const LOOK: ComputerLook = {
   ...NOW,
   ...{ tookMs: 3_000, upMs: 6 * 24 * 60 * 60_000, battery: { percent: 95, plugged: true }, online: true, graphics: 22 },
-  tasks: [checkout, phone],
+  ...{ holds: { tasks: 11.5 * GB, others: 19.5 * GB }, tasks: [checkout, phone] },
   apps: [
     { name: 'Google Chrome', ...use({ 'Google Chrome Helper': 60, 'Google Chrome': 1 }, 0.4, 9.2) },
     { name: 'WindowServer', ...use({ WindowServer: 1 }, 0.5, 0.1) },
@@ -218,6 +227,11 @@ async function shown(
     [...holder.querySelectorAll(`section[aria-label="${of}"] [title]`)].flatMap((row) =>
       row.getAttribute('title')?.startsWith('The most') ? [] : (row.textContent ?? ''),
     )
+  /** The cards of the tab that are there, each with all that stands on it. */
+  const cards = () =>
+    ['Processors', 'Memory', 'Graphics', 'Disk', 'Heat', 'Battery'].flatMap(
+      (name) => holder.querySelector(`section[aria-label="${name}"]`)?.textContent ?? [],
+    )
   const tabs = () =>
     [...holder.querySelectorAll('[role="tab"]')].map((tab) =>
       tab.getAttribute('aria-selected') === 'true' ? `[${tab.textContent}]` : tab.textContent,
@@ -235,8 +249,7 @@ async function shown(
     ...{ line, measures, openTab },
     button,
     click,
-    rows,
-    tabs,
+    ...{ rows, cards, tabs },
     after,
     asked,
     opened,
@@ -279,7 +292,7 @@ test('over all tasks stands how the computer is, by an icon and a number each, i
 
 test('with nothing that needs a look it is quiet, and says only the numbers', async () => {
   const calm: ComputerNow = {
-    ...{ at: 1, system: 'linux', cpu: { cores: 18, busy: 12, load: 2 } },
+    ...{ at: AT, system: 'linux', cpu: { cores: 18, busy: 12, load: 2 } },
     memory: { total: 48 * GB, used: 20 * GB, swapped: 0, short: false },
     ...{ disk: { total: 1000e9, free: 400e9 }, heat: { level: 'normal', celsius: 51 } },
   }
@@ -298,15 +311,19 @@ test('with nothing that needs a look it is quiet, and says only the numbers', as
 })
 
 test('a click opens its tab beside the chat, with what uses it by task and by app, and a task opens from there', async () => {
-  const { holder, button, click, rows, tabs, opened, asked, openTab } = await shown()
+  const { holder, button, click, rows, cards, tabs, opened, asked, openTab } = await shown()
   await openTab()
   expect(tabs()).toEqual(['Tasks', '[Computer]'])
   expect(asked).toEqual(['computer.now', 'computer.look'])
   const text = holder.textContent
   expect(text).toContain('Very busy. The processors are 95% busy, and macOS slows them down because the Mac is hot.')
-  expect(text).toContain('CPU95%load 75 on 18 coresMemory42 GBof 48 · swap 13.6 GBDisk35 GBfree · 97% full')
-  expect(text).toContain('HeatHighslowed down by macOS')
-  expect(text).toContain('Plugged in, battery 95% · up 6 days · internet works · graphics 22%')
+  // Each in a card of its own, of which the charts are in computer-charts.test.ts.
+  expect(cards()).toEqual([
+    'Apple M5 Pro18 cores · load 7530 s agonowAvailable4.8%User70.1%System25.1%',
+    'Memoryswap 13.6 GB42 GB of 48 GBTasks 11.5 GBOther apps 11.5 GBDocker 8 GBSystem 11 GB',
+    ...['Graphics22%30 s agonow', 'Disk35 GB free97% full', 'HeatHighslowed down by macOS', 'Battery95%plugged in'],
+  ])
+  expect(text).toContain('Up 6 days · internet works')
 
   const uses = 'What uses it'
   const [first, second] = [
@@ -314,8 +331,21 @@ test('a click opens its tab beside the chat, with what uses it by task and by ap
     'ဖုန်းဆိုင် · Android emulator, node ×21.0 cores9.6 GB',
   ]
   expect(rows(uses)).toEqual([first, second])
+  // How much of the whole computer each takes, by what they are sorted by: a bar, and in words for the pointer.
+  const shares = () =>
+    [...holder.querySelectorAll(`section[aria-label="${uses}"] button[title*="%"]`)].map((row) => [
+      ...[row.getAttribute('title')?.split('\n').at(-1), row.querySelector<HTMLElement>('[data-of] span')?.style.width],
+    ])
+  expect(shares()).toEqual([
+    ['12% of all processors', expect.stringMatching(/^11\.77/)],
+    ['6% of all processors', expect.stringMatching(/^5\.77/)],
+  ])
   await click(holder.querySelector('button[title="The most Memory first"]') as HTMLButtonElement)
   expect(rows(uses)).toEqual([second, first])
+  expect(shares()).toEqual([
+    ['20% of the memory', '20%'],
+    ['4% of the memory', expect.stringMatching(/^3\.95/)],
+  ])
   const apps = holder.querySelectorAll<HTMLInputElement>('input[type="radio"]')[1]
   await act(async () => apps?.click())
   // Still by memory. What is only itself has no second line, and an app is nothing to open.
@@ -416,15 +446,16 @@ test('it is measured again only while it is shown, and a look at all programs ta
   expect(count('computer.now')).toBe(4)
   await setBoard(true)
   expect(count('computer.now')).toBe(5)
-  // With the tab before it only the tab is measured: that look took three seconds, so the next one is 30 s later.
+  // With the tab before it all programs are looked at too: that took three seconds, so the next time is 30 s later. The
+  // numbers for its charts come as often as before.
   await openTab()
   await after(29_000)
-  expect([count('computer.now'), count('computer.look')]).toEqual([5, 1])
+  expect([count('computer.now'), count('computer.look')]).toEqual([6, 1])
   await after(1_000)
-  expect([count('computer.now'), count('computer.look')]).toEqual([5, 2])
+  expect([count('computer.now'), count('computer.look')]).toEqual([7, 2])
   await click(button('Tasks'))
-  await after(0)
-  expect([count('computer.now'), count('computer.look')]).toEqual([6, 2])
+  await after(60_000)
+  expect([count('computer.now'), count('computer.look')]).toEqual([11, 2])
 })
 
 test('an engine that does not look has no such line, and what fails later leaves the last numbers with why', async () => {
@@ -435,7 +466,7 @@ test('an engine that does not look has no such line, and what fails later leaves
   const { holder, openTab } = await shown({ look: new Error('The disk is gone') })
   await openTab()
   // The numbers from beside the chat are there, and why the rest is not.
-  expect(holder.textContent).toContain('load 75 on 18 cores')
+  expect(holder.textContent).toContain('18 cores · load 75')
   expect(holder.textContent).toContain('The disk is gone')
   expect(holder.textContent).not.toContain('WHAT USES IT')
 })
@@ -468,7 +499,7 @@ test('of many rows the first ones show, until the user asks for all', async () =
 
 test('what a system does not say is left out or told, and never shown as nothing', async () => {
   const windows: ComputerNow = {
-    ...{ at: 1, system: 'windows', cpu: { cores: 8, busy: 12, load: null }, disk: null, heat: null },
+    ...{ at: AT, system: 'windows', cpu: { cores: 8, busy: 12, load: null }, disk: null, heat: null },
     memory: { total: 16 * GB, used: 6.4 * GB, swapped: null, short: false },
   }
   expect(partsOf(windows).map(({ name, short, word, note, tone }) => [name, short, word, note, tone])).toEqual([
@@ -482,24 +513,29 @@ test('what a system does not say is left out or told, and never shown as nothing
   // A little that went to the disk long ago is no news, and a disk with room for something is not full.
   const calm: ComputerNow = { ...NOW, memory: { ...NOW.memory, swapped: 0.1 * GB }, disk: { total: 1000e9, free: 1e9 } }
   expect(partsOf(calm).map(({ note }) => note)).toEqual([
-    ...['load 75 on 18 cores', 'of 48 GB', 'free · 99% full', 'slowed down by macOS'],
+    ...['18 cores · load 75', 'of 48 GB', '99% full', 'slowed down by macOS'],
   ])
   expect(partsOf(calm)[2]?.short).toBe('99%')
+  expect([NOW, calm, windows].map(({ memory }) => swapText(memory))).toEqual(['swap 13.6 GB', null, null])
 
-  const quiet = { ...LOOK, battery: null, online: null, graphics: null, tasks: null, apps: null, left: null }
-  expect(factsText(quiet)).toBe('Up 6 days')
-  expect(factsText({ ...LOOK, battery: { percent: 41, plugged: false }, online: false, graphics: null })).toBe(
-    'On battery, 41% left · up 6 days · no internet',
-  )
+  const quiet = {
+    ...{ ...LOOK, battery: null, online: null, graphics: null },
+    ...{ holds: null, tasks: null, apps: null, left: null },
+  }
+  expect([quiet, { ...LOOK, online: false }].map(factsText)).toEqual(['Up 6 days', 'Up 6 days · no internet'])
   expect([taskRows(quiet), appRows(quiet), leftRows(quiet)]).toEqual([null, null, null])
   expect(sortedBy(taskRows(LOOK) ?? [], 'memory').map(({ name }) => name)).toEqual(['ဖုန်း', 'Checkout'])
 
-  const { holder, rows, openTab } = await shown({
+  const { holder, rows, cards, openTab } = await shown({
     look: { ...quiet, simulators: null, docker: { memory: null, containers: null } },
   })
   await openTab()
   // The tasks and what they left behind, and which simulators run.
   expect(holder.textContent?.split(UNKNOWN)).toHaveLength(4)
+  expect(cards()).toEqual([
+    'Apple M5 Pro18 cores · load 7530 s agonowAvailable4.8%User70.1%System25.1%',
+    ...['Memoryswap 13.6 GB42 GB of 48 GB', 'Disk35 GB free97% full', 'HeatHighslowed down by macOS'],
+  ])
   const machines = 'Simulators and containers'
   const containers = 'ContainersNot known: Docker did not say it, or may be asleep.'
   expect(rows(machines)).toEqual([`Simulators${UNKNOWN}`, containers])
@@ -534,10 +570,15 @@ test('numbers that did not come are told as not known, over the tasks and in the
   expect(measures()[1]).toEqual(['memory', '–', null])
   expect(line()?.title).toContain('Memory: not known')
   await openTab()
-  // Without a number there is no bar, which would say that nothing is used.
-  const tile = [...holder.querySelectorAll('[class*="tile"]')].find((one) => one.textContent?.startsWith('Memory–'))
-  expect([tile !== undefined, tile?.querySelector('[class*="meter"]')]).toEqual([true, null])
-  expect(holder.textContent).toContain('Memory–not known, of 48 GB')
+  // Without a number there is no chart and no bar, which would say that nothing is used.
+  const card = holder.querySelector('section[aria-label="Memory"]')
+  expect([card?.textContent, card?.querySelector('[role="slider"], [class*="bar"]')]).toEqual([
+    ...['Memory– not known, of 48 GB', null],
+  ])
+  const uses = holder.querySelector('section[aria-label="What uses it"]')
+  expect(uses?.querySelectorAll('[data-of]')).toHaveLength(0)
+  const row = taskRows({ ...LOOK, tasks })?.[0]
+  expect(row && shareText(row, 'cores', NOW)).toBe('Checkout\nဆိုင် · node ×7, sandbox-exec')
   // By memory then, because that is known.
   expect(rows('What uses it')).toEqual([
     'ဖုန်းဆိုင် · Android emulator, node ×2not known9.6 GB',

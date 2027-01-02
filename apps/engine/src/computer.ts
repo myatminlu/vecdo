@@ -3,11 +3,13 @@ import {
   type ComputerApp,
   type ComputerLeft,
   type ComputerLook,
+  type ComputerMoment,
   type ComputerNow,
   type ComputerSimulator,
   type ComputerTask,
   type ComputerUse,
   type LeftProgram,
+  percentOf,
   RequestError,
   type Workspace,
 } from '@vecdo/protocol'
@@ -41,6 +43,8 @@ const GAP_MS = 1_000
 const GAP_MOST_MS = 45_000
 /** Whether the internet is there is asked this often at most. */
 const ONLINE_MS = 30_000
+/** What was measured is kept this long, for the charts of the tab Computer. Nothing is measured for them alone. */
+const KEPT_MS = 10 * 60_000
 /** How far up the programs that started a program are followed. */
 const FAR = 40
 /** Two looks say when a program started to the second. One that differs more is another program with the same id. */
@@ -139,6 +143,8 @@ type ById = Map<number, Running>
 export function whoUses({ before, now, cores, ports, tasks, engine }: Seen): {
   tasks: ComputerTask[] | null
   apps: ComputerApp[]
+  /** The memory of all of them, also of those that are not named. */
+  holds: NonNullable<ComputerLook['holds']>
   left: ComputerLeft[] | null
   emulators: ComputerSimulator[]
   /** How many simulators of Apple run. */
@@ -216,6 +222,10 @@ export function whoUses({ before, now, cores, ports, tasks, engine }: Seen): {
       [...inApps].map(([name, group]) => ({ name, ...useOf(group) })),
       MOST_APPS,
     ),
+    holds: {
+      tasks: now.placed ? memoryOf([...inTasks.values()].flat()) : null,
+      others: memoryOf([...inApps.values()].flat()),
+    },
     // Windows says no folder of a program, so what an ended agent left there is not known.
     left: now.placed && !isWindows ? [...leftIn].map(leftOf).toSorted((a, b) => a.since - b.since) : null,
     emulators,
@@ -298,6 +308,8 @@ export class Computer {
   #worked: (ReturnType<ComputerEyes['worked']> & { at: number }) | null = null
   #ran: Programs | null = null
   #last: ComputerNow | null = null
+  /** What was measured lately, the oldest first. */
+  #history: ComputerMoment[] = []
   #lastLook: ComputerLook | null = null
   #measuring: Promise<ComputerNow> | null = null
   #looking: Promise<ComputerLook> | null = null
@@ -371,17 +383,24 @@ export class Computer {
   }
 
   async #measure(eyes: ComputerEyes): Promise<ComputerNow> {
-    const [cpu, memory, disk, heat] = await Promise.all([
+    const [cpu, memory, disk, heat, graphics] = await Promise.all([
       this.#busy(eyes),
       eyes.memory(),
       eyes.disk(this.#folder),
       eyes.heat(),
+      eyes.graphics(),
     ])
-    this.#last = { at: this.#clock(), system: eyes.system, cpu, memory, disk, heat }
+    const at = this.#clock()
+    const { user } = cpu
+    const moment = { at, user, system: cpu.busy - user, memory: memory.used, graphics }
+    // What was measured before the clock was set back would stand in the time to come.
+    const lately = this.#history.filter((one) => one.at < at && at - one.at <= KEPT_MS)
+    this.#history = [...lately, moment]
+    this.#last = { at, system: eyes.system, cpu, memory, disk, heat, graphics, history: this.#history }
     return this.#last
   }
 
-  async #busy(eyes: ComputerEyes): Promise<ComputerNow['cpu']> {
+  async #busy(eyes: ComputerEyes): Promise<ComputerNow['cpu'] & { user: number }> {
     const look = () => ({ ...eyes.worked(), at: this.#clock() })
     let before = this.#worked
     if (!before || !this.#compares(before.at, this.#clock())) {
@@ -391,8 +410,13 @@ export class Computer {
     const after = look()
     this.#worked = after
     const total = after.total - before.total
-    const busy = total > 0 ? 100 * (1 - (after.idle - before.idle) / total) : 0
-    return { cores: after.cores, busy: Math.min(100, Math.max(0, busy)), load: after.load }
+    const percent = (of: number) => (total > 0 ? percentOf(of, total) : 0)
+    const busy = percent(total - (after.idle - before.idle))
+    const name = plainly(after.name, 60)
+    return {
+      ...{ cores: after.cores, busy, user: Math.min(busy, percent(after.user - before.user)), load: after.load },
+      ...(name ? { name } : {}),
+    }
   }
 
   async #lookAt(eyes: ComputerEyes): Promise<ComputerLook> {
@@ -412,12 +436,11 @@ export class Computer {
       const some = seen && runs(seen.all)
       return some ? ask() : some === false ? [] : null
     }
-    const [now, seen, ports, battery, graphics, online, simulators, containers] = await Promise.all([
+    const [now, seen, ports, battery, online, simulators, containers] = await Promise.all([
       this.now(),
       twice(),
       eyes.ports(),
       eyes.battery(),
-      eyes.graphics(),
       this.#isOnline(),
       where(
         (all) => all.some(({ file }) => SIMULATOR.test(file)),
@@ -438,8 +461,8 @@ export class Computer {
     this.#lastLook = {
       ...now,
       ...{ tookMs: Math.round(performance.now() - started), upMs: Math.round(eyes.upMs()) },
-      ...{ battery, online, graphics },
-      ...{ tasks: used?.tasks ?? null, apps: used?.apps ?? null, left: left ?? null },
+      ...{ battery, online, graphics: now.graphics ?? null },
+      ...{ tasks: used?.tasks ?? null, apps: used?.apps ?? null, holds: used?.holds ?? null, left: left ?? null },
       simulators: used && [...applesOf(simulators ?? [], used), ...used.emulators],
       docker: {
         // On Linux containers run beside the other programs, without a machine of their own.

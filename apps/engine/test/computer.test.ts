@@ -22,6 +22,7 @@ import {
   ownIn,
   type Programs,
   pressureIn,
+  processorIn,
   type Running,
   runningIn,
   simulatorsIn,
@@ -502,10 +503,26 @@ test('many are cut, and those that take the most memory stay beside the busiest'
   const all = Array.from({ length: 60 }, (_, n) =>
     program(100 + n, 1, `/bin/tool-${n}`, { used: 60 - n, memory: n * MB }),
   )
-  const { apps } = uses(all)
+  const { apps, holds } = uses(all)
   expect(apps).toHaveLength(28)
   expect(apps[0]?.name).toBe('tool-0')
   expect(apps.at(-1)?.name).toBe('tool-59')
+  // What all of them hold counts those too that are not named.
+  expect(holds).toEqual({ tasks: 0, others: 1770 * MB })
+})
+
+test('what the programs of tasks hold is told apart from all others, where the system says in which folder each works', () => {
+  const api = taskAt('The API', inside('api'))
+  const all = [
+    program(100, 1, '/bin/node', { folder: inside('api'), memory: 3 * MB }),
+    program(101, 100, '/bin/esbuild', { memory: 2 * MB }),
+    program(102, 1, '/bin/vim', { memory: MB }),
+  ]
+  expect(uses(all, { tasks: [api] }).holds).toEqual({ tasks: 5 * MB, others: MB })
+  const now = { at: AT + 1000, all: all.map((one) => ({ ...one, folder: null })), placed: false }
+  expect(whoUses({ before: null, now, cores: 8, ports: null, tasks: [api], engine: 1 }).holds).toEqual({
+    ...{ tasks: null, others: 6 * MB },
+  })
 })
 
 test('a name is short and in one line, whatever a program calls itself', () => {
@@ -536,7 +553,7 @@ test('several who ask at once get one look, and what was seen a moment ago is sa
   expect(computer.recent(60_000)).toBeNull()
   const [first, second, now] = await Promise.all([computer.look(), computer.look(), computer.now()])
   expect(second).toBe(first)
-  expect(now.cpu).toEqual({ cores: 8, busy: 25, load: 2 })
+  expect(now.cpu).toEqual({ cores: 8, busy: 25, user: 20, name: 'Apple M5 Pro', load: 2 })
   expect(() => ComputerLook.parse(first)).not.toThrow()
   // The first look at the programs needs two, the later ones only one more.
   expect([programs.mock.calls.length, memory.mock.calls.length]).toEqual([2, 1])
@@ -552,6 +569,66 @@ test('several who ask at once get one look, and what was seen a moment ago is sa
   // A clock that was set back makes nothing newer than it is.
   time -= 600_000
   expect(computer.recent(60_000)).toBeNull()
+})
+
+test('what was measured in the last ten minutes is there for the charts, and nothing is measured for them alone', async () => {
+  const MINUTE = 60_000
+  let time = 1_000_000
+  let used = 6 * GB
+  let graphics: number | null = 30
+  const memory = vi.fn(async () => ({ total: 16 * GB, used, swapped: 0, short: false }))
+  const computer = looking(pretendEyes({ memory, graphics: async () => graphics }), () => time)
+  const look = await computer.look()
+  const first = { at: time, user: 20, system: 5, memory: 6 * GB, graphics: 30 }
+  expect([look.graphics, look.history]).toEqual([30, [first]])
+  time += 15_000
+  used = 7 * GB
+  graphics = null
+  const now = await computer.now()
+  const second = { ...first, at: time, memory: 7 * GB, graphics: null }
+  expect([now.graphics, now.history]).toEqual([null, [first, second]])
+  // What was handed out stays as it was.
+  time += 10_000
+  expect((await computer.look()).history).toHaveLength(3)
+  expect([look.history, now.history].map((one) => one?.length)).toEqual([1, 2])
+  expect(memory).toHaveBeenCalledTimes(3)
+
+  // Nothing older than ten minutes, and nothing was measured while nobody asked.
+  time = 1_000_000 + 10 * MINUTE + 15_000
+  const later = (await computer.now()).history ?? []
+  expect(later.map(({ at }) => at - 1_000_000)).toEqual([15_000, 25_000, 10 * MINUTE + 15_000])
+  expect(memory).toHaveBeenCalledTimes(4)
+  // Once the clock was set back, what was measured before that stands in the time to come.
+  time = 1_000_000 + 20_000
+  expect((await computer.now()).history?.map(({ at }) => at - 1_000_000)).toEqual([15_000, 20_000])
+})
+
+test('a processor is called as people call it, and what says nothing of it is no name', () => {
+  for (const [model, name] of [
+    ['Apple M5 Pro', 'Apple M5 Pro'],
+    ['Intel(R) Core(TM) i7-9750H CPU @ 2.60GHz', 'Intel Core i7-9750H'],
+    ['13th Gen Intel(R) Core(TM) i7-13700K', '13th Gen Intel Core i7-13700K'],
+    ['AMD Ryzen 9 5950X 16-Core Processor            ', 'AMD Ryzen 9 5950X'],
+    ['Intel(R) Xeon(R) Processor @ 2.20GHz', 'Intel Xeon'],
+    ['unknown', ''],
+    ['', ''],
+  ])
+    expect(processorIn(model as string)).toBe(name)
+})
+
+test('what programs did themselves is never more than all that was done, and a name is one short line', async () => {
+  let total = 0
+  const worked = (more: object) => () => {
+    total += 1_000
+    // A system whose two counts do not fit each other.
+    return { idle: total * 0.9, user: total * 0.3, total, cores: 4, name: '', load: null, ...more }
+  }
+  const { cpu, history } = await looking(pretendEyes({ worked: worked({}) })).now()
+  expect(cpu).toEqual({ cores: 4, busy: expect.closeTo(10), user: expect.closeTo(10), load: null })
+  expect(history).toMatchObject([{ user: expect.closeTo(10), system: 0 }])
+  const named = await looking(pretendEyes({ worked: worked({ name: `Chip\n\u202e${'x'.repeat(200)}` }) })).now()
+  expect(named.cpu.name).toMatch(/^Chip x{20,60}…?$/)
+  expect(named.cpu.name?.length).toBeLessThanOrEqual(61)
 })
 
 test('it wakes neither the service of the simulators nor Docker, and asks them while they run', async () => {

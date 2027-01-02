@@ -12,7 +12,7 @@ const busy: Partial<ComputerEyes> = {
     let total = 0
     return () => {
       total += 1000
-      return { idle: total * 0.02, total, cores: 8, load: 40 }
+      return { idle: total * 0.02, user: total * 0.6, total, cores: 8, name: '', load: 40 }
     }
   })(),
   heat: async () => ({ level: 'high', celsius: null }),
