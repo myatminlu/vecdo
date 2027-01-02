@@ -33,6 +33,8 @@ import type { Store } from './store.ts'
 // - It is only asked to end, never forced, is known by its number and the moment it began right before that, and the chat
 //   and the log say what it was. Its agent hears of it with the next message, and starts it again when it is needed. A
 //   container is only stopped, never removed.
+// - What the user stops by hand (`stop`) ends whoever uses it, and is forced where nothing can be lost by that, but only
+//   what has the same proof.
 //
 // It looks a moment after the engine started, which finds what one before it left, and after each turn that ended, and
 // again and again only while something is left. Many servers end each connection at once, so between two looks it also

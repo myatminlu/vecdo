@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { type ComputerEyes, canAskDocker } from './computer-look.ts'
 import type { DockerFilter } from './docker-filter.ts'
 import { PROJECT_LABEL } from './docker-rules.ts'
-import { type Found, type Left, NOTHING } from './left-programs.ts'
+import { type Ends, type Found, type Left, NOTHING } from './left-programs.ts'
 import { isInMemory, isTunnel, type Named, type Stays } from './left-rules.ts'
 import { isKnownInside } from './missing-service.ts'
 import { isKept, KEEP_MARK } from './program-marks.ts'
@@ -243,18 +243,25 @@ export class LeftContainers {
       ...{ shared: all.some(({ image }) => isTunnel(image.replace(/^.*\/|[:@].*$/g, ''))), ofProject: true },
       cores: busy.reduce<number>((sum, one) => sum + (one ?? 0), 0),
       ...{ ids: new Set<number>(), users: new Set(isUsed ? [0] : []) },
-      end: (may, how) => this.#end(all, ports, may, how?.soon ? SOON_S : ENDS_S),
+      end: (may, how) => this.#end(all, ports, may, how),
     }
   }
 
   /**
-   * Ends the containers of a group, each once it is still the run that was looked at. A database goes after what asks it,
-   * and not where that did not end, and never by force: Docker waits for it then, however long it writes.
+   * Ends the containers of a group, each once it is still the run that was looked at, and only for the user themselves
+   * also while somebody is connected to it. A database goes after what asks it, and not where that did not end, and never
+   * by force: Docker waits for it then, however long it writes.
    */
-  async #end(all: readonly Info[], ports: number[], may: () => boolean, seconds: number): Promise<boolean | null> {
+  async #end(
+    all: readonly Info[],
+    ports: number[],
+    may: () => boolean,
+    { soon = false, byHand = false }: Ends = {},
+  ): Promise<boolean | null> {
     const now = await Promise.all(all.map(({ id }) => this.#inspect(id))).catch(() => null)
     if (!now || now.some((one, n) => one?.startedAt !== all[n]?.startedAt || one?.entered)) return null
-    if ((await this.#used(ports)) !== false || !may()) return null
+    if ((!byHand && (await this.#used(ports)) !== false) || !may()) return null
+    const seconds = soon ? SOON_S : ENDS_S
     const stop = async ({ id, isBase }: Info) => {
       const path = `/containers/${id}/stop?t=${isBase ? -1 : seconds}`
       // Nobody knows what became of one of which Docker says nothing.

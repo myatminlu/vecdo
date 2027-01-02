@@ -696,6 +696,44 @@ test('one that somebody started anew or uses right before the end is not stopped
   await begins(5, (containers) => Object.assign(containers, { command: null }))
 })
 
+test.each<[string, (containers: PretendContainers) => void]>([
+  ['somebody is connected to it', (containers) => void containers.used.add(5433)],
+  ['a docker command runs', (containers) => Object.assign(containers, { command: true })],
+  ['nobody can tell who uses it', (containers) => Object.assign(containers, { command: null })],
+])('by hand one ends also while %s', async (_, becomes) => {
+  const { containers, database, task, its, make, pass } = setup()
+  task.begin()
+  await containers.start(database(), its)
+  const behind = make()
+  task.ends()
+  await pass(2 * MINUTE)
+  becomes(containers)
+  const over = behind.stop([(await behind.list()).get(task.id)?.[0]?.id ?? ''])
+  await pass(5_000)
+  expect(await over).toMatchObject([{ name: 'the container shop-db', ports: [5433], ended: true }])
+  expect(containers.done).toEqual(['POST shop-db stop?t=-1'])
+  expect(task.told()).toEqual(['You stopped the container shop-db on port 5433.'])
+})
+
+test('by hand none ends that somebody started anew or has a shell in', async () => {
+  const { containers, database, task, its, make, pass } = setup()
+  task.begin()
+  const [made, other] = [database(), database('shop-more', { ports: [5434] })]
+  await containers.start(made, its)
+  await containers.start(other, its)
+  const behind = make()
+  task.ends()
+  await pass(2 * MINUTE)
+  const ids = ((await behind.list()).get(task.id) ?? []).flatMap(({ id = '' }) => id)
+  expect(ids).toHaveLength(2)
+  made.execs.push('a-shell')
+  Object.assign(other, { startedAt: Date.now() })
+  const [first, second] = ids as [string, string]
+  await expect(behind.stop([first])).rejects.toThrow('Somebody else has a part in the container shop-db on port 5433')
+  await expect(behind.stop([second])).rejects.toThrow('It does not run any more.')
+  expect(containers.done).toEqual([])
+})
+
 test('the names that an agent chose stand among the words of Vecdo only as plain ones', async () => {
   const { containers, database, task, its, make, pass } = setup()
   task.begin()
