@@ -1,4 +1,4 @@
-import { inLine } from './vecdo-bot-lines.ts'
+import { in24Hours, inLine } from './vecdo-bot-lines.ts'
 
 // What Vecdo Bot writes behind a step of its todo list that cannot go on now, as the owner asked on 2026-12-31: that it
 // waits for them, for a pull request, for an account or for a day, or that they put it off. Only the few forms below count.
@@ -91,9 +91,10 @@ function markIn(inside: string): Mark | null {
   return timeIn(what)
 }
 
-/** A time like 2026-12-28 or 2026-12-28 08:00, where the user is. Of a day alone it is not over before the day is. */
+/** A time like 2026-12-28, 2026-12-28 08:00 or 2026-12-28 8:00 AM, where the user is. A day alone is over at its end. */
 function timeIn(words: string): Mark | null {
-  const [, year, month, date, hour, minute] = /^(\d{4})-(\d\d)-(\d\d)(?:[T ](\d\d):(\d\d))?$/.exec(words) ?? []
+  const [, year, month, date, hour, minute] =
+    /^(\d{4})-(\d\d)-(\d\d)(?:[T ](\d\d):(\d\d))?$/.exec(in24Hours(words)) ?? []
   const day = new Date(Number(year), Number(month) - 1, Number(date))
   // The 31st of a month that has none is a mistake, and not the first of the next one.
   if (!year || day.getMonth() !== Number(month) - 1 || day.getDate() !== Number(date)) return null

@@ -1,8 +1,9 @@
 import { join } from 'node:path'
 import { expect, onTestFinished, test } from 'vitest'
-import { BotWaits, personTime, type Wait, waitWords } from '../src/bot-waits.ts'
+import { BotWaits, type Wait, waitWords } from '../src/bot-waits.ts'
 import { cameWords } from '../src/goal-stands.ts'
 import { Store } from '../src/store.ts'
+import { personTime } from '../src/vecdo-bot-board.ts'
 import { temporaryFolder } from './helpers.ts'
 
 // What Vecdo Bot puts off until something happens: the engine looks itself, and tells each once.

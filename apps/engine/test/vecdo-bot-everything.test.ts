@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { type ChatEvent, PERMISSION } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
-import { clock } from '../src/vecdo-bot-board.ts'
+import { clock, personTime } from '../src/vecdo-bot-board.ts'
 import { textOf, writeDatabase } from './helpers.ts'
 import {
   another,
@@ -174,7 +174,7 @@ test('its chat says when the time is nearly over and when it is, and what was ha
   const all = { type: 'handed', projectIds: [], workspaceIds: [], everything: true }
   const nearly = (end: number) => ({
     ...{ ...all, did: 'soon' },
-    text: `Everything that you handed over is yours again at ${clock(end)}, and asks you again then.`,
+    text: `Everything that you handed over is yours again at ${personTime(end)}, and asks you again then.`,
   })
   expect(saidOf(chat.events)).toEqual([nearly(until)])
   // It goes on for longer, as the same: since the first time, and it is said once more near the new end.
@@ -401,8 +401,8 @@ test('the card for everything comes once for what the owner wrote, with their ti
   expect(cards()).toHaveLength(1)
 
   const until = minute(Date.now() + 5 * HOUR)
-  expect(await tell('Until then.', asksForAll({ until: clock(until) }))).toContain(`It says until ${clock(until)}`)
-  expect(cards().at(-1)).toMatchObject({ until, text: expect.stringContaining(`until ${clock(until)}, and stop`) })
+  expect(await tell('Until then.', asksForAll({ until: clock(until) }))).toContain(`It says until ${personTime(until)}`)
+  expect(cards().at(-1)).toMatchObject({ until, text: expect.stringContaining(`until ${personTime(until)}, and stop`) })
   for (const [when, why] of [
     [clock(Date.now() - HOUR), 'is over already'],
     ['forever', 'the day with its time'],

@@ -47,7 +47,7 @@ import type { StandingOrder } from './standing-order.ts'
 import type { Found, KeyCame, KnownPull, OwnerWords, Store } from './store.ts'
 import type { TaskTools } from './task-tools.ts'
 import { BotRefused, type VecdoBot } from './vecdo-bot.ts'
-import { clock } from './vecdo-bot-board.ts'
+import { clock, personTime } from './vecdo-bot-board.ts'
 import { computerText } from './vecdo-bot-computer.ts'
 import { handedOn } from './vecdo-bot-files.ts'
 import { count, inLine, shortId, upperFirst } from './vecdo-bot-lines.ts'
@@ -559,7 +559,7 @@ export class BotTools {
     if (step) return { with: `the step "${inLine(step, 100)}"` }
     const said = messageWith(this.#store, turn.chatId, which, this.#now(), (one) => this.#isTheirsStill(turn, one))
     if (said) {
-      const at = `${said.onPhone ? 'your phone on ' : ''}${clock(said.at)}`
+      const at = `${said.onPhone ? 'your phone on ' : ''}${personTime(said.at)}`
       return { with: `what you wrote on ${at}: "${inLine(which, 100)}"`, words: said.passes ?? undefined }
     }
     const all = this.#everyTask()
@@ -677,7 +677,7 @@ export class BotTools {
     if (drop) {
       const gone = waits.drop(drop)
       if (!gone) throw new BotRefused(`You wait for nothing with the id ${inLine(drop, 40)}.`)
-      this.#bot.noteAction('wait', `Does not wait any more for this: ${waitWords(gone.for)}.`)
+      this.#bot.noteAction('wait', `Does not wait any more for this: ${waitWords(gone.for, personTime)}.`)
       this.#bot.changed()
       return 'You do not wait for that any more.'
     }
@@ -702,7 +702,7 @@ export class BotTools {
     })
     if ('already' in added) return `${added.already}, so there is nothing to wait for. Go on with it now.`
     const { id, for: what } = added.wait
-    this.#bot.noteAction('wait', `Waits for this: ${waitWords(what)}. Then: ${why}`)
+    this.#bot.noteAction('wait', `Waits for this: ${waitWords(what, personTime)}. Then: ${why}`)
     this.#bot.changed()
     const seen = step ? ` The owner sees at "${inLine(step.text, 80)}" that it waits for this.` : ''
     return `Kept as [${id}]. Vecdo wakes you once when it happens: ${waitWords(what)}. So take it out of what you look at until then.${seen}`
@@ -836,7 +836,7 @@ export class BotTools {
       ...projects.map(({ name }) => `the whole project "${inLine(name, 80)}"`),
       ...tasks.map(({ name }) => `"${inLine(name, 80)}"`),
     ].join(', ')
-    const ends = long ? 'for at most seven days' : `until ${until === null ? 'you take it back' : clock(until)}`
+    const ends = long ? 'for at most seven days' : `until ${until === null ? 'you take it back' : personTime(until)}`
     this.#store.append(turn, {
       type: 'lead.asked',
       ...{ workspaceIds: tasks.map(({ id }) => id), projectIds: projects.map(({ id }) => id), until },
@@ -846,7 +846,7 @@ export class BotTools {
       ? 'It asks them how long, because seven days are the most, or until they take it back.'
       : until === null
         ? 'It says until they take it back, because you gave no time, and they can choose another one there.'
-        : `It says until ${clock(until)}, and they can choose another time there.`
+        : `It says until ${personTime(until)}, and they can choose another time there.`
     return [
       `The owner sees a card for ${what}. ${says} You do not lead them yet: you are woken when they hand them over.`,
       ...led,
@@ -877,7 +877,7 @@ export class BotTools {
     if (handed !== null)
       return `The owner handed you everything until ${clock(till)}, and is not asked meanwhile.${until === null ? ' They said no time, so it is a day.' : ''} Say so in a sentence, and that "Take everything back" ends it, beside this chat under "Vecdo Bot" or in Settings › Vecdo Bot.`
     this.#afterOwner(turn, 'lead.asked')
-    const ends = until === null ? '' : long ? ', for at most seven days' : ` until ${clock(until)}`
+    const ends = until === null ? '' : long ? ', for at most seven days' : ` until ${personTime(until)}`
     this.#store.append(turn, {
       type: 'lead.asked',
       ...{ workspaceIds: [], projectIds: [], until, everything: true },
@@ -887,7 +887,7 @@ export class BotTools {
       ? 'It asks them how long, because seven days are the most, or until they take it back.'
       : until === null
         ? 'It says 24 hours, because you gave no time, and only they can choose another one there, like until they take it back.'
-        : `It says until ${clock(until)}, and they can choose another time there.`
+        : `It says until ${personTime(until)}, and they can choose another time there.`
     return `The owner sees a card to hand you everything and not to be asked meanwhile. ${says} Nothing has changed yet: they are asked as before, and you are woken when they hand it over. Say in a sentence that the card is there, and until when it says.`
   }
 
@@ -959,7 +959,7 @@ export class BotTools {
     this.#store.append(turn, {
       type: 'lend.asked',
       accountId: account.id,
-      text: `Let Vecdo Bot use what is kept for you on ${name} until ${clock(offer.until)}? Nothing is lent until you press the button in the app.`,
+      text: `Let Vecdo Bot use what is kept for you on ${name} until ${personTime(offer.until)}? Nothing is lent until you press the button in the app.`,
     })
     return `The owner sees a card for ${name}. You may not use it yet: you are woken when they lend it. Say in a sentence that the card is there.`
   }

@@ -660,11 +660,18 @@ export function boardText(board: BotBoard, tokens = BOT_LIMITS.board): string {
 
 const pad = (n: number) => String(n).padStart(2, '0')
 
-/** A time as the user's clock shows it. */
+/**
+ * A time as the user's clock shows it, for agents and for the independent check, who compare times and give them back.
+ * What the user reads themselves has `personTime`.
+ */
 export function clock(at: number): string {
   const day = new Date(at)
   return `${day.getFullYear()}-${pad(day.getMonth() + 1)}-${pad(day.getDate())} ${pad(day.getHours())}:${pad(day.getMinutes())}`
 }
+
+/** A time as a person says it, for what the user reads, like "Dec 28, 8:00 AM". */
+export const personTime = (at: number): string =>
+  new Date(at).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
 
 const keyLine = ({ label, family, left, budget, closed }: BotKey): string =>
   closed === null && left !== null && budget !== null

@@ -27,7 +27,7 @@ test('each form of a mark is read, whatever its capitals, and what waits is not 
   for (const words of ['waits: 2027-01-05', 'waits until 2027-01-05', 'put off until 2027-01-05'])
     expect([words, mark(words)]).toEqual([words, day])
   const time = at(2027, 0, 5, 8, 30)
-  for (const words of ['waits: 2027-01-05 08:30', 'waits: 2027-01-05T08:30'])
+  for (const words of ['waits: 2027-01-05 08:30', 'waits: 2027-01-05T08:30', 'waits: 2027-01-05 8:30 AM'])
     expect([words, mark(words)]).toEqual([words, { is: 'time', at: time, over: time, day: false }])
   // The words of the step stay as they are, also with brackets of their own.
   expect(readStep('Docs (short) (waits: owner)')).toMatchObject({ plain: 'Docs (short)', text: 'Docs (short)' })
@@ -66,6 +66,7 @@ test('what nobody can tell for sure is a part of the step and is told as unknown
     'waits: 2027-02-30',
     'waits: 2027-13-01',
     'waits: 2027-01-05 25:00',
+    'waits: 2027-01-05 13:00 PM',
     'waits: tomorrow',
     'waits for the designer',
     'waits: #0',

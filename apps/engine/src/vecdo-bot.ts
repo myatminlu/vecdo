@@ -90,6 +90,7 @@ import {
   lacksReason,
   makeBoard,
   marksText,
+  personTime,
   readTodo,
   saysSomething,
   todoText,
@@ -939,7 +940,7 @@ export class VecdoBot implements BotWakes {
       throw new RequestError('invalid', 'Its limit resets at another time by now. Look at the card again.')
     }
     this.#store.setLent(accountId, until, now)
-    this.#log('lent', `You lent it all of ${loginName(account)} until ${clock(until)}.`)
+    this.#log('lent', `You lent it all of ${loginName(account)} until ${personTime(until)}.`)
     const { chatId } = this.#store.getBot()
     if (chatId) this.#wake('bot.lent', `lent:${accountId}:${now}`, chatId, {}, now + this.#delays.soonMs)
     return this.get()
@@ -1760,7 +1761,7 @@ export class VecdoBot implements BotWakes {
       const soon = until - SOON_OVER_MS
       if (now < soon || until - at < 2 * SOON_OVER_MS) return false
       if ((this.#store.lastBotLog(['soon']) ?? 0) >= soon) return false
-      const text = `Everything that you handed over is yours again at ${clock(until)}, and asks you again then.`
+      const text = `Everything that you handed over is yours again at ${personTime(until)}, and asks you again then.`
       if (this.#sayOfAll('soon', text)) this.#log('soon', text)
       return false
     }
@@ -1843,7 +1844,7 @@ export class VecdoBot implements BotWakes {
       ...{ news: sum.news, working, title: `Vecdo Bot: ${wrong || `the last ${lasts}`}` },
       text: upperFirst(words.filter((one) => one !== wrong).join(', ')),
       line: (last = '') =>
-        `What happened in ${last}${lasts} while you were not asked, from ${clock(from)} to ${clock(to)}: ${words.join(', ')}.${which}`,
+        `What happened in ${last}${lasts} while you were not asked, from ${personTime(from)} to ${personTime(to)}: ${words.join(', ')}.${which}`,
     }
   }
 
@@ -1895,13 +1896,13 @@ export class VecdoBot implements BotWakes {
     const since = Math.max(all?.at ?? open[0]?.handedAt ?? now, this.#store.lastBotLog(['reminded']) ?? 0)
     if (now - since < MOST_HANDED_MS) return
     if (all) {
-      const text = `Vecdo Bot still leads everything for you, until you take it back: since ${clock(all.at)}, with ${this.#ledNow()} now, and none of them asks you.`
+      const text = `Vecdo Bot still leads everything for you, until you take it back: since ${personTime(all.at)}, with ${this.#ledNow()} now, and none of them asks you.`
       if (this.#sayOfAll('week', text)) this.#log('reminded', text)
       return
     }
     const each = open.map(({ id, name, handedAt }) => {
       const tasks = count(this.#ledIn(id).length, 'task')
-      return `“${inLine(name, 80)}” since ${clock(handedAt ?? now)}, with ${tasks} now`
+      return `“${inLine(name, 80)}” since ${personTime(handedAt ?? now)}, with ${tasks} now`
     })
     const text = `Vecdo Bot still leads for you, until you take ${each.length === 1 ? 'it' : 'them'} back: ${each.join('; ')}.`
     const about = { projectIds: open.map(({ id }) => id), workspaceIds: [] }
@@ -2348,7 +2349,7 @@ const start = (text: string, most: number) => (text.length > most ? `${text.slic
 const DRIFT_MS = 10 * 60_000
 
 /** Until when something is handed over, after what it is. */
-const untilWords = (until: number | null) => (until === null ? '' : ` until ${clock(until)}`)
+const untilWords = (until: number | null) => (until === null ? '' : ` until ${personTime(until)}`)
 /** The same as the bot reads it. */
 const endWords = (until: number | null) => (until === null ? 'until they take it back' : `until ${clock(until)}`)
 
