@@ -763,7 +763,11 @@ test('the check hears from GitHub which pull requests a task has, and never what
   })
   const pulls = {
     list: [pull(THEIRS.workspace, 12, 'merged'), pull(OURS.workspace, 7, 'green')],
-    others: [pull(THEIRS.workspace, 9, 'closed'), pull(THEIRS.workspace, 14, 'red', { repo: undefined })],
+    others: [
+      ...[pull(THEIRS.workspace, 9, 'closed'), pull(THEIRS.workspace, 14, 'red', { repo: undefined })],
+      // Only what its agent could have written itself says that this one is its own.
+      pull(THEIRS.workspace, 15, 'green', { byLog: true }),
+    ],
     silent: null,
   }
   const { place, turn, checked } = setup({ events: [wrote('Call the task of #12 Talk')], pulls })

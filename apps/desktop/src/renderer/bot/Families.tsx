@@ -1,7 +1,7 @@
 import type { BotFamily, Manages } from '@vecdo/protocol'
 import { useState } from 'react'
 import { TaskMark } from '../parts/TaskMark.tsx'
-import { type MarkIs, NAME_OF_MARK } from '../parts/task-marks.ts'
+import type { MarkIs } from '../parts/task-marks.ts'
 import { BotMark } from './BotMark.tsx'
 import styles from './Families.module.css'
 import { BOT_NAME, familyWord, MANAGERS, taskWord } from './plan.ts'
@@ -35,7 +35,7 @@ export function Families({
     })
   return families.map((family) => {
     const { main, tasks, of, manages, chosen } = family
-    const { is, text } = familyWord(family)
+    const { is, says, text } = familyWord(family)
     const open = (is !== 'done') !== turned.has(main.chatId)
     return (
       <div key={main.chatId} className={styles.family}>
@@ -46,7 +46,7 @@ export function Families({
             title={[`${main.project} · ${main.name}`, main.detail].filter(Boolean).join('\n')}
             onClick={() => onOpen(main.workspaceId)}
           >
-            <Mark is={is} says={NAME_OF_MARK[is]} />
+            <Mark is={is} says={says} />
             <span className={styles.name}>{main.name}</span>
             <BotMark led />
           </button>

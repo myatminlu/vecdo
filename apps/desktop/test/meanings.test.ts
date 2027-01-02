@@ -11,9 +11,9 @@ import type { Task } from '../src/renderer/shell/plan.ts'
 import { DAY, dataOf, HOUR, NOW, over, pull, task, waits, works } from './board-tasks.ts'
 import { stands } from './states.ts'
 
-// What "Watching", "Done" and "Goals" mean beside the chat of Vecdo Bot, as the owner chose on 2027-01-02: in a card while
-// the pointer or the keys rest on the name, and in one line once the part is open. Nothing of it may be untrue of a task
-// that it counts, and the list itself keeps its few words.
+// What "Watching", "On hold", "Done" and "Goals" mean beside the chat of Vecdo Bot, as the owner chose on 2027-01-02: in a
+// card while the pointer or the keys rest on the name, and in one line once the part is open. Nothing of it may be untrue of
+// a task that it counts, and the list itself keeps its few words.
 
 const columnOf = (is: ColumnIs, tasks: readonly Task[], now = NOW): BoardColumn => {
   const found = boardOf({ tasks, box: [] }, now).columns.find((column) => column.is === is)
@@ -33,12 +33,39 @@ const watches = (title: string, waitsFor: TaskState['waitsFor'], at = NOW, pulls
 const rests = (title: string, is: Extract<TaskIs, 'paused' | 'stopped' | 'new'>, at = NOW) =>
   task(title, stands(is, { at }))
 
+/** One that waits for what does not come by itself either, like a task of it that needs the user. */
+const held = (title: string, waitsFor: 'tasks' | 'pull' | 'github', at = NOW) =>
+  task(
+    title,
+    stands('watches', {
+      ...{ waitsFor, what: 'It waits', at, rests: true },
+      ...(waitsFor === 'github' ? { asOf: at } : {}),
+    }),
+  )
 const marked = (title: string, at = NOW, pulls: PullIs[] = []) =>
   task(title, stands('done', { at, byUser: true }), { pulls: pulls.map((is, n) => pull(n + 1, is)) })
 
-test('"Watching" says that nobody has to do anything, how many wait for something and how many rest', () => {
+test('"Watching" says that nobody has to do anything, and how many wait for what comes by itself', () => {
   const tasks = [
-    ...[watches('Mail', 'checks'), watches('Stock', 'limit'), watches('Dates', 'time')],
+    watches('Mail', 'checks'),
+    watches('Stock', 'limit'),
+    watches('Dates', 'time'),
+    watches('Cart', 'pull'),
+  ]
+  expect(cardOf('watches', tasks)).toEqual([
+    'Nobody has to do anything here.',
+    'watches 4 wait for something that comes by itself, like checks, a limit or a time',
+  ])
+  // One alone is told as one, and of an empty one only what it says anyway.
+  expect(cardOf('watches', [watches('Mail', 'command')])?.[1]).toBe(
+    'watches 1 waits for something that comes by itself, like checks, a limit or a time',
+  )
+  expect(cardOf('watches', [])).toEqual(['Nothing waits for something that comes by itself.'])
+})
+
+test('"On hold" says that nothing goes on by itself, and never that nobody has to do anything', () => {
+  const tasks = [
+    ...[held('Shop', 'tasks'), held('Site', 'pull', NOW - 9 * DAY), held('Mail', 'github')],
     ...[
       rests('Menu', 'paused'),
       rests('Prices', 'stopped'),
@@ -46,30 +73,19 @@ test('"Watching" says that nobody has to do anything, how many wait for somethin
       rests('Old', 'paused', NOW - 9 * DAY),
     ],
   ]
-  expect(cardOf('watches', tasks)).toEqual([
-    'Nobody has to do anything here.',
-    'watches 3 wait for something, like checks, a limit or a time',
+  expect(cardOf('holds', tasks)).toEqual([
+    'Nothing goes on here by itself.',
+    'rests 3 wait for something that does not come by itself',
     'paused 4 rest: they are paused or stopped, or have not begun',
   ])
-  // One alone is told as one.
-  expect(cardOf('watches', [watches('Mail', 'command'), rests('Logo', 'new')])).toEqual([
-    'Nobody has to do anything here.',
-    'watches 1 waits for something, like checks, a limit or a time',
+  expect(cardOf('holds', [held('Shop', 'tasks'), rests('Logo', 'new')])).toEqual([
+    'Nothing goes on here by itself.',
+    'rests 1 waits for something that does not come by itself',
     'paused 1 rests: it is paused or stopped, or has not begun',
   ])
-  // What is not there is not named, and of an empty one only what it says anyway.
-  expect(cardOf('watches', [rests('Logo', 'new')])).toHaveLength(2)
-  expect(cardOf('watches', [])).toEqual(['Nothing waits by itself.'])
-})
-
-test('of a pull request that nobody merged it is never said that nobody has to do anything', () => {
-  const open = (['green', 'none', 'draft'] as const).map((is) => watches(is, 'pull', NOW, [is]))
-  expect(cardOf('watches', [...open, watches('Mail', 'checks', NOW, ['running'])])).toEqual([
-    'Nobody has to do anything here, but for the open pull requests.',
-    'watches 3 have a pull request that nobody has merged yet',
-    'watches 1 waits for something, like checks, a limit or a time',
-  ])
-  expect(cardOf('watches', open.slice(0, 1))?.[1]).toBe('watches 1 has a pull request that nobody has merged yet')
+  // What is not there is not named.
+  expect(cardOf('holds', [rests('Logo', 'new')])).toHaveLength(2)
+  expect(cardOf('holds', [])).toEqual(['Nothing is on hold.'])
 })
 
 test('"Done" says that nothing is open, and how many finished today and before', () => {
@@ -120,17 +136,18 @@ test('the numbers are together always that of the column, and where others need 
       (title: string, at: number) => watches(title, 'pull', at, [is]),
       (title: string, at: number) => marked(title, at, [is]),
     ]),
+    ...(['tasks', 'pull', 'github'] as const).map((what) => (title: string, at: number) => held(title, what, at)),
     ...(['paused', 'stopped', 'new'] as const).map((is) => (title: string, at: number) => rests(title, is, at)),
     ...(['merged', 'closed'] as const).map(
       (is) => (title: string, at: number) => over(title, at, { pulls: [pull(1, is)] }),
     ),
     over,
   ]
-  // Each group of the two at each age, then the same with ever fewer of them.
+  // Each group of these columns at each age, then the same with ever fewer of them.
   const all = makes.flatMap((make, n) => ages.map((age) => make(`${n} ${age}`, NOW - age)))
   for (const step of [1, 2, 3, 7, 11, 29]) {
     const tasks = all.filter((_, n) => n % step === 0)
-    const numbers = (['watches', 'done'] as const).map((is) => {
+    const numbers = (['watches', 'holds', 'done'] as const).map((is) => {
       const column = columnOf(is, tasks)
       const meaning = meaningOf(column, NOW)
       return [meaning?.alike.reduce((sum, { of }) => sum + of, 0), column.count]
@@ -288,7 +305,7 @@ test('a press opens the part, in which one line says it, and no card comes back 
   expect(card()?.innerHTML).not.toContain('evil')
   await press(head('watches'))
   expect(card()).toBeNull()
-  expect(line('watches')?.textContent).toBe('2 wait for something · 1 rests')
+  expect(line('watches')?.textContent).toBe('2 wait for something that comes by itself')
   await wait(1000)
   await move(head('watches'), null)
   await move(null, head('watches'))
@@ -311,15 +328,18 @@ test('a press opens the part, in which one line says it, and no card comes back 
 })
 
 test('without a task of today "Done" says only that nothing is open, and an empty part what it always said', async () => {
-  setSideView({ open: ['watches', 'done'], groups: {} })
+  setSideView({ open: ['watches', 'holds', 'done'], groups: {} })
   const { line } = await beside(list([over('Old', NOW - 2 * DAY)]))
   expect(line('done')?.textContent).toBe('Nothing is open in these tasks.')
-  expect(line('watches')?.textContent).toBe('Nothing waits by itself.')
+  expect(line('watches')?.textContent).toBe('Nothing waits for something that comes by itself.')
+  expect(line('holds')?.textContent).toBe('Nothing is on hold.')
 })
 
-test('the line of what the user said is done names it beside what finished', async () => {
-  setSideView({ open: ['done'], groups: {} })
-  const { line } = await beside(list([over('Icons'), marked('Search')]))
+test('the line of "On hold" and of what the user said is done names both kinds', async () => {
+  setSideView({ open: ['holds', 'done'], groups: {} })
+  const tasks = [held('Shop', 'tasks'), held('Site', 'pull'), rests('Menu', 'paused'), over('Icons'), marked('Search')]
+  const { line } = await beside(list(tasks))
+  expect(line('holds')?.textContent).toBe('2 wait for something · 1 rests · nothing goes on by itself')
   expect(line('done')?.textContent).toBe('1 finished today · 1 is done because you said so')
 })
 

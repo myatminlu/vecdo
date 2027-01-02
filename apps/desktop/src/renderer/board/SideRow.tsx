@@ -48,7 +48,7 @@ export function SideRow({
   const is = markOf(chat)
   const mark = marked && (
     <span className={styles.mark}>
-      <TaskMark is={is} colour={colourOf(chat)} />
+      <TaskMark is={is} colour={colourOf(chat)} {...(is === 'looks' ? { says: standsWords(chat) } : {})} />
     </span>
   )
   // When it goes on by itself stands nowhere else on the row.

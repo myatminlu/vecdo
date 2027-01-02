@@ -12,7 +12,7 @@ import { Older } from './Folded.tsx'
 import { onCardKeys } from './keys.ts'
 import { MeaningLine } from './Meaning.tsx'
 import { meaningOf, withMarks } from './meanings.ts'
-import { BESIDES, type BoardCard, type BoardColumn, type BoardGroup, boardOf, NOTHING_IN } from './plan.ts'
+import { BESIDES, type BoardCard, type BoardColumn, type BoardGroup, boardOf, NOTHING_IN, numberOf } from './plan.ts'
 import { Arrow, SideHead } from './SideHead.tsx'
 import styles from './SideList.module.css'
 import { type RowLook, SideRow } from './SideRow.tsx'
@@ -91,8 +91,8 @@ function Part({
 }) {
   const { is, name, count, groups, older } = column
   const needs = is === 'needs'
-  const problems = groups.find((group) => group.is === 'problem')?.cards.length ?? 0
-  const isEmpty = groups.length + older.length === 0
+  const stopped = groups.find((group) => group.is === 'problem')
+  const problems = (stopped && numberOf(stopped)) ?? 0
   const means = meaningOf(column)
   const meaning = means && withMarks(means, (mark) => <TaskMark is={mark} colour="var(--status-done)" says="" />)
   return (
@@ -111,8 +111,8 @@ function Part({
       </SideHead>
       {open && (
         <div className={styles.inside}>
-          {isEmpty && <p className={styles.none}>{NOTHING_IN[is]}</p>}
-          {!isEmpty && meaning && <MeaningLine meaning={meaning} />}
+          {count === 0 && <p className={styles.none}>{NOTHING_IN[is]}</p>}
+          {count > 0 && meaning && <MeaningLine meaning={meaning} />}
           {needs ? (
             <Needs groups={groups} draw={draw} onPutAway={onPutAway} />
           ) : (
@@ -156,7 +156,7 @@ function Needs({
 }
 
 function NeedsGroup({
-  group: { is, name, mark, tip, cards },
+  group,
   first,
   pressed,
   draw,
@@ -170,13 +170,15 @@ function NeedsGroup({
   draw: DrawRow
   onPutAway: CardActions['onPutAway']
 }) {
+  const { is, name, mark, tip, cards, older } = group
+  const number = numberOf(group)
   // What stood open by itself stays so when another one comes before it: nothing folds while it is read.
   const stood = useRef(first)
   if (first) stood.current = true
   const open = pressed ?? stood.current
   // One alone is its own line, without a second press. All that is asked while its task goes on stands only on its row,
   // so there it is a row always.
-  const alone = cards.length === 1 && is !== 'asked'
+  const alone = cards.length === 1 && older.length === 0 && is !== 'asked'
   // The marks that say more than that it needs them, which the part itself has.
   const hasMark = is === 'problem' || is === 'goes'
   if (alone && !open)
@@ -189,7 +191,7 @@ function NeedsGroup({
     <>
       {hasMark && <TaskMark is={mark} colour="var(--status-danger)" says="" />}
       <span className={styles.groupName}>{name}</span>
-      {cards.length > 1 && <span className={styles.groupCount}>{cards.length}</span>}
+      {number !== null && <span className={styles.groupCount}>{number}</span>}
     </>
   )
   return (
@@ -211,32 +213,35 @@ function NeedsGroup({
               }
             >
               {head}
-              {!open && <span className={styles.newest}>{cards[0]?.task.chat.title}</span>}
+              {!open && <span className={styles.newest}>{(cards[0] ?? older[0])?.task.chat.title}</span>}
               <Arrow />
             </button>
           )}
         </h4>
         {open && <TakeOut cards={cards} className={styles.takeOut} onPutAway={onPutAway} />}
       </div>
-      {open && <CardList cards={cards} most={MOST_NEEDS} drawCard={(card) => draw(card, { full: true })} />}
+      {open && (
+        <>
+          <CardList cards={cards} most={MOST_NEEDS} drawCard={(card) => draw(card, { full: true })} />
+          <Older count={older.length}>
+            <CardList cards={older} most={MOST} drawCard={(card) => draw(card, { full: true })} />
+          </Older>
+        </>
+      )}
     </section>
   )
 }
 
 /** The tasks that work, wait or are done for the same reason, which is said once above them. */
-function Group({
-  group: { is, name, says, cards },
-  draw,
-}: {
-  group: BoardGroup
-  draw: (card: BoardCard) => ReactNode
-}) {
+function Group({ group, draw }: { group: BoardGroup; draw: (card: BoardCard) => ReactNode }) {
+  const { is, name, says, cards } = group
+  const number = numberOf(group)
   return (
     <section data-is={is} aria-label={name ?? undefined}>
       {(name || says) && (
         <h4 className={styles.groupLine}>
           {name && <span className={styles.groupName}>{name}</span>}
-          {name && cards.length > 1 && <span className={styles.groupCount}>{cards.length}</span>}
+          {name && number !== null && <span className={styles.groupCount}>{number}</span>}
           {says && <span className={styles.says}>{says}</span>}
         </h4>
       )}

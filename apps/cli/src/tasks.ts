@@ -19,6 +19,8 @@ import {
   isOutOfSight,
   MARK_DONE,
   type MarkedDone,
+  nameOfState,
+  needsForPull,
   newTaskModel,
   newTaskStart,
   type Params,
@@ -85,7 +87,7 @@ export const inSight = (tasks: Task[]): Task[] => tasks.filter(({ workspace, cha
 export function standsNow(chat: Chat): { is: string; left: string | null } {
   const { text, more } = whatIsLeft(chat) ?? { text: null, more: 0 }
   const left = text && `${text.replace(/\s+/g, ' ').trim()}${more > 0 ? ` +${more}` : ''}`
-  return { is: (chat.lined ? GOES_ON_SOON : STATE_NAMES[stateOf(chat).is]).toLowerCase(), left }
+  return { is: (chat.lined ? GOES_ON_SOON : nameOfState(stateOf(chat))).toLowerCase(), left }
 }
 
 /** What a task needs from the user, with what it is about, like how many more things it asks. */
@@ -97,21 +99,24 @@ export interface Need {
 
 /**
  * What needs the user besides the decisions for which an agent waits, which are asked by themselves: what the last answer
- * of a task asks, what only they can do, what does not go on without them, and whether work goes on that they stopped. It
- * is what the Decision Box of the app has too, with what holds an agent up first. What is set aside for them has a list
- * of its own: `vecdo aside`.
+ * of a task asks, what only they can do, what does not go on without them, whether work goes on that they stopped, and the
+ * pull requests that nothing brings on by itself any more. It is what the Decision Box of the app has too, in its order:
+ * what holds an agent up is first, and what only waits to be merged is last. What is set aside for them has a list of its
+ * own: `vecdo aside`.
  */
 export function needsOf(tasks: Task[]): Need[] {
-  const needs = tasks.flatMap((task): (Need & { last: boolean })[] => {
-    const { is, waitsFor, what, detail, asks } = stateOf(task.chat)
+  const needs = tasks.flatMap((task): (Need & { turn: number })[] => {
+    const state = stateOf(task.chat)
+    const { is, waitsFor, what, detail, asks } = state
     const { goOn } = task.chat
     if (is !== 'needs' || waitsFor === 'step' || (waitsFor === 'answer' && !asks && !goOn)) return []
-    if (!asks) return [{ task, text: what ?? STATE_NAMES.needs, about: detail ?? '', last: goOn !== undefined }]
+    const turn = needsForPull(state) ? 2 : goOn || (asks && task.chat.status !== 'running') ? 1 : 0
+    if (!asks) return [{ task, text: what ?? STATE_NAMES.needs, about: detail ?? '', turn }]
     const more = asks.count > 1 ? `, and ${asks.count - 1} more` : ''
     const about = `${waitsFor === 'you' ? 'For you to do' : 'Asked at the end of its answer'}${more}`
-    return [{ task, text: detail ?? what ?? '', about, last: task.chat.status !== 'running' }]
+    return [{ task, text: detail ?? what ?? '', about, turn }]
   })
-  return needs.toSorted((a, b) => Number(a.last) - Number(b.last))
+  return needs.toSorted((a, b) => a.turn - b.turn)
 }
 
 export async function findTask(client: EngineClient, name?: string): Promise<Task> {
@@ -137,11 +142,12 @@ export async function accountWithMostLeft(client: EngineClient, accounts: Accoun
 }
 
 /**
- * The tasks that were cut off and go on only when the user says so. `soon`: how many go on by themselves, one after the
+ * The tasks that were cut off and go on only when the user says so. Not those that are done by now, like one whose pull
+ * request went in meanwhile: nothing is left there to go on with. `soon`: how many go on by themselves, one after the
  * other. `stopped`: those that the user stopped or ended besides, which go on only by their names.
  */
 export function cutOffTasks(tasks: Task[]): { cutOff: Task[]; soon: number; stopped: Task[] } {
-  const all = tasks.filter(({ chat }) => chat.lastTurn?.status === 'interrupted')
+  const all = tasks.filter(({ chat }) => chat.lastTurn?.status === 'interrupted' && stateOf(chat).is !== 'done')
   // Also one that they ended but for one more thing: that goes on by itself, like any other.
   const rest = all.filter(({ chat }) => !chat.lined)
   const stopped = rest.filter(({ chat }) => chat.enough)

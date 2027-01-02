@@ -5,6 +5,7 @@ import {
   askingPart,
   type ChatEvent,
   checksWaitFor,
+  cutOffMerge,
   type DeciderMerge,
   type DidStep,
   type Effort,
@@ -1436,17 +1437,7 @@ export function fromFolder(command: string, folder: string): string {
 const inQuotes = (path: string, end = '') => `(?:(?<!\\\\)"${path}${end}"|(?<!\\\\)'${path}${end}'|${path}${end})`
 
 /** A merge that its task asked for, and whose turn ended before it did. */
-const cutOff = (merge: DeciderMerge): DeciderMerge => ({
-  ...merge,
-  state: 'left',
-  // GitHub was told to merge it, and Vecdo ended before it heard the answer, like when the computer went off.
-  why: merge.steps.some(({ kind, state, text }) => kind === 'merge' && state === 'running' && text.startsWith('merges'))
-    ? 'Vecdo ended while GitHub merged it. Look there whether it is merged.'
-    : 'Its turn ended before Vecdo had merged it.',
-  steps: merge.steps.map((step) =>
-    step.state === 'running' ? { ...step, state: 'failed', text: 'did not end' } : step,
-  ),
-})
+const cutOff = (merge: DeciderMerge): DeciderMerge => cutOffMerge(merge, 'Its turn ended before Vecdo had merged it.')
 
 /** An answer of the user to a question or a permission. */
 export type AnswerBlock = Extract<Block, { type: 'answer' }>
@@ -1508,13 +1499,20 @@ export const timeOfDay = (at: number) => TIME.format(at).toLowerCase()
 /** How long a message counts as sent "Just now". */
 export const JUST_NOW_MS = 60_000
 
-/** Like "Just now", "1:20 pm" today, or "Dec 5, 1:20 pm" on another day. */
-export function sentAt(at: number, now = Date.now()): string {
-  if (now - at < JUST_NOW_MS) return 'Just now'
+/** Like "1:20 pm" today, or "Dec 5, 1:20 pm" on another day, so that nothing from yesterday looks as if it were of now. */
+export function timeWithDay(at: number, now = Date.now()): string {
   const date = new Date(at)
   if (date.toDateString() === new Date(now).toDateString()) return timeOfDay(at)
   return `${DAY.format(date)}, ${timeOfDay(at)}`
 }
+
+/** The same where there is no room for both: the day alone, like "Dec 5", where that was not today. */
+export const timeOrDay = (at: number, now = Date.now()): string =>
+  new Date(at).toDateString() === new Date(now).toDateString() ? timeOfDay(at) : DAY.format(at)
+
+/** The same of a message, which was sent "Just now" for a minute. */
+export const sentAt = (at: number, now = Date.now()): string =>
+  now - at < JUST_NOW_MS ? 'Just now' : timeWithDay(at, now)
 
 /**
  * The checks of the last turn, for the tool panel: those after the last message of the user, and those that wait for

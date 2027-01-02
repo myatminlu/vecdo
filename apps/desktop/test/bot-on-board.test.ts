@@ -32,7 +32,7 @@ const NOW = Date.now()
 /** Where a press on a notification of the system leads, which there are none of here. */
 const notes = vi.hoisted(() => ({ opens: (_: Route, _whole?: boolean) => {} }))
 vi.mock('../src/renderer/notify/useNotifications.ts', () => ({
-  useNotifications: (_state: unknown, _data: unknown, opens: (route: Route, whole?: boolean) => void) => {
+  useNotifications: (_: unknown, _data: unknown, _needs: number, opens: (route: Route, whole?: boolean) => void) => {
     notes.opens = opens
   },
 }))

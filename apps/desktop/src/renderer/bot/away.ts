@@ -112,7 +112,7 @@ export interface AwayRow {
 
 /**
  * What happened in numbers, a row for each. What finished is always told, also that nothing did. Not which tasks work, wait
- * or have a step set aside: that is how it is now, and stands above with its own numbers.
+ * for something, need the user or have a step set aside: that is how it is now, and stands above with its own numbers.
  */
 function awayRows(away: BotAway, now: number): AwayRow[] {
   const { finished, runs, pulls, allowed, done: passed, answered, off, spent, leftOut = 0, to } = away

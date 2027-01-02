@@ -120,7 +120,7 @@ export function unusedDetail({
   const one = tasks.length === 1
   const go =
     tasks.length > 0
-      ? `${tasks.length} ${one ? 'task is' : 'tasks are'} archived: their folders go, their chats, branches and changes stay, and Restore brings them back.`
+      ? `Archives ${tasks.length} ${one ? 'task' : 'tasks'}: ${one ? 'its folders go, its' : 'their folders go, their'} chats, branches and changes stay, and Restore brings ${one ? 'it' : 'them'} back.`
       : 'None. Archived tasks have no folders.'
   const stay = (count: number, why: string) =>
     count === 0 ? [] : [`${count} more ${count === 1 ? 'is' : 'are'} ${why}`]
@@ -142,11 +142,14 @@ export function compactDetail(doubled: number | undefined, working: string[]): s
   // An engine from before does not say it, and its Compact also takes what deleted tasks left.
   if (doubled === undefined) return 'What deleted tasks left in them goes. Undo stays for the others.'
   if (doubled === 0) return 'Nothing in them is kept twice.'
-  const waits = working.length > 0 ? ` Not now in ${inWords(working)}, where a task works or waits for you.` : ''
+  const waits = working.length > 0 ? ` Not now in ${inWords(working)}, where a task is in the middle of its work.` : ''
   return `${formatBytes(doubled)} of them are second copies. Only these go, so Undo and Restore stay.${waits}`
 }
 
-/** What was done: how much it freed, and what it left as it was, with why and what helps. */
+/**
+ * What was done: how much it cleaned up, and what it left as it was, with why and what helps. Never how much got free: tasks
+ * share their packages on the disk, so that is often far less, like 29 of 415 MB.
+ */
 export function cleanedNote(
   {
     freed,
@@ -168,14 +171,14 @@ export function cleanedNote(
     const one = workspaceIds.length === 1
     const tasks = inWords(workspaceIds.map((id) => `“${taskName(id)}”`))
     if (why === 'works') {
-      return `${stays}: ${tasks} ${one ? 'works or waits' : 'work or wait'} for you. Press Compact again when ${one ? 'it has' : 'they have'} ended.`
+      return `${stays}: ${tasks} ${one ? 'is in the middle of its work' : 'are in the middle of their work'}. Press Compact again when ${one ? 'it has' : 'they have'} ended.`
     }
     if (why === 'held') return `${stays}: another program has a file of its history open. Try again in a moment.`
     if (why === 'damaged') return `${stays}: git found a damaged file in its history, so Vecdo removed nothing there.`
     return `${stays}: Vecdo could not prove that nothing is lost, so it removed nothing there. Try again.`
   })
   if (freed === 0 && asBefore.length === 0 && !kept) return 'Nothing was left to free.'
-  return [...(freed > 0 ? [`${formatBytes(freed)} freed.`] : []), ...asBefore, ...(kept ? [kept] : [])].join(' ')
+  return [...(freed > 0 ? [`${formatBytes(freed)} cleaned up.`] : []), ...asBefore, ...(kept ? [kept] : [])].join(' ')
 }
 
 /** All a project takes besides its own folder: its tasks, its backups and Vecdo's history of it. */

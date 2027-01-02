@@ -4,6 +4,7 @@ import {
   type Account,
   BOT_DEFAULTS,
   type BotSettings,
+  type Chat,
   type Model,
   type Project,
   type Settings,
@@ -19,6 +20,7 @@ import { type Chip, forChat, outgoing, partsOf, textOf } from '../src/renderer/c
 import { rememberEffort, rememberedEffort } from '../src/renderer/composer/efforts.ts'
 import { chipParts, rowKey, typedAt } from '../src/renderer/composer/mentions.ts'
 import { type EngineData, EngineState, NO_DATA } from '../src/renderer/state/engine-state.ts'
+import { asking, stands } from './states.ts'
 
 // The composer of Vecdo Bot, as the owner asked on 2026-12-23: that of a conversation, with the login, model and effort
 // of the bot itself, and "@" and "/" that pick projects, accounts, tasks and skills by their ids.
@@ -145,13 +147,29 @@ test('"@" has a task that the user hid only once they type something, and says t
   Object.assign(all.data, { workspaces: [...all.data.workspaces, hidden], chats: [...all.data.chats, chat] })
   const found = (words: string) =>
     rowsOf(all, '@', words).flatMap(({ group, name, detail }) => (group === 'Tasks' ? [[name, detail]] : []))
-  expect(found('')).toEqual([['Offline ဖတ်ရန် ပြင်', 'STF Mobile · works now']])
+  expect(found('')).toEqual([['Offline ဖတ်ရန် ပြင်', 'STF Mobile · Working']])
   expect(found('offline')).toEqual([
     ['Offline map', 'STF Mobile · hidden'],
-    ['Offline ဖတ်ရန် ပြင်', 'STF Mobile · works now'],
+    ['Offline ဖတ်ရန် ပြင်', 'STF Mobile · Working'],
   ])
   // By the name that it was made with too, and it has the one of now in the list.
-  expect(found('reading on')).toEqual([['Offline ဖတ်ရန် ပြင်', 'STF Mobile · works now']])
+  expect(found('reading on')).toEqual([['Offline ဖတ်ရန် ပြင်', 'STF Mobile · Working']])
+})
+
+test('"@" says of a task how it stands, as its mark does, and not how its last turn ended', () => {
+  const all = world()
+  const [chat] = all.data.chats
+  const says = (more: Partial<Chat>) => {
+    Object.assign(all.data, { chats: [{ ...chat, ...more }] })
+    return rowsOf(all, '@', 'offline').find(({ group }) => group === 'Tasks')?.detail
+  }
+  // Its turn runs, and only a command of it is left.
+  expect(says({ status: 'running', state: stands('watches', { waitsFor: 'command' }) })).toBe('STF Mobile · Watching')
+  expect(says({ status: 'finished', state: asking('Which map?') })).toBe('STF Mobile · Needs you')
+  expect(says({ status: 'finished', state: stands('watches', { waitsFor: 'tasks', rests: true }) })).toBe(
+    'STF Mobile · On hold',
+  )
+  expect(says({ status: 'finished', state: stands('done') })).toBe('STF Mobile')
 })
 
 test('"@" has an API key as one of its tasks can start on it: ticked, with room in its budget, and not paused', () => {

@@ -52,7 +52,8 @@ export function stepWords({ tool, how }: PhoneStep): string {
 const STATUS: Record<string, string> = {
   ...{ running: 'Working', waiting: 'Waits for you', paused: 'Paused', finished: 'Finished', failed: 'Failed' },
   ...{ stopped: 'Stopped', interrupted: 'Cut off', lined: 'Goes on by itself at its turn' },
-  ...{ asks: 'Asks Vecdo Bot', watching: 'Watching' },
+  ...{ asks: 'Asks Vecdo Bot', looks: 'The Decider looks at what it asks', watching: 'Watching' },
+  ...{ holds: 'On hold', problem: 'Stopped by a problem' },
 }
 export const statusWords = (status: string): string => STATUS[status] ?? status
 

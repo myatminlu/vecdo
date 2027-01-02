@@ -126,15 +126,25 @@ test('every task stands once under whose turn it is, and what a group has in com
     task('Footer', asking('Merge #12?', NOW - HOUR, 3)),
     task('Search', stands('problem', { what: 'Checks failed on #9', at: NOW }), { pulls: [pull(9, 'red')] }),
     works('Login'),
-    task('Carts', stands('watches', { waitsFor: 'pull', what: '#7 is green, not merged yet', at: NOW }), {
+    task('Carts', stands('needs', { waitsFor: 'pull', what: 'Merge #7', detail: 'Its checks passed', at: NOW }), {
       pulls: [pull(7, 'green')],
     }),
+    task('Prices', stands('watches', { waitsFor: 'checks', what: 'Checks run on #8', at: NOW }), {
+      pulls: [pull(8, 'running')],
+    }),
+    task('Letters', stands('paused', { at: NOW })),
     over('Icons'),
   ])
   expect(shows()).toEqual({
-    needs: ['Needs you2', 'An agent waits: Colours', 'Questions: Footer', 'Stopped by a problem: Search'],
+    needs: [
+      ...['Needs you3', 'An agent waits: Colours', 'To merge: Carts', 'Questions: Footer'],
+      // The number above leaves it out, so it has its own.
+      'Stopped by a problem1: Search',
+    ],
     works: ['Working1', 'Login'],
-    watches: ['Watching1', 'Checks passed, not merged yet: Carts'],
+    watches: ['Watching1', 'Checks run: Prices'],
+    // Folded, as it is at first.
+    holds: ['On hold1', 'Paused: Letters'],
     done: ['Done1', 'Without a pull request: Icons'],
   })
   // Whose it is, since when, its pull request as its mark and number, and what it asks. No state in words.
@@ -143,8 +153,9 @@ test('every task stands once under whose turn it is, and what a group has in com
   expect(card('Carts')?.textContent).toBe('ဆိုင်0mCarts#7')
   expect(card('Search')?.textContent).toBe('ဆိုင်0mSearch#9')
   // Who hears the screen gets all of it in words.
-  expect(card('Carts')?.getAttribute('aria-label')).toContain('Watching. Pull request #7 · Checks passed')
-  expect(all('[data-card]')).toHaveLength(6)
+  expect(card('Carts')?.getAttribute('aria-label')).toContain('Needs you: Merge #7. Pull request #7 · Checks passed')
+  expect(card('Prices')?.getAttribute('aria-label')).toContain('Watching. Pull request #8 · Checks run')
+  expect(all('[data-card]')).toHaveLength(8)
 })
 
 test('what goes on by itself where nobody answers has its clock there too, and the pointer finds when', async () => {
@@ -250,30 +261,34 @@ test('the menu of a card is the one that its task has in the sidebar, and Escape
 test('a column folds to its name and stays so, and one always stays open', async () => {
   const { column, press } = await board([works('Login')])
   const fold = (is: string) => press(column(is).querySelector<HTMLElement>('h2 button') ?? undefined)
-  const folded = () => ['needs', 'works', 'watches', 'done'].filter((is) => 'folded' in column(is).dataset)
+  const folded = () => ['needs', 'works', 'watches', 'holds', 'done'].filter((is) => 'folded' in column(is).dataset)
+  // What is on hold is folded at first: nothing goes on there.
+  expect(folded()).toEqual(['holds'])
   await fold('done')
   await fold('watches')
-  expect(folded()).toEqual(['watches', 'done'])
+  expect(folded()).toEqual(['watches', 'holds', 'done'])
   expect(column('done').querySelector('h2 button')?.getAttribute('aria-expanded')).toBe('false')
-  expect(JSON.parse(localStorage.getItem('vecdo.board') ?? '{}').folded.toSorted()).toEqual(['done', 'watches'])
+  expect(JSON.parse(localStorage.getItem('vecdo.board') ?? '{}').open.toSorted()).toEqual(['needs', 'works'])
   await fold('watches')
+  await fold('holds')
   expect(folded()).toEqual(['done'])
+  await fold('holds')
   await fold('watches')
   await fold('needs')
-  // The last one opens them all.
+  // With the last one all are as at the start.
   await fold('works')
-  expect(folded()).toEqual([])
+  expect(folded()).toEqual(['holds'])
 })
 
 test('in a narrow window one other column stands beside "Needs you", the one that they press', async () => {
   const { column, press, all } = await board([works('Login'), over('Icons')])
-  const beside = () => ['needs', 'works', 'watches', 'done'].filter((is) => 'beside' in column(is).dataset)
+  const beside = () => ['needs', 'works', 'watches', 'holds', 'done'].filter((is) => 'beside' in column(is).dataset)
   const tabs = all('[aria-label="The column beside “Needs you”"] button')
-  expect(tabs.map(({ textContent }) => textContent)).toEqual(['Working 1', 'Watching 0', 'Done 1'])
+  expect(tabs.map(({ textContent }) => textContent)).toEqual(['Working 1', 'Watching 0', 'On hold 0', 'Done 1'])
   expect(beside()).toEqual(['works'])
-  await press(tabs[2])
+  await press(tabs[3])
   expect(beside()).toEqual(['done'])
-  expect(tabs.map((tab) => tab.getAttribute('aria-pressed'))).toEqual(['false', 'false', 'true'])
+  expect(tabs.map((tab) => tab.getAttribute('aria-pressed'))).toEqual(['false', 'false', 'false', 'true'])
 })
 
 test('several projects and several goals can be chosen, and what needs the user elsewhere is still told', async () => {
@@ -425,7 +440,7 @@ test('a step that was set aside stands with its command, and a task that Vecdo B
   const { shows, all, open, openStep, press } = await board([works('Login')], { aside: [STEP], led: ['Login'] })
   expect(shows()).toMatchObject({
     // Its task goes on, so nobody waits for that yes.
-    needs: ['Needs you0', 'Set aside, their tasks go on: Login'],
+    needs: ['Needs you0', 'Set aside, no task waits for it1: Login'],
     works: ['Working1', 'Login'],
   })
   const [step] = all('[data-card]')
@@ -442,7 +457,7 @@ test('what a task asked before it went on stands there too, opens its chat and c
   const left = leftOf(login, [{ text: 'Release it today?', options: [], recommended: null }])
   const { shows, all, open, openStep, press, putAway, button } = await board([login], { left: [left] })
   expect(shows()).toMatchObject({
-    needs: ['Needs you0', 'Questions, their tasks go on: Login'],
+    needs: ['Needs you0', 'Questions, no task waits for them1: Login'],
     works: ['Working1', 'Login'],
   })
   await press(all('[data-card]')[0])
@@ -462,10 +477,12 @@ test('without a task it says what will stand there, and how to begin', async () 
 })
 
 test('an empty column says that it is empty, so that it does not look broken', async () => {
-  const { column } = await board([works('Login')])
-  expect(['needs', 'watches', 'done'].map((is) => column(is).querySelector('p')?.textContent)).toEqual([
-    'Nothing needs you now.',
-    'Nothing waits by itself.',
+  const { column, press } = await board([works('Login')])
+  await press(column('holds').querySelector<HTMLElement>('h2 button') ?? undefined)
+  expect(['needs', 'watches', 'holds', 'done'].map((is) => column(is).querySelector('p')?.textContent)).toEqual([
+    'No task waits for you now.',
+    'Nothing waits for something that comes by itself.',
+    'Nothing is on hold.',
     'Nothing is done yet.',
   ])
 })
@@ -477,12 +494,13 @@ test('with a filter an empty column speaks only of what the filter shows, and co
   await press(button('Filter by project: all'))
   await press(button('website'))
   expect(empty()).toEqual([
-    'Nothing that the filters show needs you.',
+    'No task that the filters show waits for you.',
     'No agent works on what the filters show.',
-    'Nothing that the filters show waits.',
+    'Nothing that the filters show waits for something that comes by itself.',
+    'Nothing that the filters show is on hold.',
   ])
   expect(button('1 more outside the filters, and 1 set aside')).toBeDefined()
   await press(button('mobile-app'))
-  expect(empty()).toHaveLength(2)
+  expect(empty()).toHaveLength(3)
   expect(button('1 set aside outside the filters')).toBeDefined()
 })

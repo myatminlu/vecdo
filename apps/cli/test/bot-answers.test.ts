@@ -1,24 +1,32 @@
 import { stripVTControlCharacters } from 'node:util'
 import { type ChatEvent, type DeciderMerge, PERMISSION, type TurnEvent } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
-import { answeredWords, botLooks, botWords, cardRows, learnedWords, Transcript as Printer } from '../src/print.ts'
+import { answeredWords, botWords, cardRows, learnedWords, looksFirst, Transcript as Printer } from '../src/print.ts'
 import { Transcript as Screen } from '../src/ui/transcript.ts'
 import { FakeTerminal } from './screen.ts'
 
 // What Vecdo Bot does with the questions of its tasks, in the terminal: it is named, and never taken for the user.
 
-test('a question that Vecdo Bot looks at or prepared says so, and only what it knows', () => {
+test('a question that somebody looks at first or that Vecdo Bot prepared says so, and only what it knows', () => {
   const bot = { answer: null, why: null, left: null, changes: null, back: null, check: null, backup: null, at: 0 }
-  expect(botWords({ bot: null })).toEqual([])
-  expect([botLooks({ bot: null }), botLooks({ bot: { ...bot, did: 'looks' } })]).toEqual([false, true])
-  expect(botWords({ bot: { ...bot, did: 'looks' } })).toEqual(['Vecdo Bot looks at this first. You can answer it too.'])
+  const asked = { status: 'waiting' as const, deciding: false, bot: null }
+  const looks = { ...asked, bot: { ...bot, did: 'looks' as const } }
+  const decides = { ...asked, deciding: true }
+  expect(botWords(asked)).toEqual([])
+  expect(botWords(looks)).toEqual(['Vecdo Bot looks at this first. You can answer it too.'])
+  expect(botWords(decides)).toEqual(['The Decider looks at this first. You can answer it too.'])
+  expect([asked, looks, decides].map(looksFirst)).toEqual([
+    ...[null, 'Vecdo Bot looks first', 'The Decider looks first'],
+  ])
+  // Once it is answered nobody looks at it any more.
+  expect(looksFirst({ ...decides, status: 'answered' })).toBeNull()
   const prepared = {
     ...bot,
     did: 'prepared' as const,
     changes: 'Version 1.4 goes live.',
     left: 'It puts something live.',
   }
-  expect(botWords({ bot: prepared })).toEqual([
+  expect(botWords({ ...asked, bot: prepared })).toEqual([
     'Prepared by Vecdo Bot, for you to decide.',
     'What changes: Version 1.4 goes live.',
     'Why you: It puts something live.',

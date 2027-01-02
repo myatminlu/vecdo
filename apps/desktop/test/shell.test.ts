@@ -679,18 +679,18 @@ test('the tasks of the sidebar can go by day, by what they do, or in one list, o
     ['Dec 6', ['Archive']],
     ['Dec 1', ['Coupons']],
   ])
-  // What went wrong is first: it is the one that nobody goes on with.
+  // What went wrong is first: it is the one that nobody goes on with. What was stopped is work that is left.
   expect(shown({ group: 'status' })).toEqual([
     ['Stopped by a problem', ['Login']],
     ['Working', ['Coupons']],
+    ['On hold', ['Archive']],
     ['Done', ['Translate']],
-    ['Stopped', ['Archive']],
   ])
   // Whatever stopped them, those that wait for their turn to go on by themselves are together.
   const soon = { since: now, before: 0, waitsFor: 'computer' as const }
   const going = tasks.map((one) => (one.chat.title === 'Login' ? { ...one, chat: { ...one.chat, lined: soon } } : one))
   expect(taskGroups(going, { ...DEFAULT_VIEW, group: 'status' }, now).map(({ name }) => name)).toEqual([
-    ...['Working', 'Goes on soon', 'Done', 'Stopped'],
+    ...['Working', 'Goes on soon', 'On hold', 'Done'],
   ])
   expect(shown({ group: 'none', sort: 'name' })).toEqual([[null, ['Archive', 'Coupons', 'Login', 'Translate']]])
   expect(shown({ group: 'none', sort: 'name', reversed: true })).toEqual([

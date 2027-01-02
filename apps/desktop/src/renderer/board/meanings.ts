@@ -1,10 +1,10 @@
-import { type GoalStands, type StandsIs, standsCounts, stateOf } from '@vecdo/protocol'
+import { type GoalStands, type StandsIs, standsCounts } from '@vecdo/protocol'
 import type { MarkIs } from '../parts/task-marks.ts'
 import { type BoardCard, type BoardColumn, type ColumnIs, type KINDS, type KindIs, NOTHING_IN } from './plan.ts'
 
-// What "Watching", "Done" and "Goals" mean beside the chat of Vecdo Bot, as the owner asked on 2027-01-01, because their
-// names, marks and numbers alone said too little. The list keeps its few words: each says it in a card at its name, and in
-// one line above what it has once it is open (Meaning.tsx). All of these words are Vecdo's own, so nothing that a task or
+// What "Watching", "On hold", "Done" and "Goals" mean beside the chat of Vecdo Bot, as the owner asked on 2027-01-01, because
+// their names, marks and numbers alone said too little. The list keeps its few words: each says it in a card at its name, and
+// in one line above what it has once it is open (Meaning.tsx). All of these words are Vecdo's own, so nothing that a task or
 // the bot wrote stands in them, and each has to be true of every task that it counts: who stopped one is not said, because
 // Vecdo Bot and other agents stop some too. No React here, so that tests can check it.
 
@@ -38,33 +38,40 @@ type Words = readonly [one: string, many: string]
 const wordsFor = (of: number, [one, many]: Words): string => (of === 1 ? one : many)
 
 /**
- * What the tasks of a group do meanwhile. `unmerged`: nothing brings their pull request on by itself. `waits`: they go on
- * once something comes. `rests`: nothing goes on in them until somebody wants it. `ended`: nothing is open in them.
+ * What the tasks of a group do meanwhile. `waits`: they go on once something comes, and that comes by itself. `held`: what
+ * they wait for does not. `rests`: nothing goes on in them until somebody wants it. `ended`: nothing is open in them.
  * `said`: the user said that they are done, whatever was open.
  */
-type Does = 'unmerged' | 'waits' | 'rests' | 'ended' | 'said'
+type Does = 'waits' | 'held' | 'rests' | 'ended' | 'said'
+type Told = 'watches' | 'holds' | 'done'
 type KindIn<C extends ColumnIs> = { [K in KindIs]: (typeof KINDS)[K]['column'] extends C ? K : never }[KindIs]
 
-/** Each group of the two columns has to be here: one that is not would be counted nowhere. */
+/** Each group of these columns has to be here: one that is not would be counted nowhere. */
 const DOES: Partial<Record<KindIs, Does>> = {
-  ...{ green: 'unmerged', unchecked: 'unmerged', draft: 'unmerged' },
-  ...{ checks: 'waits', limit: 'waits', command: 'waits', tasks: 'waits' },
-  ...{ first: 'waits', github: 'waits', time: 'waits', other: 'waits' },
+  ...{ checks: 'waits', limit: 'waits', command: 'waits', tasks: 'waits', first: 'waits' },
+  ...{ pull: 'waits', github: 'waits', time: 'waits', other: 'waits' },
+  ...{ below: 'held', behind: 'held', silent: 'held' },
   ...{ paused: 'rests', stopped: 'rests', new: 'rests' },
   ...{ merged: 'ended', closed: 'ended', finished: 'ended', marked: 'said' },
-} satisfies Record<KindIn<'watches' | 'done'>, Does>
+} satisfies Record<KindIn<Told>, Does>
 
-const WATCHES: readonly { is: Does; mark: MarkIs; words: Words; short: Words }[] = [
+/** What the columns say in which nothing is over, and of their tasks those that are alike. */
+const OPEN: Record<Exclude<Told, 'done'>, Pick<Meaning<MarkIs>, 'says' | 'all'>> = {
+  watches: { says: 'Nobody has to do anything here.', all: null },
+  holds: { says: 'Nothing goes on here by itself.', all: 'nothing goes on by itself' },
+}
+const ALIKE: readonly { is: Does; mark: MarkIs; words: Words; short: Words }[] = [
   {
-    ...{ is: 'unmerged', mark: 'watches', short: ['is not merged yet', 'are not merged yet'] },
-    words: ['has a pull request that nobody has merged yet', 'have a pull request that nobody has merged yet'],
+    ...{ is: 'waits', mark: 'watches' },
+    words: [
+      'waits for something that comes by itself, like checks, a limit or a time',
+      'wait for something that comes by itself, like checks, a limit or a time',
+    ],
+    short: ['waits for something that comes by itself', 'wait for something that comes by itself'],
   },
   {
-    ...{ is: 'waits', mark: 'watches', short: ['waits for something', 'wait for something'] },
-    words: [
-      'waits for something, like checks, a limit or a time',
-      'wait for something, like checks, a limit or a time',
-    ],
+    ...{ is: 'held', mark: 'rests', short: ['waits for something', 'wait for something'] },
+    words: ['waits for something that does not come by itself', 'wait for something that does not come by itself'],
   },
   {
     ...{ is: 'rests', mark: 'paused', short: ['rests', 'rest'] },
@@ -80,23 +87,16 @@ export function meaningOf(
   { is, groups, older }: Pick<BoardColumn, 'is' | 'groups' | 'older'>,
   now = Date.now(),
 ): Meaning<MarkIs> | null {
-  if (is !== 'watches' && is !== 'done') return null
-  /** What is older than a week is only ever of what rests or is over. */
-  const ofOlder = ({ task }: BoardCard): Does =>
-    is === 'watches' ? 'rests' : stateOf(task.chat).byUser ? 'said' : 'ended'
-  const those = (does: Does): readonly BoardCard[] => [
-    ...groups.filter((group) => DOES[group.is] === does).flatMap(({ cards }) => cards),
-    ...older.filter((card) => ofOlder(card) === does),
-  ]
-  if (groups.length + older.length === 0) return { says: NOTHING_IN[is], alike: [], all: null }
+  if (is === 'needs' || is === 'works') return null
+  const cards = [...groups.flatMap((group) => group.cards), ...older]
+  const those = (does: Does): readonly BoardCard[] => cards.filter((card) => DOES[card.is] === does)
+  if (cards.length === 0) return { says: NOTHING_IN[is], alike: [], all: null }
   if (is === 'done') return ofDone(those('ended'), those('said'), now)
-  const alike = WATCHES.flatMap(({ is, mark, words, short }) => {
+  const alike = ALIKE.flatMap(({ is, mark, words, short }) => {
     const of = those(is).length
     return of > 0 ? [{ is, mark, of, words: wordsFor(of, words), short: wordsFor(of, short) }] : []
   })
-  const unmerged = alike.some((one) => one.is === 'unmerged')
-  const says = `Nobody has to do anything here${unmerged ? ', but for the open pull requests' : ''}.`
-  return { says, alike, all: null }
+  return { ...OPEN[is], alike }
 }
 
 const SAID: Words = ['is done because you said so', 'are done because you said so']

@@ -25,6 +25,7 @@ import {
   wholeCents,
 } from '@vecdo/protocol'
 import { budgetName, budgetRow, clock, keyLeft, moment, nextMonth } from '../composer/limits.ts'
+import { countMarks, type MarkCount } from '../parts/task-marks.ts'
 import { missingLogins } from '../settings/plan.ts'
 
 // What the Accounts page shows, without React, so that tests can check it.
@@ -100,8 +101,8 @@ export interface Line {
   resets: string
   /** Like "54%", or "–" when there is no weekly limit. */
   week: string
-  /** Like "2 tasks" or "None". */
-  working: string
+  /** How the tasks stand that it has now, by the marks of every list: one that only waits is not told as one that works. */
+  tasks: MarkCount[]
   signedIn: boolean
   /** What is left now is not known: `left` is what it was the last time, and `resets` how long ago, like "2h ago". */
   unsure?: boolean
@@ -137,21 +138,21 @@ export function weekOf(
   return { left, resets, low: old === null && left <= LOW_LEFT, old }
 }
 
-/** The last turns of the chats that run or wait for the user with this account. */
-const turnsOn = (account: Account, chats: Chat[]) =>
-  chats.flatMap(({ status, lastTurn }) =>
-    (status === 'running' || status === 'waiting') && lastTurn?.accountId === account.id ? [lastTurn] : [],
+/** The chats whose agent has this account now: also where it only waits, for the user or for a command of its own. */
+const chatsOn = (account: Account, chats: Chat[]) =>
+  chats.filter(
+    ({ status, lastTurn }) => (status === 'running' || status === 'waiting') && lastTurn?.accountId === account.id,
   )
 
-/** How many tasks an account works on. */
-export const workingOn = (account: Account, chats: Chat[]) => turnsOn(account, chats).length
+/** How many tasks have an account now. */
+export const workingOn = (account: Account, chats: Chat[]) => chatsOn(account, chats).length
 
 /**
  * Whether the tasks of an account go on with another one by themselves when it is paused: the user lets them, and there
  * is an account that can go on with the model of each, as it is now.
  */
 export function goOnWithout(account: Account, accounts: Account[], chats: Chat[], autoSwitch: boolean): boolean {
-  const working = turnsOn(account, chats).map(({ model }) => model)
+  const working = chatsOn(account, chats).flatMap(({ lastTurn }) => (lastTurn ? [lastTurn.model] : []))
   const models = working.length > 0 ? working : [modelOf(account) ?? '']
   return autoSwitch && models.every((model) => nextAccounts(accounts, account, model).length > 0)
 }
@@ -179,8 +180,7 @@ export function nextChange(accounts: Account[], now = Date.now()): number | null
 }
 
 export function lineOf(account: Account, chats: Chat[], now = Date.now()): Line {
-  const count = workingOn(account, chats)
-  const working = count === 0 ? 'None' : count === 1 ? '1 task' : `${count} tasks`
+  const tasks = countMarks(chatsOn(account, chats))
   if (account.kind === 'key') {
     const { left, low, when } = budgetRow(account, now)
     const none = account.budget === null
@@ -192,7 +192,7 @@ export function lineOf(account: Account, chats: Chat[], now = Date.now()): Line 
       low,
       resets: none ? 'before it spends' : when.replace('Resets', 'resets'),
       week: '–',
-      working,
+      tasks,
       signedIn: true,
       ...pauseOf(account, now),
     }
@@ -201,7 +201,7 @@ export function lineOf(account: Account, chats: Chat[], now = Date.now()): Line 
     // One that nobody asked yet may be signed in or not, so it says only that, and can be signed in to all the same.
     const plan = account.info || account.checkedAt !== null ? 'Not signed in' : 'Not checked yet'
     const signedOut = { plan, email: '', bars: 0, left: '', low: true, resets: '', week: '–' }
-    return { ...signedOut, working, signedIn: false, ...pauseOf(account, now) }
+    return { ...signedOut, tasks, signedIn: false, ...pauseOf(account, now) }
   }
   const model = modelOf(account)
   const limits = account.info.limits
@@ -225,7 +225,7 @@ export function lineOf(account: Account, chats: Chat[], now = Date.now()): Line 
       ...{ bars: 0, left: known === null ? '–' : `${Math.round(known)}%`, low: false, unsure: true },
       resets: known === null ? 'Not known yet' : at ? `${ago(at, now)} ago` : '',
       why: limitsProblemWords(account, now),
-      ...{ week: weekKnown ? `${Math.round(Math.max(0, 100 - week.usedPercent))}%` : '–', working, signedIn: true },
+      ...{ week: weekKnown ? `${Math.round(Math.max(0, 100 - week.usedPercent))}%` : '–', tasks, signedIn: true },
     }
   }
   return {
@@ -235,7 +235,7 @@ export function lineOf(account: Account, chats: Chat[], now = Date.now()): Line 
     low: isLow(account, model, now),
     resets: tightest?.resetsAt ? `resets ${clock(tightest.resetsAt, now)}` : '',
     week: week ? `${Math.round(Math.max(0, 100 - week.usedPercent))}%` : '–',
-    working,
+    tasks,
     signedIn: true,
   }
 }
