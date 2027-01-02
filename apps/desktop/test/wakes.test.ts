@@ -225,7 +225,7 @@ test('the line of quiet wake-ups says by marks what a problem stopped and what n
 
 test('the name of the task stands above what the bot says of it, as it is called now, and a press opens it', async () => {
   const long = 'ဆိုင်ရဲ့ အော်ဒါတွေကို online ကနေ လက်ခံပြီး ဘောက်ချာ ထုတ်ပေးတဲ့ စနစ်'
-  const { chat, button, press, holder } = await window(
+  const { chat, button, press, beside } = await window(
     [{ woke: { tasks: [news('a'), news('gone')] }, does: [...read(), says('It is done.')] }],
     [task('a', long)],
   )
@@ -240,8 +240,10 @@ test('the name of the task stands above what the bot says of it, as it is called
   const why = button('Vecdo woke this chat: 2 tasks finished')
   await press(why)
   expect(chat().querySelectorAll('li')).toHaveLength(1)
+  // It opens beside the chat of the bot, where the user stays.
   await press(button(long))
-  expect(holder.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toContain(long)
+  expect(beside()).toBe(`The chat of “${long}”`)
+  expect(chat().isConnected).toBe(true)
 })
 
 test('above an answer stands one line of names: of its first passage, else of the tasks that it was woken for', async () => {
@@ -315,7 +317,7 @@ test('what was left out stands in this chat between the wake-ups, opens its task
   const quiet: Turn = { woke: { tasks: [news('a')] }, does: read() }
   const page: Turn = { ...quiet, does: [...read(), left('Publish the page', 'gh workflow run page.yml')] }
   const mails: Turn = { ...quiet, does: [...read(), left('Send the mails', 'gh workflow run mails.yml')] }
-  const { chat, button, press, engine, holder } = await window([quiet, page, quiet, mails, quiet], [task('a', 'Login')])
+  const { chat, button, press, engine, beside } = await window([quiet, page, quiet, mails, quiet], [task('a', 'Login')])
   const [older] = engine.stored.get('bot')?.filter(({ event }) => event.type === 'notice') ?? []
   const card = chat().querySelector<HTMLElement>(`[data-message="${older?.seq}"]`) as HTMLElement
   expect(card.textContent).toContain('Publish the page')
@@ -329,7 +331,7 @@ test('what was left out stands in this chat between the wake-ups, opens its task
   const [sent, ...more] = engine.turns()
   expect([sent?.chatId, sent?.text, sent?.replyTo, more]).toEqual(['bot', sayYes(1), { seq: older?.seq }, []])
   await press(button('shop · Login', card))
-  expect(holder.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toContain('Login')
+  expect(beside()).toBe('The chat of “Login”')
 })
 
 test('two tasks of the same name are told apart, and a passage has the names of whose pull requests it links to', async () => {

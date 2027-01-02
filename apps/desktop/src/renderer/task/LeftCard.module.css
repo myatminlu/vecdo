@@ -75,6 +75,32 @@
   white-space: nowrap;
 }
 
+/* When it was asked, so that nobody takes an old question for one of today. */
+.asked {
+  composes: meta quiet from "../type.module.css";
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+/* What of it is over, above what is still asked. */
+.over {
+  composes: ui soft from "../type.module.css";
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  margin: 0;
+}
+
+/* GitHub gives no answer, so what Vecdo knows may be otherwise by now. */
+.old {
+  composes: meta from "../type.module.css";
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  margin: 0;
+  color: var(--status-waiting);
+}
+
 /* ‹ and › with a dot for each thing between them, like the pager of the questions of agents. */
 .pager {
   flex: none;
@@ -82,6 +108,10 @@
   align-items: center;
   gap: 4px;
   margin-left: auto;
+}
+
+.asked + .pager {
+  margin-left: 0;
 }
 
 .pagerButton {

@@ -2,23 +2,16 @@ import type { AttachmentUpload, SharedFolder } from '@vecdo/protocol'
 
 // The files of a message before it is sent, with web APIs only, so that it works the same on a phone.
 
-/** A file in the composer: what is sent, and a picture of it when it is one. */
+/** A file in the composer, as it is sent. */
 export interface Draft extends AttachmentUpload {
   size: number
-  /** A data URL for the composer, for pictures. */
-  preview: string | null
 }
-
-const PICTURE = /^image\/(png|jpeg|gif|webp)$/
 
 /** A file as a draft, with all of its bytes, so only one that fits into a message (`adding.ts`). */
 export async function draftOf(file: File): Promise<Draft> {
   const data = base64Of(new Uint8Array(await file.arrayBuffer()))
   const mediaType = file.type || 'application/octet-stream'
-  return {
-    ...{ id: crypto.randomUUID(), name: file.name || 'pasted', mediaType, data, size: file.size },
-    preview: PICTURE.test(mediaType) ? `data:${mediaType};base64,${data}` : null,
-  }
+  return { id: crypto.randomUUID(), name: file.name || 'pasted', mediaType, data, size: file.size }
 }
 
 /** The words of a message that only has files, because a message has to have words. */

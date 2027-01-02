@@ -600,26 +600,29 @@ test('unread completed chats are detected, counted per project including sub-tas
 
   const all = [doneUnread, failedUnread, running, waiting, fresh, doneRead, lead, subUnread]
   expect(unreadTasksOf(all).map(({ chat: c }) => c.title)).toEqual(['Failed unread', 'Sub unread', 'Done unread'])
-  expect(unreadTasksOf(all, failedUnread.chat.id).map(({ chat: c }) => c.title)).toEqual(['Sub unread', 'Done unread'])
-  expect(unreadTasksOf(all, null, [shop.id]).map(({ chat: c }) => c.title)).toEqual(['Sub unread', 'Done unread'])
-  expect(unreadTasksOf(all, null, [docs.id, shop.id])).toEqual(unreadTasksOf(all))
-  expect(unreadTasksOf(all, null, [], { sort: 'name', reversed: false }).map(({ chat: c }) => c.title)).toEqual([
+  expect(unreadTasksOf(all, [failedUnread.chat.id]).map(({ chat: c }) => c.title)).toEqual([
+    'Sub unread',
+    'Done unread',
+  ])
+  expect(unreadTasksOf(all, [], [shop.id]).map(({ chat: c }) => c.title)).toEqual(['Sub unread', 'Done unread'])
+  expect(unreadTasksOf(all, [], [docs.id, shop.id])).toEqual(unreadTasksOf(all))
+  expect(unreadTasksOf(all, [], [], { sort: 'name', reversed: false }).map(({ chat: c }) => c.title)).toEqual([
     'Done unread',
     'Failed unread',
     'Sub unread',
   ])
-  expect(unreadTasksOf(all, null, [], { sort: 'name', reversed: true }).map(({ chat: c }) => c.title)).toEqual([
+  expect(unreadTasksOf(all, [], [], { sort: 'name', reversed: true }).map(({ chat: c }) => c.title)).toEqual([
     'Sub unread',
     'Failed unread',
     'Done unread',
   ])
-  expect(unreadTasksOf(all, null, [], { sort: 'created', reversed: false }).map(({ chat: c }) => c.title)).toEqual([
+  expect(unreadTasksOf(all, [], [], { sort: 'created', reversed: false }).map(({ chat: c }) => c.title)).toEqual([
     'Done unread',
     'Sub unread',
     'Failed unread',
   ])
   // `manual` project order falls back to newest-first activity without reversing.
-  expect(unreadTasksOf(all, null, [], { sort: 'manual', reversed: true }).map(({ chat: c }) => c.title)).toEqual([
+  expect(unreadTasksOf(all, [], [], { sort: 'manual', reversed: true }).map(({ chat: c }) => c.title)).toEqual([
     'Failed unread',
     'Sub unread',
     'Done unread',
@@ -630,7 +633,7 @@ test('unread completed chats are detected, counted per project including sub-tas
     all,
     DEFAULT_VIEW,
     all.map((t) => t.chat),
-    doneUnread.chat.id,
+    [doneUnread.chat.id],
   )
   expect(counts.map(({ project: p, unread }) => [p.name, unread])).toEqual([
     ['shop', 1], // subUnread counts; doneUnread is excluded because it is being seen

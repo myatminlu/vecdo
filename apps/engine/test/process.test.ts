@@ -4,12 +4,14 @@ import { once } from 'node:events'
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { type ChatEvent, EngineInfo } from '@vecdo/protocol'
+import { type ChatEvent, EngineInfo, PERMISSION } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import {
   addAccount,
+  collect,
   connect as connectTo,
   ended,
+  isAlive,
   newChat,
   notOnWindowsYet,
   temporaryFolder,
@@ -138,6 +140,53 @@ test('a client can stop the engine the same way, also on Windows, which has no S
   expect(code).toBe(0)
   expect(events.at(-1)?.event).toEqual({ type: 'turn.stopped', by: 'engine' })
   expect(existsSync(join(dataDir, 'engine.json'))).toBe(false)
+})
+
+// With all that the real program gives the engine, unlike left-engine.test.ts. On Windows nothing is left.
+notOnWindowsYet('a server that a task left running ends with the engine, when Vecdo ends for good', async () => {
+  const dataDir = temporaryFolder()
+  const { child } = launch(dataDir)
+  const client = await connect(dataDir, child)
+  const accountId = await addAccount(client, 'echo')
+  const { chat, workspace } = await newChat(client)
+  const events = await collect(client, chat.id)
+  const say = (text: string) =>
+    client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId, model: 'any', text })
+  writeFileSync(
+    join(workspace.path, 'server.cjs'),
+    "require('node:http').createServer().listen(0, '127.0.0.1', () => require('node:fs').writeFileSync('id', String(process.pid)))",
+  )
+  const command = `nohup '${process.execPath}' server.cjs > /dev/null 2>&1 &`
+  // Outside the guard, which a guard around this test does not let start. Nobody is asked before it was tried in there.
+  await say(`run ${command} — fails: Operation not permitted`)
+  await ended(events, 1, left())
+  await say(`tool run_outside_guard ${JSON.stringify({ command, why: 'The page is looked at' })}`)
+  const asked = await vi.waitFor(
+    async () => {
+      const [one] = await client.request('decision.list', { status: 'waiting' })
+      if (!one) throw new Error('Nothing is asked yet')
+      return one
+    },
+    { timeout: left() },
+  )
+  await client.request('decision.answer', { id: asked.id, answer: PERMISSION.once })
+  await ended(events, 2, left())
+  const id = await vi.waitFor(
+    () => {
+      const said = Number(readFileSync(join(workspace.path, 'id'), 'utf8'))
+      expect(said).toBeGreaterThan(1)
+      return said
+    },
+    { timeout: left() },
+  )
+  onTestFinished(() => {
+    if (isAlive(id)) process.kill(id, 'SIGKILL')
+  })
+  expect(isAlive(id)).toBe(true)
+  await client.request('engine.quit', { forGood: true })
+  const [code] = await once(child, 'exit')
+  expect(code).toBe(0)
+  expect(isAlive(id)).toBe(false)
 })
 
 test.runIf(process.platform === 'darwin')(

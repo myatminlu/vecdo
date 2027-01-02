@@ -86,6 +86,7 @@
 
 .section[data-kind="running"] .icon svg {
   animation: vecdo-turn 2.4s linear infinite;
+  --draws: 30ms;
 }
 
 @keyframes vecdo-turn {

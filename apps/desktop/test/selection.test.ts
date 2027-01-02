@@ -143,7 +143,8 @@ afterEach(() => {
 
 /** Lists of tasks as each place draws them: a line of a box and the button that opens the task. */
 function List({ name, columns, onOpen }: { name: string; columns: string[][]; onOpen: (id: string) => void }) {
-  const place = app.usePlace(name)
+  // The list of the sidebar opens a page, and every other one a chat beside it.
+  const place = app.usePlace(name, { beside: name !== 'sidebar' })
   const line = (id: string): ReactNode =>
     createElement(
       'div',
@@ -216,6 +217,26 @@ describe('a list', () => {
     await click(box('d'))
     await click(box('a'), { shiftKey: true })
     expect(ids()).toEqual(['a', 'b', 'c', 'd'])
+  })
+
+  test('whose chats come in over it opens one only while none is chosen, with the mouse and with the keys', async () => {
+    const { row, box, click, ids, opened, selection } = await drawn({ board: [['a', 'b', 'c']] })
+    await click(row('a'))
+    expect([opened, ids()]).toEqual([['a'], []])
+    await click(box('b'))
+    await click(row('c'))
+    expect([opened, ids()]).toEqual([['a'], ['b', 'c']])
+    // The same press takes it out again, and with the last one that goes a press opens as before.
+    await click(row('c'))
+    await click(row('b'))
+    expect(ids()).toEqual([])
+    await click(row('b'))
+    expect([opened, ids()]).toEqual([['a', 'b'], []])
+    // "Select" was asked for and nothing is ticked yet: the first one is ticked, not opened.
+    await act(async () => selection.ask('board'))
+    // As Enter and Space press it.
+    await click(row('a'), { detail: 0 })
+    expect([opened, ids()]).toEqual([['a', 'b'], ['a']])
   })
 
   test('leaves the other buttons of a row alone', async () => {

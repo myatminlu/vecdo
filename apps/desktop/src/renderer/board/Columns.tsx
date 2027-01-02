@@ -1,4 +1,4 @@
-import { type ReactNode, useRef } from 'react'
+import { type ReactNode, type RefObject, useLayoutEffect, useRef } from 'react'
 import { TaskMark } from '../parts/TaskMark.tsx'
 import { usePlace } from '../selection/Selection.tsx'
 import { CardList } from './CardList.tsx'
@@ -36,6 +36,8 @@ function outsideWords(beyond: readonly BoardCard[]): string {
   return `${tasks} more outside the filters${besides > 0 ? `, and ${besides} set aside` : ''}`
 }
 
+const NO_COLUMNS: readonly ColumnIs[] = []
+
 /** So many cards of a group show at first. */
 const FIRST = 6
 
@@ -47,7 +49,8 @@ type DrawCard = (card: BoardCard, marked: boolean) => ReactNode
  * comes from plan.ts and how a card looks from `drawCard`, so that another layout can take its place without them.
  *
  * Each column scrolls by itself and folds to its name. In a narrow window "Needs you" stays, and one other column stands
- * beside it. Cards are not dragged: where one stands is what Vecdo measured, so moving it would say something that is not so.
+ * beside it. Where Vecdo Bot has its place at their end and they would be too narrow to read, they scroll sideways instead.
+ * Cards are not dragged: where one stands is what Vecdo measured, so moving it would say something that is not so.
  */
 export function Columns({
   board,
@@ -55,15 +58,19 @@ export function Columns({
   onView,
   onPutAway,
   drawCard,
+  covered = NO_COLUMNS,
 }: {
   board: Board
   view: Pick<BoardView, 'folded' | 'beside'>
   onView: (change: Partial<BoardView>) => void
   onPutAway: CardActions['onPutAway']
   drawCard: DrawCard
+  /** Those that the chat of a task lies over. They stay as they are, and nothing in them takes the keys. */
+  covered?: readonly ColumnIs[]
 }) {
   const { columns, needs, beyond, out } = board
-  const place = usePlace('board')
+  const place = usePlace('board', { beside: true })
+  useStartWhile(place.ref, covered.length > 0)
   const fold = (is: ColumnIs) => {
     const next = view.folded.includes(is) ? view.folded.filter((one) => one !== is) : [...view.folded, is]
     // One always stays open, so the last one that is folded opens the others.
@@ -79,6 +86,7 @@ export function Columns({
       empty={(out + beyond.length > 0 ? NOTHING_HERE : NOTHING_IN)[column.is]}
       folded={view.folded.includes(column.is)}
       beside={view.beside === column.is}
+      covered={covered.includes(column.is)}
       onFold={() => fold(column.is)}
       onPutAway={onPutAway}
       drawCard={drawCard}
@@ -86,10 +94,15 @@ export function Columns({
   )
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: the keys go from one card to another, and each card is a button
-    <div className={styles.columns} {...place} onKeyDown={onCardKeys}>
+    <div className={styles.columns} data-covered={covered.length > 0 || undefined} {...place} onKeyDown={onCardKeys}>
       {first && draw(first)}
       {/* biome-ignore lint/a11y/useSemanticElements: a fieldset is for a form, and these choose what stands beside "Needs you" */}
-      <div className={styles.tabs} role="group" aria-label="The column beside “Needs you”">
+      <div
+        className={styles.tabs}
+        role="group"
+        aria-label="The column beside “Needs you”"
+        inert={others.every(({ is }) => covered.includes(is))}
+      >
         {others.map(({ is, name, count }) => (
           <button
             key={is}
@@ -107,6 +120,22 @@ export function Columns({
   )
 }
 
+/**
+ * While something lies over the columns they are at their start, so that "Needs you" is what stays in sight. Then they are
+ * where the user had scrolled them again.
+ */
+function useStartWhile(box: RefObject<HTMLElement | null>, covered: boolean): void {
+  useLayoutEffect(() => {
+    const element = box.current
+    if (!covered || !element) return
+    const before = element.scrollLeft
+    element.scrollLeft = 0
+    return () => {
+      element.scrollLeft = before
+    }
+  }, [box, covered])
+}
+
 function Column({
   column,
   needs,
@@ -114,6 +143,7 @@ function Column({
   empty,
   folded,
   beside,
+  covered,
   onFold,
   onPutAway,
   drawCard,
@@ -126,6 +156,7 @@ function Column({
   folded: boolean
   /** In a narrow window it is the one that stands beside "Needs you". */
   beside: boolean
+  covered: boolean
   onFold: () => void
   onPutAway: CardActions['onPutAway']
   drawCard: DrawCard
@@ -156,6 +187,7 @@ function Column({
       data-folded={folded ? '' : undefined}
       data-beside={beside ? '' : undefined}
       aria-label={name}
+      inert={covered}
     >
       <div className={styles.head}>
         <h2 className={styles.heading}>
@@ -227,18 +259,20 @@ function Group({
     <section ref={ref} className={styles.group} data-is={is} aria-label={name ?? undefined}>
       {(name || says) && (
         <h3 className={styles.groupHead}>
-          {/* The mark of the column is not said again. */}
-          {name && mark !== MARK_OF[column] && (
-            <span className={styles.groupMark}>
-              <TaskMark is={mark} colour="var(--status-running)" says="" />
-            </span>
-          )}
-          {name && (
-            <span className={styles.groupName} title={tip}>
-              {name}
-            </span>
-          )}
-          {name && cards.length > 1 && <span className={styles.groupCount}>{cards.length}</span>}
+          <span className={styles.groupTitle}>
+            {/* The mark of the column is not said again. */}
+            {name && mark !== MARK_OF[column] && (
+              <span className={styles.groupMark}>
+                <TaskMark is={mark} colour="var(--status-running)" says="" />
+              </span>
+            )}
+            {name && (
+              <span className={styles.groupName} title={tip}>
+                {name}
+              </span>
+            )}
+            {name && cards.length > 1 && <span className={styles.groupCount}>{cards.length}</span>}
+          </span>
           {says && <span className={styles.says}>{says}</span>}
           <TakeOut cards={cards} className={styles.takeOut} onPutAway={onPutAway} />
         </h3>

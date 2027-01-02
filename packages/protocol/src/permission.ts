@@ -166,6 +166,7 @@ export const PASSED_WHY: Record<PassedBy, string> = {
   read: 'An AI read all that it runs, and found nothing that only you decide',
   looks: 'It only looks',
   own: 'It takes away only what the same task made there a moment ago',
+  left: 'The task had left it running, and nobody used it',
 }
 
 /**

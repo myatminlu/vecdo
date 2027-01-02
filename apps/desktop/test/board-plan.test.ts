@@ -14,7 +14,7 @@ import {
   type KindIs,
   keptBoard,
   shownBy,
-  sinceWords,
+  timeWords,
   viewOf,
 } from '../src/renderer/board/plan.ts'
 import { decisionBoxOf } from '../src/renderer/shell/lead.ts'
@@ -141,7 +141,7 @@ describe('whose turn it is', () => {
     ])
   })
 
-  test('what goes on by itself where nobody answers stands apart from what waits for them, the next one first', () => {
+  test('what goes on by itself where nobody answers stands apart from what waits for them, and under it', () => {
     const goesOn = (id: string, at: number, { count = 1, since = NOW - HOUR } = {}) =>
       task(id, { ...asking(`Which ${id}?`, since, count), goesOn: { at, turnId: `t-${id}`, asks: [1] } })
     const made = board([
@@ -151,13 +151,13 @@ describe('whose turn it is', () => {
       goesOn('part', NOW + HOUR, { count: 2 }),
       waits('asks', 'Which colour?'),
     ])
-    expect(groupsOf(made, 'needs')).toEqual({ now: ['asks'], answer: ['part'], goes: ['soon', 'late'] })
+    expect(groupsOf(made, 'needs')).toEqual({ now: ['asks'], answer: ['part'], goes: ['late', 'soon'] })
     // As the Decision Box counts and marks them. An old one of these is never folded away, because it goes on.
     expect(columnOf(made, 'needs')).toMatchObject({ count: 4, older: [] })
     expect(columnOf(made, 'needs').groups.map(({ mark }) => mark)).toEqual(['needs', 'asks', 'later'])
-    const [soon] = columnOf(made, 'needs').groups.at(-1)?.cards ?? []
+    const [, soon] = columnOf(made, 'needs').groups.at(-1)?.cards ?? []
     expect(cardWords(soon as BoardCard, { project: 'shop', led: false, unread: false }, NOW)).toBe(
-      'Task soon. shop. Needs you, or goes on at 4:00 pm: Which soon? Since Dec 22 at 3:00 pm',
+      'Task soon. shop. Needs you, or goes on at 4:00 pm: Which soon? Last activity on Dec 22 at 3:00 pm',
     )
   })
 
@@ -204,7 +204,7 @@ describe('whose turn it is', () => {
       task('looked', stands('works', { waitsFor: 'bot', what: 'Vecdo Bot looks at what it asks', detail: 'Which?' })),
     ])
     expect(groupsOf(made, 'works')).toEqual({ works: ['writes'], looks: ['looked'], next: ['soon'] })
-    expect(linesOf(made, 'works')).toEqual([null, 'Which?', null])
+    expect(linesOf(made, 'works')).toEqual([null, null, 'Which?'])
     // So the name of the column moves only for the first.
     expect(hasWork(columnOf(made, 'works'))).toBe(true)
   })
@@ -249,13 +249,12 @@ describe('what a card says', () => {
     expect(linesOf(made, 'watches')).toEqual([null])
   })
 
-  test('when it goes on, the next one first, and once above those that go on together', () => {
+  test('when it goes on, and once above those that go on together', () => {
     const at = (hour: number) => new Date(2026, 11, 30, hour, 0).getTime()
     const limit = (id: string, until: number) =>
       task(id, stands('watches', { waitsFor: 'limit', what: 'At its limit', until, at: NOW }))
     const apart = board([limit('late', at(22)), limit('early', at(17))])
-    expect(groupsOf(apart, 'watches')).toEqual({ limit: ['early', 'late'] })
-    expect(linesOf(apart, 'watches')).toEqual(['Goes on at 5:00 pm', 'Goes on at 10:00 pm'])
+    expect(linesOf(apart, 'watches')).toEqual(['Goes on at 10:00 pm', 'Goes on at 5:00 pm'])
 
     const together = board([limit('a', at(17)), limit('b', at(17))])
     expect(columnOf(together, 'watches').groups[0]?.says).toBe('Goes on at 5:00 pm')
@@ -270,9 +269,9 @@ describe('what a card says', () => {
       task('over', looks('Look at the logs', at(14))),
     ])
     expect(linesOf(later, 'watches')).toEqual([
-      'Look at the logs',
       'Looks again at 5:00 pm',
       'Looks again at 6:00 pm · Count the carts',
+      'Look at the logs',
     ])
   })
 
@@ -321,21 +320,90 @@ describe('what a card says to who hears the screen', () => {
       [
         ...['Task green', 'shop', 'Watching'],
         'Pull request #12 · Checks passed, not merged yet · since 2:00 pm',
-        ...['Pull request #13 · A draft · since 2:00 pm', 'Since 3:00 pm', 'Led by Vecdo Bot', 'Unread'],
+        ...['Pull request #13 · A draft · since 2:00 pm', 'Last activity at 3:00 pm', 'Led by Vecdo Bot', 'Unread'],
       ].join('. '),
     )
-    expect(wordsOf(waits('asks', 'Which colour?'))).toBe('Task asks. shop. Needs you now: Which colour? Since 2:00 pm')
+    expect(wordsOf(waits('asks', 'Which colour?'))).toBe(
+      'Task asks. shop. Needs you now: Which colour? Last activity at 2:00 pm',
+    )
     expect(wordsOf(task('end', asking('Merge it?', NOW - 26 * HOUR, 3)))).toBe(
-      'Task end. shop. Needs you: Merge it? +2. Since Dec 29 at 1:00 pm',
+      'Task end. shop. Needs you: Merge it? +2. Last activity on Dec 29 at 1:00 pm',
     )
     expect(wordsOf(task('writes', stands('works', { at: NOW }), { status: 'running' }))).toBe(
-      'Task writes. shop. Working. Since 3:00 pm',
+      'Task writes. shop. Working. Last activity at 3:00 pm',
     )
   })
 
-  test('since when, with the day where that is not today', () => {
-    expect(sinceWords(NOW - HOUR, NOW)).toBe('Since 2:00 pm')
-    expect(sinceWords(NOW - 5 * DAY, NOW)).toBe('Since Dec 25 at 3:00 pm')
+  test('what its time is: when something last happened in its task, with the day where that is not today', () => {
+    expect(timeWords({ at: NOW - HOUR }, NOW)).toBe('Last activity at 2:00 pm')
+    expect(timeWords({ at: NOW - 5 * DAY }, NOW)).toBe('Last activity on Dec 25 at 3:00 pm')
+    // A step of a task that goes on has waited since then, whatever its task did meanwhile.
+    expect(timeWords({ at: NOW - HOUR, aside: 'step' }, NOW)).toBe('Since 2:00 pm')
+    expect(timeWords({ at: NOW - 5 * DAY, aside: 'question' }, NOW)).toBe('Since Dec 25 at 3:00 pm')
+  })
+})
+
+describe('the newest first, as the owner asked on 2027-01-02', () => {
+  const names = (made: Board, is: ColumnIs) => columnOf(made, is).groups.map((group) => group.is)
+  const watches = (id: string, waitsFor: TaskState['waitsFor'], at: number, more: About = {}) =>
+    task(id, stands('watches', { waitsFor, what: null, at }), more)
+
+  test('the cards of a group, all of them, by when something last happened in their tasks', () => {
+    const over = (n: number) => task(`over-${n}`, stands('done', { at: NOW - n * HOUR }))
+    const made = board([
+      ...[5, 2, 8, 1, 7, 3, 6, 4].map(over),
+      // It has stood like that for long, and its agent did something a moment ago, or it was let go on.
+      task('answered', stands('done', { at: NOW - 9 * HOUR }), { updatedAt: NOW - HOUR / 2 }),
+    ])
+    const { cards } = columnOf(made, 'done').groups[0] ?? { cards: [] }
+    expect(idsOf(cards)).toEqual(['answered', ...[1, 2, 3, 4, 5, 6, 7, 8].map((n) => `over-${n}`)])
+    // And that time stands on them.
+    expect(cards.slice(0, 2).map(({ at }) => at)).toEqual([NOW - HOUR / 2, NOW - HOUR])
+  })
+
+  test('the groups of a column by their newest card, and those of the same moment as before', () => {
+    const made = board([
+      watches('green', 'pull', NOW - 17 * HOUR, { pulls: [pull(1, 'green')] }),
+      watches('runs-1', 'command', NOW - HOUR / 4),
+      watches('runs-2', 'command', NOW - HOUR / 8),
+      watches('main', 'tasks', NOW - 15 * HOUR),
+      watches('later-1', 'time', NOW - 30 * HOUR),
+      watches('later-2', 'time', NOW - 7 * HOUR),
+      task('held', stands('paused', { at: NOW - 7 * HOUR })),
+    ])
+    expect(names(made, 'watches')).toEqual(['command', 'time', 'paused', 'tasks', 'green'])
+    expect(groupsOf(made, 'watches')).toMatchObject({ command: ['runs-2', 'runs-1'], time: ['later-2', 'later-1'] })
+  })
+
+  test('but an agent that waits is always first, and what does not wait for the user never above what does', () => {
+    const goes = { ...asking('Which link?', NOW), goesOn: { at: NOW + HOUR, turnId: 't', asks: [1] } }
+    const made = board([
+      task('red', stands('problem', { what: 'Failed', at: NOW })),
+      task('goes', goes),
+      task('step', stands('needs', { waitsFor: 'step', what: 'A step waits for your yes', at: NOW - 2 * HOUR })),
+      task('asks', asking('Which colour?', NOW - 3 * HOUR)),
+      waits('blocked', 'Which folder?', NOW - 4 * HOUR),
+    ])
+    expect(names(made, 'needs')).toEqual(['now', 'step', 'answer', 'goes', 'problem'])
+    // What agents work on has no name above it but that of the column, so it stands right under that.
+    const working = board([
+      task('soon', stands('works', { what: 'Goes on soon', at: NOW }), {
+        lined: { since: NOW, before: 1, waitsFor: 'turn' } as never,
+      }),
+      task('writes', stands('works', { at: NOW - 5 * HOUR }), { status: 'running' }),
+    ])
+    expect(names(working, 'works')).toEqual(['works', 'next'])
+  })
+
+  test('nothing moves while agents only write, and those of the same moment stay as they are', () => {
+    const working = (written: number) =>
+      board(
+        ['c', 'a', 'b'].map((id, n) =>
+          task(id, stands('works', { at: NOW - HOUR }), { status: 'running', lastSeq: n === 2 ? written : 1 }),
+        ),
+      )
+    expect(groupsOf(working(1), 'works')).toEqual({ works: ['c', 'a', 'b'] })
+    expect(groupsOf(working(500), 'works')).toEqual(groupsOf(working(1), 'works'))
   })
 })
 

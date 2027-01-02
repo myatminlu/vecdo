@@ -214,12 +214,10 @@ test('a task ends and can be stopped, also while a program that its agent left h
   onTestFinished(() => void vi.unstubAllEnvs())
   const accountId = await account('claude', 'one')
   const left: number[] = []
-  onTestFinished(() => {
-    for (const pid of left) if (isAlive(pid)) process.kill(pid, 'SIGKILL')
-  })
   const start = async (how: 'answers' | 'breaks') => {
     const { chat } = await newChat(client)
     const file = join(folder, how)
+    onTestFinished(() => rmSync(file, { force: true })) // what the agent left ends then
     const id = randomUUID()
     await client.request('turn.start', { id, chatId: chat.id, accountId, model: 'any', text: `leave ${how} ${file}` })
     const started = () => (existsSync(file) ? Number(readFileSync(file, 'utf8')) : 0)
@@ -242,10 +240,6 @@ test('Pause all ends with programs like the real ones too, and Resume all goes o
   vi.stubEnv('VECDO_RETRY_MS', '60000')
   onTestFinished(() => void vi.unstubAllEnvs())
   const accountId = await account('claude', 'one')
-  const left: number[] = []
-  onTestFinished(() => {
-    for (const pid of left) if (isAlive(pid)) process.kill(pid, 'SIGKILL')
-  })
   const slowly = { timeout: 60_000, interval: 50 }
   const start = async (text: string) => {
     const { chat } = await newChat(client)
@@ -256,10 +250,10 @@ test('Pause all ends with programs like the real ones too, and Resume all goes o
   const pidIn = async (file: string) => {
     const read = () => (existsSync(file) ? Number(readFileSync(file, 'utf8')) : 0)
     await vi.waitFor(() => expect(read()).toBeGreaterThan(0), slowly)
-    left.push(read())
     return read()
   }
   const [hangsIn, breaksIn] = [join(folder, 'hangs'), join(folder, 'breaks')]
+  onTestFinished(() => rmSync(breaksIn, { force: true })) // what the agent left ends then
   const [waits, hangs, breaks] = await Promise.all([
     // It has answered, and waits for its command in the background, like for the checks of a pull request.
     start('job 600000 gh pr checks 1 --watch'),

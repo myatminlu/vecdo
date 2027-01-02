@@ -276,7 +276,7 @@ interface Stage {
   problems: string[]
   gone: (...ids: string[]) => void
   opened: (id: string) => void
-  openId: string | null
+  openIds: readonly string[]
   /** What the list shows, like after a press on a filter. */
   shows: (one: Task) => boolean
   filter: (only: (one: Task) => boolean) => void
@@ -297,7 +297,7 @@ function List({ rows }: { rows: Task[] }) {
 
 /** All that has to do with choosing tasks, put together as in the window of the app. */
 function Window({ stage }: { stage: Stage }): ReactNode {
-  const { engine, selection, openId, opened } = stage
+  const { engine, selection, openIds, opened } = stage
   const tasks = useSyncExternalStore(engine.subscribe, engine.now)
   const [note, onNote] = useState<WindowNote | null>(null)
   const [shows, setShows] = useState(() => stage.shows)
@@ -308,9 +308,9 @@ function Window({ stage }: { stage: Stage }): ReactNode {
     selection.drop(ids)
   }
   const own = { client: engine.client, tasks, onProblem }
-  const goes = { onNote, onTaskGone, openId, onOpen: opened }
+  const goes = { onNote, onTaskGone, openIds, onOpen: opened }
   const manage = app.useManage({
-    ...{ ...own, ...goes, projects: [PROJECT], unreadTasks: [], seeingChatId: null },
+    ...{ ...own, ...goes, projects: [PROJECT], unreadTasks: [], seeing: [] },
     ...{ onMarkRead: () => {}, onMarkUnread: () => {}, onMarkAllRead: () => {}, onProjectGone: () => {} },
     ...{ onCleanUp: () => {}, onDelete: (one) => stage.many?.askDelete(one, []) },
   })
@@ -339,7 +339,7 @@ async function windowOf(tasks: Task[], { shows = isListed }: { shows?: (one: Tas
   const problems: string[] = []
   const [gone, opened] = [vi.fn(), vi.fn()]
   const stage: Stage = {
-    ...{ engine, selection, problems, gone, opened, openId: null, shows },
+    ...{ engine, selection, problems, gone, opened, openIds: [], shows },
     ...{ filter: () => {}, many: null },
   }
   const root = createRoot(document.body.appendChild(document.createElement('div')))

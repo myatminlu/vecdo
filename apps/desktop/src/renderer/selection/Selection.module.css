@@ -9,7 +9,7 @@
  */
 .line {
   --box-shown: 0;
-  --box-lead: visible;
+  --box-lead: initial;
   --box-room: 0px;
   position: relative;
   border-radius: var(--box-line-radius, 8px);
@@ -23,10 +23,11 @@
   --box-room: 20px;
 }
 
+/* Else it is as visible as its list, which can lie unseen under a chat. */
 .lead {
   flex: none;
   display: flex;
-  visibility: var(--box-lead, visible);
+  visibility: var(--box-lead, inherit);
 }
 
 /* Under what the row says itself, like that it is pointed at or on the screen. */

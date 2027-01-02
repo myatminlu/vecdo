@@ -101,7 +101,7 @@ export function useMany({
   onTaskGone,
   onNote,
   onProblem,
-  openId,
+  openIds,
   onOpen,
 }: {
   client: EngineClient
@@ -120,16 +120,16 @@ export function useMany({
   onTaskGone: (...workspaceIds: string[]) => void
   onNote: (note: WindowNote) => void
   onProblem: (problem: string) => void
-  /** The task on the screen, which Undo shows again. */
-  openId: string | null
+  /** The tasks on the screen, which Undo shows again. */
+  openIds: readonly string[]
   onOpen: (workspaceId: string) => void
 }): Many {
   const [doing, setDoing] = useState<Doing | null>(null)
   const [asking, setAsking] = useState<Asking | null>(null)
   const [menu, openMenu] = useState<Choosing | null>(null)
   const stopped = useRef(false)
-  const shown = useRef(openId)
-  shown.current = openId
+  const shown = useRef(openIds)
+  shown.current = openIds
   // All of it does nothing twice, however often it is asked for.
   const engine = useLasting(client)
 
@@ -272,7 +272,7 @@ export function useMany({
         (task) => task?.workspace.archivedAt !== null,
         (part) => engine.request('workspace.archiveMany', { tasks: part }),
       )
-      const open = done.find((id) => id === shown.current)
+      const open = shown.current.filter((id) => done.includes(id))
       onTaskGone(...done)
       const archived = among(these, done)
       const lost = archived.some((task) => losing.has(idOf(task)))
@@ -281,7 +281,7 @@ export function useMany({
         // Restoring shows a task, and before it was hidden.
         const again = among(all, back.done).filter(isHidden)
         if (again.length > 0) await manage.hideAgain(again)
-        if (open && back.done.includes(open)) onOpen(open)
+        for (const id of open) if (back.done.includes(id)) onOpen(id)
         return takenBack(back, all, undo)
       }
       const stayed = leftTasks(left, these)

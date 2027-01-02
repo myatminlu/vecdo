@@ -47,9 +47,9 @@ export const waits = (title: string, asks: string, more: About = {}) =>
     ...{ waitingFor: { decisionId: `d-${title}`, title: asks, category: 'question' } },
     ...more,
   })
-/** One that asks this at the end of its answer, and goes on at `until` with what its agent recommends. */
-export const goesOn = (title: string, asks: string, until: number, more: About = {}) =>
-  task(title, { ...asking(asks, NOW - HOUR), goesOn: { at: until, turnId: `t-${title}`, asks: [1] } }, more)
+/** One that asks this at the end of its answer, `since` then, and goes on at `until` with what its agent recommends. */
+export const goesOn = (title: string, asks: string, until: number, more: About = {}, since = NOW - HOUR) =>
+  task(title, { ...asking(asks, since), goesOn: { at: until, turnId: `t-${title}`, asks: [1] } }, more)
 export const works = (title: string, more: About = {}) =>
   task(title, stands('works', { at: NOW }), { status: 'running', ...more })
 export const over = (title: string, at = NOW, more: About = {}) => task(title, stands('done', { at }), more)

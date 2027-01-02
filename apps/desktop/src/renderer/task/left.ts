@@ -1,4 +1,4 @@
-import type { LeftItem, LeftOption, McpServer, StatusSection } from '@vecdo/protocol'
+import type { LeftItem, LeftOption, McpServer, StatusSection, TaskPull } from '@vecdo/protocol'
 import { bareUrl } from './markdown.ts'
 
 // What the card of what is left to the user does, without React, so that tests can check it. The owner asked on
@@ -499,4 +499,41 @@ export function messageIdOf(
   fresh: () => string,
 ): string {
   return kept?.message && kept.words === words ? kept.message : fresh()
+}
+
+const isDigit = (sign: string | undefined): boolean => sign !== undefined && sign >= '0' && sign <= '9'
+/** Whether a sign goes on with a name, like that of a repository before "#12". */
+const isOfName = (sign: string | undefined): boolean =>
+  sign !== undefined && (isDigit(sign) || sign.toLowerCase() !== sign.toUpperCase() || '/.-_'.includes(sign))
+
+/** Whether words have a name that ends with a number, whole: "#12" is none of "#128", and none of "shop-api#12". */
+function hasName(words: string, name: string): boolean {
+  for (let at = words.indexOf(name); at >= 0; at = words.indexOf(name, at + 1)) {
+    if (!isOfName(words[at - 1]) && !isDigit(words[at + name.length])) return true
+  }
+  return false
+}
+
+/** A pull request with its repository before its number, like "me/shop-api#12", and without the owner. */
+function longNames({ url, number }: TaskPull): string[] {
+  const [repo, owner] = url.split('/').slice(0, -2).toReversed()
+  return [`${owner}/${repo}#${number}`, `${repo}#${number}`]
+}
+
+/**
+ * The pull requests of the task that the words of a thing name, each as they call it: by its address, or by its number.
+ * Not where another repository stands before that, or where two of the task have the same one: nobody can tell which is
+ * meant then. Only what GitHub says of them is shown by that, and never whether a question is over.
+ */
+export function pullsIn(
+  { what, point, url }: Pick<CardItem, 'what' | 'point' | 'url'>,
+  pulls: readonly TaskPull[],
+): { pull: TaskPull; name: string }[] {
+  const words = `${what} ${point ?? ''}`
+  return pulls.flatMap((pull) => {
+    const number = `#${pull.number}`
+    const isOne = pulls.every((other) => other === pull || other.number !== pull.number)
+    const name = [...longNames(pull), ...(isOne ? [number] : [])].find((one) => hasName(words, one))
+    return name ? [{ pull, name }] : url === pull.url || hasName(words, pull.url) ? [{ pull, name: number }] : []
+  })
 }

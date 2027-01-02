@@ -645,3 +645,113 @@ test('answers picked and not sent before another message stay, named, with their
       .trim(),
   ).toBe('')
 })
+
+const MERGED = {
+  is: 'merged',
+  pulls: [{ name: '#128', state: 'merged', at: Date.now() - 3_600_000 }],
+  words: '',
+} as const
+const CLOSED = { is: 'closed', pulls: [{ ...MERGED.pulls[0], state: 'closed' }], words: '' } as const
+const TIME = /\d{1,2}:\d\d [ap]m/
+
+test('a card of which all is over is one quiet line with why, and its question can still be read', () => {
+  const props = (over: Props['over']): Props => ({
+    ...{ id: `over:${crypto.randomUUID()}`, left: deciderCard('Merge PR #128?'), text: '', open: true, answered: null },
+    ...{ source: 'decider', over },
+    onAnswers: async () => {
+      throw new Error('Nothing is sent')
+    },
+  })
+  const view = mount(card(props([MERGED])))
+  expect(view.text()).toMatch(/^#128 was merged (at|yesterday at) \d{1,2}:\d\d [ap]m\.\s*Nothing is asked any more\./)
+  expect(view.container.querySelector('textarea')).toBeNull()
+  expect(view.text()).not.toContain('Merge PR #128?')
+  click(button(view.container, 'Show'))
+  expect(view.text()).toContain('Merge PR #128?')
+  expect(view.container.querySelector('textarea')).toBeNull()
+
+  expect(mount(card(props([CLOSED]))).text()).toMatch(/^#128 was closed .*, without a merge\./)
+  // An older engine said only in words how it ended, and what they put away has no pull request.
+  const words = { is: 'merged', pulls: [], words: '#128 was merged at 10:40 am' } as const
+  expect(mount(card(props([words]))).text()).toMatch(/^#128 was merged at 10:40 am\.\s*Nothing is asked any more\./)
+  const away = { is: 'away', pulls: [], words: 'You put it away' } as const
+  expect(mount(card(props([away]))).text()).toMatch(/^You put it away\.\s*Nothing is asked any more\./)
+})
+
+test('of several things only what is still asked is asked and sent, also when one is over while it shows', async () => {
+  const sent: string[] = []
+  const id = `part:${crypto.randomUUID()}`
+  const props = (over?: Props['over']): Props => ({
+    ...{ id, left: deciderCard('Merge PR #128?', 'Buy GitHub Pro?', 'Which colour?'), text: '', open: true },
+    ...{ answered: null, source: 'decider', over, at: new Date(2026, 11, 27, 9, 40).getTime() },
+    onAnswers: async (words: string) => void sent.push(words),
+  })
+  const view = mount(card(props()))
+  expect(view.text()).toContain('Merge PR #128?')
+  expect(view.text()).toMatch(/Asked on Dec 27.* at 9:40 am/)
+  expect(view.container.all().filter((element) => element.hasAttribute('data-dot'))).toHaveLength(3)
+  // It goes in while the user looks at it.
+  view.render(card(props([MERGED, null, null])))
+  expect(view.text()).toMatch(/#128 was merged/)
+  expect(view.text()).not.toContain('Merge PR #128?')
+  expect(view.text()).toContain('Buy GitHub Pro?')
+  const dots = view.container.all().filter((element) => element.hasAttribute('data-dot'))
+  expect(dots.map((one) => one.getAttribute('aria-label'))).toEqual([
+    '1. Buy GitHub Pro?. Shown now',
+    '2. Which colour?. No answer yet',
+  ])
+  type(view.container, 'No')
+  enter(view.container)
+  expect(view.text()).toContain('Which colour?')
+  type(view.container, 'Blue')
+  enter(view.container)
+  await settle()
+  expect(sent).toEqual(['Buy GitHub Pro? — No\nWhich colour? — Blue'])
+})
+
+test('a card says what GitHub knows of the pull request it names, and how old that is, where it asks something else too', () => {
+  const at = Date.now() - 2 * 3_600_000
+  const pull = (more: object) => ({
+    ...{ number: 128, url: 'https://github.com/me/shop/pull/128', title: 'It', is: 'green', at, ...more },
+  })
+  const props = (...pulls: object[]): Props => ({
+    ...{
+      id: `old:${crypto.randomUUID()}`,
+      left: deciderCard('Merge PR #128 and change the database tonight?'),
+      text: '',
+    },
+    ...{ open: true, answered: null, source: 'decider', pulls: pulls as never, onAnswers: async () => {} },
+  })
+  const fresh = mount(card(props(pull({})))).text()
+  expect(fresh).not.toMatch(/GitHub has not answered|was merged/)
+  const old = mount(card(props(pull({ asOf: at })))).text()
+  expect(old).toMatch(/GitHub has not answered since (yesterday at )?\d{1,2}:\d\d [ap]m, so this may be old\./)
+  expect(old).toMatch(TIME)
+  const merged = mount(
+    card(props(pull({ is: 'merged' }), pull({ number: 12, is: 'closed', url: 'x/me/shop/pull/12' }))),
+  )
+  expect(merged.text()).toMatch(/#128 was merged/)
+  expect(merged.text()).not.toMatch(/#12 was/)
+  // It is still asked, with a field for the answer.
+  expect(merged.text()).toContain('change the database tonight?')
+  expect(field(merged.container)).not.toBeNull()
+})
+
+test('a card that the user answered in the chat of Vecdo Bot says so, with their words', () => {
+  const at = Date.now() - 60_000
+  const view = mount(
+    card({
+      ...{
+        id: `bot:${crypto.randomUUID()}`,
+        left: deciderCard('Merge PR #128?'),
+        text: '',
+        open: false,
+        answered: null,
+      },
+      ...{ source: 'decider', replyId: crypto.randomUUID(), elsewhere: { at, text: 'ထည့်မယ်' } },
+      onAnswers: async () => {},
+    }),
+  )
+  expect(view.text()).toMatch(/^You wrote to it in the chat of Vecdo Bot .*:\s*“ထည့်မယ်”/)
+  expect(view.container.querySelector('textarea')).toBeNull()
+})

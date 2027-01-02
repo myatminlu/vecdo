@@ -41,6 +41,8 @@ const NO_TOOL: Does[] = [
   ...(['bot.cards', 'bot.leaveCard'] as const),
   // Of an app by itself, once after an update. When the user wants it on or off, that is `settings.set`.
   ...(['permission.begin', 'permission.told'] as const),
+  // Their app says that they do something in it. Nobody else can say that, and nobody wants it of the bot.
+  'user.here',
 ]
 /** What only the user does: a sign-in, a password, a key and its budget, a device, their own terminal and the last way back. */
 const THEIRS: Does[] = [

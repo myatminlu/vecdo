@@ -132,7 +132,7 @@ test('what the engine refuses comes back with its files, also with one that stay
   const { engine, key } = prices()
   const { press, composer, holder, problem } = await shown(engine, 'Prices')
   const list = { id: crypto.randomUUID(), name: 'prices.csv', mediaType: 'text/csv', data: 'MSwy' }
-  keepFile({ ...list, size: 3, preview: null, from: null, thumb: null })
+  keepFile({ ...list, size: 3, from: null, thumb: null })
   // Too large for a message: its agent reads it where it is.
   const film: SharedFolder = {
     ...{ path: '/Users/me/match.mov', name: 'match.mov', file: true, files: 1, bytes: 2 ** 30, more: false },

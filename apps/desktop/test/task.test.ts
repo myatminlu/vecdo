@@ -786,7 +786,7 @@ test('a message says when it was sent', () => {
   expect(sentAt(new Date(2026, 11, 5, 21, 30).getTime(), now)).toBe('Dec 5, 9:30 pm')
 })
 
-test('files of a message: pictures get a preview, and each says how large it is', async () => {
+test('files of a message are sent with their bytes, and each says how large it is', async () => {
   const picture = new File([new Uint8Array([137, 80, 78, 71])], 'shot.png', { type: 'image/png' })
   const notes = new File(['hello'], 'notes.txt', { type: 'text/plain' })
   const drafts = [await draftOf(picture), await draftOf(notes)]
@@ -794,8 +794,6 @@ test('files of a message: pictures get a preview, and each says how large it is'
     ['shot.png', 'image/png', 4, 'iVBORw=='],
     ['notes.txt', 'text/plain', 5, 'aGVsbG8='],
   ])
-  expect(drafts[0]?.preview).toBe('data:image/png;base64,iVBORw==')
-  expect(drafts[1]?.preview).toBeNull()
   expect(uploadsOf(drafts)[0]).toEqual({
     id: drafts[0]?.id,
     name: 'shot.png',

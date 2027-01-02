@@ -85,6 +85,7 @@ import {
   waitsWords,
   wentOnText,
   wholeCents,
+  withoutTaskLinks,
   wokeLine,
   wokeTasks,
 } from '@vecdo/protocol'
@@ -885,6 +886,10 @@ export class Transcript {
           `\n${event.about ? `${dim(describeAbout(event.about))}\n` : ''}${event.quote ? `${dim(replyLine(event.quote))}\n` : ''}${event.byDecider ? `${dim('The Decider, in your place:')}\n` : ''}${event.byVecdo ? `${dim('Vecdo, while you were away:')}\n` : ''}${event.fromPhone ? `${dim(FROM_PHONE)}\n` : ''}${bold(`> ${event.text}`)}\n${dim([this.#name(event.accountId), event.model, event.effort].filter(Boolean).join(', '))}\n`,
         )
         break
+      // One of several answers of Vecdo Bot, each for its own message.
+      case 'answer.begins':
+        if (!event.alone) this.#line(`\n${dim(event.to.map(replyLine).join('\n'))}`)
+        break
       case 'text.delta':
         this.#said += event.text
         this.#showSaid(false)
@@ -1158,7 +1163,7 @@ export function printDecision(decision: Decision): void {
   for (const line of botWords(decision)) console.log(dim(line))
   // What the agent says its command does, before the command.
   if (about) console.log(about)
-  if (detail) console.log(dim(detail))
+  if (detail) console.log(dim(withoutTaskLinks(detail)))
   if (decision.tried) console.log(dim(triedLine(decision.tried)))
   for (const [n, { label, description, picture }] of options.entries()) {
     console.log(`  ${n + 1}  ${label}${description ? dim(`  ${description}`) : ''}`)

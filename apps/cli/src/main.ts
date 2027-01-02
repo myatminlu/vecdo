@@ -1584,7 +1584,8 @@ async function main([name, ...args]: string[]): Promise<void> {
   const isInteractive = process.stdin.isTTY && process.stdout.isTTY
   if (options.help || (name === undefined && !isInteractive)) return console.log(HELP)
   if (name === 'quit') {
-    return console.log((await stopEngine()) ? 'The engine is stopped.' : 'The engine was not running.')
+    const isStopped = await stopEngine(undefined, undefined, { forGood: true })
+    return console.log(isStopped ? 'The engine is stopped.' : 'The engine was not running.')
   }
   const command = name && Object.hasOwn(commands, name) ? commands[name] : undefined
   if (name && !command) throw new Error(`Unknown command "${name}". See: vecdo --help`)

@@ -106,7 +106,8 @@ export function VecdoBotPage({
     setProblem(null)
     client.request('bot.lend', { accountId, until: null }).catch((error: unknown) => setProblem(messageOf(error)))
   }
-  const picker = botPicker({ bot, accounts: data.accounts, settings }, (worksOn) => void change({ worksOn }), {
+  const chosen = { bot, accounts: data.accounts, chats: data.chats, settings }
+  const picker = botPicker(chosen, (worksOn) => void change({ worksOn }), {
     onOrder: (order, chosen) => void set(chosen ? { menuModels: order } : { modelOrder: order }),
     ...(connecting ? { onAddAccount: () => connecting.openAccounts(true) } : {}),
   })
@@ -240,7 +241,7 @@ export function VecdoBotPage({
             wrap
             detail={
               choiceNotes(bot, data.chats, data.allAccounts).join(' ') ||
-              'The default account, model and effort of the bot itself, not of its tasks: an Opus of a Claude account that you tick, never an API key. Change it any time, here, beside its chat or in its message box. It counts from its next turn. Left to Vecdo, it is the account with the most left.'
+              'The account, model and effort of Vecdo Bot itself. Your tasks keep their own accounts.'
             }
             control={<WorksOn own={own} picker={picker} />}
           />

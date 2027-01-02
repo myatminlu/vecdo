@@ -93,19 +93,6 @@
   width: 100%;
 }
 
-/* What needs the user, for a moment after they asked for it above the message box. */
-.lit {
-  border-radius: 10px;
-  animation: lit 1.6s ease-out;
-}
-
-@keyframes lit {
-  0%,
-  35% {
-    background: color-mix(in srgb, var(--status-waiting) 14%, transparent);
-  }
-}
-
 /* While it is stopped, over the chat only. */
 .banner {
   composes: meta from "../type.module.css";

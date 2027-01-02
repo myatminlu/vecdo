@@ -1,5 +1,6 @@
 import { type KeyboardEvent, type Ref, useEffect, useImperativeHandle, useLayoutEffect, useRef } from 'react'
 import { bridge } from '../engine.ts'
+import { isInFront } from '../parts/pane.ts'
 import type { Added } from './adding.ts'
 import {
   type Chip,
@@ -31,10 +32,13 @@ import {
  * Puts the cursor into the composer of the screen, at the end of its words, or with `end: false` where it was last: into
  * its box of words, or where there is none, into the field of the answer to a question, which stands in for it then. In
  * the chat of Vecdo Bot both are there, and what is written to the bot never goes into the answer to the question of a
- * task.
+ * task. Two chats can be on the screen: `within` is the one that is meant, else it is the one in front (pane.ts), and
+ * never the other one where that has no box.
  */
-export function focusComposer(end = true): void {
-  const all = [...document.querySelectorAll<HTMLElement>('[data-composer]')]
+export function focusComposer(end = true, within: Element | null = null): void {
+  const all = [...(within ?? document).querySelectorAll<HTMLElement>('[data-composer]')].filter(
+    (one) => within !== null || isInFront(one),
+  )
   const box = all.find((one) => !(one instanceof HTMLTextAreaElement)) ?? all[0]
   if (box instanceof HTMLTextAreaElement) {
     box.focus()

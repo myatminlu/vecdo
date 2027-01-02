@@ -351,6 +351,50 @@ test('The way back says what came since the end last showed, and shows when ther
   expect(wayBackShows({ ...near, end: 'far' }, 0, false)).toBe(true)
 })
 
+test('They have left the chat alone until they move it, press or type in it, or ask for a place of it', () => {
+  const { end, box, size, comes, look, turns, presses } = chat()
+  const field = box.appendChild(document.createElement('input'))
+  const did = (...all: (() => void)[]) =>
+    all.map((does) => {
+      const isAlone = end.leftAlone()
+      does()
+      return !isAlone()
+    })
+  const gets = (height: number) => {
+    size.box = height
+    look()
+  }
+  // What comes, a lower box and what they write to its agent are nothing that they do with the chat.
+  const others = [() => comes(60), () => gets(500), () => presses('a')]
+  expect(did(...others)).toEqual(others.map(() => false))
+  const theirs = [
+    () => turns(-90),
+    () => presses('PageUp'),
+    () => presses('a', field),
+    () => void box.dispatchEvent(new Event('pointerdown')),
+    () => act(() => end.leave()),
+    () => act(() => end.follow()),
+  ]
+  expect(did(...theirs)).toEqual(theirs.map(() => true))
+})
+
+test('Who does not go to what they asked for stays where they are, and the chat goes on only from its end', () => {
+  const { end, comes, goes, below } = chat()
+  act(() => end.leave())
+  act(() => end.stay())
+  comes(60)
+  expect(below()).toBe(0)
+  act(() => end.leave())
+  comes(60)
+  act(() => end.stay())
+  comes(60)
+  expect(below()).toBe(120)
+  goes(-30)
+  act(() => end.stay())
+  comes(60)
+  expect(below()).toBe(210)
+})
+
 test('What they asked for further up is not left for what comes', () => {
   const { box, end, comes, goes } = chat()
   act(() => end.leave())

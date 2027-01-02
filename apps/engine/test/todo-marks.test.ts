@@ -1,3 +1,4 @@
+import { taskLink } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import { type Mark, readStep } from '../src/todo-marks.ts'
 import { readTodo } from '../src/vecdo-bot-board.ts'
@@ -32,6 +33,23 @@ test('each form of a mark is read, whatever its capitals, and what waits is not 
   // The words of the step stay as they are, also with brackets of their own.
   expect(readStep('Docs (short) (waits: owner)')).toMatchObject({ plain: 'Docs (short)', text: 'Docs (short)' })
   expect(readStep('စာရေး (အတို) (waits: #3)')).toMatchObject({ plain: 'စာရေး (အတို)', mark: pull(3) })
+})
+
+test('a step that names one task by a link, as the bot does in its answers, is a step of that one', () => {
+  const header = taskLink('Header', 'a1b2c3d4')
+  const read = { plain: 'Check Header', text: 'Check Header (a1b2c3d4)', task: 'a1b2c3d4', mark: null, unknown: null }
+  expect(readStep(`Check ${header}`)).toEqual(read)
+  expect(readStep(`Check ${header} (waits: owner)`)).toEqual({ ...read, mark: { is: 'owner' } })
+  expect(readStep(`Check ${header} and ${header}`)).toMatchObject({
+    plain: 'Check Header and Header',
+    task: 'a1b2c3d4',
+  })
+  // Its id behind it counts first, and of two nobody can tell whose step it is.
+  expect(readStep(`Check ${header} (b2c3d4e5)`)).toMatchObject({ plain: 'Check Header', task: 'b2c3d4e5' })
+  expect(readStep(`Compare ${header} with ${taskLink('Footer', 'b2c3d4e5')}`)).toEqual({
+    ...{ plain: 'Compare Header with Footer', text: 'Compare Header with Footer' },
+    ...{ task: null, mark: null, unknown: null },
+  })
 })
 
 test('the id of the task and the mark stand in any order, and each is read once', () => {

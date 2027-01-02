@@ -35,7 +35,7 @@ function ManageHarness({
     projects,
     tasks: [],
     unreadTasks,
-    seeingChatId: null,
+    seeing: [],
     onMarkRead,
     onMarkUnread,
     onMarkAllRead,
@@ -168,9 +168,10 @@ test('Sidebar marks unread finished tasks, shows collapsed project badges, and f
         tasks,
         route: { kind: 'task', workspaceId: seenWhileOpen.workspace.id },
         macOS: true,
-        seeingChatId: seenWhileOpen.chat.id,
+        seeing: [seenWhileOpen.chat.id],
         onMarkAllRead,
         onRoute: () => {},
+        onOpenBeside: () => {},
         onAddProject: () => {},
         onSearch: () => {},
         onKeepIdea: () => {},
@@ -422,6 +423,7 @@ test('Shell holds keptUnread using live lastSeq when row menu opened before a ne
       if (
         method === 'decision.list' ||
         method === 'automation.list' ||
+        method === 'followup.list' ||
         method === 'idea.list' ||
         method === 'preference.list' ||
         method === 'skill.list' ||

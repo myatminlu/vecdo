@@ -8,6 +8,7 @@
 //   pnpm --filter @vecdo/desktop browser-test            # a small window in a corner of the screen, without the focus
 //   pnpm --filter @vecdo/desktop browser-test --hidden   # the window stays hidden, like one that the user closed
 //   pnpm --filter @vecdo/desktop browser-test --sign-ins # only what sites see of the browser, and sign-ins; hidden
+//   pnpm --filter @vecdo/desktop browser-test --rests    # only which pages rest and which stay; hidden
 //
 // It needs no data of Vecdo and keeps its storage in a temporary folder, which it removes. It ends with 1 and says what
 // failed when something does.
@@ -18,7 +19,8 @@ import { join } from 'node:path'
 import { app, BrowserWindow, nativeImage, screen } from 'electron'
 
 const onlySignIns = process.argv.includes('--sign-ins')
-const hidden = onlySignIns || process.argv.includes('--hidden')
+const onlyRests = process.argv.includes('--rests')
+const hidden = onlySignIns || onlyRests || process.argv.includes('--hidden')
 // No keychain of this computer: Chromium would ask it for the key of its cookies, and macOS could show a dialog.
 app.commandLine.appendSwitch('use-mock-keychain')
 // What earlier runs left: Chromium writes into its folder until the app has ended, so each run removes the folders of
@@ -66,6 +68,29 @@ const PRESSED = `<!doctype html><title>Pressed</title><style>body > * { position
 <button id="far" style="top: 4000px">Far</button>
 <script>window.got = []; addEventListener('click', (event) => window.got.push(event.target.id), true)</script>`
 
+/** A long page that shows what it is about a moment after it loaded, like an app that fetches it, and keeps a note. */
+const LONG = `<!doctype html><title>Long</title><body><input id="field">
+<button onclick="window.pressed = true">Press</button>
+<script>sessionStorage.visits = Number(sessionStorage.visits ?? 0) + 1
+setTimeout(() => { document.body.append(Object.assign(document.createElement('div'), { style: 'height: 6000px' })) }, 200)
+if (location.pathname === '/long/unsaved') onbeforeunload = () => 'There is something that you did not save'</script>`
+
+/** An order in two steps, the first of which goes away, with a list and an editor that the page made itself. */
+const ORDER = `<!doctype html><title>Order</title>
+<form id="first"><input id="who" aria-label="Name"><select id="size" aria-label="Size"><option>S<option>M</select></form>
+<ul role="listbox"><li role="option" tabindex="0" onclick="window.colour = 'Red'">Red</li></ul>
+<div id="note" contenteditable="true" aria-label="Note"></div>
+<button onclick="window.step = who.value; first.remove()">Next</button><button onclick="window.menu = true">Menu</button>
+<a href="/long" onclick="sessionStorage.wrote = who.value">Long</a>
+<canvas style="position: absolute; left: 10px; top: 300px; touch-action: none" width="200" height="100"></canvas>
+<script>window.keys = ''
+addEventListener('keydown', ({ key }) => (window.keys += key))
+note.addEventListener('beforeinput', (event) => { event.preventDefault(); window.noted = event.data })
+window.drawn = 0
+const plan = document.querySelector('canvas')
+plan.addEventListener('pointermove', () => window.drawn++)
+plan.addEventListener('click', () => (window.corner = 'set'))</script>`
+
 /** A page of an agent that wants the keys, as the chat and the panel show it in a frame. */
 const WANTS_KEYS = `<!doctype html><body style="margin: 0"><input id="field" style="width: 100%; height: 100px">
 <script>setInterval(() => document.getElementById('field').focus(), 50)</script>`
@@ -81,6 +106,23 @@ document.querySelector('iframe').src = location.origin.replace('127.0.0.1', 'loc
 /** The window of a sign-in: it tells the site that it is done, and closes itself. */
 const SIGN_IN = `<!doctype html><title>Sign in</title><script>
 opener?.postMessage('signed in', '*'); setTimeout(() => close(), 700)</script>`
+
+/** A site that asks the user to sign in in a window of another site, which stays until they are done there. */
+const ASKS = `<!doctype html><title>Asks</title>
+<button style="position: absolute; left: 10px; top: 10px; width: 100px; height: 30px"
+onclick="open(location.origin.replace('127.0.0.1', 'localhost') + '/green', 'login', 'width=480,height=600')">Sign in</button>`
+
+/** A page that has something picked in a frame, which is gone right after that, and that frame, also of another site. */
+const PICKS = (site) => `<!doctype html><title>Picks</title><style>body { margin: 0 }</style>
+<iframe style="width: 200px; height: 60px; border: 0" src="${site}/picker"></iframe>
+<script>onmessage = ({ data }) => { document.querySelector('iframe').remove(); window.file = data }</script>`
+const PICKER = `<!doctype html><button onclick="parent.postMessage('a.txt', '*')">Pick a file</button>`
+
+/** A page with a service worker that goes on as long as the page is there, like one that stands in for an API in tests. */
+const MOCKED = `<!doctype html><title>Mocked</title><script>
+navigator.serviceWorker.register('/service.js')
+navigator.serviceWorker.ready.then(({ active }) => setInterval(() => active.postMessage('I am here'), 300))
+</script>`
 
 /** What a browser says of itself, in a page, in a frame of another site and in the workers. */
 const NAMES = `<!doctype html><title>Names</title><script>
@@ -102,12 +144,33 @@ const WORKER =
 
 /** The names of the browser in what it asked of the server. */
 const asked = new Set()
+/** How often the page was asked for that leads to another site from the second time on, like once a session is over. */
+let led = 0
+/** And that one of which nothing is there any more. */
+let asksOnce = 0
 const server = createServer((request, response) => {
   asked.add(request.headers['user-agent'])
-  response.setHeader('content-type', request.url === '/worker.js' ? 'text/javascript' : 'text/html')
+  response.setHeader('content-type', request.url.endsWith('.js') ? 'text/javascript' : 'text/html')
   if (request.url === '/worker.js') return response.end(WORKER)
   if (request.url === '/site') return response.end(SITE)
   if (request.url === '/sign-in') return response.end(SIGN_IN)
+  if (request.url === '/asks') return response.end(ASKS)
+  if (request.url === '/picks') return response.end(PICKS(''))
+  if (request.url === '/picks-elsewhere') return response.end(PICKS(`http://localhost:${server.address().port}`))
+  if (request.url === '/picker') return response.end(PICKER)
+  if (request.url === '/mocked') return response.end(MOCKED)
+  if (request.url === '/service.js') return response.end('onmessage = () => {}')
+  if (request.url === '/once' && asksOnce++ > 0) {
+    response.writeHead(204)
+    return response.end()
+  }
+  if (request.url === '/form')
+    return response.end('<!doctype html><title>Form</title><form method="post" action="/sent"></form>')
+  if (request.url === '/sent') return response.end(`<!doctype html><title>${request.method}</title>`)
+  if (request.url === '/leads' && led++ > 0) {
+    response.writeHead(302, { location: `http://localhost:${server.address().port}/green` })
+    return response.end()
+  }
   if (request.url === '/frame') return response.end(SITE.slice(0, SITE.indexOf('<a ')))
   if (request.url === '/names') return response.end(NAMES)
   if (request.url === '/name') return response.end("<script>parent.postMessage(navigator.userAgent, '*')</script>")
@@ -116,6 +179,8 @@ const server = createServer((request, response) => {
     return response.end('a file')
   }
   if (request.url === '/pressed') return response.end(PRESSED)
+  if (request.url.startsWith('/long')) return response.end(LONG)
+  if (request.url === '/order') return response.end(ORDER)
   if (request.url === '/wants-keys') return response.end(WANTS_KEYS)
   const page = request.url === '/green' ? PAGE('rgb(0,200,0)', 'Green') : PAGE('rgb(230,0,0)', 'Red')
   response.end(request.url === '/busy' ? page.replace('<body>', `<body>${BUSY}`) : page)
@@ -148,7 +213,7 @@ function colours(reply) {
 /** Waits until something is so, which takes longer while the computer is busy. */
 async function until(isSo, timeoutMs = 15_000) {
   const end = Date.now() + timeoutMs
-  while (!isSo() && Date.now() < end) await wait(50)
+  while (!(await isSo()) && Date.now() < end) await wait(50)
   return isSo()
 }
 
@@ -188,6 +253,7 @@ async function run() {
     window.setIgnoreMouseEvents(true)
   }
   if (onlySignIns) return signIns(window, base)
+  if (onlyRests) return rests(base)
   const browsers = new Browsers(window)
   const agent = (tab, command) => runForAgent(browsers, tab, command)
   const width = async (tab) => {
@@ -425,23 +491,25 @@ async function run() {
   browsers.closeAll()
   await signIns(window, base)
   await frames(base)
+  await rests(base)
   window.destroy()
 }
 
+/** The window of Vecdo, which would hear of the pages that a page opens: here it only keeps what it heard. */
+const listening = (window, heard) => ({
+  ...{ contentView: window.contentView, isDestroyed: () => false, isFocused: () => false },
+  getContentSize: () => window.getContentSize(),
+  webContents: {
+    send: (name, ...args) => name !== 'vecdo:browser-state' && heard.push([name.slice(14), ...args]),
+    getZoomFactor: () => 1,
+    focus() {},
+  },
+})
+
 /** What a site sees of the browser, and the pages that it opens itself. */
 async function signIns(window, base) {
-  // The window of Vecdo would hear of them: here it only keeps what it heard.
   const heard = []
-  const told = {
-    ...{ contentView: window.contentView, isDestroyed: () => false, isFocused: () => false },
-    getContentSize: () => window.getContentSize(),
-    webContents: {
-      send: (name, ...args) => name !== 'vecdo:browser-state' && heard.push([name.slice(14), ...args]),
-      getZoomFactor: () => 1,
-      focus() {},
-    },
-  }
-  const browsers = new Browsers(told)
+  const browsers = new Browsers(listening(window, heard))
   const inPage = (tab, code) => browsers.existing(tab).executeJavaScript(code, true)
 
   await runForAgent(browsers, 'names', { action: 'open', url: `${base}/names` })
@@ -552,6 +620,262 @@ async function frames(base) {
   await webContents.debugger.sendCommand('Input.insertText', { text: 'made up' })
   const written = await webContents.mainFrame.frames[0].executeJavaScript('field.value')
   check('it gets them once the user presses in it', written === 'made up', written)
+  window.destroy()
+}
+
+/** Pages that nobody uses rest: their programs end, and they come back as they were. In the app this takes 4 hours. */
+async function rests(base) {
+  const REST = 2_500
+  const heard = []
+  // Never shown, but one that may have the keys, unlike that of the other checks.
+  const window = new BrowserWindow({ width: 620, height: 460, show: false })
+  await window.loadURL('data:text/html,<input>')
+  const browsers = new Browsers(listening(window, heard), { restMs: REST, restLookMs: 250 })
+  const agent = (tab, command) => runForAgent(browsers, tab, command)
+  const inPage = (tab, script) => browsers.existing(tab).executeJavaScript(script)
+  const program = (tab) => browsers.existing(tab).getOSProcessId()
+  const PANEL = { x: 10, y: 10, width: 500, height: 400 }
+
+  // What the user does, as the DevTools protocol and Electron do it for them here, because the page is hidden.
+  const tell = (tab, method, params) => browsers.existing(tab).debugger.sendCommand(method, params)
+  const mouse = async (tab, ...does) => {
+    for (const [type, x, y, button = 'left'] of does)
+      await tell(tab, 'Input.dispatchMouseEvent', {
+        ...{ type, x, y, button, clickCount: type === 'mouseMoved' ? 0 : 1 },
+        buttons: button === 'none' || type === 'mouseReleased' ? 0 : 1,
+      })
+  }
+  const press = (tab, x, y) => mouse(tab, ['mousePressed', x, y], ['mouseReleased', x, y])
+  const finger = async (tab, y) => {
+    const touch = (type, ...touchPoints) => tell(tab, 'Input.dispatchTouchEvent', { type, touchPoints })
+    await touch('touchStart', { x: 50, y })
+    for (const step of [1, 2, 3, 4, 5]) await touch('touchMove', { x: 50 + step * 4, y: y - step * 15 })
+    await touch('touchEnd')
+  }
+  const key = (tab, keyCode) => {
+    for (const type of ['keyDown', 'keyUp']) browsers.existing(tab).sendInputEvent({ type, keyCode })
+  }
+  const open = (tab, path) => agent(tab, { action: 'open', url: new URL(path, base).href })
+  const script = (tab, code) => agent(tab, { action: 'run', script: code })
+  /** What an agent does in a page: the element by its name, and what it writes there, or a click on it. Or it is a key. */
+  const acts =
+    (...does) =>
+    async (tab) => {
+      for (const [name, words] of does) {
+        const line = (await agent(tab, { action: 'look' })).text.split('\n').find((one) => one.includes(`"${name}"`))
+        const ref = line?.match(/\[(e\d+)\]/)?.[1]
+        if (name.length === 1) await agent(tab, { action: 'press', key: name })
+        else if (words === undefined) await agent(tab, { action: 'click', ref })
+        else await agent(tab, { action: 'type', ref, text: words, submit: false })
+      }
+    }
+  const nothing = async () => {}
+
+  /** What holds a page: where that is, what is done in it, and what stands there then. */
+  const STAYS = [
+    ['an agent chose in a list', '/order', acts(['Size', 'M']), 'size.value', 'M'],
+    ['an agent wrote in a step that is gone', '/order', acts(['Name', 'Aye'], ['Next']), 'window.step', 'Aye'],
+    ['a part of its own list was chosen', '/order', acts(['Red']), 'window.colour', 'Red'],
+    ['its own editor took what an agent wrote', '/order', acts(['Note', 'Ring']), 'window.noted', 'Ring'],
+    ['a key of an agent did something', '/order', acts(['b']), 'window.keys[0]', 'b'],
+    ['a script of an agent filled in a field', '/order', (tab) => script(tab, "who.value = 'Aye'"), 'who.value', 'Aye'],
+    [
+      'a script of an agent filled in a step and pressed Next',
+      '/order',
+      (tab) => script(tab, "who.value = 'Aye'; document.querySelector('button').click()"),
+      'window.step',
+      'Aye',
+    ],
+    [
+      'the mouse drew',
+      '/order',
+      (tab) => mouse(tab, ['mousePressed', 50, 390], ['mouseMoved', 70, 360], ['mouseReleased', 90, 340]),
+      'window.drawn > 0',
+      true,
+    ],
+    ['a finger drew', '/order', (tab) => finger(tab, 390), 'window.drawn > 0', true],
+    ['a corner of a plan was set with a click', '/order', (tab) => press(tab, 50, 390), 'window.corner', 'set'],
+    ['the user pressed a letter, without a field', '/order', (tab) => key(tab, 'a'), 'window.keys[0]', 'a'],
+    ...['/picks', '/picks-elsewhere'].map((path) => [
+      `something was picked in a frame ${path === '/picks' ? '' : 'of another site '}that has closed since`,
+      path,
+      (tab) => press(tab, 40, 20),
+      'window.file',
+      'a.txt',
+    ]),
+    [
+      'there is the answer to what was sent',
+      '/form',
+      (tab) => script(tab, 'document.forms[0].submit()'),
+      'document.title',
+      'POST',
+    ],
+    [
+      // On a site of its own, because such a worker holds all pages of its site.
+      'pages of its site share a worker',
+      `${base.replace('127.0.0.1', 'localhost')}/names`,
+      nothing,
+      'document.title',
+      'Names',
+    ],
+    ['it says that something would be lost', '/long/unsaved', nothing, 'document.title', 'Long'],
+  ]
+  /** And what holds none. */
+  const RESTS = [
+    ['only a menu was opened', '/order', acts(['Menu']), 'window.menu', true],
+    ['a script only read', '/order', (tab) => script(tab, 'window.read = who.value'), 'window.read', ''],
+    [
+      'the mouse only clicked and moved on',
+      '/order',
+      async (tab) => {
+        await press(tab, 600, 600)
+        await mouse(tab, ['mouseMoved', 700, 650, 'none'])
+      },
+      'navigator.userActivation.hasBeenActive',
+      true,
+    ],
+    ['it has a frame that nobody pressed', '/picks-elsewhere', nothing, 'document.title', 'Picks'],
+    ['a finger only scrolled', '/long', (tab) => finger(tab, 500), 'scrollY > 0', true],
+    ['the user only pressed a key to read on', '/long', (tab) => key(tab, 'PageDown'), 'scrollY > 0', true],
+    [
+      'something was written in the page before it',
+      '/order',
+      acts(['Name', 'Aye'], ['Long']),
+      "document.title + ' after ' + sessionStorage.wrote",
+      'Long after Aye',
+    ],
+  ]
+  const held = STAYS.map((_, n) => `held-${n}`)
+  const free = RESTS.map((_, n) => `free-${n}`)
+  // While their agents work none of them rests, so that a busy computer has time for all of this.
+  browsers.atWork([...held, ...free, 'asks', 'leads', 'once', 'moment', 'mock-1', 'mock-2', 'read', 'agent'])
+  /** Done until it stands there: what is pressed before a page was drawn for the first time Chromium drops. */
+  const done = async (tab, [, path, does, code, kept]) => {
+    await open(tab, path)
+    const isSo = async () => (await inPage(tab, code).catch(() => null)) === kept
+    await until(async () => {
+      await does(tab)
+      return until(isSo, 1_000)
+    }, 30_000)
+  }
+  await Promise.all([...STAYS.map((one, n) => done(held[n], one)), ...RESTS.map((one, n) => done(free[n], one))])
+
+  await open('asks', '/asks')
+  await until(async () => {
+    await press('asks', 30, 25)
+    return until(() => heard.length > 0, 1_000)
+  })
+  const signIn = heard[0]?.[2]
+  for (const tab of ['leads', 'once']) await open(tab, `/${tab}`)
+  await open('moment', '/long')
+  // Two pages of a site, one of which has the service worker of both in its program.
+  for (const tab of ['mock-1', 'mock-2']) await open(tab, `${base.replace('127.0.0.1', 'mock.localhost')}/mocked`)
+  const isHost = (tab) => {
+    const { session } = browsers.existing(tab)
+    const own = browsers.existing(tab).getProcessId()
+    const running = Object.values(session.serviceWorkers.getAllRunning())
+    return running.some(({ renderProcessId, scope }) => renderProcessId === own && scope.includes('mock.localhost'))
+  }
+  await until(() => isHost('mock-1') || isHost('mock-2'))
+  const [host, guest] = isHost('mock-1') ? ['mock-1', 'mock-2'] : ['mock-2', 'mock-1']
+  await agent(guest, { action: 'press', key: 'b' })
+  browsers.go('read', `${base}/red`)
+  await waitForTitle(browsers, 'read', 'Red')
+  browsers.go('read', `${base}/long`)
+  await until(async () => (await inPage('read', 'scrollTo(0, 3000); scrollY').catch(() => 0)) === 3000)
+  await agent('agent', { action: 'open', url: `${base}/long` })
+  browsers.place(null, null)
+  await wait(REST)
+  const stood = await Promise.all(RESTS.map(([, , , code], n) => inPage(free[n], code)))
+  check(
+    'none rests while its agent works',
+    [...held, ...free, 'read', 'agent'].every((tab) => program(tab) > 0),
+  )
+
+  // The user writes a message while the pages come back one after the other.
+  let writes = false
+  window.webContents.on('focus', () => (writes = true))
+  window.webContents.on('blur', () => (writes = false))
+  window.webContents.focus()
+  await until(() => writes)
+  // And somebody opens an address in the very moment in which the program of that page ends.
+  const kill = process.kill
+  process.kill = (pid, signal) => {
+    const isMoment = signal === 'SIGKILL' && pid === program('moment')
+    const isDone = kill.call(process, pid, signal)
+    if (isMoment) {
+      browsers.go('moment', `${base}/green`)
+      browsers.place('moment', PANEL)
+      browsers.place(null, null)
+    }
+    return isDone
+  }
+  browsers.atWork([])
+
+  // All of them are asked one after the other, for which a busy computer needs a while.
+  const isOver = await until(() => program('read') === 0 && program('agent') === 0, 60_000)
+  check('a page that nobody uses gives its program back', isOver, `${program('read')} and ${program('agent')}`)
+  await until(() => free.every((tab) => program(tab) === 0), 30_000)
+  // And those that stay were looked at once more by now.
+  await wait(REST)
+  const state = browsers.state('read')
+  check(
+    'and keeps its tab, its address and its history, without a word of a problem',
+    state.title === 'Long' && state.url === `${base}/long` && state.canGoBack && state.problem === null,
+    JSON.stringify(state),
+  )
+  for (const [n, [what, , , code, kept]] of STAYS.entries()) {
+    const stands = program(held[n]) > 0 ? await inPage(held[n], code) : 'its program has ended'
+    check(`it stays when ${what}`, stands === kept, String(stands))
+  }
+  for (const [n, [what, , , , stoodThere]] of RESTS.entries()) {
+    check(`it rests when ${what}`, stood[n] === stoodThere && program(free[n]) === 0, String(stood[n]))
+  }
+  check(
+    'one whose window for a sign-in with another site is still open stays, and so does that',
+    program('asks') > 0 && program(signIn) > 0 && program(signIn) !== program('asks'),
+    `${program('asks')} and ${program(signIn)}`,
+  )
+  browsers.close(signIn)
+  check('until that is closed', await until(() => program('asks') === 0))
+  check('one whose program runs the service worker of another page stays', program(host) > 0 && isHost(host))
+  browsers.close(guest)
+  check('until that is closed too', await until(() => program(host) === 0))
+  const isGreen = await until(() => browsers.state('moment').title === 'Green' && program('moment') > 0)
+  check('what is opened in the moment in which a program ends comes', isGreen, JSON.stringify(browsers.state('moment')))
+  check('a page that leads elsewhere by now rests like any', program('leads') === 0)
+  browsers.atWork(['read', 'agent', 'leads', 'once', 'moment'])
+
+  browsers.place('read', PANEL)
+  await until(() => program('read') > 0 && !browsers.state('read').loading)
+  const now = () => inPage('read', '[scrollY, sessionStorage.visits, innerWidth].join()').catch(() => '')
+  const isBack = await until(async () => (await now()) === '3000,2,500')
+  check('it comes back in the panel, where it was scrolled to, with what it kept', isBack, await now())
+  browsers.act('read', 'back')
+  check('and goes back to the page before it', await waitForTitle(browsers, 'read', 'Red'))
+  browsers.place(null, null)
+
+  const first = await agent('agent', { action: 'screenshot' })
+  check('its agent hears that it loaded again', !first.ok && /so it loaded again/.test(first.error), first.error)
+  const own = await inPage('agent', "innerWidth + 'x' + innerHeight")
+  check('and has it at the size of a laptop', own === '1280x800', own)
+  const next = await agent('agent', { action: 'screenshot' })
+  check('once, and then gets what it wants', next.ok && next.picture !== null, next.error)
+
+  // The engine let the script go for the site that was there before.
+  const acted = await script('leads', 'window.acted = true')
+  const [where, there] = [browsers.state('leads').url, await inPage('leads', 'String(window.acted)')]
+  check(
+    'a page that comes back on another site gets nothing that was meant for the one before',
+    !acted.ok && where.startsWith('http://localhost:') && there === 'undefined',
+    `${where} ${there}`,
+  )
+  const nothingThere = await agent('once', { action: 'look' })
+  const isSaid = /The page stopped/.test(nothingThere.error) && browsers.state('once').problem !== null
+  check('a page of which nothing is there any more says so', isSaid, nothingThere.error)
+  check('none of them took the keys from who writes', writes)
+  process.kill = kill
+  browsers.closeAll()
   window.destroy()
 }
 

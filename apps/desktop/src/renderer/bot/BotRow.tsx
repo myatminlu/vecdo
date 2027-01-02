@@ -12,8 +12,7 @@ import { SET_UP } from './setup.ts'
  * what turns it on stands there.
  */
 export function BotRow({ bot, selected, onOpen }: { bot: BotSide; selected: boolean; onOpen: () => void }) {
-  const { look, asks, aside, words, unread } = bot
-  const dot = look === 'quiet' ? (unread ? 'unread' : null) : look === 'off' ? null : look
+  const { look, words } = bot
   const row = (
     <button
       type="button"
@@ -24,9 +23,7 @@ export function BotRow({ bot, selected, onOpen }: { bot: BotSide; selected: bool
     >
       <BotIcon />
       <span className={shell.menuName}>{BOT_NAME}</span>
-      {asks > 0 && <span className={styles.asks}>{asks}</span>}
-      {asks === 0 && aside > 0 && look !== 'off' && <span className={styles.aside}>{aside}</span>}
-      {dot && <span className={styles.dot} data-look={dot} aria-hidden />}
+      <BotSigns bot={bot} />
     </button>
   )
   if (look !== 'off') return row
@@ -37,5 +34,17 @@ export function BotRow({ bot, selected, onOpen }: { bot: BotSide; selected: bool
         Set up
       </button>
     </div>
+  )
+}
+
+/** What waits for the user and how it is, without words: these are in the tooltip and the name of what has the signs. */
+export function BotSigns({ bot: { look, asks, aside, unread } }: { bot: BotSide }) {
+  const dot = look === 'quiet' ? (unread ? 'unread' : null) : look === 'off' ? null : look
+  return (
+    <>
+      {asks > 0 && <span className={styles.asks}>{asks}</span>}
+      {asks === 0 && aside > 0 && look !== 'off' && <span className={styles.aside}>{aside}</span>}
+      {dot && <span className={styles.dot} data-look={dot} aria-hidden />}
+    </>
   )
 }

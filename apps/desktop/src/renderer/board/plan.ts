@@ -6,6 +6,7 @@ import {
   type Chat,
   GOES_ON_SOON,
   goesOnWithAll,
+  latestOf,
   PULL_NAMES,
   STATE_NAMES,
   stateLine,
@@ -17,7 +18,7 @@ import { keptChoice, lets, stillThere } from '../parts/filtering.ts'
 import { type MarkIs, markOf, NAME_OF_MARK, standsWords } from '../parts/task-marks.ts'
 import { hiddenWords, inView } from '../shell/hiding.ts'
 import { type BoxEntry, leadOf } from '../shell/lead.ts'
-import type { Task } from '../shell/plan.ts'
+import { latestWords, type Task } from '../shell/plan.ts'
 import { pullWords } from '../state/pulls.ts'
 
 // What the Board shows, as the owner chose on 2026-12-30: every task once, by whose turn it is. How a task stands is what the
@@ -53,7 +54,7 @@ interface Kind {
   rests?: true
 }
 
-/** The groups of the columns, in their order: what is nearest to go on or to be over is first. */
+/** The groups of the columns. Where their newest cards are equally new they stand in this order (`byNewestCard`). */
 export const KINDS = {
   now: { column: 'needs', name: 'An agent waits', mark: 'needs' },
   you: { column: 'needs', name: 'Only you can do it', mark: 'asks', rests: true },
@@ -110,10 +111,11 @@ export interface BoardCard {
   more: number
   /** All that it asked before it went on, instead of `line`: in its chat that stands far above by now. */
   asks?: BotLeft['asks']
-  /** Since when it stands so. */
+  /**
+   * The time that stands on it and by which it has its place: when something last happened in its task (`latestOf`), and
+   * where it is a step or a question of a task that goes on, since when that waits.
+   */
   at: number
-  /** When it goes on by itself, where that is known: the next one is first. */
-  until?: number
   /** Which chat asks something at the end of an answer, and since when, by which the user takes it off (`bot.dropLeft`). */
   asked?: { chatId: string; at: number }
   /** Its task goes on: it is a step of it that was set aside, or a question of an answer before. */
@@ -198,8 +200,7 @@ function lineOf(is: KindIs, chat: Chat, now: number): string | null {
   return when ?? says
 }
 
-/** What goes on next is first, and else what changed last. */
-const byTurn = (a: BoardCard, b: BoardCard) => (a.until ?? 0) - (b.until ?? 0) || b.at - a.at
+/** The order of the cards in every group, by the time that stands on them. Those of the same moment stay as they were. */
 const newestFirst = (a: BoardCard, b: BoardCard) => b.at - a.at
 
 /**
@@ -237,12 +238,11 @@ export function boardOf(
   }
   for (const entry of box) {
     const { task, need, named = need, updatedAt, left: asked } = entry
-    const { asks, goesOn } = stateOf(task.chat)
+    const { asks } = stateOf(task.chat)
     const is = kindOfNeed(entry)
     putNeed(is, {
       ...{ id: task.workspace.id, task, line: named || null, more: (asked ?? 1) - 1, at: updatedAt },
       ...(asked !== undefined && asks ? { asked: { chatId: task.chat.id, at: asks.at } } : {}),
-      ...(is === 'goes' && goesOn ? { until: goesOn.at } : {}),
     })
   }
   // Of a task that has ended both are what it needs, and stand with those.
@@ -270,10 +270,8 @@ export function boardOf(
       out += 1
       continue
     }
-    const { at, until } = stateOf(task.chat)
     const line = lineOf(is, task.chat, now)
-    const goesOn = until !== undefined && until > now ? { until } : {}
-    put(is, { ...{ id: task.workspace.id, task, line, more: 0, at }, ...goesOn })
+    put(is, { id: task.workspace.id, task, line, more: 0, at: latestOf(task.chat) })
   }
   return {
     columns: COLUMNS.map((is) => columnOf(is, kinds, now)),
@@ -283,9 +281,24 @@ export function boardOf(
 
 /** Under "Needs you", and not in its number: what can wait while its task goes on, and what a problem stopped. */
 export const BESIDES: readonly KindIs[] = ['asked', 'aside', 'problem']
+/** First in their column, whatever is newer there: an agent stands still, or the name of the column means just these. */
+const FIRST: readonly KindIs[] = ['now', 'works']
+
+/** What no time changes: what waits for the user never comes after what goes on without them. */
+const placeOf = (is: KindIs): number => (FIRST.includes(is) ? 0 : is === 'goes' ? 2 : BESIDES.includes(is) ? 3 : 1)
+
+/** The order of the groups of a column, as the owner asked on 2027-01-02: the one with the newest card is first. */
+const byNewestCard =
+  (kinds: ReadonlyMap<KindIs, BoardCard[]>) =>
+  (a: KindIs, b: KindIs): number => {
+    const newest = (is: KindIs) => Math.max(...(kinds.get(is) ?? []).map(({ at }) => at))
+    return placeOf(a) - placeOf(b) || newest(b) - newest(a)
+  }
 
 function columnOf(column: ColumnIs, kinds: ReadonlyMap<KindIs, BoardCard[]>, now: number): BoardColumn {
-  const own = (Object.keys(KINDS) as KindIs[]).filter((is) => KINDS[is].column === column && kinds.has(is))
+  const own = (Object.keys(KINDS) as KindIs[])
+    .filter((is) => KINDS[is].column === column && kinds.has(is))
+    .toSorted(byNewestCard(kinds))
   const all = own.reduce((sum, is) => sum + (kinds.get(is)?.length ?? 0), 0)
   const older: BoardCard[] = []
   const groups = own.flatMap((is): BoardGroup[] => {
@@ -299,7 +312,7 @@ function columnOf(column: ColumnIs, kinds: ReadonlyMap<KindIs, BoardCard[]>, now
     const says = column === 'needs' ? null : sharedLine(cards)
     const shown = says === null ? cards : cards.map((card) => ({ ...card, line: null }))
     const tip = kind.tip ? { tip: kind.tip } : {}
-    return [{ ...{ is, name: kind.name, mark: kind.mark, says }, ...tip, cards: shown.toSorted(byTurn) }]
+    return [{ ...{ is, name: kind.name, mark: kind.mark, says }, ...tip, cards: shown.toSorted(newestFirst) }]
   })
   const besides = BESIDES.reduce((sum, is) => sum + (KINDS[is].column === column ? (kinds.get(is)?.length ?? 0) : 0), 0)
   return {
@@ -328,19 +341,20 @@ export function firstNeed(box: readonly BoxEntry[], now = Date.now()): Task | nu
 export const choicesOf = ({ options, recommended }: BotLeft['asks'][number]): string =>
   options.map((one) => (one === recommended ? `${one} (recommended)` : one)).join(' · ')
 
-/** Since when a card stands so, for the pointer that rests on how long ago that is: like "Since Dec 28 at 9:12 am". */
-export const sinceWords = (at: number, now = Date.now()): string =>
-  `Since ${atTime(at, now).replace(/^(?:at|on) /, '')}`
+/** What the time of a card is (`latestWords`), or since when a step or a question of a task that goes on has waited. */
+export const timeWords = ({ at, aside }: Pick<BoardCard, 'at' | 'aside'>, now = Date.now()): string =>
+  aside ? `Since ${atTime(at, now).replace(/^(?:at|on) /, '')}` : latestWords(at, now)
 
 /**
  * All that a card shows, for who hears the screen: its title first, and in words what its marks and its place on the Board
  * say to the eye. `project`: the name of that.
  */
 export function cardWords(
-  { task, line, more, asks = [], at }: BoardCard,
+  card: BoardCard,
   { project, led, unread }: { project: string; led: boolean; unread: boolean },
   now = Date.now(),
 ): string {
+  const { task, line, more, asks = [] } = card
   const { chat } = task
   const pulls = chat.pulls ?? []
   const { what } = stateOf(chat)
@@ -356,7 +370,7 @@ export function cardWords(
     besides && more > 0 ? `${besides} +${more}` : besides,
     ...asks.map((ask) => [ask.text, choicesOf(ask)].filter(Boolean).join(' ')),
     ...pulls.map((pull) => pullWords({ number: pull.number, now: pull }, now)),
-    ...[sinceWords(at, now), led ? 'Led by Vecdo Bot' : '', unread ? 'Unread' : '', hiddenWords(task) ?? ''],
+    ...[timeWords(card, now), led ? 'Led by Vecdo Bot' : '', unread ? 'Unread' : '', hiddenWords(task) ?? ''],
   ]
   // A question ends with its own sign.
   return parts.filter(Boolean).reduce((all, part) => `${all}${/[.?!…။]$/.test(all) ? ' ' : '. '}${part}`)

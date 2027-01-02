@@ -9,9 +9,10 @@ import { markOf, standsWords } from '../parts/task-marks.ts'
 import { isSecondHalf, useMeant } from '../parts/useMeant.ts'
 import { Lead, SELECT_LINE, SelectBox } from '../selection/Selection.tsx'
 import { hiddenWords } from '../shell/hiding.ts'
+import { useIsOpen } from '../shell/open-task.ts'
 import { isUnreadChat } from '../shell/plan.ts'
 import { cardBeside } from './keys.ts'
-import { type BoardCard, cardWords, choicesOf, sinceWords } from './plan.ts'
+import { type BoardCard, cardWords, choicesOf, timeWords } from './plan.ts'
 import styles from './TaskCard.module.css'
 import type { CardFacts } from './useCards.tsx'
 
@@ -38,8 +39,10 @@ export function TaskCard({
   /** It stands where nothing else says how it is, like among the older ones. */
   marked: boolean
 }) {
-  const { task, line, more, asks, at } = card
+  const { task, line, more, asks, at, aside } = card
   const { chat } = task
+  // A step that is set aside opens elsewhere.
+  const isOpen = useIsOpen(task.workspace.id) && aside !== 'step'
   const mark = markOf(chat)
   const unread = isUnreadChat(chat)
   const pulls = chat.pulls ?? []
@@ -51,6 +54,7 @@ export function TaskCard({
         data-card
         data-select={task.workspace.id}
         className={styles.open}
+        aria-current={isOpen || undefined}
         // The box stands in the place of the mark while the pointer is on the card. When one goes on stands nowhere else.
         title={marked || mark === 'later' ? `${chat.title}\n${standsWords(chat)}` : chat.title}
         aria-label={cardWords(card, { project, led, unread })}
@@ -70,7 +74,7 @@ export function TaskCard({
           <HiddenMark words={hiddenWords(task)} />
           {led && <BotMark led />}
           {unread && <Dot colour="var(--status-running)" size={7} />}
-          <span className={styles.time} title={sinceWords(at)}>
+          <span className={styles.time} title={timeWords(card)}>
             {ago(at)}
           </span>
         </span>

@@ -14,7 +14,7 @@ import { keyState } from '../accounts/plan.ts'
 import { type Chip, partsOf } from '../composer/chips.ts'
 import { commandRows, fitting, MOST_ROWS, type Suggestion, type Typed } from '../composer/mentions.ts'
 import { isAway, isHidden } from '../shell/hiding.ts'
-import { type Task, tasksOf } from '../shell/plan.ts'
+import { byLatest, type Task, tasksOf } from '../shell/plan.ts'
 import type { EngineData } from '../state/engine-state.ts'
 import { loginDetail } from './plan.ts'
 
@@ -74,7 +74,7 @@ export const projectsOf = ({ projects }: Pick<Rows, 'projects'>): Project[] =>
 export const openTasks = ({ workspaces, chats, bot }: Pick<Rows, 'workspaces' | 'chats' | 'bot'>): Task[] =>
   tasksOf(workspaces, chats)
     .filter(({ workspace }) => workspace.archivedAt === null && workspace.id !== bot?.workspaceId)
-    .toSorted((a, b) => b.chat.updatedAt - a.chat.updatedAt)
+    .toSorted(byLatest)
 
 /** The rows of "@", by group. */
 export function atBotRows(data: Rows, rules: Rules, words: string): Suggestion[] {
@@ -105,7 +105,7 @@ export function atBotRows(data: Rows, rules: Rules, words: string): Suggestion[]
   const tasks = offered.map((task): Suggestion => {
     const { workspace, chat } = task
     return {
-      ...{ kind: 'task', group: 'Tasks', name: workspace.name },
+      ...{ kind: 'task', group: 'Tasks', name: chat.title, also: workspace.formerName },
       detail: [
         data.projects.find(({ id }) => id === workspace.projectId)?.name,
         isHidden(task) && 'hidden',

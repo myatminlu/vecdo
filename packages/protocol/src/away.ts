@@ -27,15 +27,31 @@ export const AwayTrouble = z.object({
   until: z.int().nullable(),
   /** The task that it is about. `null`: an automation or a key. */
   workspaceId: z.uuid().nullable(),
+  /**
+   * No list of tasks says this: an automation that Vecdo turned off, a key whose budget is nearly used, or something that
+   * an agent wanted to look at again and could not. Older engines do not say it.
+   */
+  alone: z.boolean().optional(),
 })
 export type AwayTrouble = z.infer<typeof AwayTrouble>
 
 /** What happened while everything was handed over, since the user last put this away, see `VecdoBot.away`. */
 export const BotAway = z.object({
+  /**
+   * When they were away last, as far as everything was handed over then: what is counted here, like the tasks that
+   * finished, is of that time. The same twice: they were not. Where no app says when they are there (`user.here`), it is
+   * all of the time since they put this away.
+   */
   from: z.int(),
-  /** Its end, or now while everything is still handed over (`open`). */
   to: z.int(),
+  /** Whether everything is still handed over. */
   open: z.boolean(),
+  /**
+   * Of which time what went wrong is told, which stays until they put it away: since then (`VecdoBot.away.from`), until
+   * `at`, which "Got it" says back (`bot.awaySeen`). Older engines do not say it: then it is that from `from` to `to`.
+   */
+  since: z.int().optional(),
+  at: z.int().optional(),
   /** Why Vecdo Bot itself does not lead or answer now, like after it stopped itself. `null`: it does. */
   bot: AwayTrouble.pick({ what: true, detail: true, at: true }).nullable(),
   /** The worst first, at most fifty and fifty of `yours`, and how many there are of each in all. */

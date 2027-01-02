@@ -69,12 +69,20 @@ function world() {
   } as unknown as VecdoBot
   const rules = { ...BOT_DEFAULTS, on: true, logins: [saya.id, codex.id, low.id], keep: 20 }
   const workspaces = [
-    { id: 'w1', projectId: stf.id, name: 'Offline ဖတ်ရန် ပြင်', archivedAt: null },
+    { id: 'w1', projectId: stf.id, name: 'Offline ဖတ်ရန် ပြင်', formerName: 'Reading on a plane', archivedAt: null },
     { id: 'w2', projectId: shop.id, name: 'Gone', archivedAt: 5 },
     { id: 'bot', projectId: 'c', name: 'Vecdo Bot', archivedAt: null },
   ]
   const chats = [
-    { id: 'c1', workspaceId: 'w1', title: 'x', createdAt: 0, updatedAt: 3, status: 'running', lastSeq: 0 },
+    {
+      id: 'c1',
+      workspaceId: 'w1',
+      title: 'Offline ဖတ်ရန် ပြင်',
+      createdAt: 0,
+      updatedAt: 3,
+      status: 'running',
+      lastSeq: 0,
+    },
     { id: 'c2', workspaceId: 'w2', title: 'y', createdAt: 0, updatedAt: 9, status: 'finished', lastSeq: 0 },
     { id: 'bot-chat', workspaceId: 'bot', title: 'b', createdAt: 0, updatedAt: 9, status: 'finished', lastSeq: 0 },
   ]
@@ -132,7 +140,8 @@ test('"@" lists projects, accounts and tasks by group, with the provider and why
 test('"@" has a task that the user hid only once they type something, and says then that it is hidden', () => {
   const all = world()
   const hidden = { id: 'w3', projectId: all.stf.id, name: 'Offline map', archivedAt: null, hiddenAt: 5 }
-  const chat = { id: 'c3', workspaceId: 'w3', title: 'z', createdAt: 0, updatedAt: 4, status: 'finished', lastSeq: 0 }
+  const times = { createdAt: 0, updatedAt: 4, lastSeq: 0 }
+  const chat = { id: 'c3', workspaceId: 'w3', title: 'Offline map', status: 'finished', ...times }
   Object.assign(all.data, { workspaces: [...all.data.workspaces, hidden], chats: [...all.data.chats, chat] })
   const found = (words: string) =>
     rowsOf(all, '@', words).flatMap(({ group, name, detail }) => (group === 'Tasks' ? [[name, detail]] : []))
@@ -141,6 +150,8 @@ test('"@" has a task that the user hid only once they type something, and says t
     ['Offline map', 'STF Mobile · hidden'],
     ['Offline ဖတ်ရန် ပြင်', 'STF Mobile · works now'],
   ])
+  // By the name that it was made with too, and it has the one of now in the list.
+  expect(found('reading on')).toEqual([['Offline ဖတ်ရန် ပြင်', 'STF Mobile · works now']])
 })
 
 test('"@" has an API key as one of its tasks can start on it: ticked, with room in its budget, and not paused', () => {
@@ -224,31 +235,28 @@ test('the bot itself is offered only ticked accounts of Claude with an Opus, and
   expect(offered.map(({ label }) => label)).toEqual(['Saya', 'YEC Employee'])
   expect(offered[0]?.info?.models.map(({ id, efforts }) => [id, efforts])).toEqual([['opus', ['low', 'high']]])
   const kept: unknown[] = []
-  const picker = botPicker({ bot: all.bot, accounts: all.data.accounts, settings: all.settings }, (one) =>
-    kept.push(one),
-  )
+  const picker = botPicker({ ...all.data, bot: all.bot, settings: all.settings }, (one) => kept.push(one))
   expect(picker.choice).toMatchObject({ account: { label: 'Saya' }, model: 'opus', effort: 'high' })
-  expect(picker.own?.automatic.chosen).toBe(true)
+  expect(picker.own.chosen).toBeNull()
   if (picker.choice) picker.onChoose({ ...picker.choice, effort: 'low' })
-  picker.own?.automatic.onPick()
+  picker.own.automatic.onPick()
   expect(kept).toEqual([{ accountId: all.saya.id, model: 'opus', effort: 'low' }, null])
 })
 
 test('the default stands in words also while it cannot be used, and a turn that runs says that it ends as it began', () => {
   const all = world()
   const pick = (vecdoBot: Partial<BotSettings>, bot = all.bot) =>
-    botPicker(
-      { bot, accounts: all.data.accounts, settings: { ...all.settings, vecdoBot: { ...all.rules, ...vecdoBot } } },
-      () => {},
-    )
+    botPicker({ ...all.data, bot, settings: { ...all.settings, vecdoBot: { ...all.rules, ...vecdoBot } } }, () => {})
   expect(choiceWords({}, pick({}).choice)).toEqual({ who: 'Vecdo chooses', how: 'Saya now · Opus 5.6 · High' })
   // Its next message goes to Saya, but the default stays what the user chose, so that a new effort does not move it.
   const worksOn = { accountId: all.low.id, model: 'opus', effort: null }
   const held = pick({ worksOn }, { ...all.bot, instead: 'YEC Employee is paused.' })
   expect(choiceWords({ worksOn }, held.choice)).toEqual({ who: 'YEC Employee', how: 'Opus 5.6 · Automatic effort' })
-  expect(held.own?.note).toContain('YEC Employee is paused.')
+  expect(held.own).toMatchObject({ chosen: all.low.id, instead: 'YEC Employee is paused.' })
   const unticked = pick({ worksOn, logins: [all.saya.id] })
   expect(choiceWords({ worksOn }, unticked.choice).who).toBe('Your choice cannot be used')
+  // It stays what the user chose, and its row says why it cannot be used.
+  expect(unticked.own.chosen).toBe(all.low.id)
 
   const chat = (status: string, effort: string) =>
     [{ id: 'bot-chat', lastTurn: { status, accountId: all.saya.id, model: 'opus', effort } }] as never
@@ -313,7 +321,7 @@ test.each([
 
 test('each account and model that the bot itself cannot use says why, in a few words and in a sentence', () => {
   const all = world()
-  const { own } = botPicker({ bot: all.bot, accounts: all.data.accounts, settings: all.settings }, () => {})
+  const { own } = botPicker({ ...all.data, bot: all.bot, settings: all.settings }, () => {})
   const why = (one: Account) => own.notAccount(one)
   expect(why(all.key)).toEqual({
     short: 'Never an API key',
@@ -397,7 +405,7 @@ test('on its page a row that is picked is sent as a reference, and the account b
   const button = [...holder.querySelectorAll('button')].find((one) => one.textContent?.includes('Bot itself'))
   expect(button?.textContent).toContain('Saya')
   expect(button?.textContent).toContain('Opus 5.6')
-  expect(button?.title).toContain('Name an account for its tasks with @')
+  expect(button?.title).toBe('Account of Vecdo Bot itself. Your tasks keep their own accounts.')
   const box = holder.querySelector<HTMLElement>('[contenteditable]')
   expect(box?.textContent).toBe('@stf mob')
 
@@ -592,7 +600,7 @@ const gpt = model('gpt', 'GPT-6 Sol')
 /** Its page, with the menus and the ways of the shell around it. `accounts` and `settings` in the place of the usual ones. */
 async function pageOf(
   all: ReturnType<typeof world>,
-  more: { accounts?: Account[]; settings?: Partial<Settings>; bot?: Partial<VecdoBot> } = {},
+  more: { accounts?: Account[]; settings?: Partial<Settings>; bot?: Partial<VecdoBot>; chats?: unknown[] } = {},
 ) {
   const asked: { method: string; params: unknown }[] = []
   const client = {
@@ -610,7 +618,8 @@ async function pageOf(
   const accounts = more.accounts ?? all.data.accounts
   const bot = { ...all.bot, ...more.bot }
   const settings = { ...all.settings, ...more.settings } as Settings
-  const data = { ...all.data, accounts, allAccounts: accounts, bot, settings }
+  const chats = (more.chats ?? all.data.chats) as EngineData['chats']
+  const data = { ...all.data, accounts, allAccounts: accounts, bot, settings, chats }
   const page = createElement(BotPage, {
     ...{ state: new EngineState(client), data, bot, board: false, room: true, busy: false, onSettings },
     ...{ onRoom: nothing, onResume: nothing, onOpenTask: nothing, onOpenSkill: nothing, onOpenProject: nothing },
@@ -636,52 +645,102 @@ const press = (start: string) =>
     found.click()
   })
 /** The rows of the menus that are open, by all that they say. */
-const menuRows = () => [...document.querySelectorAll('[role="menuitem"]')].map((row) => row.textContent ?? '')
-const rowNamed = (start: string) => {
-  const found = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
-  return found.find((row) => row.textContent?.startsWith(start))
-}
+const menuItems = () => [...document.querySelectorAll<HTMLButtonElement>('[role^="menuitem"]')]
+const menuRows = () => menuItems().map((row) => row.textContent ?? '')
+const rowNamed = (start: string) => menuItems().find((row) => row.textContent?.startsWith(start))
+const menuSays = () => [...document.querySelectorAll('[role="menu"]')].map((menu) => menu.textContent).join(' | ')
+const key = (name: string) =>
+  act(async () => {
+    const more = { key: name, bubbles: true, cancelable: true }
+    document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', more))
+  })
 
-test('the menu of the bot is that of a chat: the same models in the same places, those it cannot use greyed with why', async () => {
+test('the menu of the bot says first whose account it is, then what it can work on, and the rest with why not', async () => {
   const all = world()
-  const accounts = all.data.accounts.map((one) =>
-    one.id === all.codex.id ? { ...one, info: { ...one.info, models: [gpt] } as Account['info'] } : one,
-  )
-  const modelOrder = ['codex:gpt', 'claude:sonnet']
-  // That of a chat with the same accounts and the same order.
-  const holder = document.body.appendChild(document.createElement('div'))
-  const root = createRoot(holder)
-  await act(async () =>
-    root.render(
-      createElement(menus.ModelMenu, {
-        ...{ anchor: { current: holder }, accounts, settings: { ...all.settings, modelOrder }, choice: null },
-        ...{ onChoose: () => {}, onClose: () => {} },
-      }),
-    ),
-  )
-  expect(menuRows()).toEqual(['GPT-6 Sol⌃⌘1', 'Sonnet 5.6⌃⌘2', 'Opus 5.6⌃⌘3'])
-  await act(async () => root.unmount())
-
-  const { settingsSet, editModels } = await pageOf(all, { accounts, settings: { modelOrder } })
+  const { settingsSet } = await pageOf(all)
   await press('Bot itself')
+  const [menu] = document.querySelectorAll('[role="menu"]')
+  const head = document.getElementById(menu?.getAttribute('aria-labelledby') ?? '')
+  expect(head?.textContent).toBe('Account of Vecdo Bot itselfYour tasks keep their own accounts.')
+  expect(menu?.textContent?.startsWith(head?.textContent ?? '-')).toBe(true)
   expect(menuRows()).toEqual([
-    'GPT-6 SolClaude only',
-    'Sonnet 5.6Opus only',
-    'Opus 5.6High',
     'Let Vecdo chooseMost left',
-    'Edit default models',
+    'SSayaOpus 5.664%',
+    'YYEC EmployeeOpus 5.664%',
+    'MMyat MinNot ticked for the bot',
+    'MMyat MinClaude only',
+    'KKeyNever an API key',
+    'ModelOpus 5.6',
+    'EffortHigh',
+    'Tick accounts for the bot',
+    'Add account',
   ])
-  const greyed = rowNamed('Sonnet 5.6')
+  // What is chosen has the check and the keys, and no word about it: Vecdo chooses.
+  const chosen = menuItems().filter((row) => row.getAttribute('aria-checked') === 'true')
+  expect(chosen.map((row) => row.textContent)).toEqual(['Let Vecdo chooseMost left'])
+  expect(document.activeElement).toBe(chosen[0])
+  // A press on one that it cannot use changes nothing, and the menu stays, with what it says.
+  const greyed = menuItems().find((row) => row.textContent?.includes('Claude only'))
   expect(greyed?.getAttribute('aria-disabled')).toBe('true')
-  expect(greyed?.title).toBe('Vecdo Bot itself works only with an Opus for now. Its tasks can use this model.')
-  // A press on it changes nothing, and the menu stays, with what it says.
-  await press('GPT-6 Sol')
-  await press('Sonnet 5.6')
-  expect(settingsSet()).toEqual([])
-  expect(menuRows()).toHaveLength(5)
-  await press('Edit default models')
-  expect(editModels).toHaveBeenCalledTimes(1)
+  expect(greyed?.title).toBe('Vecdo Bot itself works only with Claude for now. Its tasks can use Codex.')
+  await act(async () => greyed?.click())
+  expect([settingsSet(), menuRows().length]).toEqual([[], 10])
+  // One that it can use is chosen with the same model and effort.
+  await press('YYEC Employee')
+  const worksOn = { accountId: all.low.id, model: 'opus', effort: 'high' }
+  expect(settingsSet()).toEqual([{ vecdoBot: { worksOn } }])
   expect(menuRows()).toEqual([])
+})
+
+test('the arrows go from row to row of that menu and into the menus beside it, and Escape goes back step by step', async () => {
+  const all = world()
+  await pageOf(all, {
+    settings: { vecdoBot: { ...all.rules, worksOn: { accountId: all.saya.id, model: 'opus' } } } as never,
+  })
+  const has = () => document.activeElement?.textContent
+  await press('Bot itself')
+  expect(has()).toBe('SSayaOpus 5.664%')
+  for (const row of ['Let Vecdo chooseMost left', 'Add account', 'Tick accounts for the bot', 'EffortAutomatic']) {
+    await key('ArrowUp')
+    expect(has()).toBe(row)
+  }
+  await key('ArrowRight')
+  // The levels have the keys: none is chosen yet, so the first.
+  expect(has()).toBe('Low')
+  await key('End')
+  expect(has()).toBe('High')
+  await key('Escape')
+  expect([has(), menuRows().includes('Low')]).toEqual(['EffortAutomatic', false])
+  await key('Home')
+  expect(has()).toBe('Let Vecdo chooseMost left')
+  await key('Escape')
+  expect(menuRows()).toEqual([])
+})
+
+test('what the menu of the bot says only sometimes stands there only then: a turn that runs, and another account', async () => {
+  const all = world()
+  const turn = (status: string) => [
+    {
+      ...all.data.chats.find(({ id }) => id === 'bot-chat'),
+      lastTurn: { status, accountId: all.saya.id, model: 'opus' },
+    },
+  ]
+  const says = async (more: Parameters<typeof pageOf>[1]) => {
+    await pageOf(all, more)
+    await press('Bot itself')
+    const words = menuSays()
+    for (const unmount of unmounts.splice(0)) unmount()
+    document.body.replaceChildren()
+    return words
+  }
+  const next = 'It works now, so your choice counts from its next turn.'
+  const tip = 'For one task, write @ and the account in your message to the bot.'
+  expect(await says({ chats: turn('running') })).toContain(next + tip)
+  const resting = await says({ chats: turn('finished') })
+  expect([resting.includes(next), resting.includes(tip)]).toEqual([false, true])
+  const instead = 'YEC Employee is paused. Until that changes, it works on Saya.'
+  expect(resting).not.toContain('Until that changes')
+  expect(await says({ bot: { instead } })).toContain(`Your tasks keep their own accounts.${instead}`)
 })
 
 test('what is chosen for the bot is for the bot alone, and what the chats remember does not count for it', async () => {
@@ -692,8 +751,10 @@ test('what is chosen for the bot is for the bot alone, and what the chats rememb
   })
   await press('Bot itself')
   // Not the effort that the chats used last with this model.
-  expect(rowNamed('Opus 5.6')?.textContent).toBe('Opus 5.6High')
+  expect(rowNamed('Effort')?.textContent).toBe('EffortHigh')
   await press('Effort')
+  // Vecdo chooses the account now, and a level is chosen for one account.
+  expect(menuSays()).toContain('Choosing one also keeps the bot on Saya.')
   await press('High')
   await press('Bot itself')
   await press('Let Vecdo choose')
@@ -702,9 +763,13 @@ test('what is chosen for the bot is for the bot alone, and what the chats rememb
   expect(rememberedEffort('claude:opus')).toBe('low')
 })
 
-test('the shortcuts of the models have the same places for the bot, and one that it cannot use opens the menu', async () => {
+test('its models are those of every menu with their shortcuts, and one that it cannot use says why, also by a shortcut', async () => {
   const all = world()
-  const { settingsSet } = await pageOf(all, { settings: { modelOrder: ['claude:sonnet', 'claude:opus'] } })
+  const accounts = all.data.accounts.map((one) =>
+    one.id === all.codex.id ? { ...one, info: { ...one.info, models: [gpt] } as Account['info'] } : one,
+  )
+  const modelOrder = ['codex:gpt', 'claude:sonnet', 'claude:opus']
+  const { settingsSet } = await pageOf(all, { accounts, settings: { modelOrder } })
   const shortcut = (key: string) =>
     act(
       async () =>
@@ -712,34 +777,32 @@ test('the shortcuts of the models have the same places for the bot, and one that
           new KeyboardEvent('keydown', { key, ctrlKey: true, metaKey: true, bubbles: true, cancelable: true }),
         ),
     )
-  await shortcut('2')
-  expect(settingsSet()).toEqual([{ vecdoBot: { worksOn: { accountId: all.saya.id, model: 'opus', effort: null } } }])
+  await shortcut('3')
+  const worksOn = { accountId: all.saya.id, model: 'opus', effort: null }
+  expect(settingsSet()).toEqual([{ vecdoBot: { worksOn } }])
   expect(menuRows()).toEqual([])
+  // Its menu comes with the models beside it, where the keys are.
   await shortcut('1')
+  expect(menuRows().slice(-3)).toEqual(['Opus 5.6', 'GPT-6 SolClaude only', 'Sonnet 5.6Opus only'])
+  expect(document.activeElement?.getAttribute('placeholder')).toBe('Search models')
+  expect(menuSays()).toContain('Not for the bot itselfGPT-6 Sol')
+  const greyed = rowNamed('Sonnet 5.6')
+  expect(greyed?.getAttribute('aria-disabled')).toBe('true')
+  expect(greyed?.title).toBe('Vecdo Bot itself works only with an Opus for now. Its tasks can use this model.')
+  await press('GPT-6 Sol')
+  await press('Sonnet 5.6')
   expect(settingsSet()).toHaveLength(1)
-  expect(menuRows()).toContain('Sonnet 5.6Opus only')
+  await press('Opus 5.6')
+  expect([settingsSet().length, menuRows()]).toEqual([2, []])
 })
 
-test('its accounts are those of the chats too, with why not, and the ways to one more and to the ticks', async () => {
+test('from the menu of the bot are ways to one more account and to the ticks', async () => {
   const all = world()
   const { onSettings, openAccounts, settingsSet } = await pageOf(all)
   await press('Bot itself')
-  await press('Account')
-  const said = (one: Account) => menuRows().filter((row) => row.includes(one.label) && !row.startsWith('Let Vecdo'))
-  expect(said(all.saya)[0]).toContain('64%')
-  expect(said(all.codex).toSorted()).toEqual([
-    expect.stringContaining('Claude only'),
-    expect.stringContaining('Not ticked for the bot'),
-  ])
-  expect(said(all.key)[0]).toContain('Never an API key')
-  const row = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((one) =>
-    one.textContent?.includes('Not ticked for the bot'),
-  )
-  expect(row?.disabled).toBe(true)
   await press('Add account')
   expect(openAccounts).toHaveBeenCalledWith(true)
   await press('Bot itself')
-  await press('Account')
   await press('Tick accounts for the bot')
   expect(onSettings).toHaveBeenCalledTimes(1)
   expect(settingsSet()).toEqual([])
@@ -751,6 +814,8 @@ test('with accounts that are not ticked the menu says so, and with none of Claud
   const bot = { worksOn: null, next: null, problem: 'No Claude account is ticked in Settings › Vecdo Bot.' }
   await pageOf(all, { settings: none, bot })
   await press('Bot itself')
+  expect(rowNamed('SSaya')?.textContent).toBe('SSayaNot ticked for the bot')
+  await press('Model')
   expect(rowNamed('Opus 5.6')?.textContent).toBe('Opus 5.6On no ticked account')
   for (const unmount of unmounts.splice(0)) unmount()
   document.body.replaceChildren()

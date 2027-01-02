@@ -205,6 +205,47 @@ test('what is put away in one is gone from the other, by the engine, so that it 
   expect(onBoard()).toEqual({ count: '1', tasks: ['Colours'] })
 })
 
+test('a task has one time in the sidebar and on the Board, and both have the newest first', async () => {
+  localStorage.setItem('vecdo.sidebar.view', JSON.stringify({ ...DEFAULT_VIEW, group: 'status' }))
+  const hoursAgo = (hours: number) => NOW - hours * HOUR
+  /** It has waited for its command `since` then, and a turn or a question of it last began or ended at `updatedAt`. */
+  const rests = (id: string, title: string, since: number, updatedAt: number) =>
+    taskOf(id, title, { state: stands('watches', { waitsFor: 'command', at: since }), updatedAt })
+  const { engine, all, press } = await open([
+    rests('a', 'Search', hoursAgo(7), hoursAgo(5)),
+    rests('b', 'Footer', hoursAgo(1), hoursAgo(4)),
+    rests('c', 'Prices', hoursAgo(6), hoursAgo(6)),
+    rests('d', 'Letters', hoursAgo(9), hoursAgo(2)),
+  ])
+  await press('Board')
+  const words = (row: Element, part: string) => row.querySelector(`[class*="${part}"]`)?.textContent
+  const inSidebar = () => all('nav button[data-select]').map((row) => [words(row, 'taskTitle'), words(row, 'time')])
+  const onTheBoard = () => all('main [data-card]').map((card) => [words(card, 'title'), words(card, 'time')])
+  const newest = [
+    ['Footer', '1h'],
+    ['Letters', '2h'],
+    ['Search', '5h'],
+    ['Prices', '6h'],
+  ]
+  expect([inSidebar(), onTheBoard()]).toEqual([newest, newest])
+  // Something happens in the last one: it is the first in both.
+  engine.chat('c', { updatedAt: NOW })
+  await settle()
+  const then = [['Prices', '0m'], ...newest.slice(0, 3)]
+  expect([inSidebar(), onTheBoard()]).toEqual([then, then])
+  // And one that has asked for long, and once more in a newer answer: in the Decision Box, on the Board, and on the page of
+  // all that needs the user.
+  engine.chat('d', { state: asking('Which name?', hoursAgo(9)) })
+  await settle()
+  const times = (where: string, title: string) =>
+    all(`${where} button`)
+      .filter((one) => words(one, title) === 'Letters')
+      .map((one) => words(one, 'time'))
+  expect([times('nav', 'boxTask'), times('main', 'title')]).toEqual([['2h'], ['2h']])
+  await press('Open')
+  expect(words(all('main [data-needs]')[0] as Element, 'time')).toBe('2h')
+})
+
 test('a double click puts away the one that it was for, and not the next one, which comes into its place', async () => {
   const titles = ['Footer', 'Prices', 'Letters', 'Colours', 'Sign-in']
   const { engine, box, press, decisionBox, column, all, holder } = await open(
@@ -356,13 +397,14 @@ test('its tasks are chosen with the same boxes as in the list below, and each of
   await press('Select all 2', bar() ?? undefined)
   expect(ticked()[1]?.toSorted()).toEqual(['Icons', 'Sign-in'])
 
-  // What stands beside a row is for what it was, and so is a plain click, while some are chosen.
+  // What stands beside a row is for what it was, while some are chosen. A plain press on the row itself chooses too: its
+  // chat would come in over the others that are chosen.
   await press('Take Letters out of the Decision Box')
   expect(box()).toEqual({ count: '3', tasks: ['Footer', 'Prices', 'Sign-in'] })
   await click(rowIn(decisionBox(), 'Prices'))
   await settle()
-  expect(holder.querySelector('header')?.textContent).toContain('Prices')
-  expect(ticked()[0]).toEqual(['Footer', 'Prices', 'Sign-in'])
+  expect(holder.querySelector('section[aria-label="Message"] [data-chat]')).toBeNull()
+  expect(ticked()[0]).toEqual(['Footer', 'Sign-in'])
 })
 
 /** The same numbers for the same seed, so that a world that fails can be looked at again. */

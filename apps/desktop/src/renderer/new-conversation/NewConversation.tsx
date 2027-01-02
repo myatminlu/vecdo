@@ -638,6 +638,7 @@ export const NewConversation = memo(function NewConversation({
       text={text}
       onText={setText}
       draftKey={storageKey}
+      whose="a new conversation"
       placeholder={
         project?.computer
           ? 'Ask anything, also about this computer'

@@ -11,6 +11,7 @@ import {
   foldersIn,
   localEyes,
   programsIn,
+  said,
   setupFiles,
 } from '../src/local-look.ts'
 import { probe } from '../src/local-servers.ts'
@@ -23,6 +24,14 @@ import { everyPortIsPostgres } from './pretend-databases.ts'
 // and lsof say, and which files of a project say how it is set up, without what is secret in them.
 
 beforeEach(everyPortIsPostgres)
+
+test('a program that only looks is waited for no longer than its time, also where it does not hear that it should end', async () => {
+  const begins = Date.now()
+  // Like lsof, while a disk in the network does not answer. This one ends by itself a moment later.
+  const deaf = "process.on('SIGTERM', () => {}); setTimeout(() => {}, 6_000)"
+  await expect(said(process.execPath, ['-e', deaf], { ms: 500 })).rejects.toThrow()
+  expect(Date.now() - begins).toBeLessThan(4_500)
+})
 
 const named = (at: DatabaseAt | undefined) => (at?.engine === 'sqlite' ? at.file : at?.name)
 /** What a command reaches, with a + before what it may make. */

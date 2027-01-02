@@ -199,6 +199,8 @@ const NEED: { [M in Method]: Need | ((params: Params<M>) => Need) } = {
   'bot.log': 'read',
   'bot.away': 'read',
   'bot.awaySeen': 'work',
+  // It says only that they are there, by which nothing is allowed.
+  'user.here': 'work',
   // Only their no to a question of a task: it takes one off a list, and allows nothing.
   'bot.dropLeft': 'work',
   // The first only holds back what would go on without them, and the second only ends the wait for it: neither allows

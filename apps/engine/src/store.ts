@@ -92,6 +92,7 @@ import {
   type Preference,
   type Project,
   type ProjectAccess,
+  type PullOver,
   type Quote,
   RequestError,
   type Rests,
@@ -126,6 +127,7 @@ import {
   type Workspace,
   type WorksWith,
   weekResetsAt,
+  withoutTaskLinks,
   wordsSubject,
   writerOf,
 } from '@vecdo/protocol'
@@ -162,6 +164,7 @@ import { droppedOf } from './asks.ts'
 import type { AfterState } from './bot-after.ts'
 import type { Wait } from './bot-waits.ts'
 import type { EndedPull } from './ended-pulls.ts'
+import { type Here, wereHere } from './here.ts'
 import type { IdeaAddition } from './idea-additions.ts'
 import { deciderLeaves, isLeftToAgent } from './instructions.ts'
 import type { LateAsked } from './late-asks.ts'
@@ -229,6 +232,7 @@ import {
 import { hasRefused } from './their-no.ts'
 import type { Mark } from './todo-marks.ts'
 import { countUsage, type UsageAccount, type UsageTurn } from './usage.ts'
+import { asName, asSeen } from './vecdo-bot-lines.ts'
 import { chosenBy, closedFor } from './vecdo-bot-rules.ts'
 import { isOwners, mayAsk, ownWords, typedBy, type Wrote } from './whose-words.ts'
 
@@ -458,6 +462,11 @@ function fullAccessIn(stored: unknown): FullAccess {
   return { all: all === true, merge: stays('merge'), deploy: stays('deploy'), publish: stays('publish') }
 }
 
+/** What the first chat of a task is called, which is the name of the task that the user sees (`calledOf`). */
+const FIRST_TITLE = sql<
+  string | null
+>`(select c.title from chat c where c.workspace_id = workspace.id order by c.created_at limit 1)`
+
 /** How something stands that was set aside for the user (`Aside`): `open` is what is on their list. */
 const ASIDE_STATE = sql<Aside['state']>`${decisions.aside} ->> '$.state'`
 const ASIDE_AT = sql<number>`${decisions.aside} ->> '$.at'`
@@ -515,6 +524,8 @@ export interface AwayTime {
   unsaid: string | null
   /** Why Vecdo Bot had no login to work on when it ended, `null` when it had one: later nobody could tell. */
   problem: string | null
+  /** When the user was there in it (here.ts). Nobody kept it in a time that began with an engine from before that. */
+  here?: Here
 }
 
 /** What the engine keeps for when the user comes back, beside `BotState`, which is read all the time. */
@@ -653,6 +664,30 @@ const CHANGES_CHAT = new Set<TurnEvent['type']>([
   'turn.paused',
 ])
 
+/**
+ * What is asked, with the tasks in it by their names alone: it stands in lists, on buttons and in notifications, where
+ * nothing of it opens. What a question says besides keeps where these names lead, for the card in the chat.
+ */
+const inPlainWords = (decision: NewDecision): NewDecision => ({
+  ...decision,
+  title: withoutTaskLinks(decision.title),
+  ...(decision.about ? { about: withoutTaskLinks(decision.about) } : {}),
+  options: decision.options.map(({ description, ...option }) => ({
+    ...{ ...option, label: withoutTaskLinks(option.label) },
+    description: description && withoutTaskLinks(description),
+  })),
+})
+
+/**
+ * How a task is called: like its first chat, the one name that the user sees of it everywhere, so that whoever tells of it
+ * means the same. `made`: how it was called when it was made.
+ */
+function calledOf(made: string, firstTitle: string | null): Pick<Workspace, 'name' | 'formerName'> {
+  const formerName = asName(made) || made
+  const name = (firstTitle && asName(firstTitle)) || formerName
+  return name === formerName ? { name } : { name, formerName }
+}
+
 /** All that an agent wrote in a question. */
 const askedIn = ({ title, detail, about, options }: Pick<Decision, 'title' | 'detail' | 'about' | 'options'>): string =>
   [title, detail, about, ...options.flatMap(({ label, description }) => [label, description])]
@@ -694,6 +729,8 @@ const ORDERS_KEPT = 50
 const WROTE_MS = 8 * 24 * 60 * 60_000
 const WROTE_TURNS = 500
 const WROTE_CHATS = 8
+/** Before the time of every event. */
+const EVER = -1
 
 /** Events after which a turn no longer only waits for the commands of its agent (`Rests`), besides those that end it. */
 const ENDS_REST = new Set<TurnEvent['type']>([
@@ -838,6 +875,8 @@ export class Store {
   readonly #stops = new Map<string, StoppedByAgent | null>()
   /** What was written in the chats that somebody asked about last, see `wroteBefore`. */
   readonly #wrote = new Map<string, WroteIn>()
+  /** When the user last wrote in a chat after `since`, as far as it was read until `seq`, see `#userWroteAfter`. */
+  readonly #wroteLast = new Map<string, { seq: number; since: number; at: number | null }>()
   /** When old checks of limits were last removed. */
   #prunedChecks = 0
   /**
@@ -1513,7 +1552,9 @@ export class Store {
         const still = Object.entries(turnedOff).filter(([, at]) => at >= since)
         const own = time && time.to !== null ? [{ from: time.to, to: everything.at }] : []
         const between = [...(time?.between ?? []), ...own]
-        this.changeAway({ time: awaySince(everything.at, since, between), turnedOff: Object.fromEntries(still) })
+        // They pressed it, so they were there then.
+        const begins = { ...awaySince(everything.at, since, between), here: wereHere(everything.at) }
+        this.changeAway({ time: begins, turnedOff: Object.fromEntries(still) })
       } else if (!everything && before && time) {
         this.changeAway({ time: { ...time, to: Math.min(now, before.until ?? now), kept: before.kept, ...end } })
       }
@@ -2979,13 +3020,15 @@ export class Store {
       hiddenNeeds: false,
     }
     this.#db.insert(workspaces).values(row).run()
-    this.#changed({ kind: 'workspace', workspace: row })
+    // As it is read from now on, also by who makes it once more: its name is in plain words from the first moment.
+    const made = this.getWorkspace(row.id)
+    this.#changed({ kind: 'workspace', workspace: made })
     // Not for Vecdo Bot, its chat and the tasks that it starts: "Recent" is where the user works, and what a new
     // conversation begins with.
     const bot = this.getBot()
     const byBot = row.id === bot.workspaceId || (row.leadChatId !== null && row.leadChatId === bot.chatId)
     if (!byBot) this.#projectUsed(workspace.projectId)
-    return row
+    return made
   }
 
   /**
@@ -3134,15 +3177,18 @@ export class Store {
       .map((row) => this.#asGranted(row))
   }
 
-  #asGranted(row: Workspace): Workspace {
-    return !row.handedAt || this.#isHanded(row, Date.now()) ? row : { ...row, handedAt: null, handedUntil: null }
+  #asGranted({ firstTitle, ...row }: Workspace & { firstTitle: string | null }): Workspace {
+    const workspace = { ...row, ...calledOf(row.name, firstTitle) }
+    return !row.handedAt || this.#isHanded(row, Date.now())
+      ? workspace
+      : { ...workspace, handedAt: null, handedUntil: null }
   }
 
   /** The tasks that are not deleted. */
   #workspaces(where?: SQL) {
     const { deletedAt: _, ...columns } = getTableColumns(workspaces)
     return this.#db
-      .select(columns)
+      .select({ ...columns, firstTitle: FIRST_TITLE })
       .from(workspaces)
       .where(and(isNull(workspaces.deletedAt), where))
   }
@@ -3399,7 +3445,10 @@ export class Store {
       tx.delete(wakes).where(inArray(wakes.chatId, ofTask)).run()
       tx.update(turns).set({ text: '', result: null }).where(inArray(turns.chatId, ofTask)).run()
     })
-    for (const chat of ofTask.all()) for (const key of OF_CHATS) this.#keepOfChat(key, chat.id, null)
+    for (const chat of ofTask.all()) {
+      for (const key of OF_CHATS) this.#keepOfChat(key, chat.id, null)
+      this.#wroteLast.delete(chat.id)
+    }
     this.#changed({ kind: 'removed', what: 'workspace', id })
   }
 
@@ -3409,10 +3458,12 @@ export class Store {
     continues: FoundChat | null = null,
     titled = false,
   ): Chat {
-    this.getWorkspace(workspaceId)
+    const { name } = this.getWorkspace(workspaceId)
     const now = Date.now()
     const row = { id, workspaceId, title, createdAt: now, continues, titledAt: titled ? now : null }
     this.#db.insert(chats).values(row).onConflictDoNothing().run()
+    const workspace = this.getWorkspace(workspaceId)
+    if (workspace.name !== name) this.#changed({ kind: 'workspace', workspace })
     return this.#chatChanged(id)
   }
 
@@ -3438,11 +3489,16 @@ export class Store {
    * that they have read stays read, because nothing in it is new for them. While its agent only waits for its commands,
    * clients hear what is left of it.
    */
-  settles(turn: Pick<Turn, 'id' | 'chatId' | 'accountId'>, why: string, settles: string[]): void {
+  settles(
+    turn: Pick<Turn, 'id' | 'chatId' | 'accountId'>,
+    why: string,
+    settles: string[],
+    over: PullOver[] = [],
+  ): void {
     const { chatId } = turn
     const { lastSeq, readSeq } = this.getChat(chatId)
     const text = [why, ...settles.map((one) => `“${one}”`)].join(settles.length === 1 ? ' ' : '\n')
-    this.append(turn, { type: 'notice', text, settles })
+    this.append(turn, { type: 'notice', text, settles, ...(over.length > 0 ? { over } : {}) })
     const known = this.#resting.get(chatId)
     if (known?.rests?.todo) {
       const left = this.#todoOf(chatId, known.turnId, known.asks ?? [])
@@ -3580,17 +3636,31 @@ export class Store {
 
   /**
    * By the user, or by its agent after the first answer. Either way the agent does not write another one. With its first
-   * chat the task is called so too, as the board, the notes and every question name it. An agent names no task: it could
-   * take the name of another one.
+   * chat the task is called so too, as the board, the notes and every question name it. What it was called before its
+   * agent did that is kept (`Workspace.formerName`), so that it is found by it. Two tasks that the user calls the same are
+   * called the same, but no agent gives its task the name of another one, for which it would be taken.
    */
   renameChat(id: string, title: string, { byAgent = false } = {}): Chat {
     const { workspaceId } = this.getChat(id)
-    this.#db.update(chats).set({ title, titledAt: Date.now() }).where(eq(chats.id, id)).run()
-    if (!byAgent && this.listChats(workspaceId)[0]?.id === id) {
-      this.#db.update(workspaces).set({ name: title }).where(eq(workspaces.id, workspaceId)).run()
-      this.#changed({ kind: 'workspace', workspace: this.getWorkspace(workspaceId) })
-    }
+    const isTask = this.listChats(workspaceId)[0]?.id === id
+    const called = byAgent ? (isTask ? this.#ofItsOwn(asName(title), workspaceId) : asName(title)) : title
+    this.#db.update(chats).set({ title: called, titledAt: Date.now() }).where(eq(chats.id, id)).run()
+    if (isTask && !byAgent) this.#db.update(workspaces).set({ name: title }).where(eq(workspaces.id, workspaceId)).run()
+    if (isTask) this.#changed({ kind: 'workspace', workspace: this.getWorkspace(workspaceId) })
     return this.#chatChanged(id)
+  }
+
+  /** A name that no other task has or had, for which a number makes another one of it, like "Login (2)". */
+  #ofItsOwn(name: string, workspaceId: string): string {
+    const key = (one: string) => asSeen(one).toLowerCase()
+    const taken = new Set(
+      this.listWorkspaces().flatMap(({ id, name: its, formerName }) =>
+        id === workspaceId ? [] : [key(its), key(formerName ?? its)],
+      ),
+    )
+    let own = name
+    for (let n = 2; taken.has(key(own)); n++) own = `${name} (${n})`
+    return own
   }
 
   /** The same for many. `from`: only one that is still called so. Gives those that are called otherwise now. */
@@ -3647,6 +3717,17 @@ export class Store {
       .where(and(eq(chats.id, id), notInArray(chats.id, this.#deletedChats())))
       .get()
     return row && this.#withActivity(row)
+  }
+
+  /** The task of a chat, where that was deleted: whose something is that still runs only this says (left-behind.ts). */
+  deletedTaskOf(chatId: string): Workspace | undefined {
+    const { deletedAt: _, ...columns } = getTableColumns(workspaces)
+    return this.#db
+      .select(columns)
+      .from(workspaces)
+      .innerJoin(chats, eq(chats.workspaceId, workspaces.id))
+      .where(and(eq(chats.id, chatId), isNotNull(workspaces.deletedAt)))
+      .get()
   }
 
   /** The chats of deleted tasks, which are gone for everyone. */
@@ -3923,6 +4004,16 @@ export class Store {
       .where(and(sql`substr(${chats.id}, 1, ${start.length}) = ${start}`, notInArray(chats.id, this.#deletedChats())))
       .all()
     return new Set(rows.map(({ id }) => id))
+  }
+
+  /**
+   * The chats with a turn that runs, also one that waits for an answer, and those that wait for their turn to go on by
+   * themselves (`setLined`), in the order in which they were made: without reading how all the others are.
+   */
+  chatsInTurn(): Chat[] {
+    const running = this.#db.select({ id: turns.chatId }).from(turns).where(eq(turns.status, 'running')).all()
+    const ids = new Set([...running.map(({ id }) => id), ...this.#lined.keys()])
+    return [...ids].flatMap((id) => this.findChat(id) ?? []).toSorted((a, b) => a.createdAt - b.createdAt)
   }
 
   /** The tasks in which a chat works now or waits for an answer. */
@@ -4535,7 +4626,7 @@ export class Store {
   addDecision(turn: Pick<Turn, 'id' | 'chatId' | 'accountId'>, decision: NewDecision): void {
     this.#insertDecision(turn, decision, { status: 'waiting' })
     this.#publishDecision(decision.id)
-    this.append(turn, { type: 'decision.asked', decisionId: decision.id, title: decision.title })
+    this.append(turn, { type: 'decision.asked', decisionId: decision.id, title: inPlainWords(decision).title })
   }
 
   /**
@@ -4623,7 +4714,7 @@ export class Store {
     const accountId = this.findTurn(turn.id)?.accountId ?? turn.accountId
     // What an agent asks, and the command or the arguments of a tool that it wants to use, never have a value that the
     // task keeps as a secret, in none of its words: `mysql -p<value>` is asked as `mysql -p🔑 name (hidden)`.
-    decision = this.quoted(turn.chatId, decision)
+    decision = inPlainWords(this.quoted(turn.chatId, decision))
     const { about = null, trash = null, also = [], consequence = null } = decision
     const row = {
       ...{ ...decision, about, trash, also, consequence, backup: decision.backup ?? null },
@@ -4759,7 +4850,7 @@ export class Store {
   listAnswers(projectId: string, workspaceId?: string): (Decision & { workspaceId: string; task: string })[] {
     const answered = and(eq(decisions.status, 'answered'), eq(decisions.category, 'question'))
     return this.#db
-      .select({ decision: decisions, workspace: workspaces })
+      .select({ decision: decisions, workspace: workspaces, firstTitle: FIRST_TITLE })
       .from(decisions)
       .innerJoin(chats, eq(decisions.chatId, chats.id))
       .innerJoin(workspaces, eq(chats.workspaceId, workspaces.id))
@@ -4768,10 +4859,10 @@ export class Store {
       )
       .orderBy(asc(decisions.createdAt))
       .all()
-      .map(({ decision, workspace }) => ({
+      .map(({ decision, workspace, firstTitle }) => ({
         ...this.#withAccount(decision),
         workspaceId: workspace.id,
-        task: workspace.name,
+        task: calledOf(workspace.name, firstTitle).name,
       }))
   }
 
@@ -5767,7 +5858,7 @@ export class Store {
     )
     const notAsking = besides === null ? undefined : sql`${turns.id} != ${besides}`
     const turnRows = this.#db
-      .select({ turn: turns, workspace: workspaces })
+      .select({ turn: turns, workspace: workspaces, firstTitle: FIRST_TITLE })
       .from(turns)
       .innerJoin(chats, eq(turns.chatId, chats.id))
       .innerJoin(workspaces, eq(chats.workspaceId, workspaces.id))
@@ -5776,7 +5867,7 @@ export class Store {
       .limit(limit)
       .all()
     const decisionRows = this.#db
-      .select({ decision: decisions, workspace: workspaces })
+      .select({ decision: decisions, workspace: workspaces, firstTitle: FIRST_TITLE })
       .from(decisions)
       .innerJoin(chats, eq(decisions.chatId, chats.id))
       .innerJoin(workspaces, eq(chats.workspaceId, workspaces.id))
@@ -5784,20 +5875,21 @@ export class Store {
       .orderBy(desc(decisions.createdAt))
       .limit(limit)
       .all()
-    const task = ({ id, name, branch }: typeof workspaces.$inferSelect, chatId: string) => ({
+    type Row = { workspace: typeof workspaces.$inferSelect; firstTitle: string | null }
+    const task = ({ workspace: { id, name, branch }, firstTitle }: Row, chatId: string) => ({
       chatId,
       workspaceId: id,
-      task: name,
+      task: calledOf(name, firstTitle).name,
       branch,
     })
     const hasAll = (text: string | null) => words.every((word) => text?.toLowerCase().includes(word.toLowerCase()))
     return [
-      ...turnRows.flatMap(({ turn, workspace }) => [
+      ...turnRows.flatMap(({ turn, ...its }) => [
         // Not what Vecdo wrote itself, like to wake a chat, in which tasks are quoted: nobody asked that.
         ...(hasAll(turn.text) && !this.begunByVecdo(turn.id)
           ? [
               {
-                ...{ ...task(workspace, turn.chatId), turnId: turn.id, at: turn.createdAt },
+                ...{ ...task(its, turn.chatId), turnId: turn.id, at: turn.createdAt },
                 ...{ what: 'asked' as const, text: turn.text },
                 onPhone: this.startOf(turn.id)?.fromPhone !== undefined,
               },
@@ -5806,7 +5898,7 @@ export class Store {
         ...(hasAll(turn.result)
           ? [
               {
-                ...{ ...task(workspace, turn.chatId), turnId: turn.id },
+                ...{ ...task(its, turn.chatId), turnId: turn.id },
                 at: turn.endedAt ?? turn.createdAt,
                 what: 'answered' as const,
                 text: turn.result ?? '',
@@ -5814,8 +5906,8 @@ export class Store {
             ]
           : []),
       ]),
-      ...decisionRows.map(({ decision, workspace }) => ({
-        ...{ ...task(workspace, decision.chatId), turnId: null },
+      ...decisionRows.map(({ decision, ...its }) => ({
+        ...{ ...task(its, decision.chatId), turnId: null },
         at: decision.answeredAt ?? decision.createdAt,
         what: 'decided' as const,
         text: `${decision.title} → ${decision.answer}${notTheirs(decision)}`,
@@ -6313,7 +6405,30 @@ export class Store {
 
   /** Whether the user wrote themselves in a chat after a time, or said it to Talk. */
   userWroteSince(chatId: string, since: number): boolean {
-    return this.#userWroteLast(sql`${eq(events.chatId, chatId)} and ${gt(events.at, since)}`) !== null
+    return this.#userWroteAfter(chatId, since) !== null
+  }
+
+  /**
+   * When the user last wrote themselves in a chat, where that was after a time. Timers ask that of many chats, twice a
+   * minute and after each change, so what was read stays known and only what came after it is read: an event never
+   * changes, and goes only with its task (`deleteWorkspace`).
+   */
+  #userWroteAfter(chatId: string, since: number): number | null {
+    const before = this.#wroteLast.get(chatId)
+    // Without a word of theirs after `before.since`, one from before that may still be after `since`.
+    const known = before && (before.at !== null || before.since <= since) ? before : { seq: 0, since, at: null }
+    const isTheirs = and(gt(events.at, known.since), this.#byUser())
+    const theirs = sql`max(case when ${isTheirs} then ${events.at} end)`
+    const came = this.#db
+      // Read as the time of an event: SQLite may give a big integer, with which nothing can be counted.
+      .select({ seq: max(events.seq), at: theirs.mapWith(events.at) as SQL<number | null> })
+      .from(events)
+      .where(and(eq(events.chatId, chatId), gt(events.seq, known.seq)))
+      .get()
+    const at = came?.at == null ? known.at : Math.max(came.at, known.at ?? came.at)
+    // What is read in a transaction may be taken back with it, and then another event gets the same number.
+    if (!this.#sqlite.inTransaction) this.#wroteLast.set(chatId, { ...known, seq: came?.seq ?? known.seq, at })
+    return at !== null && at > since ? at : null
   }
 
   /** When the user last wrote themselves in a turn, or said it to Talk, to begin it or meanwhile. `null`: they did not. */
@@ -6324,7 +6439,7 @@ export class Store {
 
   /** The same anywhere in a chat. */
   userWroteTo(chatId: string): number | null {
-    return this.#userWroteLast(eq(events.chatId, chatId))
+    return this.#userWroteAfter(chatId, EVER)
   }
 
   /** With what each of these tasks began, by its workspace: the beginning of what it was asked first. */
@@ -6982,6 +7097,7 @@ function withoutValues(event: TurnEvent, hide: (text: string) => string): TurnEv
     case 'turn.failed':
       return { ...event, message: hide(event.message) }
     // What the user wrote. What an agent, Vecdo Bot or the Decider wrote in their place was hidden before (`Runner.start`).
+    case 'answer.begins':
     case 'turn.started':
     case 'message.added':
     case 'decision.answered':

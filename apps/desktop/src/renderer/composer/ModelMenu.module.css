@@ -108,14 +108,12 @@
   cursor: default;
 }
 
-/* What this menu cannot choose, like a Codex account for Vecdo Bot itself: greyed, but not the words that say why. */
-.barred,
-.barred:disabled {
-  opacity: 1;
+/* What a menu cannot choose, like a Codex account for Vecdo Bot itself: greyed, but not the words that say why. */
+.barred {
   cursor: default;
 }
 
-.barred > :not(.why, .handle) {
+.barred > :not(.why) {
   opacity: 0.45;
 }
 

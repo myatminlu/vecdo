@@ -14,21 +14,13 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AccountsPage } from '../accounts/AccountsPage.tsx'
 import { ArchivePage } from '../archive/ArchivePage.tsx'
-import iconArchive from '../assets/icon-archive.svg'
-import iconBoard from '../assets/icon-board.svg'
 import iconBranch from '../assets/icon-branch-14.svg'
-import iconClock from '../assets/icon-clock.svg'
 import iconClose from '../assets/icon-close-12.svg'
 import iconFolder from '../assets/icon-folder.svg'
 import iconFolderOpen from '../assets/icon-folder-open.svg'
-import iconIdea from '../assets/icon-idea.svg'
-import iconInbox from '../assets/icon-inbox.svg'
 import iconPause from '../assets/icon-pause.svg'
 import iconRepository from '../assets/icon-repository.svg'
 import iconResume from '../assets/icon-resume.svg'
-import iconSettings from '../assets/icon-settings.svg'
-import iconSquarePen from '../assets/icon-square-pen.svg'
-import iconUsers from '../assets/icon-users.svg'
 import { AutomationEditor } from '../automations/AutomationEditor.tsx'
 import { AutomationsPage } from '../automations/AutomationsPage.tsx'
 import { BoardBar, BoardPage } from '../board/BoardPage.tsx'
@@ -40,14 +32,15 @@ import { AppAsked } from '../bot/app-asked.ts'
 import { SetAside } from '../bot/aside.ts'
 import { BotIcon } from '../bot/BotIcon.tsx'
 import { BotMood } from '../bot/BotMood.tsx'
-import { BotPage } from '../bot/BotPage.tsx'
+import { BotHead, BotName, RESUMES, STOPS } from '../bot/BotOnBoard.tsx'
+import { BotPage, BESIDE_LEAST as LIST_LEAST } from '../bot/BotPage.tsx'
 import { AllHandOvers } from '../bot/Everything.tsx'
 import { answersAsked, questionWords, unaskedOf } from '../bot/everything.ts'
 import { handables, ledUntil } from '../bot/hand-overs.ts'
 import { LearnedRules } from '../bot/learned.ts'
 import { Lending } from '../bot/lending.ts'
 import { loginName } from '../bot/mentions.ts'
-import type { BotPages } from '../bot/panel.ts'
+import type { BotPages, BotTab } from '../bot/panel.ts'
 import {
   asideMeanwhile,
   BOT_NAME,
@@ -85,19 +78,21 @@ import { after, type Dropped, droppedOf, NEW_IDEA, savedIdea, textOfDropped } fr
 import { NewConversation } from '../new-conversation/NewConversation.tsx'
 import { modelName, type Place, placeParams } from '../new-conversation/plan.ts'
 import { useNotifications } from '../notify/useNotifications.ts'
-import { changePages, NO_PAGES, showPage, type TaskPages } from '../panel/pages.ts'
+import { atWork } from '../panel/at-work.ts'
+import { changePages, NO_PAGES, openPage, showPage, type TaskPages } from '../panel/pages.ts'
 import { isOfShell } from '../panel/terminal-keys.ts'
 import {
-  escapeLeavesWhole,
   PANEL_START,
   type PanelState,
   panelDotOf,
   shortcutTool,
   showTool,
+  type Tool,
   toggleTool,
   watchedBrowserOf,
 } from '../panel/tools.ts'
-import { Menu } from '../parts/Menu.tsx'
+import { Menu, type MenuRow } from '../parts/Menu.tsx'
+import { type Pane, paneInFront } from '../parts/pane.ts'
 import { accountColour, Button, Icon, projectIcon } from '../parts/parts.tsx'
 import { Slide } from '../parts/Slide.tsx'
 import { FullPermissionNotice, PermissionHere } from '../permission/FullPermission.tsx'
@@ -120,7 +115,6 @@ import { InstructionsPage } from '../settings/InstructionsPage.tsx'
 import { KeptBackups } from '../settings/kept.ts'
 import { NotificationsPage } from '../settings/NotificationsPage.tsx'
 import { ProjectPage } from '../settings/ProjectPage.tsx'
-import type { SettingsPage } from '../settings/plan.ts'
 import { SettingsSidebar } from '../settings/SettingsSidebar.tsx'
 import { ShortcutsPage } from '../settings/ShortcutsPage.tsx'
 import { SkillsPage } from '../settings/SkillsPage.tsx'
@@ -129,6 +123,8 @@ import { UsagePage } from '../settings/UsagePage.tsx'
 import { VecdoBotPage } from '../settings/VecdoBotPage.tsx'
 import { VoicePage } from '../settings/VoicePage.tsx'
 import { type EngineData, useBrowsed, useEngineData } from '../state/engine-state.ts'
+import { useSaysHere } from '../state/here.ts'
+import { LinkedTasks, OpensTask } from '../state/linked-tasks.ts'
 import { Pulls } from '../state/pulls.ts'
 import { useLists, useSame, useStable } from '../state/same.ts'
 import { useSteadyState } from '../state/steady-state.ts'
@@ -142,10 +138,14 @@ import { VoiceContext } from '../voice/context.ts'
 import { watchFront } from '../voice/seen.ts'
 import { TalkAtEnd } from '../voice/Talk.tsx'
 import { useVoice } from '../voice/useVoice.ts'
+import { BesideHead } from './BesideHead.tsx'
 import { BranchMenu } from './BranchMenu.tsx'
+import { isTight } from './beside.ts'
 import { CleanUpTasks } from './CleanUpTasks.tsx'
 import { CloneDialog } from './CloneDialog.tsx'
 import { OFFERED_FROM } from './clean-up-plan.ts'
+import { FrameViews } from './FrameViews.tsx'
+import { besideOf, type Frame, frameAt } from './frame.ts'
 import { hiddenWords, isAway } from './hiding.ts'
 import { boxOf, membersOf } from './lead.ts'
 import { useManage } from './manage.tsx'
@@ -166,14 +166,21 @@ import {
   withoutTabs,
   withTab,
 } from './plan.ts'
+import { Reading } from './reading.ts'
+import { useReads } from './reads.ts'
 import styles from './Shell.module.css'
 import { ShortcutHints } from './ShortcutHints.tsx'
 import { Sidebar } from './Sidebar.tsx'
 import { shortcutOf } from './shortcuts.ts'
 import { nameOfTabMark, TabBar, type TabItem, TabMarkIcon } from './TabBar.tsx'
 import { TitleBar, type TitleBarProps } from './TitleBar.tsx'
+import { pageTitle } from './titles.ts'
+import { TwoChats } from './two-chats.ts'
 import { UpdateCard } from './UpdateCard.tsx'
 import { useFinished } from './use-finished.ts'
+import { useEscape } from './useEscape.ts'
+import { useFrame } from './useFrame.ts'
+import { useYields } from './useYields.ts'
 import { NoteLine, type WindowNote } from './WindowNote.tsx'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -232,30 +239,25 @@ function pendingAsTask(pending: PendingTask): Task {
 /** Puts a text on the clipboard, like a branch name or a path. */
 const copy = (text: string | null) => void (text && navigator.clipboard.writeText(text))
 
+const isTaskPage = (route: Route, workspaceId: string): boolean =>
+  route.kind === 'task' && route.workspaceId === workspaceId
+
+/** The pages on which the user writes to an agent. */
+const hasBox = ({ kind }: Route): boolean => kind === 'task' || kind === 'bot' || kind === 'new' || kind === 'draft'
+
 /** How wide the sidebar is, as its style says. */
 const SIDEBAR_WIDTH = 272
 
 /** Whether the sidebar is hidden, kept on this computer like the folded projects. */
 const SIDEBAR_KEY = 'vecdo.sidebar'
 
-const SETTINGS_TITLES: Record<Exclude<SettingsPage, `project:${string}`>, string> = {
-  general: 'General',
-  appearance: 'Appearance',
-  notifications: 'Notifications',
-  voice: 'Voice and spelling',
-  storage: 'Storage',
-  usage: 'Usage',
-  shortcuts: 'Keyboard shortcuts',
-  agents: 'Accounts',
-  instructions: 'Instructions',
-  about: 'About you',
-  bot: BOT_NAME,
-  models: 'Default models',
-  decider: 'Decider',
-  skills: 'MCP and skills',
-  when: 'When to ask',
-  devices: 'Devices',
-}
+/** The head of a chat in the panel has room for its project and the button of its tools from this width on. */
+const HEAD_ROOMY = 560
+
+const NO_TOOLS: ReadonlyMap<number, PanelState> = new Map()
+
+/** On the Board nothing stands beside the chat of Vecdo Bot, so nobody asks whether there is room for it. */
+const noRoom = () => {}
 
 /**
  * The app after the first launch: the sidebar, and the title bar and the panel of what is open. `onSetUp`: the user looks
@@ -277,9 +279,20 @@ export function Shell({
   const everything = useEngineData(state)
   // Vecdo Bot has its own place and its own page: its chat is no task, so nothing else shows it as one.
   const data = useWithoutBot(everything)
-  const [route, setRoute] = useState<Route>({ kind: 'new', projectId: null })
+  /** Whether the tasks show beside the chat of Vecdo Bot, `null` until the user chooses: then where there is `room`. */
+  const [board, setBoard] = useState<boolean | null>(null)
+  const [room, setRoom] = useState(true)
+  /** The page, and the chat of a task that came in beside it from the right (frame.ts). */
+  const at = useFrame(
+    { kind: 'new', projectId: null },
+    (of) => (of.kind === 'bot' && (board ?? room) ? LIST_LEAST : 0),
+    everything.loaded && everything.bot?.on === true && everything.bot.chatId !== null,
+  )
+  const { route } = at.frame.page
+  /** The chat of Vecdo Bot is open at the end of the Board, also where the chat of a task lies over it there. */
+  const botOnBoard = at.bot !== null && at.bot.is !== 'folded'
   /** Where "Back to tasks" of Settings goes. */
-  const [beforeSettings, setBeforeSettings] = useState<Route>({ kind: 'new', projectId: null })
+  const [beforeSettings, setBeforeSettings] = useState<Frame>(() => frameAt({ kind: 'new', projectId: null }))
   /** The open tabs of all projects: ids of tasks, and of new conversations in `drafts`. */
   const [tabs, setTabs] = useState<string[]>([])
   const [drafts, setDrafts] = useState<DraftTab[]>([])
@@ -293,6 +306,10 @@ export function Shell({
   const dataRef = useRef(data)
   dataRef.current = data
   const [panel, setPanel] = useState<PanelState>(PANEL_START)
+  /** The tools of each chat in the panel at the right, by its view: they begin closed, so that its words are what shows. */
+  const [sideTools, setSideTools] = useState(NO_TOOLS)
+  /** How the tools were on a page that waits under a chat which got all of it, by its view, for Back. */
+  const keptTools = useRef(new Map<number, PanelState>())
   /** The pages of each task opened beside its chat, as tabs of the panel, by its workspace. */
   const [pages, setPages] = useState<ReadonlyMap<string, TaskPages>>(new Map())
   const [capturing, setCapturing] = useState(false)
@@ -309,9 +326,6 @@ export function Shell({
   const [sidebar, setSidebar] = useState(() => localStorage.getItem(SIDEBAR_KEY) !== 'hidden')
   /** The panel lies over the whole window, the chat and the sidebar under it, as the owner chose on 2026-12-10 (1A). */
   const [whole, setWhole] = useState(false)
-  /** Whether the tasks show beside the chat of Vecdo Bot, `null` until the user chooses: then where there is `room`. */
-  const [board, setBoard] = useState<boolean | null>(null)
-  const [room, setRoom] = useState(true)
   /** What is opened beside the chat of Vecdo Bot, as tabs after the tasks, like the page of a question. */
   const [botPages, setBotPages] = useState<BotPages>(NO_PAGES)
   /** The branch of the title bar while its menu is open. */
@@ -329,30 +343,27 @@ export function Shell({
   }, [state])
 
   const mac = (bridge?.platform ?? 'darwin') === 'darwin'
-  const inTask = route.kind === 'task'
-  /** The task shown, and the pages of each task, for the keys of the panel. */
-  const keysSee = useRef({ task: inTask ? route.workspaceId : null, pages })
-  keysSee.current = { task: inTask ? route.workspaceId : null, pages }
+  /** The task on the page, and the one whose chat is in the panel at the right. */
+  const shownTask = route.kind === 'task' ? route.workspaceId : null
+  const besideId = besideOf(at.frame)
+  const hasTools = shownTask !== null || besideId !== null
+  /** Shows a tool of the chat in front, or puts it away. */
+  const pressTool = useRef((_: Tool) => {})
   // The shortcuts of the tools of the panel work in a task, also while the terminal has the keys. A page shown in the
   // panel gives its place to the tool, which stays open.
   useEffect(() => {
-    if (!inTask) return
+    if (!hasTools) return
     const keys = (event: KeyboardEvent) => {
       const tool = shortcutTool(event, mac)
       if (!tool || isOfShell(event, mac)) return
       event.preventDefault()
       event.stopPropagation()
       // A held key opens or closes the panel once, not on and off while it repeats.
-      if (event.repeat) return
-      const { task: inFront, pages: all } = keysSee.current
-      if (inFront && all.get(inFront)?.shown) {
-        setPages((now) => changePages(now, inFront, (own) => showPage(own, null)))
-        setPanel((now) => showTool(now, tool))
-      } else setPanel((now) => toggleTool(now, tool))
+      if (!event.repeat) pressTool.current(tool)
     }
     window.addEventListener('keydown', keys, true)
     return () => window.removeEventListener('keydown', keys, true)
-  }, [inTask, mac])
+  }, [hasTools, mac])
 
   // A key of the app pressed while a page had the keys, of the browser or of an agent in the chat or the panel, comes
   // here, as if it was pressed in the window. Unused Escape only focuses the window if something here consumed it.
@@ -377,8 +388,16 @@ export function Shell({
     }
   }, [])
 
-  /** The task on the screen, whose browser the user may see in its panel. */
-  const shownTask = route.kind === 'task' ? route.workspaceId : null
+  const openTasks = useSame([shownTask, besideId].filter((id) => id !== null))
+
+  // The app hears whose pages of the browser stay as they are (panel/at-work.ts).
+  const working = atWork(data.chats, data.followUps).join(' ')
+  useEffect(() => {
+    if (!data.loaded) return
+    const tell = () => bridge?.browser.atWork(state.browsed.tabsOf(working === '' ? [] : working.split(' ')))
+    tell()
+    return state.browsed.subscribe(tell)
+  }, [data.loaded, working, state])
 
   // The page of the browser of a task ends when the task is gone or archived, and so does its dot.
   const browsing = data.workspaces
@@ -407,22 +426,58 @@ export function Shell({
     ...realTasks.filter(({ workspace }) => !pendingIds.has(workspace.id)),
     ...pendingTasks.map(pendingAsTask),
   ]
-  const activePending =
-    route.kind === 'task' ? pendingTasks.find((p) => p.workspaceId === route.workspaceId) : undefined
-  const task =
-    route.kind === 'task' && !activePending
-      ? realTasks.find(({ workspace }) => workspace.id === route.workspaceId)
-      : undefined
+  const activePending = pendingTasks.find((p) => p.workspaceId === shownTask)
+  const taskOf = (id: string | null) =>
+    id === null || pendingIds.has(id) ? undefined : realTasks.find(({ workspace }) => workspace.id === id)
+  const task = taskOf(shownTask)
+  const besideTask = taskOf(besideId)
+  const isMain = (one: Task) => membersOf(one.workspace.id, realTasks, data.chats).length > 0
+
+  // Where the chat of a task came in beside the page, the page has less room. What stands beside its own chat gives way
+  // then, as the tools of the task do too where both would show the browser, of which the window has one.
+  const isBeside = besideId !== null
+  const { lies } = at
+  const sideView = at.frame.trail.at(-1)?.view ?? -1
+  const sidePanel = sideTools.get(sideView) ?? PANEL_START
+  const setSidePanel = (next: PanelState) => setSideTools((all) => new Map(all).set(sideView, next))
+  const browses = (one: PanelState) => one.open && one.shown === 'browser'
+  const crowded =
+    task !== undefined &&
+    isBeside &&
+    !lies.covers &&
+    (isTight(at.width - lies.width) || (browses(panel) && browses(sidePanel)))
+  const tools = useYields(panel.open, (open) => setPanel((now) => ({ ...now, open })), crowded)
+  const pagePanel = useSame({ ...panel, open: tools.shows })
+  const setPagePanel = (next: PanelState) => {
+    setPanel(crowded ? { ...next, open: panel.open } : next)
+    if (crowded) tools.set(next.open)
+  }
+  pressTool.current = (tool) => {
+    const inPanel = isBeside && (shownTask === null || lies.covers || paneInFront() === 'beside')
+    const id = inPanel ? besideId : shownTask
+    const now = inPanel ? sidePanel : pagePanel
+    const change = inPanel ? setSidePanel : setPagePanel
+    if (!id || !pages.get(id)?.shown) return change(toggleTool(now, tool))
+    setPages((all) => changePages(all, id, (own) => showPage(own, null)))
+    change(showTool(now, tool))
+  }
+  /** The tasks beside the chat of Vecdo Bot, in the same way. */
+  const listCrowded = isBeside && !lies.covers && route.kind === 'bot' && !room
+  const list = useYields(board ?? room, () => setBoard(null), listCrowded)
+  const showList = (shows: boolean | null) => (listCrowded ? list.set(shows === true) : setBoard(shows))
   // The browser that the user sees in the panel now. What an agent does in a browser that the user does not see leaves a
   // quiet dot on the tab Browser of its panel, and the panel, the tab shown and the focus stay as the user left them, as
   // the owner decided on 2026-12-10: the agent works in the page while it is hidden.
-  const watchedBrowser = watchedBrowserOf(task?.workspace.id ?? null, panel, {
-    pageShown: task !== undefined && Boolean(pages.get(task.workspace.id)?.shown),
-    hasTasks: task !== undefined && membersOf(task.workspace.id, realTasks, data.chats).length > 0,
-  })
+  const watchedOf = (one: Task | undefined, now: PanelState) =>
+    watchedBrowserOf(one?.workspace.id ?? null, now, {
+      pageShown: one !== undefined && Boolean(pages.get(one.workspace.id)?.shown),
+      hasTasks: one !== undefined && isMain(one),
+    })
+  const watchedBrowser = watchedOf(besideTask, sidePanel) ?? (lies.covers ? null : watchedOf(task, pagePanel))
   useEffect(() => state.browsed.watch(watchedBrowser), [state, watchedBrowser])
   /** An agent used the browser of the task on the screen while the user did not see it. */
   const browsed = useBrowsed(state, task?.workspace.id ?? '')
+  const browsedBeside = useBrowsed(state, besideTask?.workspace.id ?? '')
   // Seamless handoff from optimistic StartingTaskView to real TaskView once workspace, chat, turn.start, and events are ready.
   useEffect(() => {
     const readyIds = new Set(
@@ -433,10 +488,13 @@ export function Shell({
     if (readyIds.size > 0) setPendingTasks((all) => all.filter((p) => !readyIds.has(p.workspaceId)))
   }, [pendingTasks, realTasks])
   /** The tabs beside the chat of Vecdo Bot show now. In a narrow window they lie over it. */
-  const botTabs = route.kind === 'bot' && (board ?? room) && botPages.list.length > 0
-  /** Whether ⇧⌘↩ does something here: in a task with a folder, whose panel can open, and with tabs of Vecdo Bot. */
-  const canWhole = task ? task.workspace.archivedAt === null : botTabs && room
-  const panelOpen = task ? panel.open : botTabs
+  const botTabs = route.kind === 'bot' && list.shows && botPages.list.length > 0
+  /**
+   * Whether the tools can lie over the whole window: in a task with a folder, whose panel can open, and with tabs of Vecdo
+   * Bot. Not while the chat of another task is beside them.
+   */
+  const canWhole = !isBeside && (task ? task.workspace.archivedAt === null : botTabs && room)
+  const panelOpen = task ? pagePanel.open : botTabs
   /** Only for what is open on the screen; an archived task has no panel. */
   const wholeNow = whole && canWhole && panelOpen
   // Another task, another page or a closed panel ends it.
@@ -446,79 +504,50 @@ export function Shell({
     if (!panelOpen || !canWhole) setWhole(false)
   }, [panelOpen, canWhole])
   /** In a narrow window the tasks beside the chat of Vecdo Bot lie over it, and so does what was opened there. */
-  const overChat = route.kind === 'bot' && board === true && !room
-  // Esc lets go what is selected, then takes the panel back beside the chat, or away from over it, unless the terminal, a
-  // field, a menu or a dialog has the key. Whether a menu or a dialog was open is seen before anything handles the key, so
-  // that the Esc that closes a dialog closes only it.
-  useEffect(() => {
-    if (!wholeNow && !overChat && !selecting) return
-    const OVER = '[role="menu"], [role="dialog"], [role="alertdialog"], [data-dim]'
-    const isHidden = (element: Element): boolean => {
-      const selfVis = getComputedStyle(element).visibility
-      if (selfVis === 'hidden' || selfVis === 'collapse') return true
-      for (let cur: Element | null = element; cur; cur = cur.parentElement) {
-        if (
-          cur.hasAttribute('hidden') ||
-          cur.getAttribute('aria-hidden') === 'true' ||
-          cur.hasAttribute('inert') ||
-          getComputedStyle(cur).display === 'none'
-        ) {
-          return true
-        }
-      }
-      return false
-    }
-    const isField = (target: Element | null): boolean => {
-      for (let cur = target; cur; cur = cur.parentElement) {
-        if (cur.tagName === 'INPUT' || cur.tagName === 'TEXTAREA' || cur.tagName === 'SELECT') return true
-        if (cur.hasAttribute('contenteditable')) {
-          const ce = (cur.getAttribute('contenteditable') ?? '').toLowerCase()
-          if (ce === 'false') return false
-          if (ce === '' || ce === 'true' || ce === 'plaintext-only') return true
-        }
-        if (cur instanceof HTMLElement && cur.isContentEditable) return true
-      }
-      return false
-    }
-    const hasOver = () => [...document.querySelectorAll(OVER)].some((element) => !isHidden(element))
-    let overAtPress = false
-    const onPress = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') overAtPress = hasOver()
-    }
-    const onEscape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
-      const target = event.target instanceof Element ? event.target : null
-      const at = {
-        terminal: target?.closest('.xterm') != null,
-        field: isField(target),
-        over: overAtPress || hasOver(),
-        taken: event.defaultPrevented,
-      }
-      overAtPress = false
-      if (!escapeLeavesWhole(at)) return
-      event.preventDefault()
-      if (selecting) return selection.clear()
-      if (document.activeElement instanceof HTMLIFrameElement) document.activeElement.blur()
-      if (wholeNow) return setWhole(false)
-      setBoard(null)
-      requestAnimationFrame(() => focusComposer(false))
-    }
-    window.addEventListener('keydown', onPress, true)
-    window.addEventListener('keydown', onEscape)
-    return () => {
-      window.removeEventListener('keydown', onPress, true)
-      window.removeEventListener('keydown', onEscape)
-    }
-  }, [wholeNow, overChat, selecting, selection])
+  const overChat = route.kind === 'bot' && list.shows && !room
+  /** The tools of the chat in the panel have no room beside it, so they lie over it. */
+  const sideTight = isTight(lies.width)
+  const sideOver = sideTight && sidePanel.open && besideTask?.workspace.archivedAt === null
+  const closeBeside = () => {
+    setSideTools(NO_TOOLS)
+    at.close()
+  }
+  // What lies over a chat goes before the chat, and the chat in the panel before what the page has open.
+  const onEscape = () => {
+    if (selecting) return selection.clear()
+    if (document.activeElement instanceof HTMLIFrameElement) document.activeElement.blur()
+    const inPanel = isBeside && (lies.covers || paneInFront() === 'beside')
+    if (inPanel && sideOver) return setSidePanel({ ...sidePanel, open: false })
+    if (isBeside && !inPanel && tools.over) return tools.set(false)
+    if (isBeside && !(list.over && !inPanel)) return closeBeside()
+    if (wholeNow) return setWhole(false)
+    if (botOver) return at.foldBot()
+    showList(null)
+    requestAnimationFrame(() => focusComposer(false))
+  }
+  /** In a narrow window it lies over the Board until the user folds it. */
+  const botOver = at.bot?.is === 'over'
+  useEscape(
+    wholeNow || overChat || selecting || isBeside || botOver ? onEscape : null,
+    isBeside ? closeBeside : botOver ? at.foldBot : null,
+  )
   /** The sidebar, also from the whole window, which it then leaves. */
   const showSidebar = () => {
     if (!wholeNow) return toggleSidebar()
     setWhole(false)
     if (!sidebar) toggleSidebar()
   }
-  /** ⇧⌘↩: the panel over the whole window and back, opening that of a task first when it is closed. */
+  /** The chat in the panel is the one that the keys are for. */
+  const besideInFront = () => besideTask !== undefined && (lies.covers || paneInFront() === 'beside')
+  /** Whether ⇧⌘↩ does something where the user is. */
+  const wholeDoes = () => canWhole || besideInFront() || (botOnBoard && at.bot?.under === false)
+  /**
+   * ⇧⌘↩: the chat in the panel gets the whole page, or Vecdo Bot on the Board. Else the tools lie over the whole window and go
+   * back, and those of a task open first when they are closed.
+   */
   const toggleWhole = () => {
-    if (!canWhole) return
+    if (botOnBoard && !besideInFront()) return openBotPage()
+    if (isBeside) return openWhole()
     if (task && !panel.open) setPanel((now) => ({ ...now, open: true }))
     setWhole(!wholeNow)
   }
@@ -529,102 +558,72 @@ export function Shell({
   const shown = project ? (task?.workspace.id ?? activePending?.workspaceId ?? draft?.id ?? null) : null
   /** The tabs above the chat: the open tasks of the project of the one shown. Those of other projects are in the sidebar. */
   const shownTabs = shown && project ? projectTabs(tabs, project.id, tasks, drafts) : []
-  // What comes into the chat shown while the window is in front is seen. The engine keeps that, for every app, and the
-  // tab of a chat shows a dot for what the user has not seen yet. When the user manually marks the open chat unread,
-  // hold auto-read until they navigate, explicitly re-open it, or new activity arrives.
-  const [keptUnread, setKeptUnread] = useState<{ chatId: string; seq: number } | null>(null)
-  const currentChatRef = useRef<{ id: string; lastSeq: number } | null>(null)
-  currentChatRef.current = task ? { id: task.chat.id, lastSeq: task.chat.lastSeq } : null
-  useEffect(() => {
-    if (!keptUnread) return
-    if (task?.chat.id !== keptUnread.chatId || task.chat.lastSeq !== keptUnread.seq) setKeptUnread(null)
-  }, [keptUnread, task?.chat.id, task?.chat.lastSeq])
-  const keptOpenUnread =
-    keptUnread !== null && task?.chat.id === keptUnread.chatId && task.chat.lastSeq === keptUnread.seq
-
   const front = useInFront()
   const { bot } = everything
-  /** The chat of Vecdo Bot, while its page shows. */
-  const botChat = route.kind === 'bot' ? everything.chats.find(({ id }) => id === bot?.chatId) : undefined
+  /** The chat of Vecdo Bot, while its page shows, or it is open on the Board. */
+  const botChat = route.kind === 'bot' || botOnBoard ? everything.chats.find(({ id }) => id === bot?.chatId) : undefined
   // A message that did not go is in the message box of its chat again, which says why. Where another chat is on the
   // screen by then, the user hears of it here.
-  const nowShown = useRef<{ chatId: string | undefined; chats: Chat[] }>({ chatId: undefined, chats: [] })
-  nowShown.current = { chatId: task?.chat.id ?? botChat?.id, chats: everything.chats }
+  const nowShown = useRef<{ on: (string | undefined)[]; chats: Chat[] }>({ on: [], chats: [] })
+  nowShown.current = { on: [task?.chat.id ?? botChat?.id, besideTask?.chat.id], chats: everything.chats }
   useEffect(
     () =>
       onReturned((key) => {
-        const { chatId, chats } = nowShown.current
-        if (key === `chat:${chatId}`) return
+        const { on, chats } = nowShown.current
+        if (on.some((id) => key === `chat:${id}`)) return
         const title = chats.find(({ id }) => key === `chat:${id}`)?.title
         const whose = title ? `“${title}”` : 'a task'
         setNote({ words: `Your message to ${whose} was not sent. It is in its message box again.` })
       }),
     [],
   )
-  /** The chat on the screen lies under its panel now, so that nothing in it is seen. */
-  const covered = wholeNow || (botTabs && !room)
-  const seeing = !front || covered ? null : (botChat ?? (task && !keptOpenUnread ? task.chat : null))
-  const seeingId = seeing?.id ?? null
-  const seeingLast = seeing?.lastSeq ?? 0
-  const seeingRead = seeing?.readSeq
-  useEffect(() => {
-    if (seeingId === null || seeingRead === undefined || seeingLast <= seeingRead) return
-    // An engine of an older version does not know it, and the next change tries again.
-    client.request('chat.read', { id: seeingId, seq: seeingLast }).catch(() => {})
-  }, [client, seeingId, seeingLast, seeingRead])
-
-  const markRead = (target: Chat) => {
-    setKeptUnread((now) => (now?.chatId === target.id ? null : now))
-    void client
-      .request('chat.read', { id: target.id, seq: Number.MAX_SAFE_INTEGER })
-      .catch((error: unknown) => setProblem(messageOf(error)))
-  }
-  const markUnread = (target: Chat) => {
-    const live = currentChatRef.current
-    const onCurrent = live?.id === target.id
-    if (onCurrent) setKeptUnread({ chatId: target.id, seq: live.lastSeq })
-    void client
-      .request('chat.unread', { id: target.id })
-      .then((updated) => {
-        if (currentChatRef.current?.id === updated.id) {
-          setKeptUnread((now) => (now?.chatId === updated.id ? { chatId: updated.id, seq: updated.lastSeq } : now))
-        }
-      })
-      .catch((error: unknown) => {
-        if (onCurrent) setKeptUnread((now) => (now?.chatId === target.id ? null : now))
-        setProblem(messageOf(error))
-      })
-  }
-  const markAllRead = (targets: readonly Task[]) => {
-    if (targets.length === 0) return
-    const ids = new Set(targets.map(({ chat }) => chat.id))
-    setKeptUnread((now) => (now && ids.has(now.chatId) ? null : now))
-    void Promise.allSettled(
-      targets.map(({ chat }) => client.request('chat.read', { id: chat.id, seq: Number.MAX_SAFE_INTEGER })),
-    ).then((results) => {
-      const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected')
-      if (failed) setProblem(messageOf(failed.reason))
-    })
-  }
+  /** The chat on the page lies under its tools now, or under the chat of another task, so that nothing in it is seen. */
+  const covered = lies.covers || wholeNow || tools.over || (botTabs && !room) || (botOnBoard && at.bot?.under === true)
+  const onPage = task?.chat ?? botChat
+  // One that just begins is on the screen before its chat is there, and what it says first is nothing new after that.
+  const begins = activePending && everything.chats.find(({ id }) => id === activePending.createdChatId)
+  const seesPage = front && !covered
+  const seesBeside = front && !sideOver
+  const reads = useReads({
+    client,
+    shown: [onPage ?? begins]
+      .flatMap((chat) => (chat ? [{ chat, seen: seesPage }] : []))
+      .concat(besideTask ? [{ chat: besideTask.chat, seen: seesBeside }] : []),
+    onProblem: setProblem,
+  })
+  const { onSaw, onRead, sawTasks } = reads
+  const heard = useMemo(() => ({ onSaw, onRead, sawTasks }), [onSaw, onRead, sawTasks])
+  const pageReading = useMemo(() => ({ seen: seesPage, ...heard }), [seesPage, heard])
+  const besideReading = useMemo(() => ({ seen: seesBeside, ...heard }), [seesBeside, heard])
+  const { seeing, markRead, markUnread, markAllRead } = reads
   // Only of what the lists show, so that "Mark all read" never says more than the user sees.
   const activeUnread = unreadTasksOf(
     realTasks.filter((task) => task.workspace.archivedAt === null && !isAway(task)),
-    seeingId,
+    seeing,
   )
-  // Tasks that leave the sidebar leave the tabs, and are not chosen any more. Of the one that is shown, the page of its
-  // project shows where it went. The route is read when the engine has answered, which may be a while after the menu was
-  // used.
+  /** The task that had the page when it went, like an archived one: Undo shows it there again, any other in the panel. */
+  const hadPage = useRef<string | null>(null)
+  // Tasks that leave the sidebar leave the tabs and the panel, and are not chosen any more. Of the one that is shown, the
+  // page of its project shows where it went. The page is read when the engine has answered, which may be a while after the
+  // menu was used.
   const taskGone = (...workspaceIds: string[]) => {
     const all = new Set(workspaceIds)
     setTabs((open) => open.filter((id) => !all.has(id)))
     setPages((of) => new Map([...of].filter(([id]) => !all.has(id))))
-    setRoute((now) => {
+    const { route: shows } = at.now().page
+    if (shows.kind === 'task' && all.has(shows.workspaceId)) hadPage.current = shows.workspaceId
+    at.without(all, (now) => {
       if (now.kind !== 'task' || !all.has(now.workspaceId)) return now
       const gone = tasks.find(({ workspace }) => workspace.id === now.workspaceId)
       return gone ? { kind: 'project', projectId: gone.workspace.projectId } : { kind: 'new', projectId: null }
     })
     selection.drop(workspaceIds)
   }
+  // One that went in another window, or that an agent deleted, leaves the panel too.
+  const besideGone = besideId !== null && data.loaded && !besideTask
+  useEffect(() => {
+    if (besideGone) at.without(new Set([besideId]), (now) => now)
+  })
   const projectGone = (projectId: string) => {
     const ofProject = new Set(
       tasks.filter(({ workspace }) => workspace.projectId === projectId).map(({ workspace }) => workspace.id),
@@ -633,7 +632,7 @@ export function Shell({
     setPendingTasks((all) => all.filter((p) => p.projectId !== projectId))
     setTabs((open) => open.filter((id) => !ofProject.has(id) && !drafted.has(id)))
     setDrafts((open) => open.filter((draft) => draft.projectId !== projectId))
-    setRoute((now) =>
+    at.without(ofProject, (now) =>
       (now.kind === 'task' && ofProject.has(now.workspaceId)) ||
       (now.kind === 'draft' && drafted.has(now.id)) ||
       (now.kind === 'project' && now.projectId === projectId) ||
@@ -651,7 +650,7 @@ export function Shell({
     projects: data.projects,
     tasks,
     unreadTasks: activeUnread,
-    seeingChatId: seeingId,
+    seeing,
     onMarkRead: markRead,
     onMarkUnread: markUnread,
     onMarkAllRead: markAllRead,
@@ -661,8 +660,8 @@ export function Shell({
     onDelete: (one) => many.askDelete(one, ownOf([one], choosing)),
     onProjectGone: projectGone,
     onCleanUp: (projectId) => setCleaningUp({ projectId }),
-    openId: shownTask,
-    onOpen: (workspaceId) => go({ kind: 'task', workspaceId }),
+    openIds: openTasks,
+    onOpen: (workspaceId, again) => (again ? openAgain(workspaceId) : openTask(workspaceId)),
   })
   /** The tasks that Vecdo Bot leads. */
   const led = useMemo(
@@ -691,7 +690,8 @@ export function Shell({
       client.request('bot.dropLeft', { chatId, at }).catch(() => {})
     }
   }, [client, keptAnswers, data.chats])
-  const side = sideOf(whileBotLooks(everything), botChat !== undefined && front && !covered, waitingLeft(left).length)
+  const seesBot = botChat !== undefined && seeing.includes(botChat.id)
+  const side = sideOf(whileBotLooks(everything), seesBot, waitingLeft(left).length)
   // The sidebar, the Board and "New conversation" are drawn again only for what they show (state/same.ts): their lists stay
   // the same objects until a list would show them differently, and what they call stays the same functions. Before, every
   // change that the engine said, several a second while agents work, drew all of them again under the keys.
@@ -744,8 +744,8 @@ export function Shell({
     onTaskGone: taskGone,
     onNote: setNote,
     onProblem: setProblem,
-    openId: shownTask,
-    onOpen: (workspaceId) => go({ kind: 'task', workspaceId }),
+    openIds: openTasks,
+    onOpen: (workspaceId) => openAgain(workspaceId),
   })
   const rowsOfTask = (item: Task) => [...pausing.taskRows(item), ...bots.taskRows(item), ...manage.taskRows(item)]
   /** The menu of a task where tasks can be chosen: the way to choose it, and for all that are chosen when it is one. */
@@ -757,92 +757,76 @@ export function Shell({
 
   const projectRows = (item: Project, count: number) => [...bots.projectRows(item), ...manage.projectRows(item, count)]
 
-  /** Why a hidden task that is open is in no list, or is there all the same. */
-  const hiddenSays = task ? hiddenWords(task) : null
+  /** Why a hidden task that is open is in no list, or is there all the same, and what shows it again. */
+  const hiddenOf = (one: Task) => {
+    const words = hiddenWords(one)
+    return words === null ? undefined : { words, onShow: () => manage.hide([one], false) }
+  }
+  const rename = ({ chat }: Task, name: string) =>
+    void client
+      .request('chat.rename', { id: chat.id, title: name })
+      .catch((error: unknown) => setProblem(messageOf(error)))
+  /** What the menu of an open task does, after Rename. `ofTab`: what only the one on the page has. */
+  const openRows = (one: Task, home: Project, ofTab: MenuRow[] = []): MenuRow[] => {
+    const { branch, copy: isCopy, path } = one.workspace
+    const copyBranch = { key: 'branch', icon: iconBranch, name: 'Copy the branch name', onPick: () => copy(branch) }
+    return [
+      ...(branch && !isCopy ? [copyBranch] : []),
+      { key: 'path', icon: iconFolder, name: 'Copy the path of its folder', onPick: () => copy(path) },
+      {
+        key: 'project',
+        icon: projectIcon(home),
+        name: `The tasks of ${home.name}`,
+        onPick: () => go({ kind: 'project', projectId: home.id }),
+      },
+      ...ofTab,
+      ...rowsOfTask(one),
+    ]
+  }
+  const closeRow = (id: string): MenuRow => ({
+    ...{ key: 'close', icon: iconClose, name: 'Close the tab', onPick: () => close(id) },
+  })
+  /** What the tools of the panel can do in the head of a chat. An archived task has no folder to look into. */
+  const toolsOf = (one: Task, now: PanelState, change: (next: PanelState) => void, used: boolean) =>
+    one.workspace.archivedAt === null
+      ? { open: now.open, onToggle: () => change({ ...now, open: !now.open }), dot: panelDotOf(now, used) }
+      : undefined
 
+  /** Under a chat that has all of the page its bar only says what is there, so that none of it is changed unseen. */
+  const bare = lies.covers
+  const ofProject = project && {
+    ...{ kind: 'task' as const, projectIcon: projectIcon(project), project: project.name },
+    onProject: () => go({ kind: 'project', projectId: project.id }),
+  }
+  const named = { projects: data.projects, automations: data.automations, tasks }
   const title: TitleBarProps =
-    task && project
+    task && ofProject && project
       ? {
-          kind: 'task',
-          projectIcon: projectIcon(project),
-          project: project.name,
+          ...ofProject,
           title: task.chat.title,
-          ...(hiddenSays ? { hidden: { words: hiddenSays, onShow: () => manage.hide([task], false) } } : {}),
           branch: task.workspace.copy ? null : task.workspace.branch,
-          onBranch: (anchor) => {
-            branchAnchor.current = anchor
-            setBranchMenu(task.workspace.id)
-          },
-          onProject: () => go({ kind: 'project', projectId: project.id }),
-          onRename: (name) =>
-            void client
-              .request('chat.rename', { id: task.chat.id, title: name })
-              .catch((error: unknown) => setProblem(messageOf(error))),
-          more: [
-            ...(task.workspace.branch && !task.workspace.copy
-              ? [
-                  {
-                    key: 'branch',
-                    icon: iconBranch,
-                    name: 'Copy the branch name',
-                    onPick: () => copy(task.workspace.branch),
-                  },
-                ]
-              : []),
-            {
-              key: 'path',
-              icon: iconFolder,
-              name: 'Copy the path of its folder',
-              onPick: () => copy(task.workspace.path),
-            },
-            {
-              key: 'project',
-              icon: projectIcon(project),
-              name: `The tasks of ${project.name}`,
-              onPick: () => go({ kind: 'project', projectId: project.id }),
-            },
-            { key: 'close', icon: iconClose, name: 'Close the tab', onPick: () => close(task.workspace.id) },
-            ...pausing.taskRows(task),
-            ...bots.taskRows(task),
-            ...manage.taskRows(task),
-          ],
-          // An archived task has no folder to look into.
-          panel:
-            task.workspace.archivedAt === null
-              ? {
-                  open: panel.open,
-                  onToggle: () => setPanel({ ...panel, open: !panel.open }),
-                  dot: panelDotOf(panel, browsed),
-                }
-              : undefined,
+          ...(bare
+            ? {}
+            : {
+                hidden: hiddenOf(task),
+                onBranch: (anchor: HTMLElement) => {
+                  branchAnchor.current = anchor
+                  setBranchMenu(task.workspace.id)
+                },
+                onRename: (name: string) => rename(task, name),
+                more: openRows(task, project, [closeRow(task.workspace.id)]),
+                panel: toolsOf(task, pagePanel, setPagePanel, browsed),
+              }),
         }
-      : activePending && project
+      : activePending && ofProject
         ? {
-            kind: 'task',
-            projectIcon: projectIcon(project),
-            project: project.name,
+            ...ofProject,
             title: activePending.title,
             branch: activePending.place.kind === 'on' ? activePending.place.branch : null,
-            onProject: () => go({ kind: 'project', projectId: project.id }),
-            more: [
-              {
-                key: 'close',
-                icon: iconClose,
-                name: 'Close the tab',
-                onPick: () => close(activePending.workspaceId),
-              },
-            ],
+            more: [closeRow(activePending.workspaceId)],
           }
-        : draft && project
-          ? {
-              kind: 'task',
-              projectIcon: projectIcon(project),
-              project: project.name,
-              title: 'New conversation',
-              branch: null,
-              onProject: () => go({ kind: 'project', projectId: project.id }),
-              more: [{ key: 'close', icon: iconClose, name: 'Close the tab', onPick: () => close(draft.id) }],
-            }
+        : draft && ofProject
+          ? { ...ofProject, title: 'New conversation', branch: null, more: [closeRow(draft.id)] }
           : route.kind === 'bot'
             ? {
                 kind: 'page',
@@ -854,11 +838,7 @@ export function Shell({
                   <Button
                     look={bot.stopped ? 'primary' : 'secondary'}
                     disabled={bots.busy}
-                    title={
-                      bot.stopped
-                        ? 'It goes on, and is told once what happened meanwhile'
-                        : 'It is not woken any more, and all that it started pauses at a safe point'
-                    }
+                    title={bot.stopped ? RESUMES : STOPS}
                     onClick={bot.stopped ? bots.resume : bots.stop}
                   >
                     <span className={styles.withIcon}>
@@ -867,69 +847,116 @@ export function Shell({
                     </span>
                   </Button>
                 ),
-                panel: bot?.chatId
-                  ? {
-                      open: board ?? room,
-                      onToggle: () => setBoard(!(board ?? room)),
-                      name: 'Tasks',
-                      title: 'All tasks, and Vecdo Bot itself',
-                    }
-                  : undefined,
+                panel:
+                  bot?.chatId && !bare
+                    ? {
+                        open: list.shows,
+                        onToggle: () => showList(!list.shows),
+                        name: 'Tasks',
+                        title: 'All tasks, and Vecdo Bot itself',
+                      }
+                    : undefined,
               }
-            : route.kind === 'project'
-              ? (() => {
-                  const home = data.projects.find(({ id }) => id === route.projectId)
-                  return { kind: 'page', icon: home ? projectIcon(home) : iconFolder, title: home?.name ?? 'Project' }
-                })()
-              : route.kind === 'archive'
-                ? { kind: 'page', icon: iconArchive, title: 'Hidden and archived' }
-                : route.kind === 'ideas'
-                  ? { kind: 'page', icon: iconIdea, title: 'Ideas' }
-                  : route.kind === 'automations'
-                    ? { kind: 'page', icon: iconClock, title: 'Automations' }
-                    : route.kind === 'automation'
-                      ? {
-                          kind: 'page',
-                          icon: iconClock,
-                          parent: 'Automations',
-                          title: data.automations.find(({ id }) => id === route.id)?.name ?? 'New automation',
-                        }
-                      : route.kind === 'accounts'
-                        ? { kind: 'page', icon: iconUsers, title: 'Accounts' }
-                        : route.kind === 'decisions'
-                          ? { kind: 'page', icon: iconInbox, title: 'Decision Box' }
-                          : route.kind === 'settings'
-                            ? {
-                                kind: 'page',
-                                icon: iconSettings,
-                                parent: 'Settings',
-                                title: route.page.startsWith('project:')
-                                  ? (data.projects.find(({ id }) => route.page === `project:${id}`)?.name ?? 'Project')
-                                  : SETTINGS_TITLES[route.page as Exclude<SettingsPage, `project:${string}`>],
-                              }
-                            : route.kind === 'board'
-                              ? {
-                                  kind: 'page',
-                                  icon: iconBoard,
-                                  title: 'Board',
-                                  action: <BoardBar data={lists.sidebar} tasks={lists.tasks} goals={goals} />,
-                                }
-                              : { kind: 'page', icon: iconSquarePen, title: 'New conversation' }
+            : {
+                kind: 'page',
+                ...pageTitle(route, named),
+                action: route.kind === 'board' && !bare && (
+                  <BoardBar data={lists.sidebar} tasks={lists.tasks} goals={goals} />
+                ),
+              }
 
-  /** Goes to a place. A task that is opened becomes a tab above the chat. */
+  /**
+   * Gives a place the whole page. A task becomes a tab above its chat there. Only the list of tasks in the sidebar and the
+   * tabs do this with one, and "Open task" in the panel: whatever else names a task shows it beside the page (`openTask`).
+   */
   const go = (to: Route) => {
     const next = botRoute(to, bot)
-    if (next.kind === 'settings' && route.kind !== 'settings') setBeforeSettings(route)
-    setRoute(next)
+    const now = at.now()
+    if (next.kind === 'settings' && route.kind !== 'settings') setBeforeSettings(now)
+    if (next.kind === 'task' && next.workspaceId === besideOf(now)) return openWhole()
+    setSideTools(NO_TOOLS)
+    at.go(next)
     if (next.kind === 'task') {
-      if (next.workspaceId === task?.workspace.id && keptUnread?.chatId === task.chat.id) setKeptUnread(null)
+      if (task && next.workspaceId === task.workspace.id) reads.openedAgain(task.chat.id)
       setTabs((open) => withTab(open, next.workspaceId))
     }
   }
 
+  /** The chat in the panel gets the whole page, with its tools as they are. What was the page waits for Back. */
+  const openWhole = () => {
+    const now = at.now()
+    const workspaceId = besideOf(now)
+    if (workspaceId === null) return
+    keptTools.current.set(now.page.view, panel)
+    if (sidePanel.open) setPanel(sidePanel)
+    setSideTools(NO_TOOLS)
+    at.toPage()
+    setTabs((open) => withTab(open, workspaceId))
+  }
+  const backToPage = () => {
+    const before = at.now().behind.at(-1)
+    if (!before) return
+    const { view, route: to } = before
+    setPanel((now) => keptTools.current.get(view) ?? now)
+    at.backToPage()
+    if (to.kind === 'task') setTabs((open) => withTab(open, to.workspaceId))
+  }
+
+  /** Vecdo Bot on the Board gets its page, with this tab beside its chat. The Board waits for Back. */
+  const openBotPage = (tab?: BotTab) => {
+    setSideTools(NO_TOOLS)
+    if (tab) {
+      setBotPages((now) => openPage(now, tab))
+      setBoard(true)
+    }
+    at.withBack({ kind: 'bot' })
+  }
+  /** Shows the chat of Vecdo Bot: on the Board at its end, where the user stays, and else its page. */
+  const openBot = () => (at.now().page.route.kind === 'board' && at.bot ? at.openBot() : go({ kind: 'bot' }))
+
+  /**
+   * Shows the chat of a task beside the page, where the user stays, as the owner asked on 2027-01-01. One that is on the
+   * screen already is not opened twice: it shows where it asks something, or with `quoted` the message that another chat
+   * quotes. `inside`: pressed in the chat of the panel itself, which Back shows again.
+   */
+  const openTask = (workspaceId: string, { inside = false, quoted = false } = {}) => {
+    const whose = botRoute({ kind: 'task', workspaceId }, bot)
+    const { page } = at.now()
+    const known = realTasks.find(({ workspace }) => workspace.id === workspaceId)
+    // One that is only being made has no chat yet, and shows how far it is on its page.
+    if (pendingIds.has(workspaceId)) return go(whose)
+    const isPage = whose.kind === 'bot' ? page.route.kind === 'bot' : isTaskPage(page.route, workspaceId)
+    if (isPage) {
+      if (lies.covers) closeBeside()
+      setWhole(false)
+      if (tools.over) tools.set(false)
+      if (known) reads.openedAgain(known.chat.id)
+      return at.again('page', workspaceId, quoted ? 'message' : 'question')
+    }
+    if (whose.kind === 'bot') return openBot()
+    if (!known) return setNote({ words: 'This task is gone.' })
+    setWhole(false)
+    if (besideOf(at.now()) === workspaceId) {
+      if (sideOver) setSidePanel({ ...sidePanel, open: false })
+      reads.openedAgain(known.chat.id)
+      return at.again('beside', workspaceId, quoted ? 'message' : 'question')
+    }
+    if (inside) return at.follow(workspaceId)
+    setSideTools(NO_TOOLS)
+    at.open(workspaceId)
+  }
+  /** After Undo: where it was. */
+  const openAgain = (workspaceId: string) =>
+    hadPage.current === workspaceId ? go({ kind: 'task', workspaceId }) : openTask(workspaceId)
+  /**
+   * Shows a place that something names: a task beside the page, and everything else as the page. `whole`: also Vecdo Bot
+   * where its chat shows on the Board, for what stands beside that on its page alone.
+   */
+  const show = (to: Route, whole = false) =>
+    to.kind === 'task' ? openTask(to.workspaceId) : to.kind === 'bot' && !whole ? openBot() : go(to)
+
   /** Shows a tab: a task, or a new conversation. */
-  const openTab = (id: string) =>
-    isDraft(id) ? setRoute({ kind: 'draft', id }) : go({ kind: 'task', workspaceId: id })
+  const openTab = (id: string) => go(isDraft(id) ? { kind: 'draft', id } : { kind: 'task', workspaceId: id })
 
   /**
    * A new conversation in a tab right after the one shown, in its project, like a new tab of a browser. Without a task
@@ -944,7 +971,7 @@ export function Shell({
     const primary = `new:${project.id}`
     const storageKey = drafts.some((draft) => draft.storageKey === primary) ? id : primary
     setDrafts([...drafts.filter((other) => next.includes(other.id)), { id, projectId: project.id, storageKey }])
-    setRoute({ kind: 'draft', id })
+    go({ kind: 'draft', id })
   }
 
   /** Creates workspace, chat, and starts the first turn in the background for an optimistic task. */
@@ -1007,7 +1034,7 @@ export function Shell({
     } else {
       setTabs((open) => withTab(open, pending.workspaceId))
     }
-    setRoute({ kind: 'task', workspaceId: pending.workspaceId })
+    go({ kind: 'task', workspaceId: pending.workspaceId })
     void runPending(pending)
   }
 
@@ -1073,11 +1100,11 @@ export function Shell({
           initialAlso: pending.repositories,
         },
       ])
-      setRoute({ kind: 'draft', id: restoredDraftId })
+      go({ kind: 'draft', id: restoredDraftId })
     } else {
       setRestoredNew({ projectId: pending.projectId, place: pending.place, also: pending.repositories })
       setTabs((open) => open.filter((id) => id !== pending.workspaceId))
-      setRoute({ kind: 'new', projectId: pending.projectId })
+      go({ kind: 'new', projectId: pending.projectId })
     }
   }
 
@@ -1094,15 +1121,20 @@ export function Shell({
     close(workspaceId, false)
   }
 
-  useNotifications(state, everything, go)
+  useNotifications(state, everything, show)
+  // An engine from before it knew this says nothing of when they came back.
+  useSaysHere(client, bot?.away?.back !== undefined)
   // With what a new task starts, as "New conversation" shows it first.
   const starts = useMemo(() => startChoice(data.accounts, data.settings), [data.accounts, data.settings])
   const voice = useVoice(client, data.settings?.voice, {
     onSettings: () => go({ kind: 'settings', page: 'voice' }),
-    onOpenTask: (workspaceId) => go({ kind: 'task', workspaceId }),
+    onOpenTask: (workspaceId) => openTask(workspaceId),
     here: {
-      workspaceId: route.kind === 'task' ? (task?.workspace.id ?? null) : null,
-      projectId: project?.id ?? (route.kind === 'new' || route.kind === 'project' ? route.projectId : null),
+      workspaceId: (besideTask ?? task)?.workspace.id ?? null,
+      projectId:
+        besideTask?.workspace.projectId ??
+        project?.id ??
+        (route.kind === 'new' || route.kind === 'project' ? route.projectId : null),
       start: starts && pickedOf(starts),
     },
   })
@@ -1112,8 +1144,8 @@ export function Shell({
 
   // The keys of the app, from anywhere. Writing a message, stopping and going to the latest message belong to the task,
   // and adding files and folders to the composer, which handle them.
-  const latest = useRef({ go, openTab, newTab, shown, tabs: shownTabs, showSidebar, toggleWhole, canWhole, voice })
-  latest.current = { go, openTab, newTab, shown, tabs: shownTabs, showSidebar, toggleWhole, canWhole, voice }
+  const latest = useRef({ go, openTab, newTab, shown, tabs: shownTabs, showSidebar, toggleWhole, wholeDoes, voice })
+  latest.current = { go, openTab, newTab, shown, tabs: shownTabs, showSidebar, toggleWhole, wholeDoes, voice }
   useEffect(() => {
     const keys = (event: KeyboardEvent) => {
       const shortcut = shortcutOf(event, mac)
@@ -1121,7 +1153,7 @@ export function Shell({
       if (isOfShell(event, mac)) return
       if (shortcut === 'files' || shortcut === 'folder') return
       // ⇧⌘↩ elsewhere stays with what has the keys, like a new line in the composer of a new conversation.
-      if (shortcut === 'whole' && !latest.current.canWhole) return
+      if (shortcut === 'whole' && !latest.current.wholeDoes()) return
       // Nor do the keys of the voice, where that is off.
       const speaks = latest.current.voice
       if (shortcut === 'dictate' && !speaks?.settings.dictate) return
@@ -1178,8 +1210,10 @@ export function Shell({
     setTabs((open) => open.filter((other) => other !== id))
     setDrafts((open) => open.filter((other) => other.id !== id))
     if (shown !== id) return
-    if (after.next) openTab(after.next)
-    else setRoute({ kind: 'new', projectId: project?.id ?? null })
+    // One that came out of the panel leaves the page to what was there before.
+    if (at.now().behind.length > 0) backToPage()
+    else if (after.next) openTab(after.next)
+    else go({ kind: 'new', projectId: project?.id ?? null })
   }
 
   /** Closes tabs above the chat together, from the menu of a tab or the list of all tabs. Only the tabs go. */
@@ -1198,28 +1232,28 @@ export function Shell({
     setDrafts((open) => open.filter((draft) => !gone.has(draft.id)))
     if (shown === null || !gone.has(shown)) return
     if (next) openTab(next)
-    else setRoute({ kind: 'new', projectId: project?.id ?? null })
+    else go({ kind: 'new', projectId: project?.id ?? null })
   }
 
+  const workerOf = ({ lastTurn }: Chat) => data.allAccounts.find(({ id }) => id === lastTurn?.accountId) ?? null
+  // Pixel V in the colour of the agent of the last turn, like in the sidebar.
+  const colourOf = (chat: Chat) => {
+    const account = workerOf(chat)
+    return account ? accountColour(account) : 'var(--status-running)'
+  }
   const tabItems = shownTabs.flatMap((id): TabItem[] => {
     if (isDraft(id)) return [{ id, title: 'New conversation', account: null, mark: null }]
     const open = tasks.find(({ workspace }) => workspace.id === id)
     if (!open) return []
-    const turn = open.chat.lastTurn
-    const account = turn ? data.allAccounts.find(({ id: other }) => other === turn.accountId) : undefined
-    // Pixel V in the colour of the agent of the last turn, like in the sidebar.
-    const colour = account ? accountColour(account) : 'var(--status-running)'
-    const mark = tabMark(open.chat, colour, seeing?.id === open.chat.id)
-    return [{ id, title: open.chat.title, account: account ?? null, mark }]
+    const mark = tabMark(open.chat, colourOf(open.chat), seeing.includes(open.chat.id))
+    return [{ id, title: open.chat.title, account: workerOf(open.chat), mark }]
   })
-  /** What the chat under the panel has that the user has not seen, on Back to the chat, while the panel is over it. */
-  const botWorker = data.allAccounts.find(({ id }) => id === botChat?.lastTurn?.accountId)
-  const wholeMark = !wholeNow
-    ? null
-    : botChat
-      ? tabMark(botChat, botWorker ? accountColour(botWorker) : 'var(--status-running)', false)
-      : tabItems.find(({ id }) => id === shown)?.mark
-  const wholeNews = wholeMark?.news ? { icon: <TabMarkIcon mark={wholeMark} />, label: nameOfTabMark(wholeMark) } : null
+  /** What a chat has that the user has not seen while its tools lie over it, for Back to the chat. */
+  const newsOf = (chat: Chat | undefined) => {
+    const mark = chat && tabMark(chat, colourOf(chat), false)
+    return mark?.news ? { icon: <TabMarkIcon mark={mark} />, label: nameOfTabMark(mark) } : null
+  }
+  const pageNews = wholeNow || tools.over ? newsOf(onPage) : null
   const tabBar = shown && (
     <TabBar
       tabs={tabItems}
@@ -1335,7 +1369,7 @@ export function Shell({
     find: (chatId: string) => {
       const chat = everything.chats.find(({ id }) => id === chatId)
       const workspace = chat && allWorkspaces.find(({ id }) => id === chat.workspaceId)
-      return chat && workspace ? { chat, name: workspace.name } : null
+      return chat && workspace ? { chat, name: chat.title } : null
     },
     nameOf: ({ accountId, model, effort }: NonNullable<Chat['next']>) => {
       const account = data.allAccounts.find(({ id }) => id === accountId)
@@ -1347,7 +1381,7 @@ export function Shell({
   }
   // What Vecdo Bot asks of this window, because the user wrote so.
   const appAsked = {
-    go,
+    go: show,
     isThere: (place: AppPlace) =>
       place.kind === 'task'
         ? allWorkspaces.some(({ id }) => id === place.workspaceId)
@@ -1356,7 +1390,9 @@ export function Shell({
           : place.kind !== 'automation' || data.automations.some(({ id }) => id === place.id),
     mayOpen: () => {
       const wrote = bot?.chatId ? readDraft(`chat:${bot.chatId}`) : ''
-      return botChat !== undefined && document.hasFocus() && !covered && wrote.trim() === ''
+      // Nor while they are at the chat in the panel, which would be another one then.
+      const elsewhere = isBeside && paneInFront() === 'beside'
+      return botChat !== undefined && document.hasFocus() && !covered && !elsewhere && wrote.trim() === ''
     },
     works: botChat?.status === 'running',
   }
@@ -1369,7 +1405,7 @@ export function Shell({
     folderOf: (workspaceId: string) => allWorkspaces.find(({ id }) => id === workspaceId)?.path ?? null,
     letDo: (id: string) => client.request('decision.answer', { id, answer: PERMISSION.once }),
     drop: (id: string) => client.request('decision.answer', { id, answer: PERMISSION.no }),
-    openTask: (workspaceId: string) => go({ kind: 'task', workspaceId }),
+    openTask: (workspaceId: string) => openTask(workspaceId),
   }
   const editModels = () => go({ kind: 'settings', page: 'models' })
 
@@ -1398,7 +1434,11 @@ export function Shell({
     [goOnAfterRestart, client],
   )
   const onStartTask = useStable(startTask)
-  const onOpenTask = useStable((workspaceId: string) => go({ kind: 'task', workspaceId }))
+  const onOpenTask = useStable((workspaceId: string) => openTask(workspaceId))
+  /** The same in the chat of the panel, whose own Back leads to that chat again. */
+  const onFollowTask = useStable((workspaceId: string) => openTask(workspaceId, { inside: true }))
+  /** A conversation that has just begun gets the page. */
+  const onStarted = useStable((workspaceId: string) => go({ kind: 'task', workspaceId }))
   /** One that is set aside, open in the list where the user lets it or drops it. */
   const onOpenStep = useStable((step: string) => go({ kind: 'decisions', tab: 'aside', step }))
   /** The Board, as they left it or with only the tasks of a goal. */
@@ -1417,6 +1457,376 @@ export function Shell({
     [client, accounts, onAddAccount, onOpenAccounts],
   )
 
+  /** The chat of a task with its tools: the whole page, or in the panel beside another one. */
+  const chatOf = (one: Task, pane: Pane) => {
+    const { id } = one.workspace
+    const leads = led.has(id)
+    const ofPage = {
+      ...{ tabBar, panel: pagePanel, onPanel: setPagePanel, wholeNews: pageNews },
+      // Without its room the tools lie over this chat alone, and the other one stays in sight.
+      whole: tools.over ? ('chat' as const) : wholeNow,
+      onWhole: crowded ? () => tools.set(false) : isBeside ? undefined : setWhole,
+      tucked: tools.waits,
+    }
+    const ofPanel = {
+      ...{ tabBar: null, panel: sidePanel, onPanel: setSidePanel, wholeNews: sideOver ? newsOf(one.chat) : null },
+      whole: sideOver && ('chat' as const),
+      onWhole: sideTight ? () => setSidePanel({ ...sidePanel, open: false }) : undefined,
+    }
+    const view = (
+      <TaskView
+        {...{ state, data, mac, pane, task: one }}
+        {...(pane === 'page' ? ofPage : ofPanel)}
+        nudge={at.nudgeOf(id)}
+        onAddAccount={() => go({ kind: 'accounts', adding: true })}
+        onCommand={command}
+        pages={pages.get(id) ?? NO_PAGES}
+        onPages={(change) => setPages((all) => changePages(all, id, change))}
+        onOpenTask={(workspaceId, quoted) => openTask(workspaceId, { inside: pane === 'beside', quoted })}
+        onOpenSkill={(skill) => go({ kind: 'settings', page: 'skills', skill })}
+        onResume={pausing.resumeTask}
+        onOpenBot={leads ? () => show({ kind: 'bot' }) : undefined}
+        botAnswers={
+          bot && leads
+            ? questionWords(bot, {
+                unasked: unaskedOf(everything, bot, paused).has(id),
+                answers: answering,
+                goesOn: isOnIn(one.chat.id, data) ? (data.settings?.answerAfter ?? GO_ON_AFTER) : null,
+              })
+            : ''
+        }
+        tasksOfBot={leads && managesTasksOf(bot, one.workspace)}
+        handOver={(other) => bots.taskRows(other)[0]}
+        onNote={say}
+      />
+    )
+    return (
+      <OpensTask value={pane === 'beside' ? onFollowTask : onOpenTask}>
+        <Reading value={pane === 'beside' ? besideReading : pageReading}>{view}</Reading>
+      </OpensTask>
+    )
+  }
+  const besideHome = besideTask && data.projects.find(({ id }) => id === besideTask.workspace.projectId)
+  /** What the chat in the panel was opened from there. */
+  const besideBefore = taskOf(at.frame.trail.at(-2)?.workspaceId ?? null)
+  const besideView = besideTask
+    ? {
+        label: `The chat of “${besideTask.chat.title}”`,
+        head: (
+          <BesideHead
+            key={besideTask.workspace.id}
+            task={besideTask}
+            colour={colourOf(besideTask.chat)}
+            project={besideHome?.name ?? ''}
+            narrow={lies.width < HEAD_ROOMY}
+            name={besideHome?.computer || isMain(besideTask) ? 'chat' : 'task'}
+            onWhole={openWhole}
+            onClose={closeBeside}
+            back={besideBefore ? { title: besideBefore.chat.title, onBack: at.back } : null}
+            hidden={hiddenOf(besideTask) ?? null}
+            more={besideHome ? openRows(besideTask, besideHome) : []}
+            onRename={(name) => rename(besideTask, name)}
+            tools={toolsOf(besideTask, sidePanel, setSidePanel, browsedBeside) ?? null}
+          />
+        ),
+        chat: chatOf(besideTask, 'beside'),
+      }
+    : null
+  /** Each message box says to whom it writes where there are two. */
+  const twoChats = isBeside && !lies.covers && (hasBox(route) || (botOnBoard && !covered))
+  const before = at.frame.behind.at(-1)
+
+  /** The chat of Vecdo Bot is the same on its page and on the Board, where nothing stands beside it. */
+  const ofBot = {
+    ...{ state, data: everything, busy: bots.busy, onResume: bots.resume, onManage: bots.manage, onOpenTask },
+    onOpenSkill: (skill: string) => go({ kind: 'settings', page: 'skills', skill }),
+    onOpenProject: (projectId: string) => go({ kind: 'project', projectId }),
+    onSettings: () => go({ kind: 'settings', page: 'bot' }),
+    onNote: say,
+  }
+  const boardBot =
+    at.bot && bot
+      ? {
+          at: at.bot,
+          open: botOnBoard && (
+            <>
+              <BotHead
+                side={side}
+                detail={headWords(bot, everything.allAccounts)}
+                stopped={bot.stopped !== null}
+                busy={bots.busy}
+                onStop={bots.stop}
+                onResume={bots.resume}
+                onWhole={() => openBotPage()}
+                onFold={at.foldBot}
+              />
+              <Reading value={pageReading}>
+                <BotPage {...{ ...ofBot, bot }} board={false} room={false} onRoom={noRoom} onTab={openBotPage} />
+              </Reading>
+            </>
+          ),
+          name: <BotName side={side} onOpen={at.openBot} />,
+        }
+      : null
+
+  const pagesShown = (
+    <>
+      {route.kind === 'bot' && everything.loaded && bot && (
+        <BotPage
+          {...{ ...ofBot, bot }}
+          list={
+            <SideList
+              {...{ data: lists.sidebar, tasks: lists.tasks, aside, left }}
+              {...{ taskActions: sideActions, onOpen: onOpenTask, onOpenStep, onPutAway: putAway }}
+            />
+          }
+          needs={needs}
+          onOpenBoard={openBoard}
+          boardHas={boardHas}
+          board={list.shows}
+          room={room}
+          {...(isBeside ? { roomFrom: LIST_LEAST } : {})}
+          onRoom={setRoom}
+          onBoard={showList}
+          pages={botPages}
+          onPages={setBotPages}
+          whole={wholeNow}
+          onWhole={setWhole}
+          news={pageNews}
+          onSeeLog={(log) => go({ kind: 'decisions', ...(log === 'done' ? { tab: log } : { log }) })}
+        />
+      )}
+      {route.kind === 'bot' && everything.loaded && !bot && (
+        <p className={styles.gone}>The engine of Vecdo is older than this window and does not know Vecdo Bot yet.</p>
+      )}
+      {route.kind === 'board' && data.loaded && (
+        <BoardPage
+          data={lists.sidebar}
+          tasks={lists.tasks}
+          goals={goals}
+          aside={aside}
+          left={left}
+          taskActions={taskActions}
+          covered={at.covered}
+          onOpen={onOpenTask}
+          onOpenStep={onOpenStep}
+          onPutAway={putAway}
+          onNew={() => go({ kind: 'new', projectId: null })}
+        />
+      )}
+      {route.kind === 'archive' && data.loaded && (
+        <ArchivePage
+          key={route.project ?? ''}
+          projects={data.projects}
+          tasks={lists.tasks}
+          accounts={data.allAccounts}
+          project={route.project}
+          taskActions={taskActions}
+          onOpen={onOpenTask}
+          onShow={onShowTask}
+          onRestore={onRestoreTask}
+          onShowProject={onShowProject}
+        />
+      )}
+      {route.kind === 'ideas' && data.loaded && (
+        <IdeasPage
+          state={state}
+          data={data}
+          tasks={tasks}
+          onStart={(projectId) => go({ kind: 'new', projectId })}
+          onOpenTask={onOpenTask}
+          onAdded={saysAdded}
+        />
+      )}
+      {route.kind === 'automations' && data.loaded && (
+        <AutomationsPage
+          state={state}
+          data={data}
+          onOpen={onOpenTask}
+          onEdit={(id) => go({ kind: 'automation', id })}
+          onNew={(example) => go({ kind: 'automation', id: null, example })}
+        />
+      )}
+      {route.kind === 'automation' && data.loaded && (
+        <AutomationEditor
+          key={route.id ?? `new:${route.example ?? ''}`}
+          state={state}
+          data={data}
+          id={route.id}
+          example={route.example ?? null}
+          onSaved={(id) => go({ kind: 'automation', id })}
+          onOpen={onOpenTask}
+          onDeleted={() => go({ kind: 'automations' })}
+          onAddAccount={() => go({ kind: 'accounts', adding: true })}
+        />
+      )}
+      {(route.kind === 'new' || (route.kind === 'draft' && !shown)) && data.loaded && (
+        <NewConversation
+          state={state}
+          data={lists.start}
+          projectId={route.kind === 'new' ? route.projectId : null}
+          initialPlace={
+            route.kind === 'new' && restoredNew?.projectId === route.projectId ? restoredNew.place : undefined
+          }
+          initialAlso={
+            route.kind === 'new' && restoredNew?.projectId === route.projectId ? restoredNew.also : undefined
+          }
+          onStart={onStartTask}
+          onOpen={onStarted}
+          onAddAccount={onAddAccount}
+          onOpenAccounts={onOpenAccounts}
+          onCommand={onCommand}
+          onSetUp={onSetUp && goSetUp}
+        />
+      )}
+      {route.kind === 'accounts' && data.loaded && (
+        <AccountsPage
+          state={state}
+          data={everything}
+          adding={route.adding}
+          onAdding={(adding) => at.turn({ kind: 'accounts', adding })}
+        />
+      )}
+      {route.kind === 'decisions' && data.loaded && (
+        <DecisionsPage
+          key={`${route.tab ?? ''}:${route.step ?? route.chatId ?? ''}:${route.log ? `${route.log.what} ${route.log.from}` : ''}`}
+          state={state}
+          data={data}
+          box={box}
+          first={route.tab}
+          step={route.step}
+          chatId={route.chatId}
+          part={route.log}
+          onOpen={onOpenTask}
+          onPutAway={putAway}
+          onNote={say}
+          handOver={(one) => bots.taskRows(one)[0]}
+        />
+      )}
+      {route.kind === 'settings' && data.settings && route.page === 'general' && (
+        <GeneralPage state={state} settings={data.settings} accounts={data.accounts} />
+      )}
+      {route.kind === 'settings' && data.loaded && route.page === 'agents' && <AgentsPage state={state} data={data} />}
+      {route.kind === 'settings' && data.loaded && data.settings && route.page === 'models' && (
+        <DefaultModelsPage state={state} data={data} />
+      )}
+      {route.kind === 'settings' && data.loaded && route.page === 'skills' && (
+        <SkillsPage
+          state={state}
+          data={data}
+          openSkill={route.skill ?? null}
+          onAskAgent={(text) => {
+            saveDraft('new', text)
+            go({ kind: 'new', projectId: null })
+          }}
+        />
+      )}
+      {route.kind === 'settings' && route.page === 'instructions' && <InstructionsPage state={state} />}
+      {route.kind === 'settings' && data.settings && route.page === 'about' && (
+        <AboutPage state={state} data={data} settings={data.settings} />
+      )}
+      {route.kind === 'settings' && route.page === 'appearance' && <AppearancePage />}
+      {route.kind === 'settings' && route.page === 'notifications' && <NotificationsPage />}
+      {route.kind === 'settings' && data.settings?.voice && route.page === 'voice' && (
+        <VoicePage state={state} voice={data.settings.voice} />
+      )}
+      {route.kind === 'settings' && route.page === 'shortcuts' && <ShortcutsPage />}
+      {route.kind === 'settings' &&
+        route.page.startsWith('project:') &&
+        (() => {
+          const shown = data.projects.find(({ id }) => route.page === `project:${id}`)
+          return shown ? (
+            <ProjectPage state={state} project={shown} projects={data.projects} projectActions={projectRows} />
+          ) : null
+        })()}
+      {route.kind === 'settings' && route.page === 'storage' && (
+        <StoragePage state={state} onHide={(picked) => manage.hide(picked, true)} onTaskGone={taskGone} />
+      )}
+      {route.kind === 'settings' && route.page === 'usage' && <UsagePage state={state} />}
+      {route.kind === 'settings' && data.settings && route.page === 'when' && (
+        <WhenToAskPage state={state} settings={data.settings} projects={data.projects} />
+      )}
+      {route.kind === 'settings' && data.loaded && route.page === 'devices' && (
+        <DevicesPage
+          client={client}
+          devices={data.devices}
+          onChanged={() => void state.refreshDevices().catch(() => {})}
+        />
+      )}
+      {route.kind === 'settings' && data.loaded && data.settings && route.page === 'bot' && (
+        <VecdoBotPage
+          state={state}
+          data={everything}
+          settings={data.settings}
+          onOpen={() => go({ kind: 'bot' })}
+          onStop={bots.stop}
+          onResume={bots.resume}
+          busy={bots.busy}
+        />
+      )}
+      {route.kind === 'settings' && data.settings && route.page === 'decider' && (
+        <DeciderPage state={state} settings={data.settings} accounts={data.accounts} runs={data.deciderRuns} />
+      )}
+      {route.kind === 'draft' && draft && project && data.loaded && (
+        <NewTab
+          key={draft.id}
+          draftId={draft.id}
+          storageKey={draft.storageKey ?? draft.id}
+          initialPlace={draft.initialPlace}
+          initialAlso={draft.initialAlso}
+          state={state}
+          data={lists.start}
+          projectId={project.id}
+          tabBar={tabBar}
+          onStart={onStartTask}
+          onAddAccount={onAddAccount}
+          onOpenAccounts={onOpenAccounts}
+          onCommand={onCommand}
+        />
+      )}
+      {route.kind === 'task' && activePending && project && (
+        <StartingTaskView
+          client={client}
+          pending={activePending}
+          project={project}
+          allAccounts={data.allAccounts}
+          tabBar={tabBar}
+          onRetry={() => retryPending(activePending.workspaceId)}
+          onEdit={() => editPending(activePending)}
+          onOpenCreated={() => openCreatedPending(activePending)}
+          onDismiss={() => dismissPending(activePending.workspaceId)}
+        />
+      )}
+      {route.kind === 'task' && !task && !activePending && data.loaded && (
+        <p className={styles.gone}>This task is gone.</p>
+      )}
+      {route.kind === 'project' &&
+        data.loaded &&
+        (() => {
+          const home = data.projects.find(({ id }) => id === route.projectId)
+          if (!home) return <p className={styles.gone}>This project is gone.</p>
+          return (
+            <ProjectHome
+              key={home.id}
+              client={state.client}
+              project={home}
+              tasks={tasks.filter(({ workspace }) => workspace.projectId === home.id)}
+              accounts={data.allAccounts}
+              taskActions={taskRows}
+              projectActions={projectRows}
+              led={bot?.on ? ledUntil(home, bots.everything?.handed ?? null) : undefined}
+              onOpen={onOpenTask}
+              onNew={() => go({ kind: 'new', projectId: home.id })}
+              onArchive={() => go({ kind: 'archive', project: home.id })}
+              onShow={onShowTask}
+              onRestore={onRestoreTask}
+              onSettings={() => go({ kind: 'settings', page: `project:${home.id}` })}
+            />
+          )
+        })()}
+    </>
+  )
+
   const screen = (
     <EditModels value={editModels}>
       <FollowUps value={followUps}>
@@ -1429,7 +1839,7 @@ export function Shell({
                 projects={data.projects}
                 macOS={mac}
                 onPage={(page) => go({ kind: 'settings', page })}
-                onBack={() => go(beforeSettings)}
+                onBack={() => at.comeBack(beforeSettings)}
               />
             ) : (
               <Slide open={sidebar && !wholeNow} side="left" width={SIDEBAR_WIDTH}>
@@ -1439,9 +1849,10 @@ export function Shell({
                     tasks={lists.tasks}
                     route={route}
                     macOS={mac}
-                    seeingChatId={seeingId}
+                    seeing={seeing}
                     onMarkAllRead={onMarkAllRead}
                     onRoute={onRoute}
+                    onOpenBeside={onOpenTask}
                     onAddProject={onAddProject}
                     onSearch={onSearch}
                     onKeepIdea={onKeepIdea}
@@ -1463,6 +1874,8 @@ export function Shell({
             <div className={styles.main}>
               <TitleBar
                 {...title}
+                pane={bare ? undefined : 'page'}
+                back={before && !bare ? { title: pageTitle(before.route, named).title, onBack: backToPage } : null}
                 sidebar={
                   (sidebar && !wholeNow) || route.kind === 'settings' ? undefined : { macOS: mac, onShow: showSidebar }
                 }
@@ -1496,83 +1909,6 @@ export function Shell({
                 {many.dialog}
                 {pausing.dialog}
                 {bots.dialog}
-                {route.kind === 'bot' && everything.loaded && bot && (
-                  <BotPage
-                    state={state}
-                    data={everything}
-                    bot={bot}
-                    list={
-                      <SideList
-                        {...{ data: lists.sidebar, tasks: lists.tasks, aside, left }}
-                        {...{ taskActions: sideActions, onOpen: onOpenTask, onOpenStep, onPutAway: putAway }}
-                      />
-                    }
-                    needs={needs}
-                    onOpenBoard={openBoard}
-                    boardHas={boardHas}
-                    board={board ?? room}
-                    room={room}
-                    onRoom={setRoom}
-                    onBoard={setBoard}
-                    pages={botPages}
-                    onPages={setBotPages}
-                    whole={wholeNow}
-                    onWhole={setWhole}
-                    news={wholeNews}
-                    busy={bots.busy}
-                    onResume={bots.resume}
-                    onOpenTask={(workspaceId) => go({ kind: 'task', workspaceId })}
-                    onManage={bots.manage}
-                    onOpenSkill={(skill) => go({ kind: 'settings', page: 'skills', skill })}
-                    onOpenProject={(projectId) => go({ kind: 'project', projectId })}
-                    onSettings={() => go({ kind: 'settings', page: 'bot' })}
-                    onSeeLog={(log) => go({ kind: 'decisions', ...(log === 'done' ? { tab: log } : { log }) })}
-                    onNote={say}
-                  />
-                )}
-                {route.kind === 'bot' && everything.loaded && !bot && (
-                  <p className={styles.gone}>
-                    The engine of Vecdo is older than this window and does not know Vecdo Bot yet.
-                  </p>
-                )}
-                {route.kind === 'board' && data.loaded && (
-                  <BoardPage
-                    data={lists.sidebar}
-                    tasks={lists.tasks}
-                    goals={goals}
-                    aside={aside}
-                    left={left}
-                    taskActions={taskActions}
-                    onOpen={onOpenTask}
-                    onOpenStep={onOpenStep}
-                    onPutAway={putAway}
-                    onNew={() => go({ kind: 'new', projectId: null })}
-                  />
-                )}
-                {route.kind === 'archive' && data.loaded && (
-                  <ArchivePage
-                    key={route.project ?? ''}
-                    projects={data.projects}
-                    tasks={lists.tasks}
-                    accounts={data.allAccounts}
-                    project={route.project}
-                    taskActions={taskActions}
-                    onOpen={onOpenTask}
-                    onShow={onShowTask}
-                    onRestore={onRestoreTask}
-                    onShowProject={onShowProject}
-                  />
-                )}
-                {route.kind === 'ideas' && data.loaded && (
-                  <IdeasPage
-                    state={state}
-                    data={data}
-                    tasks={tasks}
-                    onStart={(projectId) => go({ kind: 'new', projectId })}
-                    onOpenTask={(workspaceId) => go({ kind: 'task', workspaceId })}
-                    onAdded={saysAdded}
-                  />
-                )}
                 {cleaningUp && (
                   <CleanUpTasks
                     client={client}
@@ -1583,238 +1919,14 @@ export function Shell({
                     onClose={() => setCleaningUp(null)}
                   />
                 )}
-                {route.kind === 'automations' && data.loaded && (
-                  <AutomationsPage
-                    state={state}
-                    data={data}
-                    onOpen={(workspaceId) => go({ kind: 'task', workspaceId })}
-                    onEdit={(id) => go({ kind: 'automation', id })}
-                    onNew={(example) => go({ kind: 'automation', id: null, example })}
+                <TwoChats value={twoChats}>
+                  <FrameViews
+                    {...{ box: at.box, frame: at.frame, lies, onWidth: at.chooseWidth }}
+                    page={task ? chatOf(task, 'page') : <Reading value={pageReading}>{pagesShown}</Reading>}
+                    beside={besideView}
+                    bot={boardBot}
                   />
-                )}
-                {route.kind === 'automation' && data.loaded && (
-                  <AutomationEditor
-                    key={route.id ?? `new:${route.example ?? ''}`}
-                    state={state}
-                    data={data}
-                    id={route.id}
-                    example={route.example ?? null}
-                    onSaved={(id) => go({ kind: 'automation', id })}
-                    onOpen={(workspaceId) => go({ kind: 'task', workspaceId })}
-                    onDeleted={() => go({ kind: 'automations' })}
-                    onAddAccount={() => go({ kind: 'accounts', adding: true })}
-                  />
-                )}
-                {(route.kind === 'new' || (route.kind === 'draft' && !shown)) && data.loaded && (
-                  <NewConversation
-                    state={state}
-                    data={lists.start}
-                    projectId={route.kind === 'new' ? route.projectId : null}
-                    initialPlace={
-                      route.kind === 'new' && restoredNew?.projectId === route.projectId ? restoredNew.place : undefined
-                    }
-                    initialAlso={
-                      route.kind === 'new' && restoredNew?.projectId === route.projectId ? restoredNew.also : undefined
-                    }
-                    onStart={onStartTask}
-                    onOpen={onOpenTask}
-                    onAddAccount={onAddAccount}
-                    onOpenAccounts={onOpenAccounts}
-                    onCommand={onCommand}
-                    onSetUp={onSetUp && goSetUp}
-                  />
-                )}
-                {route.kind === 'accounts' && data.loaded && (
-                  <AccountsPage
-                    state={state}
-                    data={everything}
-                    adding={route.adding}
-                    onAdding={(adding) => setRoute({ kind: 'accounts', adding })}
-                  />
-                )}
-                {route.kind === 'decisions' && data.loaded && (
-                  <DecisionsPage
-                    key={`${route.tab ?? ''}:${route.step ?? route.chatId ?? ''}:${route.log ? `${route.log.what} ${route.log.from}` : ''}`}
-                    state={state}
-                    data={data}
-                    box={box}
-                    first={route.tab}
-                    step={route.step}
-                    chatId={route.chatId}
-                    part={route.log}
-                    onOpen={(workspaceId) => go({ kind: 'task', workspaceId })}
-                    onPutAway={putAway}
-                    onNote={say}
-                    handOver={(one) => bots.taskRows(one)[0]}
-                  />
-                )}
-                {route.kind === 'settings' && data.settings && route.page === 'general' && (
-                  <GeneralPage state={state} settings={data.settings} accounts={data.accounts} />
-                )}
-                {route.kind === 'settings' && data.loaded && route.page === 'agents' && (
-                  <AgentsPage state={state} data={data} />
-                )}
-                {route.kind === 'settings' && data.loaded && data.settings && route.page === 'models' && (
-                  <DefaultModelsPage state={state} data={data} />
-                )}
-                {route.kind === 'settings' && data.loaded && route.page === 'skills' && (
-                  <SkillsPage
-                    state={state}
-                    data={data}
-                    openSkill={route.skill ?? null}
-                    onAskAgent={(text) => {
-                      saveDraft('new', text)
-                      go({ kind: 'new', projectId: null })
-                    }}
-                  />
-                )}
-                {route.kind === 'settings' && route.page === 'instructions' && <InstructionsPage state={state} />}
-                {route.kind === 'settings' && data.settings && route.page === 'about' && (
-                  <AboutPage state={state} data={data} settings={data.settings} />
-                )}
-                {route.kind === 'settings' && route.page === 'appearance' && <AppearancePage />}
-                {route.kind === 'settings' && route.page === 'notifications' && <NotificationsPage />}
-                {route.kind === 'settings' && data.settings?.voice && route.page === 'voice' && (
-                  <VoicePage state={state} voice={data.settings.voice} />
-                )}
-                {route.kind === 'settings' && route.page === 'shortcuts' && <ShortcutsPage />}
-                {route.kind === 'settings' &&
-                  route.page.startsWith('project:') &&
-                  (() => {
-                    const shown = data.projects.find(({ id }) => route.page === `project:${id}`)
-                    return shown ? (
-                      <ProjectPage
-                        state={state}
-                        project={shown}
-                        projects={data.projects}
-                        projectActions={projectRows}
-                      />
-                    ) : null
-                  })()}
-                {route.kind === 'settings' && route.page === 'storage' && (
-                  <StoragePage state={state} onHide={(picked) => manage.hide(picked, true)} onTaskGone={taskGone} />
-                )}
-                {route.kind === 'settings' && route.page === 'usage' && <UsagePage state={state} />}
-                {route.kind === 'settings' && data.settings && route.page === 'when' && (
-                  <WhenToAskPage state={state} settings={data.settings} projects={data.projects} />
-                )}
-                {route.kind === 'settings' && data.loaded && route.page === 'devices' && (
-                  <DevicesPage
-                    client={client}
-                    devices={data.devices}
-                    onChanged={() => void state.refreshDevices().catch(() => {})}
-                  />
-                )}
-                {route.kind === 'settings' && data.loaded && data.settings && route.page === 'bot' && (
-                  <VecdoBotPage
-                    state={state}
-                    data={everything}
-                    settings={data.settings}
-                    onOpen={() => go({ kind: 'bot' })}
-                    onStop={bots.stop}
-                    onResume={bots.resume}
-                    busy={bots.busy}
-                  />
-                )}
-                {route.kind === 'settings' && data.settings && route.page === 'decider' && (
-                  <DeciderPage
-                    state={state}
-                    settings={data.settings}
-                    accounts={data.accounts}
-                    runs={data.deciderRuns}
-                  />
-                )}
-                {route.kind === 'draft' && draft && project && data.loaded && (
-                  <NewTab
-                    key={draft.id}
-                    draftId={draft.id}
-                    storageKey={draft.storageKey ?? draft.id}
-                    initialPlace={draft.initialPlace}
-                    initialAlso={draft.initialAlso}
-                    state={state}
-                    data={lists.start}
-                    projectId={project.id}
-                    tabBar={tabBar}
-                    onStart={onStartTask}
-                    onAddAccount={onAddAccount}
-                    onOpenAccounts={onOpenAccounts}
-                    onCommand={onCommand}
-                  />
-                )}
-                {route.kind === 'task' && activePending && project && (
-                  <StartingTaskView
-                    client={client}
-                    pending={activePending}
-                    project={project}
-                    allAccounts={data.allAccounts}
-                    tabBar={tabBar}
-                    onRetry={() => retryPending(activePending.workspaceId)}
-                    onEdit={() => editPending(activePending)}
-                    onOpenCreated={() => openCreatedPending(activePending)}
-                    onDismiss={() => dismissPending(activePending.workspaceId)}
-                  />
-                )}
-                {route.kind === 'task' && task && (
-                  <TaskView
-                    state={state}
-                    data={data}
-                    task={task}
-                    tabBar={tabBar}
-                    onAddAccount={() => go({ kind: 'accounts', adding: true })}
-                    onCommand={command}
-                    panel={panel}
-                    onPanel={setPanel}
-                    whole={wholeNow}
-                    onWhole={setWhole}
-                    wholeNews={wholeNews}
-                    pages={pages.get(task.workspace.id) ?? NO_PAGES}
-                    onPages={(change) => setPages((all) => changePages(all, task.workspace.id, change))}
-                    mac={mac}
-                    onOpenTask={openTab}
-                    onOpenSkill={(skill) => go({ kind: 'settings', page: 'skills', skill })}
-                    onResume={pausing.resumeTask}
-                    onOpenBot={led.has(task.workspace.id) ? () => go({ kind: 'bot' }) : undefined}
-                    botAnswers={
-                      bot && led.has(task.workspace.id)
-                        ? questionWords(bot, {
-                            unasked: unaskedOf(everything, bot, paused).has(task.workspace.id),
-                            answers: answering,
-                            goesOn: isOnIn(task.chat.id, data) ? (data.settings?.answerAfter ?? GO_ON_AFTER) : null,
-                          })
-                        : ''
-                    }
-                    tasksOfBot={led.has(task.workspace.id) && managesTasksOf(bot, task.workspace)}
-                    handOver={(one) => bots.taskRows(one)[0]}
-                    onNote={say}
-                  />
-                )}
-                {route.kind === 'task' && !task && !activePending && data.loaded && (
-                  <p className={styles.gone}>This task is gone.</p>
-                )}
-                {route.kind === 'project' &&
-                  data.loaded &&
-                  (() => {
-                    const home = data.projects.find(({ id }) => id === route.projectId)
-                    if (!home) return <p className={styles.gone}>This project is gone.</p>
-                    return (
-                      <ProjectHome
-                        key={home.id}
-                        client={state.client}
-                        project={home}
-                        tasks={tasks.filter(({ workspace }) => workspace.projectId === home.id)}
-                        accounts={data.allAccounts}
-                        taskActions={taskRows}
-                        projectActions={projectRows}
-                        led={bot?.on ? ledUntil(home, bots.everything?.handed ?? null) : undefined}
-                        onOpen={(workspaceId) => go({ kind: 'task', workspaceId })}
-                        onNew={() => go({ kind: 'new', projectId: home.id })}
-                        onArchive={() => go({ kind: 'archive', project: home.id })}
-                        onShow={onShowTask}
-                        onRestore={onRestoreTask}
-                        onSettings={() => go({ kind: 'settings', page: `project:${home.id}` })}
-                      />
-                    )
-                  })()}
+                </TwoChats>
                 {adding === 'menu' && (
                   <Menu
                     anchor={addAnchor}
@@ -1879,7 +1991,7 @@ export function Shell({
                     state={state}
                     data={data}
                     tasks={tasks}
-                    onOpenTask={(workspaceId) => go({ kind: 'task', workspaceId })}
+                    onOpenTask={onOpenTask}
                     onNewTask={(projectId) => go({ kind: 'new', projectId })}
                     onOpenPutAway={() => go({ kind: 'archive' })}
                     onClose={() => setSearching(false)}
@@ -1895,7 +2007,7 @@ export function Shell({
                   {...{ selection, many, now: choosing, accounts: data.accounts, settings: data.settings }}
                 />
               )}
-              {voice && <TalkAtEnd voice={voice} covered={covered} />}
+              {voice && <TalkAtEnd voice={voice} covered={`${covered} ${isBeside} ${sideOver} ${botOnBoard}`} />}
             </div>
           </div>
         </Preferences>
@@ -1918,7 +2030,11 @@ export function Shell({
                           <VoiceContext value={voice}>
                             <Connecting value={connecting}>
                               <Pulls value={state.pulls}>
-                                <SelectionContext value={selection}>{screen}</SelectionContext>
+                                <LinkedTasks value={state.tasks}>
+                                  <OpensTask value={onOpenTask}>
+                                    <SelectionContext value={selection}>{screen}</SelectionContext>
+                                  </OpensTask>
+                                </LinkedTasks>
                               </Pulls>
                             </Connecting>
                           </VoiceContext>

@@ -22,6 +22,8 @@ export interface Suggestion {
   name: string
   /** Quiet, after the name, like what a skill is for. */
   detail: string
+  /** Another name by which it is found too, like the one with which a task was made. */
+  also?: string | undefined
   /** What goes into the message after the sign instead of the name, like the number of a task. */
   word?: string
   /** Its heading in the list, over the first row of each group. */
@@ -110,11 +112,11 @@ export function fitting(rows: Suggestion[], typed: string): Suggestion[] {
   const wanted = plain(typed)
   if (!wanted) return rows
   const words = wanted.split(/\s+/)
-  const score = ({ name, detail, chip }: Suggestion) => {
+  const score = ({ name, also = '', detail, chip }: Suggestion) => {
     const own = plain(chip ?? name)
     if (own.startsWith(wanted)) return 0
     if (own.includes(wanted)) return 1
-    const all = plain(`${name} ${detail}`).split(/[\s()/\\·]+/)
+    const all = plain(`${name} ${also} ${detail}`).split(/[\s()/\\·]+/)
     return words.every((word) => all.some((one) => one.startsWith(word))) ? 2 : null
   }
   return rows

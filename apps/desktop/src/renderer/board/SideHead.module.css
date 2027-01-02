@@ -61,3 +61,21 @@
 :is(:hover, :focus-visible)[aria-expanded="true"] > .arrow {
   visibility: visible;
 }
+
+/* A part that the user asked for elsewhere, for a moment (`showPart`). What needs them has its colour. */
+.lit {
+  --lit: var(--text-quiet);
+  border-radius: 10px;
+  animation: lit 1.6s ease-out;
+}
+
+.lit[data-part="needs"] {
+  --lit: var(--status-waiting);
+}
+
+@keyframes lit {
+  0%,
+  35% {
+    background: color-mix(in srgb, var(--lit) 14%, transparent);
+  }
+}
