@@ -37,7 +37,7 @@ import { Menu, type MenuRow, type MenuSection } from '../parts/Menu.tsx'
 import { AccountTile, accountColour, HiddenMark, Icon, projectIcon } from '../parts/parts.tsx'
 import { useSortable } from '../parts/sortable.ts'
 import { TaskMark } from '../parts/TaskMark.tsx'
-import { leftLine, markOf, notesOf, standsWords } from '../parts/task-marks.ts'
+import { leftLine, markOf, notesOf, saysDone, standsWords } from '../parts/task-marks.ts'
 import { isSecondHalf } from '../parts/useMeant.ts'
 import { useRowMenu } from '../parts/useRowMenu.tsx'
 import { Lead, SELECT_LINE, SelectBox, usePlace } from '../selection/Selection.tsx'
@@ -465,7 +465,7 @@ export const Sidebar = memo(function Sidebar({
             title={
               [
                 box.length > 0 ? `${box.length} ${box.length === 1 ? 'task needs' : 'tasks need'} you` : '',
-                aside > 0 ? `${aside} set aside for you, while their tasks go on` : '',
+                aside > 0 ? `${aside} set aside for you, for which no task waits` : '',
               ]
                 .filter(Boolean)
                 .join('\n') || undefined
@@ -745,7 +745,8 @@ export const Sidebar = memo(function Sidebar({
           type="button"
           className={styles.cleanUp}
           title={[
-            'Their folders take space on this disk. Their chats and branches stay.',
+            'Of the tasks that are done, those with folders that nothing needs any more. These take space on this disk.',
+            'Their chats and branches stay.',
             isFiltered(view) ? 'Of all projects, also those that the filter leaves out.' : '',
           ]
             .filter(Boolean)
@@ -917,7 +918,7 @@ function ProjectRows({
                   <div className={styles.members}>
                     {own.map(({ task: member, number }) => {
                       const memberUnread = isUnreadChat(member.chat, member.chat.id === seeingChatId)
-                      const memberReadDone = markOf(member.chat) === 'done' && !memberUnread
+                      const memberReadDone = saysDone(markOf(member.chat)) && !memberUnread
                       return (
                         <div key={member.workspace.id} className={`${styles.memberLine} ${SELECT_LINE}`}>
                           <SelectBox id={member.workspace.id} title={member.chat.title} />
@@ -1020,7 +1021,7 @@ function TaskRow({
 }) {
   const { workspace, chat } = task
   const is = markOf(chat)
-  const readDone = is === 'done' && !unread
+  const readDone = saysDone(is) && !unread
   const left = leftLine(chat)
   return (
     <div className={`${styles.taskLine} ${SELECT_LINE} ${menuOpen ? styles.taskLineOpen : ''}`}>

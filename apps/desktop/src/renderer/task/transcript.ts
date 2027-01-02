@@ -5,6 +5,7 @@ import {
   askingPart,
   type ChatEvent,
   checksWaitFor,
+  cutOffMerge,
   type DeciderMerge,
   type DidStep,
   type Effort,
@@ -171,6 +172,8 @@ export type Block =
       at?: number
       card?: { id: string; apart: boolean; replyId?: string }
       handedOver?: HandedOver
+      /** What its agent waited for in the background ended when the user ended the work, and nothing starts it again. */
+      cutOff?: true
     }
   /** Message / Activity: what the agent did between two things it said, with the checks and the review. */
   | {
@@ -590,6 +593,7 @@ export function transcript(events: ChatEvent[]): Block[] {
         ended(turnId, key)
         const ms = work.worked?.ms
         if (ms !== undefined) blocks.push({ type: 'worked', key, ms, ...reviews.outcome })
+        if (said && event.cut === 'rests') said.cutOff = true
         // What the agent left to the user in its status: a card of its own under the answer, mostly optional.
         const id = `${chatId}:${seq}:agent`
         const left = said ? agentCardOf(id, said.text) : null
@@ -722,7 +726,12 @@ export function transcript(events: ChatEvent[]): Block[] {
         }
         const { service, text, enough } = event
         if (enough) {
-          blocks.push({ type: 'enough', key, text, on: enough.on, now: enough.now === true })
+          const now = enough.now === true
+          // Only the newest of these lines says how it stands: one before it goes, where nobody wrote or did anything since.
+          const n = blocks.findLastIndex(({ type }) => ['enough', 'user', 'text', 'activity'].includes(type))
+          const before = blocks[n]
+          if (before?.type === 'enough' && before.now === now) blocks.splice(n, 1)
+          blocks.push({ type: 'enough', key, text, on: enough.on, now })
           break
         }
         const begun = service && forDocker.get(turnId)
@@ -953,8 +962,10 @@ export function transcript(events: ChatEvent[]): Block[] {
       block.open = block.answered === null && !block.dropped
       continue
     }
-    // Where they ended the work after it, nobody waits for an answer, unless they took that back.
-    const end = after.findLast((other) => other.type === 'enough' && !other.now)
+    // Where they ended the work after it, nobody waits for an answer, unless they took that back. The card of the agent
+    // comes only with the end of its turn, so where the turn ended by that, the line of it may stand before the card.
+    const said = blocks.findIndex((other) => other.type === 'text' && other.card?.id === block.id)
+    const end = blocks.slice((said < 0 ? n : said) + 1).findLast((other) => other.type === 'enough' && !other.now)
     if (reply === undefined && end?.type === 'enough' && end.on) block.ended = true
     block.open = reply === undefined && !block.ended
     const until = reply === undefined ? after : after.slice(0, after.indexOf(reply))
@@ -1400,17 +1411,7 @@ export function fromFolder(command: string, folder: string): string {
 const inQuotes = (path: string, end = '') => `(?:(?<!\\\\)"${path}${end}"|(?<!\\\\)'${path}${end}'|${path}${end})`
 
 /** A merge that its task asked for, and whose turn ended before it did. */
-const cutOff = (merge: DeciderMerge): DeciderMerge => ({
-  ...merge,
-  state: 'left',
-  // GitHub was told to merge it, and Vecdo ended before it heard the answer, like when the computer went off.
-  why: merge.steps.some(({ kind, state, text }) => kind === 'merge' && state === 'running' && text.startsWith('merges'))
-    ? 'Vecdo ended while GitHub merged it. Look there whether it is merged.'
-    : 'Its turn ended before Vecdo had merged it.',
-  steps: merge.steps.map((step) =>
-    step.state === 'running' ? { ...step, state: 'failed', text: 'did not end' } : step,
-  ),
-})
+const cutOff = (merge: DeciderMerge): DeciderMerge => cutOffMerge(merge, 'Its turn ended before Vecdo had merged it.')
 
 /** An answer of the user to a question or a permission. */
 export type AnswerBlock = Extract<Block, { type: 'answer' }>
@@ -1472,13 +1473,20 @@ export const timeOfDay = (at: number) => TIME.format(at).toLowerCase()
 /** How long a message counts as sent "Just now". */
 export const JUST_NOW_MS = 60_000
 
-/** Like "Just now", "1:20 pm" today, or "Dec 5, 1:20 pm" on another day. */
-export function sentAt(at: number, now = Date.now()): string {
-  if (now - at < JUST_NOW_MS) return 'Just now'
+/** Like "1:20 pm" today, or "Dec 5, 1:20 pm" on another day, so that nothing from yesterday looks as if it were of now. */
+export function timeWithDay(at: number, now = Date.now()): string {
   const date = new Date(at)
   if (date.toDateString() === new Date(now).toDateString()) return timeOfDay(at)
   return `${DAY.format(date)}, ${timeOfDay(at)}`
 }
+
+/** The same where there is no room for both: the day alone, like "Dec 5", where that was not today. */
+export const timeOrDay = (at: number, now = Date.now()): string =>
+  new Date(at).toDateString() === new Date(now).toDateString() ? timeOfDay(at) : DAY.format(at)
+
+/** The same of a message, which was sent "Just now" for a minute. */
+export const sentAt = (at: number, now = Date.now()): string =>
+  now - at < JUST_NOW_MS ? 'Just now' : timeWithDay(at, now)
 
 /**
  * The checks of the last turn, for the tool panel: those after the last message of the user, and those that wait for

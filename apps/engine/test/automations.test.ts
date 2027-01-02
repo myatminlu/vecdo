@@ -310,6 +310,14 @@ test('after a first look that failed the next one is still the first, which only
   // GitHub does not answer.
   await automations.tick()
   expect([store.getAutomation(id).on, store.getWatch(id), store.getWatch(again)]).toEqual([true, null, null])
+  // And it says since when it cannot look, so that nobody reads that it looks every 15 minutes.
+  const blind = () => [id, again].map((one) => store.getAutomation(one).blindSince)
+  const failedAt = clock.now
+  expect(blind()).toEqual([failedAt, failedAt])
+  // The moment stays the first one in which it could not.
+  clock.now += 15 * 60_000
+  await automations.tick()
+  expect(blind()).toEqual([failedAt, failedAt])
   // It is not asked again at every look of the clock, but at once for one that the user turns on again.
   issues([1])
   clock.now += 30_000
@@ -319,17 +327,21 @@ test('after a first look that failed the next one is still the first, which only
   automations.switch(again, true)
   await automations.tick()
   expect([store.getWatch(id), store.getWatch(again)?.seen]).toEqual([null, ['#1']])
+  expect(blind()).toEqual([failedAt, undefined])
   automations.switch(again, false)
   issues([2, 1])
   clock.now += 15 * 60_000
   await automations.tick()
   expect([made, store.getWatch(id)?.seen]).toEqual([[], ['#2', '#1']])
+  expect(blind()).toEqual([undefined, undefined])
   // Later ones keep what was seen.
   issues([])
   rmSync(join(store.getProject(store.getAutomation(id).projectId).path, '.git'), { recursive: true })
   clock.now += 15 * 60_000
   await automations.tick()
   expect(store.getWatch(id)).toMatchObject({ checkedAt: clock.now, seen: ['#2', '#1'] })
+  // What cannot be looked at for good turns it off, with why.
+  expect(store.getAutomation(id)).toMatchObject({ on: false, stopped: expect.stringContaining('could not look') })
 })
 
 test('one that waits for files is watched from the moment that it is on, also while the clock looks for another', async () => {

@@ -6,7 +6,7 @@ import { MOST_DELIVERED } from './delivered.ts'
 import { ClientKind, Confirmation, Device, Level, Proof, Subject, Unproven } from './devices.ts'
 import { DockerSettings, ServiceNote } from './docker.ts'
 import { DocsAnswer, DocsOffer, DocsSetting, docsNames } from './docs.ts'
-import { Enough, EnoughNote, GoOn } from './enough.ts'
+import { Enough, EnoughNote, GoOn, MarkedDone, MOST_DONE, TakenBackDone } from './enough.ts'
 import { FullAccess } from './full-access.ts'
 import { type GoalStands, goalStandsWords, type SaysWhen, type StepStands, stepStandsWords } from './goal-stands.ts'
 import { GoalNow, GoalReport, StepNow } from './goals.ts'
@@ -17,7 +17,7 @@ import { DidStep, DoneBy, LeftStep } from './left-out.ts'
 import { LeftSettings } from './left-running.ts'
 import { DAILY_DAY_RE, MemoryDay } from './memory.ts'
 import { TIME_OF_DAY } from './schedule.ts'
-import { PULL_NAMES, type TaskIs, TaskPull, TaskState } from './state.ts'
+import { needsForPull, PULL_NAMES, type TaskIs, TaskPull, TaskState } from './state.ts'
 import { VoiceEvent, VoiceHere, VoiceKeyState, VoiceKind, VoiceSettings } from './voice.ts'
 
 export const APP = { name: 'Vecdo', id: 'vecdo' } as const
@@ -433,7 +433,15 @@ export const AgentEvent = z.discriminatedUnion('type', [
   // newest last; empty when nothing runs any more. `waiting`: the agent has ended its answer, and the turn waits for
   // these, because the agent goes on when one of them ends.
   z.object({ type: z.literal('jobs'), jobs: z.array(Job), waiting: z.boolean() }),
-  z.object({ type: z.literal('turn.finished') }),
+  /**
+   * `cut`: what went on after its agent had answered when the user ended the work there, and nobody finished: a command for
+   * which it waited, its checks, its review, or what was fixed for these. So it is not taken for done once they take that
+   * back.
+   */
+  z.object({
+    type: z.literal('turn.finished'),
+    cut: z.enum(['rests', 'checks', 'review', 'fixes']).optional().catch(undefined),
+  }),
   /**
    * `kept`: its agent did not begin, because its login had less by then than the user keeps of it for themselves. It goes
    * on when that limit resets, like after any other. `resetsAt`: when the limit resets that stopped it, where its CLI
@@ -510,6 +518,22 @@ export const DeciderMerge = z.object({
   commit: z.string().optional(),
 })
 export type DeciderMerge = z.infer<typeof DeciderMerge>
+
+/**
+ * A merge that nobody verifies any more, because its turn or the engine ended in the middle of it, as `why` says. Where
+ * GitHub had been told to merge it by then, only GitHub knows whether it did.
+ */
+export const cutOffMerge = (merge: DeciderMerge, why: string, at: number | null = null): DeciderMerge => ({
+  ...merge,
+  state: 'left',
+  why: merge.steps.some(({ kind, state, text }) => kind === 'merge' && state === 'running' && text.startsWith('merges'))
+    ? 'Vecdo ended while GitHub merged it. Look there whether it is merged.'
+    : why,
+  steps: merge.steps.map((step) =>
+    step.state === 'running' ? { ...step, state: 'failed', text: 'did not end' } : step,
+  ),
+  at,
+})
 
 /**
  * One thing that an agent handed over at the end of an answer, as the engine found it on this computer: nothing of it
@@ -1633,6 +1657,24 @@ export const Decision = z.object({
   doneBy: DoneBy.optional().catch(undefined),
 })
 export type Decision = z.infer<typeof Decision>
+
+/**
+ * Who looks at a question before the user is called to it. They may answer it too, at any time, but it is theirs only once
+ * it is left to them, and then this is `null`. One rule for the engine and every client, so that no list says that a task
+ * waits for them while another one says that it does not.
+ */
+export function whoLooksFirst({
+  status,
+  deciding,
+  bot,
+}: Pick<Decision, 'status' | 'deciding' | 'bot'>): 'Vecdo Bot' | 'The Decider' | null {
+  if (status !== 'waiting') return null
+  return bot?.did === 'looks' ? 'Vecdo Bot' : deciding ? 'The Decider' : null
+}
+
+/** Whether somebody looks at a question before the user is called to it (`whoLooksFirst`). */
+export const isLookedFirst = (decision: Pick<Decision, 'status' | 'deciding' | 'bot'>): boolean =>
+  whoLooksFirst(decision) !== null
 
 /**
  * Whether Vecdo itself answered a question of an agent, while the user handed over everything and is not asked: with what
@@ -3633,6 +3675,11 @@ export const Automation = z.object({
   createdAt: z.int(),
   /** Its newest run. */
   lastRun: AutomationRun.nullable(),
+  /**
+   * Since when Vecdo cannot look for what this waits for, like without the internet, and not there while it can. It tries
+   * again with each look, and finds then what came meanwhile.
+   */
+  blindSince: z.int().optional().catch(undefined),
 })
 export type Automation = z.infer<typeof Automation>
 
@@ -4031,6 +4078,11 @@ export const Rests = z.object({
   seq: z.int(),
   /** How many commands it waits for. */
   jobs: z.int(),
+  /** The first few of them, as their agent named them, and since when each runs. Older engines do not say it. */
+  runs: z
+    .array(Job.pick({ title: true, since: true }))
+    .optional()
+    .catch(undefined),
   /**
    * What that answer asks the user (`asksIn`): the first point, and how many there are. `at`: since when it has asked
    * this, also when it went on in between and asks the same again. `null`: nothing, or nothing that waits for the user,
@@ -4175,11 +4227,15 @@ export function stateOf({ status, lastTurn, waitingFor, rests, lined, updatedAt:
  * that a problem stopped since, is there all the same, because hiding it neither answers nor mends anything. When it came
  * to that is not always known, like of a turn in which nothing moves any more, so what counts is how it stood when it was
  * hidden: only of one that needed them then already the time says whether this is something new.
+ *
+ * That a pull request waits for somebody who merges it is no news either where it was so before they hid its task: first
+ * somebody else had looked at it, or an older engine called that watched.
  */
 export function isOutOfSight({ hiddenAt, hiddenNeeds }: Pick<Workspace, 'hiddenAt' | 'hiddenNeeds'>, chat: Stood) {
   if (!hiddenAt) return false
-  const { is, at } = stateOf(chat)
-  return (is !== 'needs' && is !== 'problem') || (hiddenNeeds === true && at <= hiddenAt)
+  const state = stateOf(chat)
+  const { is, at } = state
+  return (is !== 'needs' && is !== 'problem') || ((hiddenNeeds === true || needsForPull(state)) && at <= hiddenAt)
 }
 
 /** What a task is called that asks something at the end of its answer. */
@@ -4208,8 +4264,9 @@ export interface WhatIsLeft {
 }
 
 /**
- * What is left of a task, the same in every client: what it needs from the user, what Vecdo waits for, or what stopped it.
- * `null` where the name of its state says all: of one that works, is done, is paused or was stopped.
+ * What is left of a task, the same in every client: what it needs from the user, what Vecdo waits for, what stopped it, or
+ * what of its work is only in its folder once somebody stopped it. `null` where the name of its state says all: of one that
+ * works, is done or is paused.
  */
 export function whatIsLeft(chat: Stood, now = Date.now()): WhatIsLeft | null {
   const state = stateOf(chat)
@@ -4221,7 +4278,14 @@ export function whatIsLeft(chat: Stood, now = Date.now()): WhatIsLeft | null {
     const text = (own ? detail : null) ?? line
     return text === null ? null : { text, more: (asks?.count ?? 1) - 1 }
   }
-  if (is === 'watches') return line === null ? null : { text: line, more: 0 }
+  if (is === 'watches') {
+    // Which command it is, and who looks at its pull request first.
+    const own = waitsFor === 'command' || waitsFor === 'pull' ? detail : null
+    const text = own ? stateLine({ ...state, what: what ? `${what}: ${own}` : own }, now) : line
+    return text === null ? null : { text, more: 0 }
+  }
+  // Who stopped it says no line: its mark says that it was.
+  if (is === 'stopped') return detail === null ? null : { text: detail, more: 0 }
   if (is !== 'problem') return null
   const text = [line, what === detail ? null : detail].filter(Boolean).join(' · ')
   return text === '' ? null : { text, more: 0 }
@@ -4999,6 +5063,12 @@ export type BotLeftOut = z.infer<typeof BotLeftOut>
 
 /** `of`: `null` where no number holds it. */
 const Used = z.object({ used: z.int().min(0), of: z.int().min(0).nullable() })
+/**
+ * The agents that have a place. `chatIds`: in which chats, without those that are just about to begin. In some of them an
+ * agent only waits, like for a command in the background, and keeps its place all the same, so how many work is said by how
+ * these stand (`Chat.state`) and never by `used`. Older engines do not say them.
+ */
+const UsedByAgents = Used.extend({ chatIds: z.array(Id).optional().catch(undefined) })
 
 /** Something that Vecdo Bot put off until a time (`at`), or until something happens on GitHub (`what`, in words). */
 export const BotWaitsFor = z.object({
@@ -5036,7 +5106,7 @@ export const BotBoard = z.object({
   /** The API keys that the user ticked for its tasks. Older engines do not say it. */
   keys: z.array(BotKey).optional(),
   /** `wakes` is only a count and holds nothing: its `of` is always `null`, for windows that expect it. */
-  brakes: z.object({ agents: Used, tasks: Used, wakes: Used }),
+  brakes: z.object({ agents: UsedByAgents, tasks: Used, wakes: Used }),
   goals: z.array(BotGoal),
   /** What waits for the user on their list, the newest first, at most a hundred. Older engines do not say it. */
   aside: z.array(BotAside).optional(),
@@ -6031,10 +6101,38 @@ export const methods = {
   'turn.stop': { params: z.object({ id: Id }), result: Turn },
   /**
    * The user is satisfied with a chat, or wants nothing more of it: its checks, its review and its fixes end, and nobody
-   * is woken for what is left. `on`: false takes that back. Gives the chat, whose turn ends in a moment. `asked`: only
-   * the answer "Leave it as it is" to the question of that time (`Chat.goOn`), which changes nothing else.
+   * is woken for what is left. Where they have to be told something first, it is refused: `chat.done` says what. `on`:
+   * false takes that back, and lets go on what they had stopped. `asked`: only the answer "Leave it as it is" to the
+   * question of that time (`Chat.goOn`), which changes nothing else.
    */
   'chat.enough': { params: z.object({ id: Id, on: z.boolean(), asked: z.int().optional() }), result: Chat },
+  /**
+   * The user marks chats as done, each as `chat.enough` does: nobody goes on there, whatever is left or asked, and no agent
+   * starts for it. What no Undo brings back they are told first, in `asks` of the answer, and then nothing is done yet: the
+   * same request again says what they were told. `ends`: the turns that may end with it. `goOnChatIds`: those of tasks below
+   * that go on without their main chat. One that is marked already stays so and is in no list of the answer.
+   */
+  'chat.done': {
+    params: z.object({
+      chatIds: z.array(Id).min(1).max(MOST_DONE),
+      ends: z.array(Id).max(MOST_DONE).optional(),
+      goOnChatIds: z.array(Id).max(MOST_DONE).optional(),
+    }),
+    result: MarkedDone,
+  },
+  /**
+   * Takes that back, and nothing begins by it: what they were asked stands there again, and what had ended stays so until
+   * they write. `at`: when it was ended, so that a late Undo never takes back what they did after that.
+   */
+  'chat.notDone': {
+    params: z.object({
+      chats: z
+        .array(z.object({ id: Id, at: z.int() }))
+        .min(1)
+        .max(MOST_DONE),
+    }),
+    result: TakenBackDone,
+  },
   /**
    * What the user says to the offer of a chat (`Chat.docs`), with the time of that offer. `yes` and `always` begin a turn
    * that does only that, `no` ends the offers in this chat, and `always` is kept for its project as well (`project.docs`).

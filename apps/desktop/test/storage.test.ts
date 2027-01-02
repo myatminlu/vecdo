@@ -57,7 +57,7 @@ test('Compact says before what it frees and where it cannot now, and an older en
     '54 GB of them are second copies. Only these go, so Undo and Restore stay.',
   )
   expect(compactDetail(7_000_000_000, ['Feedback', 'Shop'])).toMatch(
-    / Not now in Feedback and Shop, where a task works or waits for you\.$/,
+    / Not now in Feedback and Shop, where a task is in the middle of its work\.$/,
   )
   expect(compactDetail(7_000_000_000, ['A', 'B', 'C', 'D'])).toContain('in A, B and 2 more, where')
   expect(compactDetail(0, ['Feedback'])).toBe('Nothing in them is kept twice.')
@@ -70,14 +70,14 @@ test('Compact says after what it freed, and of each project that stays why and w
     ...{ projectId, why, workspaceIds },
   })
   const note = (freed: number, ...stays: StorageLeft[]) => cleanedNote({ freed, left: stays }, name, name)
-  expect(note(54_200_000_000)).toBe('54 GB freed.')
+  expect(note(54_200_000_000)).toBe('54 GB cleaned up.')
   expect(note(0)).toBe('Nothing was left to free.')
-  expect(cleanedNote({ freed: 1_200 }, name, name)).toBe('1.2 KB freed.')
+  expect(cleanedNote({ freed: 1_200 }, name, name)).toBe('1.2 KB cleaned up.')
   expect(note(0, left('works', ['film']))).toBe(
-    'Shop stays as it is: “Cut the film” works or waits for you. Press Compact again when it has ended.',
+    'Shop stays as it is: “Cut the film” is in the middle of its work. Press Compact again when it has ended.',
   )
   expect(note(1_200, left('works', ['film', 'logo']))).toBe(
-    '1.2 KB freed. Shop stays as it is: “Cut the film” and “Logo” work or wait for you. Press Compact again when they have ended.',
+    '1.2 KB cleaned up. Shop stays as it is: “Cut the film” and “Logo” are in the middle of their work. Press Compact again when they have ended.',
   )
   expect(note(0, left('held'))).toContain('another program has a file')
   expect(note(0, left('damaged'))).toContain('Vecdo removed nothing there')
@@ -107,14 +107,17 @@ test('a task nobody wrote in for 30 days is unused, unless it works now', () => 
 test('archiving what nobody uses says how many go, and how many stay because they are not done or hidden', () => {
   const [task] = storage().projects[0]?.tasks ?? []
   if (!task) throw new Error('No task')
-  const go = 'archived: their folders go, their chats, branches and changes stay, and Restore brings them back.'
+  // What the button does, and not that it is done already.
+  const one = 'Archives 1 task: its folders go, its chats, branches and changes stay, and Restore brings it back.'
+  const two =
+    'Archives 2 tasks: their folders go, their chats, branches and changes stay, and Restore brings them back.'
   const says = (tasks: (typeof task)[], open: number, hidden: number) => unusedDetail({ tasks, open, hidden })
   expect(says([], 0, 0)).toBe('None. Archived tasks have no folders.')
-  expect(says([task], 0, 0)).toBe(`1 task is ${go}`)
-  expect(says([task, task], 1, 0)).toBe(`2 tasks are ${go} 1 more is not done, so it stays.`)
+  expect(says([task], 0, 0)).toBe(one)
+  expect(says([task, task], 1, 0)).toBe(`${two} 1 more is not done, so it stays.`)
   expect(says([], 3, 0)).toContain('3 more are not done, so they stay.')
-  expect(says([task], 0, 1)).toBe(`1 task is ${go} 1 more is hidden, so it stays.`)
-  expect(says([task], 1, 2)).toBe(`1 task is ${go} 1 more is not done and 2 more are hidden, so they stay.`)
+  expect(says([task], 0, 1)).toBe(`${one} 1 more is hidden, so it stays.`)
+  expect(says([task], 1, 2)).toBe(`${one} 1 more is not done and 2 more are hidden, so they stay.`)
 })
 
 test('what did not go by itself is named with why, and the rest of many is counted', () => {

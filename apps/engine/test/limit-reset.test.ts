@@ -788,6 +788,13 @@ test('what the user stopped while it waited, with a button or in their own words
   await client().request('pause.resume', { id: randomUUID(), chatIds: [rests.id] })
   await rests.done()
   expect(ran()).toHaveLength(before + 2)
+  // Taken back only now, after the reset, the one that they had marked as done waits for them as well.
+  await client().request('chat.enough', { id: pressed.id, on: false })
+  await vi.waitFor(() => {
+    expect(pressed.notes().at(-1)?.text).toMatch(/^Its limit reset while you had ended the work here/)
+  }, PATIENTLY)
+  await settled()
+  expect(ran()).toHaveLength(before + 2)
   expect(ran().at(-1)).toBe('Saya')
   expect(idOf('Reads')).not.toBe('')
 })

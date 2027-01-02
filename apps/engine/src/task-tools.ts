@@ -62,6 +62,7 @@ import type { ProjectServices } from './project-services.ts'
 import { conversation } from './reports.ts'
 import type { Runner } from './runner.ts'
 import type { OnPhone } from './schema.ts'
+import { FOR_BOT, type StatesOf, standsFor, stoodOf } from './stands-words.ts'
 import { endOf } from './steps.ts'
 import type { Store } from './store.ts'
 import { SecretRefused, secretName, type TaskSecrets } from './task-secrets.ts'
@@ -79,6 +80,7 @@ import {
 } from './trash.ts'
 import { asTheUserLet } from './turn-git.ts'
 import type { VecdoBot } from './vecdo-bot.ts'
+import { clock } from './vecdo-bot-board.ts'
 import { shortId } from './vecdo-bot-lines.ts'
 import { isOwners, ownersWords } from './vecdo-bot-owner.ts'
 import { accessOf, agentsMore, botRules, closedFor, goesOnWith, keySplitOff } from './vecdo-bot-rules.ts'
@@ -563,6 +565,8 @@ export class TaskTools {
   readonly #bot: Brakes
   /** What reads whether the user ended the work in a task, and wants work there again. */
   readonly #enough: EnoughTools
+  /** How a task stands now (task-states.ts). */
+  readonly #stateOf: StatesOf
   #gate: Pick<Authority, 'spreads'> | null = null
   readonly #trashCan: Trash
   /** The data guard, in which a copy to the user's own folders runs with only what it writes open besides. */
@@ -588,7 +592,9 @@ export class TaskTools {
     guard?: Guard | undefined
     services?: Pick<ProjectServices, 'bringUp'> | null
     enough: EnoughTools
+    stateOf: StatesOf
   }) {
+    this.#stateOf = parts.stateOf
     this.#network = parts.network ?? null
     this.tools = this.#network ? TOOLS : TOOLS.filter(({ name }) => name !== 'forward')
     this.#store = parts.store
@@ -774,9 +780,14 @@ export class TaskTools {
     if (projects.length === 0) return 'There are no projects.'
     return projects
       .map((project) => {
-        const tasks = this.#store.listWorkspaces(project.id).length
+        const all = this.#store.listWorkspaces(project.id)
+        const tasks = all.filter(({ archivedAt }) => archivedAt === null).length
+        const away =
+          all.length > tasks
+            ? `, and ${all.length - tasks} that ${all.length - tasks === 1 ? 'was' : 'were'} put away`
+            : ''
         const place = project.git ? `branch ${project.branch ?? 'none'}` : 'a folder without git'
-        return `- ${project.name} (id ${project.id}): ${project.path}, ${place}, ${tasks} ${tasks === 1 ? 'task' : 'tasks'}`
+        return `- ${project.name} (id ${project.id}): ${project.path}, ${place}, ${tasks} ${tasks === 1 ? 'task' : 'tasks'}${away}`
       })
       .join('\n')
   }
@@ -796,8 +807,10 @@ export class TaskTools {
       const who = turn ? `, ${this.#accountName(turn.accountId)} ${turn.model}` : ''
       const own = chat.id === caller.turn.chatId ? ' (this task)' : ''
       const away = workspace.archivedAt !== null ? ', archived' : workspace.hiddenAt ? ', hidden by the user' : ''
+      // While somebody looks at what it asks first, nobody waits for the user yet.
+      const isTheirs = stoodOf(chat, this.#stateOf).is === 'needs'
       const parts = [
-        `- ${this.#store.quoted(chat.id, workspace.name)}${own} (id ${chat.id}): ${statusOf(chat)}${away}, branch ${workspace.branch}${who}, ${day(chat.updatedAt)}`,
+        `- ${this.#store.quoted(chat.id, workspace.name)}${own} (id ${chat.id}): ${this.#standsOf(chat, caller)}${away}, branch ${workspace.branch}${who}, ${clock(chat.updatedAt)}`,
         // What Vecdo wrote to begin a turn is not what was asked there.
         turn &&
           (woke
@@ -806,12 +819,20 @@ export class TaskTools {
               ? `  The user let it ${letDo.docs ? 'bring documents up to date' : 'do a step of their list'}${quiet ? '' : `: ${short(letDo.what)}`}`
               : (!quiet || (start && isOwners(start))) && `  Asked: ${short(turn.text)}`),
         turn?.result && !quiet && `  Result: ${short(turn.result)}`,
-        chat.waitingFor && `  Waits for the user${quiet ? '' : `: ${short(chat.waitingFor.title)}`}`,
+        chat.waitingFor &&
+          (isTheirs || !quiet) &&
+          `  ${isTheirs ? 'Waits for the user' : 'Asks'}${quiet ? '' : `: ${short(chat.waitingFor.title)}`}`,
         quiet && '  It read text from outside, so its own words are not here: read_task shows them.',
       ]
       return parts.filter(Boolean).join('\n')
     })
     return `Tasks of ${project.name}, the newest first:\n${lines.join('\n')}`
+  }
+
+  /** How a task stands, for the agent that looks at it, as the user sees it too. */
+  #standsOf(chat: Chat, { turn }: Caller): string {
+    if (chat.lined) return GOES_ON_ITSELF
+    return standsFor(stoodOf(chat, this.#stateOf), this.#bot.is(turn.chatId) ? FOR_BOT : {})
   }
 
   /**
@@ -835,7 +856,7 @@ export class TaskTools {
     const others = workspace.repositories.map(
       ({ repository, branch, path }) => `, ${repository} on ${branch} in ${path}`,
     )
-    const head = `${this.#store.quoted(chat.id, workspace.name)} (id ${chat.id}): ${statusOf(chat)}, branch ${workspace.branch}, in ${workspace.path}${others.join('')}`
+    const head = `${this.#store.quoted(chat.id, workspace.name)} (id ${chat.id}): ${this.#standsOf(chat, caller)}, branch ${workspace.branch}, in ${workspace.path}${others.join('')}`
     return `${head}\n\n${said.length > READ_LENGTH ? `…${said.slice(-READ_LENGTH)}` : said}`
   }
 
@@ -1765,11 +1786,6 @@ const short = (text: string) => {
   const line = text.replace(/\s+/g, ' ').trim()
   return line.length > LINE ? `${line.slice(0, LINE - 1)}…` : line
 }
-
-/** How a task is, for an agent that looks at it. */
-const statusOf = ({ status, lined }: Chat): string => (lined ? GOES_ON_ITSELF : status)
-
-const day = (at: number) => new Date(at).toISOString().slice(0, 16).replace('T', ' ')
 
 /** How long a command outside the guard may run. */
 const OUTSIDE_MINUTES = 10

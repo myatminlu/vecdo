@@ -129,12 +129,12 @@ test('the details of an account: how it signs in, its folder, its models and its
     chat('Old', 'finished'),
   ]
   expect(workingOn(work, chats)).toBe('Upgrade Next.js and Coupon codes at checkout')
-  expect(workingOn(account({}), chats)).toBe('Nothing now')
+  expect(workingOn(account({}), chats)).toBe('None')
   expect(detailsOf(work, chats, { macOS: true, home: '/Users/me' })).toEqual([
     { label: 'Signs in with', value: 'Claude Code, in your browser' },
     { label: 'Its own folder', value: '~/vecdo/accounts/claude-work', code: true },
     { label: 'Models', value: '1 with this plan' },
-    { label: 'Working on', value: 'Upgrade Next.js and Coupon codes at checkout' },
+    { label: 'Tasks now', value: 'Upgrade Next.js and Coupon codes at checkout' },
   ])
   const key = account({ kind: 'key', budget: 50, spent: 12.346 })
   const now = new Date(2026, 11, 30, 10, 0).getTime()
@@ -143,7 +143,7 @@ test('the details of an account: how it signs in, its folder, its models and its
     { label: 'Kept in', value: 'The Keychain on this Mac' },
     { label: 'Spent this month', value: '$12.35 of $50. It starts again on 1 January' },
     { label: 'Monthly budget', value: '$50', budget: true },
-    { label: 'Working on', value: 'Nothing now' },
+    { label: 'Tasks now', value: 'None' },
   ])
   // One that an older version of Vecdo saved without a budget: it asks as before.
   const none = detailsOf({ ...key, budget: null }, [], { macOS: true, home: null }, now)
@@ -152,7 +152,7 @@ test('the details of an account: how it signs in, its folder, its models and its
     'Kept in: The Keychain on this Mac',
     'Spent this month: $12.35',
     'Monthly budget: None: each task asks before it spends',
-    'Working on: Nothing now',
+    'Tasks now: None',
   ])
   expect(shortPath('/Users/me/.local/bin/claude', '/Users/me/')).toBe('~/.local/bin/claude')
   expect(shortPath('/Users/meg/x', '/Users/me')).toBe('/Users/meg/x')
@@ -259,6 +259,9 @@ test('a server says if it is connected, and how many tools it has and how many a
   expect(serverStatus(server({}))).toEqual({ text: 'Connected', tone: 'done' })
   expect(serverStatus(server({ status: 'login' })).text).toBe('Sign in needed')
   expect(serverStatus(server({ status: 'failed' })).text).toBe('Not connected')
+  // Nobody connects to one that waits until an agent needs it, so it never says that it is being connected.
+  const waiting = { text: 'Connects when an agent needs it', tone: 'off' }
+  expect(serverStatus(server({ status: 'waiting' }))).toEqual(waiting)
   expect(serverStatus(server({ status: 'direct' }))).toEqual({ text: 'Through Claude Code and Codex', tone: 'off' })
   expect(toolsNote(server({ tools }))).toBe('2 tools, 1 ask first')
   expect(toolsNote(server({ tools: tools.map((tool) => ({ ...tool, asks: true })) }))).toBe('2 tools, all ask first')

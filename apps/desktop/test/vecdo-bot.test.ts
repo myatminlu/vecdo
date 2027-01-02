@@ -16,6 +16,9 @@ import {
 import { expect, test } from 'vitest'
 import {
   actionName,
+  agentsAt,
+  agentsHint,
+  agentsWords,
   answeredWords,
   asideMeanwhile,
   awayLines,
@@ -44,7 +47,7 @@ import {
   taskWord,
   typedNumber,
   waitingLeft,
-  whileBotLooks,
+  whileLookedFirst,
   withoutBot,
 } from '../src/renderer/bot/plan.ts'
 import { markOf } from '../src/renderer/parts/task-marks.ts'
@@ -231,18 +234,23 @@ test('what the bot looks at first calls nobody: its task works on in the lists, 
   const looked = question(started.chat, 10, { bot: said('looks') })
   const mine = question(split.chat, 20, { bot: said('left', { left: 'It is a release.' }) })
   const chats = [asks(started.chat, looked), asks(split.chat, mine)]
-  const calm = whileBotLooks({ chats, waiting: [looked, mine] })
+  const calm = whileLookedFirst({ chats, waiting: [looked, mine] })
   expect(calm.waiting).toEqual([mine])
   expect(calm.chats[0]).toMatchObject({ status: 'running', waitingFor: null })
   expect(calm.chats[1]).toBe(chats[1])
   // With another question that is the user's, the task waits for that one.
   const both = question(started.chat, 11)
-  expect(whileBotLooks({ chats, waiting: [looked, both] }).chats[0]).toMatchObject({
+  expect(whileLookedFirst({ chats, waiting: [looked, both] }).chats[0]).toMatchObject({
     ...{ status: 'waiting', waitingFor: { decisionId: both.id } },
   })
+  // The same of one that the Decider thinks about.
+  const thinks = question(started.chat, 12, { deciding: true })
+  const decides = whileLookedFirst({ chats, waiting: [thinks, mine] })
+  expect([decides.waiting, decides.chats[0]?.status]).toEqual([[mine], 'running'])
+  expect(whileLookedFirst({ chats, waiting: [thinks, both] }).chats[0]?.waitingFor?.decisionId).toBe(both.id)
   // Nothing that it looks at: the same object, so that nothing is drawn again.
   const usual = { chats, waiting: [mine] }
-  expect(whileBotLooks(usual)).toBe(usual)
+  expect(whileLookedFirst(usual)).toBe(usual)
 
   const led = ledByBot(data)
   expect(botQuestions(led, [looked, mine], data.chats)).toEqual([mine])
@@ -253,13 +261,20 @@ test('the card says who looks first, and what the bot prepared with why it is th
   const of = (bot: BotAnswer | null, more: Partial<Decision> = {}) =>
     botSaid(question(started.chat, 1, { bot, ...more }))
   expect(of(null)).toBeNull()
-  expect(of(said('looks'))).toEqual({ title: 'Vecdo Bot looks at this first. You can answer it too.', rows: [] })
+  const looks = { title: 'Vecdo Bot looks at this first. You can answer it too.', rows: [] }
+  expect(of(said('looks'))).toEqual({ ...looks, byBot: true })
+  // What the bot left goes to the Decider next, where it is on, and is the user's only after that.
+  const next = { ...looks, title: 'The Decider looks at this first. You can answer it too.', byBot: false }
+  expect([null, said('left', { left: 'It is a release.' })].map((bot) => of(bot, { deciding: true }))).toEqual([
+    next,
+    next,
+  ])
   const deploy = said('prepared', {
     ...{ answer: PERMISSION.once, why: 'All checks are green.', left: 'It puts something live.' },
     ...{ changes: 'Version 1.4 goes live.', back: 'Deploy 1.3 again.', check: { says: 'yes', why: 'As asked.' } },
   })
   expect(of(deploy)).toEqual({
-    title: 'Prepared by Vecdo Bot · needs you',
+    ...{ title: 'Prepared by Vecdo Bot · needs you', byBot: true },
     rows: [
       { name: 'What', text: 'Version 1.4 goes live.' },
       { name: 'Undo', text: 'Deploy 1.3 again.' },
@@ -271,7 +286,7 @@ test('the card says who looks first, and what the bot prepared with why it is th
   // Nothing that it did not say is made up, and a check that did not agree is the reason, said once.
   const left = said('left', { left: 'The independent check said no.', check: { says: 'no', why: 'Not asked for.' } })
   expect(of(left)).toEqual({
-    ...{ title: 'Vecdo Bot leaves this to you' },
+    ...{ title: 'Vecdo Bot leaves this to you', byBot: true },
     rows: [{ name: 'Why you', text: 'The independent check said no.' }],
   })
   // What it only suggests stands in the card already, and an answered one says it in the chat.
@@ -285,7 +300,11 @@ test('its answers have words for people, with why, the check, and the backup as 
   ])
   expect(checkWords(null)).toBeNull()
   expect(checkWords({ says: 'unsure', why: '' })).toBe('Independent check: was not sure')
-  expect(haltedWords({ at: AT, why: 'it allowed 15 things within 10 minutes.' })).toEqual({
+  const halted = { at: AT, why: 'it allowed 15 things within 10 minutes.' }
+  expect(haltedWords(halted, false, AT + 24 * 60 * 60_000).strong).toBe(
+    'Vecdo Bot answers nothing for you any more · Dec 19, 2:02 pm',
+  )
+  expect(haltedWords(halted, false, AT)).toEqual({
     strong: 'Vecdo Bot answers nothing for you any more · 2:02 pm',
     rest: 'It allowed 15 things within 10 minutes. That may mean that something is wrong, so what its tasks ask comes to you.',
   })
@@ -336,6 +355,12 @@ test('the row counts the questions and agents of its tasks, and tells of what it
   const { own, started, mine, data, main, computer, shop } = world()
   expect(sideOf({ ...data, bot: null }, false)).toBeNull()
   expect(sideOf(data, false)).toMatchObject({ look: 'working', asks: 0, words: '1 agent of its tasks works' })
+
+  // One that only has a server left, or whose question the bot itself looks at, has no agent that works.
+  for (const state of [stands('watches', { waitsFor: 'command' }), stands('works', { waitsFor: 'bot' })]) {
+    const left = data.chats.map((chat) => (chat.id === started.chat.id ? { ...chat, state } : chat))
+    expect(sideOf({ ...data, chats: left }, false)).toMatchObject({ look: 'quiet', words: 'Nothing to do now' })
+  }
 
   const asked = { ...data, waiting: [question(started.chat, 1), question(mine.chat, 2)] }
   expect(sideOf(asked, false)).toMatchObject({
@@ -404,9 +429,47 @@ test('the sidebar is not drawn again for a step of the bot that changes nothing 
   expect(listsOf(first, off, tasks, sideOf(off, false)).sidebar.bot?.look).toBe('off')
 })
 
+test('how many agents have a place is told by how their tasks stand, with those that begin in a moment', () => {
+  const chat = (id: string, more: Partial<Chat>) =>
+    ({ id, workspaceId: id, updatedAt: 0, lastTurn: null, ...more }) as Chat
+  const chats = [
+    chat('a', { status: 'running', state: stands('works') }),
+    chat('b', { status: 'running', state: stands('watches', { waitsFor: 'command' }) }),
+    chat('c', { status: 'waiting', state: stands('needs', { waitsFor: 'answer' }) }),
+    // It has ended, and the board of the bot comes a moment later.
+    chat('d', { status: 'finished', state: stands('done') }),
+    // The user started it themselves, so it has no place among these.
+    chat('e', { status: 'running', state: stands('works') }),
+  ]
+  const at = (used: number, chatIds: string[] | undefined, of: number | null = 4) => {
+    const agents = { used, of, ...(chatIds ? { chatIds } : {}) }
+    const counts = agentsAt(agents, chats)
+    return {
+      counts: counts?.map(({ is, of }) => `${is} ${of}`),
+      words: agentsWords(counts, agents),
+      hint: agentsHint(counts, agents),
+    }
+  }
+  expect(at(4, ['a', 'b', 'c', 'd'])).toMatchObject({
+    counts: ['works 1', 'watches 1', 'needs 1'],
+    words: '1 works and 2 only wait',
+    hint: 'Now 1 works and 2 only wait. One that only waits, like for a command in the background, keeps its place. You allow 4 at once, so nothing new begins before one ends.',
+  })
+  // One that was started a moment ago has no chat yet.
+  expect(at(2, ['a'])).toMatchObject({ counts: ['works 1', 'next 1'], words: '1 works and 1 only waits' })
+  expect(at(0, [])).toMatchObject({ counts: [], words: 'none' })
+  expect(at(1, ['a'], null).hint).toContain('Now 1 works. ')
+  expect(at(1, ['a'], null).hint).toContain('Nothing limits how many they are.')
+  // An older engine says only how many.
+  expect(at(3, undefined)).toMatchObject({ counts: undefined, words: '3' })
+})
+
 test('while it is stopped, the banner says by whom, when, and what is held', () => {
-  const by = (more: object) =>
-    stoppedWords({ at: AT, by: 'user', tasks: 5, kept: 2, events: 3, ...more } as NonNullable<VecdoBot['stopped']>)
+  const by = (more: object, now = AT) => {
+    const stopped = { at: AT, by: 'user', tasks: 5, kept: 2, events: 3, ...more }
+    return stoppedWords(stopped as NonNullable<VecdoBot['stopped']>, true, now)
+  }
+  expect(by({}, AT + 24 * 60 * 60_000).strong).toBe('Vecdo Bot stopped by you · Dec 19, 2:02 pm')
   expect(by({})).toEqual({
     strong: 'Vecdo Bot stopped by you · 2:02 pm',
     rest: '5 tasks paused at a safe point · 2 questions kept · 3 events kept for it',
@@ -445,6 +508,9 @@ test('a task whose turn ended is told on the board by what is still open in it, 
   expect(taskWord({ status: 'finished', state: asks, asksBot: true })).toEqual({
     ...{ is: 'looks', text: 'Vecdo Bot looks at what it asks' },
   })
+  // And so of one that the Decider thinks about, which says that it is that one.
+  const thinks = stands('works', { waitsFor: 'decider', what: 'The Decider looks at what it asks' })
+  expect(taskWord({ status: 'waiting', state: thinks })).toEqual({ is: 'looks', text: thinks.what })
   // The mark is the one that the same task has in every other list, also of one that only waits for a yes to a step.
   const states: TaskState[] = [
     ...(['new', 'works', 'needs', 'watches', 'problem', 'paused', 'stopped', 'done'] as const).map((is) => stands(is)),
@@ -460,7 +526,10 @@ test('a task whose turn ended is told on the board by what is still open in it, 
   expect(taskWord(step)).toEqual({ is: 'asks', text: 'Needs you' })
   // So its main chat does not look as if an agent waited either.
   const over = { status: 'finished' as const, state: stands('done') }
-  expect(familyWord({ main: over, tasks: [over, step], done: 1, of: 2 } as unknown as BotFamily).is).toBe('asks')
+  const family = { main: over, tasks: [over, step], done: 1, of: 2 } as unknown as BotFamily
+  // Every list shows the main chat itself by its own mark, so this one says whose it is.
+  expect(familyWord(family)).toEqual({ is: 'asks', says: 'One of its tasks: needs you', text: '1 / 2 done' })
+  expect(familyWord({ ...family, main: step } as unknown as BotFamily).says).toBe('Needs you')
   // An older engine says only how its turn is.
   expect(taskWord({ status: 'finished' }).text).toBe('Done')
   expect(taskWord({ status: 'interrupted' })).toEqual({ is: 'problem', text: 'Cut off' })

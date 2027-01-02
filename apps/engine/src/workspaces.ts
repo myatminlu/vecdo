@@ -2385,6 +2385,12 @@ export class Workspaces {
     return false
   }
 
+  /** How many files in the folders of a task are not committed, each new one counted by itself. */
+  async openFiles(id: string): Promise<number> {
+    const open = await Promise.all(this.#parts(id).map(({ path }) => notCommitted(path, 'all').catch(() => [])))
+    return open.flat().length
+  }
+
   /**
    * What a task has that would be missed when its folders go, for cleaning up finished tasks, as the owner asked on
    * 2026-12-17: read from git and the folders themselves, never from what an agent or a chat says. What cannot be read
@@ -2407,6 +2413,51 @@ export class Workspaces {
       }
     }
     return all
+  }
+
+  /**
+   * What of the work of a task did not go in, for how one stands that was stopped or cut off (work-left.ts): as `leftIn`,
+   * but without what git ignores, which is no work. `merged`: the commits of its pull requests that were merged, wherever
+   * they went in. `closed`: those of the others, which count as its work like what its folders have. What cannot be read is
+   * never taken for nothing.
+   */
+  async workLeft(
+    id: string,
+    { merged, closed }: { merged: readonly string[]; closed: readonly string[] },
+  ): Promise<Pick<LeftInTask, 'commits' | 'files' | 'read'>> {
+    const all = { commits: 0, files: 0, read: true }
+    const unseen = new Set(closed)
+    for (const part of this.#parts(id)) {
+      try {
+        // What it changed in a copy of a folder without git is in no pull request.
+        if (isPlain(part)) throw new Error('It has no branch')
+        const { path, branch, base } = part
+        const source = this.#sourceOf(part)
+        const here = async (shas: Iterable<string>) => {
+          const found = [...shas].map(async (sha) => {
+            const type = await git(source, 'cat-file', '-t', sha).catch(() => null)
+            return type === 'commit' ? sha : []
+          })
+          return (await Promise.all(found)).flat()
+        }
+        const went = await here(merged)
+        // Each is counted in the first folder whose repository has it.
+        const shut = await here(unseen)
+        for (const sha of shut) unseen.delete(sha)
+        const heads = [await git(path, 'rev-parse', 'HEAD'), await headOfBranch(source, branch), ...shut]
+        const open: string[] = []
+        for (const head of new Set(heads)) {
+          if (head === null) continue
+          const into = await Promise.all(went.map((sha) => isAncestor(source, head, sha)))
+          if (!into.includes(true)) open.push(head)
+        }
+        all.commits += await unmerged(source, open, base, went)
+        all.files += (await notCommitted(path, 'all', true)).length + (await changedUnlooked(path)).length
+      } catch {
+        all.read = false
+      }
+    }
+    return { ...all, read: all.read && unseen.size === 0 }
   }
 
   /**
@@ -4452,19 +4503,26 @@ async function isInMain(source: string, main: Main, commit: string, also?: strin
   return (await Promise.all(places.map((place) => workIn(source, commit, place, also)))).includes(true)
 }
 
-/** How many commits up to these have work that is not in the main branch. `base`: where their task began. */
-async function unmerged(source: string, heads: (string | null)[], base: string | null): Promise<number> {
+/**
+ * How many commits up to these have work that is not in the main branch, each counted once. `base`: where their task
+ * began. `went`: commits that are known to have gone in, like by a pull request that was squashed.
+ */
+async function unmerged(
+  source: string,
+  heads: readonly (string | null)[],
+  base: string | null,
+  went: readonly string[] = [],
+): Promise<number> {
   const own = [...new Set(heads)].filter((head) => head !== null).filter((head) => head !== base)
   if (own.length === 0) return 0
   const main = await mainOf(source)
-  let commits = 0
-  for (const commit of own) {
-    if (await isInMain(source, main, commit)) continue
-    const range = [commit, ...(main ? ['--not', main.ref] : base ? ['--not', base] : [])]
-    // Never 0: what is in no main branch is work, however git counts it.
-    commits += Math.max(1, Number(await git(source, 'rev-list', '--count', ...range)) || 0)
-  }
-  return commits
+  const open: string[] = []
+  for (const commit of own) if (!(await isInMain(source, main, commit))) open.push(commit)
+  if (open.length === 0) return 0
+  const known = [...(main ? [main.ref] : base ? [base] : []), ...went]
+  const range = [...open, ...(known.length > 0 ? ['--not', ...known] : [])]
+  // Never 0: what is in no main branch is work, however git counts it.
+  return Math.max(1, Number(await git(source, 'rev-list', '--count', ...range)) || 0)
 }
 
 /**

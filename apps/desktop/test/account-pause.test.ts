@@ -202,7 +202,8 @@ const RESUMED = [['account.pause', { id: 'saya', pause: null }]]
 
 test('a paused account says so beside its name, and still what is left', async () => {
   const shown = await page(saya({ pause: { from: NOW - 1, until: null } }))
-  expect(shown.row().textContent).toContain('SayaPausedResumeMax plan34%resets Sat 9:00 am34%1 task')
+  expect(shown.row().textContent).toContain('SayaPausedResumeMax plan34%resets Sat 9:00 am34%1')
+  expect(shown.row().querySelector('[aria-label="Working: 1"]')).not.toBeNull()
   await shown.open()
   expect(shown.items().map(({ textContent }) => textContent)).toContain('Resume')
   expect(shown.items().some(({ textContent }) => textContent?.includes('Pause'))).toBe(false)

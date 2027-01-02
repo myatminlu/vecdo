@@ -33,9 +33,12 @@ export function startTray(show: () => void): void {
   )
 }
 
-/** How many things wait for the user, in the tip of the icon. */
+/** How many tasks need the user, as the number of the Decision Box says it. */
+export const needYou = (count: number): string => (count === 1 ? '1 task needs you' : `${count} tasks need you`)
+
+/** The same in the tip of the icon. */
 export function setTrayWaiting(count: number): void {
-  tray?.setToolTip(count > 0 ? `${app.getName()} · ${count} waiting for you` : app.getName())
+  tray?.setToolTip(count > 0 ? `${app.getName()} · ${needYou(count)}` : app.getName())
 }
 
 /** A dot in the colour of waiting (--status-waiting), for the icon of Vecdo on the taskbar of Windows. */

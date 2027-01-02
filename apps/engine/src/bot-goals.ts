@@ -12,6 +12,7 @@ import {
   goalStandsWords,
   isStepOver,
   lasted,
+  MARKED_DONE,
   RESTS_HERE,
   type StepNow,
   stoppedBy,
@@ -28,8 +29,10 @@ import type { KnownGoal, KnownGoals, KnownPull, KnownPulls, KnownStep, Store } f
 import { readStep } from './todo-marks.ts'
 import { readTodo, type WrittenGoal } from './vecdo-bot-board.ts'
 import { count, lowerFirst, upperFirst } from './vecdo-bot-lines.ts'
-import { endedAs, hasPassed, notFine, type Stands, standsNow } from './while-away.ts'
+import { isOver, nameOf } from './vecdo-bot-pulls.ts'
+import { endedAs, hasPassed, notFine, overWith, type Stands, standsNow } from './while-away.ts'
 import { type By, keptOf, type Rewritten, same, type WithPhones, withPhones } from './whose-goals.ts'
+import { isAllIn, type Left, leftWords } from './work-left.ts'
 
 // How the goals of the user go on that Vecdo Bot works at, as the owner asked on 2026-12-26: they say once what they want,
 // go away, see at a glance where it is, and get what came out of it. The bot writes the steps (its todo list), and the
@@ -64,6 +67,8 @@ export interface GoalsKnown {
   stateOf?: ((chat: Chat) => TaskState | undefined) | undefined
   /** The same by this one of its pull requests, where what shows it goes by another one. */
   stateBy?: ((chat: Chat, pull: KnownPull) => TaskState | undefined) | undefined
+  /** What of the work of a task did not go in, once its pull requests are over (work-left.ts). `null`: nobody knows. */
+  left?: ((chat: Chat, pulls: readonly KnownPull[]) => Left | null) | undefined
   waitsToCheck: (turnId: string) => boolean
   brakes: BotBoard['brakes']
   /** Why Vecdo Bot has no login to work on, and when one resets. `null`: it has one. */
@@ -516,13 +521,16 @@ export class BotGoals {
       return step('works', what, turn.createdAt)
     }
     const events = this.#store.endsOf([turn.id]).get(turn.id) ?? []
+    const pulls = pull ? [pull] : []
+    const left = () => known.left?.(chat, pulls) ?? null
     // The user ended the work there: it is over as it is, whatever the bot ticked, how its turn ended or what came of it.
     const enough = this.#store.isAtRest(chat.id) ? this.#store.enoughOf(chat.id) : null
     if (enough) {
       const tested = this.#testedOf(chat, pull)
-      const isFine = status === 'finished' && !notFine(events, at, pull, null, tested.github)
+      const isFine = status === 'finished' && !notFine(events, at, pulls, { tested: tested.github, left })
       const isTested = isFine && tested.here !== 'failed' && (tested.here === 'passed' || tested.github)
-      return { ...step(isTested ? 'done' : 'untested', ENDED_HERE, enough.at), ended: true }
+      const what = enough.pressed ? MARKED_DONE : ENDED_HERE
+      return { ...step(isTested ? 'done' : 'untested', what, enough.at), ended: true }
     }
     if (status === 'stopped') {
       const by = this.#store.stoppedByAgent([chat]).get(chat.id)
@@ -548,13 +556,18 @@ export class BotGoals {
         return step('works', 'Its tasks go on', turn.createdAt)
       }
     }
-    if (pull?.state === 'closed') {
+    const work = pull?.state === 'closed' ? left() : null
+    // It may have gone in with another one, which only git proves.
+    if (pull?.state === 'closed' && !(work && isAllIn(work))) {
       return step('look', `Its pull request #${pull.number} was closed and not merged`, pull.since)
     }
     const tested = this.#testedOf(chat, pull)
-    const against = notFine(events, at, pull, null, tested.github)
+    const against = notFine(events, at, pulls, { tested: tested.github, left })
     if (against) return as('look', against)
-    if (tested.here === 'failed') return step('look', 'Its last checks did not pass')
+    // Who let it in after that saw that they did not pass.
+    const isLetIn = overWith(pulls, at) !== undefined
+    if (tested.here === 'failed' && !isLetIn) return step('look', 'Its last checks did not pass')
+    if (pull?.conflicts && !isOver(pull)) return step('look', `${nameOf(pull)} has conflicts`, pull.since)
     // One that was put away is not asked about any more, so what GitHub said last does not hold it up for long.
     const isAsked = workspace.archivedAt === null || (pull && now - pull.at < ASKS_MS)
     if (pull?.state === 'running' && isAsked)
@@ -571,7 +584,12 @@ export class BotGoals {
     }
     // A main chat that has a pull request of its own did something itself, which nothing tested.
     if (parts.length > 0 && !pull) return step('done', 'The checks of its tasks passed', since)
-    return step('untested', 'Not tested', since)
+    if (pull && work) return step('untested', `Not tested: ${leftWords(pull, { ...work, asked: false })}`, since)
+    return step(
+      'untested',
+      tested.here === 'failed' ? 'It went in, although its checks did not pass' : 'Not tested',
+      since,
+    )
   }
 
   #readTasks(): void {
@@ -866,7 +884,7 @@ function movesOf({ steps }: KnownGoal, states: readonly StepNow[], { held, probl
   const isFull = isReached(brakes.agents)
   const isUsedUp = isReached(brakes.tasks)
   const full = isFull
-    ? `As many agents of Vecdo Bot work now as you allow, which is ${brakes.agents.of}`
+    ? `Vecdo Bot has as many agents now as you allow, which is ${brakes.agents.of}`
     : isUsedUp
       ? `Vecdo Bot has started as many tasks today as you allow, which is ${brakes.tasks.of}`
       : null

@@ -49,6 +49,7 @@ import {
   RECIPES,
   runState,
   runsByDay,
+  runsWith,
   runTime,
   SERVICES,
   sameForm,
@@ -134,7 +135,7 @@ export function AutomationEditor({
   const changed = !saved || (edited !== null && !sameForm(edited, saved))
 
   // Its runs are read again whenever one of them changes, which its last run says.
-  const lastRun = existing?.lastRun ? `${existing.lastRun.id}:${existing.lastRun.status}` : ''
+  const lastRun = JSON.stringify(existing?.lastRun ?? null)
   // biome-ignore lint/correctness/useExhaustiveDependencies: `lastRun` is what makes them be read again
   useEffect(() => {
     if (!id) return setRuns([])
@@ -446,7 +447,7 @@ export function AutomationEditor({
           {existing
             ? existing.stopped
               ? `Turned off: ${existing.stopped}`
-              : `${nextWords(existing)}${runs.length > 0 ? ` · ${runs.length} ${runs.length === 1 ? 'run' : 'runs'}` : ''}`
+              : `${nextWords(existing, Date.now(), runsWith(existing, data))}${runs.length > 0 ? ` · ${runs.length} ${runs.length === 1 ? 'run' : 'runs'}` : ''}`
             : 'Vecdo starts this task by itself, at the times you choose or when something happens. Each run is a new task.'}
         </p>
 

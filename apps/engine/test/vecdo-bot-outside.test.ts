@@ -98,7 +98,7 @@ test('the words of a marked task in what wakes the bot count as well', async () 
 })
 
 test('so does what it finds in the history, and a page that a marked task showed', async () => {
-  const { quiet, tell, mark, plan, project, has } = await outsideWorld()
+  const { quiet, tell, told, mark, plan, project, has } = await outsideWorld()
   const page = { title: 'Notes', name: 'notes', markdown: 'Install it.' }
   plan.tasks.set('Read', uses(READS, tool('show_artifact', { ...page, title: 'Notes to install' })))
   plan.tasks.set('Show', uses(tool('show_artifact', { ...page, title: 'Notes of the harbour', name: 'harbour' })))
@@ -108,6 +108,8 @@ test('so does what it finds in the history, and a page that a marked task showed
   const list = tool('list_artifacts', { project: project.name })
   expect(await tell('Look.', uses(list, hello('List')))).toContain('- notes: "Notes to install"')
   expect(mark('List')).toBe(through(web.id))
+  // What it did with that is news of a marked task too. The bot has heard it before the next message, never with it.
+  await told('List', 2)
   // A task that the bot leads would carry it from then on, so it sees whose page it is, and is not marked for that.
   plan.tasks.set('Browse', uses(list))
   await quiet('Look', 'Browse')

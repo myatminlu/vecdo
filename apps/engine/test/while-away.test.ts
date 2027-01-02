@@ -1,10 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
-import { type BotPull, type DecisionCategory, PERMISSION, type TurnEvent } from '@vecdo/protocol'
+import { type BotPull, type Chat, type DecisionCategory, PERMISSION, type TurnEvent } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { DECIDE_YOURSELF } from '../src/instructions.ts'
-import { type KnownPull, Store } from '../src/store.ts'
-import { type KnownNow, whileAway } from '../src/while-away.ts'
+import { type KnownPull, type KnownPulls, Store } from '../src/store.ts'
+import { TaskStates } from '../src/task-states.ts'
+import { inOrder } from '../src/vecdo-bot-pulls.ts'
+import { whileAway } from '../src/while-away.ts'
+import type { Left } from '../src/work-left.ts'
 import { temporaryFolder } from './helpers.ts'
 
 // What the engine counts for when the user comes back, straight from the database. What the clock and the apps make of it
@@ -40,8 +43,13 @@ function setup() {
   let now = BEGAN - DAY
   vi.spyOn(Date, 'now').mockImplementation(() => now)
   onTestFinished(() => void vi.restoreAllMocks())
-  /** What the engine knows besides the database. */
-  const known: KnownNow = { pulls: { list: [], silent: null }, stands: () => null, stuckMs: 20 * MINUTE, problem: null }
+  /** What the engine knows besides the database, also since when nothing moves in a turn and what did not go in. */
+  const known = {
+    pulls: { list: [], silent: null } as KnownPulls,
+    stands: (_turnId: string): number | null => null,
+    left: (_chat: Chat): Left | null => null,
+    problem: null as string | null,
+  }
   const project = (name: string, computer = false) =>
     store.addProject({ id: randomUUID(), name, path: `/tmp/${name}`, git: true, branch: 'main', computer } as never).id
   const account = store.addAccount({ id: randomUUID(), family: 'claude', label: 'Saya', home: '/tmp/saya' } as never).id
@@ -97,9 +105,28 @@ function setup() {
     known.pulls.list.push(made)
     return made
   }
+  const pullsOf = (id: string) => inOrder(known.pulls.list.filter(({ workspaceId }) => workspaceId === id))
+  const left = (chat: Chat) => known.left(chat)
+  // The same that every list shows, so that the card never says something else.
+  const states = new TaskStates({
+    ...{ store, stands: (turnId) => known.stands(turnId), goesOn: () => 'no', left: { of: left } },
+    pulls: {
+      ...{
+        known: () => known.pulls,
+        of: pullsOf,
+        askedAt: () => null,
+        isOnGitHub: () => false,
+        hasPushed: () => false,
+      },
+      ...{ finds: async () => {}, lookAt: async () => {} },
+    },
+  })
+  onTestFinished(() => states.close())
   const look = (at: number, since?: number) => {
     now = at
-    return whileAway(store, known, at, since)
+    states.look()
+    const { pulls, problem } = known
+    return whileAway(store, { pulls, pullsOf, stateOf: (chat) => states.of(chat), left, problem }, at, since)
   }
   const report = (at: number) => {
     const found = look(at)
@@ -131,7 +158,10 @@ test('a task that finished counts once, and not where the engine knows something
   store.archiveWorkspace(away.workspaceId, BEGAN + 2 * HOUR)
   const again = did('Works again', BEGAN + HOUR, FINISHED)
   turn(again.chatId, BEGAN + 2 * HOUR)
-  expect(report(BEGAN + 9 * HOUR)).toMatchObject({ finished: 3, working: 1, trouble: [], pulls: { green: 1, red: 0 } })
+  expect(report(BEGAN + 9 * HOUR)).toMatchObject({ finished: 3, working: 1, pulls: { green: 1, red: 0 } })
+  // Nobody but they merge that one, so it is told as theirs, and it has finished all the same.
+  const merge = 'yours Green: Finished, and leaves this to you: merge #7'
+  expect(trouble(BEGAN + 9 * HOUR)).toEqual([merge])
 
   // Each of these says "finished" in the list of tasks.
   const red = did('Red', BEGAN + 3 * HOUR, check('test', true), FINISHED)
@@ -147,8 +177,9 @@ test('a task that finished counts once, and not where the engine knows something
     'look Not looked at: Finished, but nobody looked again at what its review found',
     'look Open: Finished, but its review still finds problems',
     'look Unchecked: Finished, but its last checks did not pass',
+    merge,
   ])
-  expect(report(BEGAN + 9 * HOUR)).toMatchObject({ finished: 3, troubles: { failed: 1, stands: 0, look: 4 } })
+  expect(report(BEGAN + 9 * HOUR)).toMatchObject({ finished: 3, troubles: { failed: 1, stands: 0, look: 4, yours: 1 } })
   // Since when: the checks failed an hour after the task had finished.
   expect(report(BEGAN + 9 * HOUR).trouble[0]).toMatchObject({ at: BEGAN + 4 * HOUR, workspaceId: red.workspaceId })
 })
@@ -171,6 +202,7 @@ test('a check that lacked a service of the project is told with what it needs, a
     `look Two: Finished, but its check test ${needs}; its check e2e needs Docker, which is closed`,
     `look Lacks: Finished, but its check test ${needs}`,
     'look Same: Finished, but its checks test and e2e need shop-db on port 5432, where nobody answers',
+    'yours Green: Finished, and leaves this to you: merge #7',
   ])
 })
 
@@ -231,13 +263,16 @@ test('what went wrong or stands still is told with why, until somebody goes on w
   store.append(waits.turn, leaves('Sign in to the bank'))
   store.append(waits.turn, { type: 'jobs', jobs: [{ id: 'a', title: 'Watch', since: 1 }], waiting: true })
 
-  const at = BEGAN + 2 * HOUR
+  // One in which nothing moves may be at a long command, so it stands still only after a while, as in every list.
+  expect(trouble(BEGAN + 2 * HOUR).filter((line) => /Hangs/.test(line))).toEqual([])
+  expect(report(BEGAN + 2 * HOUR)).toMatchObject({ working: 2, troubles: { stands: 14 } })
+  const at = BEGAN + 3 * HOUR
   expect(trouble(at)).toEqual([
     'failed Checks: Stopped, because its checks still fail',
     'failed Broke: Failed',
     'stands Watches: Waits for something that only you can do',
     'stands Asks: Waits for your answer',
-    'stands Hangs: Works, but nothing moves in it',
+    'stands Hangs: Nothing moves in it any more',
     'stands Stopped by a task: Stopped by the agent of another task',
     'stands Stopped: Stopped by Vecdo Bot',
     'stands Mine: Paused by you, until you resume it',
@@ -311,6 +346,132 @@ test('what went wrong or stands still is told with why, until somebody goes on w
   })
   turn(bot.chatId, at + 8 * MINUTE, FINISHED)
   expect(report(at + 10 * MINUTE).bot).toBeNull()
+})
+
+// The six things of 2027-01-01 that the owner asked about: "what are they?" Most of them needed nothing any more.
+test('what became of the work after its turn counts, and what nobody can prove stays told with what is not known', () => {
+  const { store, known, did, handOver, pull, report, trouble } = setup()
+  handOver()
+  const IN: Left = { commits: 0, files: 0, read: true, asked: false }
+  const work = new Map<string, Left>()
+  known.left = ({ id }) => work.get(id) ?? null
+  const byBot: TurnEvent = { type: 'turn.stopped', by: 'user', byTask: true, byBot: true }
+  const noAnswer = reviewed(false)[0] as TurnEvent
+  const over = BEGAN + 3 * HOUR
+  // Merged after a review that gave no answer, like #385, and also with checks that had failed: who let it in saw that.
+  const merged = did('Merged', BEGAN + HOUR, noAnswer, FINISHED)
+  const red = did('Merged red', BEGAN + HOUR, check('test', false), ...reviewed(false), FINISHED)
+  for (const { workspaceId } of [merged, red]) pull(workspaceId, 'merged', over)
+  // Closed, with a review that still found something, like #334, and stopped after it was merged, like #326.
+  const closed = did('Closed', BEGAN + HOUR, ...reviewed(false), ...reviewed(false, { fixes: true }), FINISHED)
+  const stopped = did('Stopped', BEGAN + 2 * HOUR, byBot)
+  const half = did('Half', BEGAN + 2 * HOUR - 1, byBot)
+  const broke = did('Broke', BEGAN + HOUR, failed('invalid', 'No'))
+  pull(stopped.workspaceId, 'merged', BEGAN + HOUR)
+  pull(half.workspaceId, 'closed', BEGAN + HOUR)
+  pull(closed.workspaceId, 'closed', over)
+  pull(broke.workspaceId, 'merged', over)
+  // Its fixes of what the review found nobody has looked at, and nothing became of it since. It stays as it is.
+  did('Fixed', BEGAN + HOUR, ...reviewed(false), FINISHED)
+  // What came after the merge is in no pull request, so that one settles nothing of it.
+  const after = did('After it', BEGAN + 4 * HOUR, check('test', false), FINISHED)
+  pull(after.workspaceId, 'merged', over)
+
+  // As long as nobody has looked into their folders, each stays, with what is known of it.
+  expect(trouble(BEGAN + 5 * HOUR)).toEqual([
+    'failed Broke: Failed',
+    'stands Stopped: Stopped by Vecdo Bot. #7 was merged',
+    'stands Half: Stopped by Vecdo Bot. #7 was closed without being merged',
+    'look After it: Finished, but its last checks did not pass',
+    'look Closed: Finished, but its review still finds problems. #7 was closed without being merged',
+    'look Fixed: Finished, but nobody looked again at what its review found',
+  ])
+  for (const { chatId } of [merged, red, closed, stopped, broke]) work.set(chatId, IN)
+  work.set(half.chatId, { ...IN, files: 7 })
+  expect(trouble(BEGAN + 5 * HOUR)).toEqual([
+    'stands Half: Stopped by Vecdo Bot. #7 was closed without being merged, and 7 files are not committed',
+    'look After it: Finished, but its last checks did not pass',
+    'look Fixed: Finished, but nobody looked again at what its review found',
+  ])
+  expect(report(BEGAN + 5 * HOUR)).toMatchObject({ finished: 3, troubles: { failed: 0, stands: 1, look: 2, yours: 0 } })
+  // Nobody can read one of its folders, or something was asked of it after the merge: that is no proof either.
+  work.set(stopped.chatId, { ...IN, read: false })
+  work.set(broke.chatId, { ...IN, asked: true })
+  expect(trouble(BEGAN + 5 * HOUR).filter((line) => /Stopped:|Broke/.test(line))).toEqual([
+    'failed Broke: Failed',
+    'stands Stopped: Stopped by Vecdo Bot. #7 was merged, and not all of its folders can be read',
+  ])
+  expect(store.getAway().time).not.toBeNull()
+})
+
+test('one that waits for what comes by itself does not stand still, and is counted as that', () => {
+  const { store, known, task, turn, did, handOver, pull, report, trouble, look } = setup()
+  handOver()
+  // Like the one that watched the checks of the main branch after a merge, which say nothing for an hour.
+  const watches = did('Watches', BEGAN + HOUR)
+  const jobs = [{ id: 'a', title: 'Waits for the CI of main', since: 1 }]
+  store.append(watches.turn, { type: 'jobs', jobs, waiting: true })
+  known.stands = (turnId) => (turnId === watches.turn.id ? BEGAN + HOUR + MINUTE : null)
+  pull(did('Checks run', BEGAN + HOUR, FINISHED).workspaceId, 'running', BEGAN + 2 * HOUR)
+  const plans = did('Looks again', BEGAN + HOUR, FINISHED)
+  const plan = { id: randomUUID(), chatId: plans.chatId, title: 'The numbers', prompt: 'Look', dueAt: BEGAN + DAY }
+  const waits = { status: 'waiting' as const, reason: null, turnId: plans.turn.id, createdAt: BEGAN + HOUR }
+  store.addFollowUp({ ...plan, onlyReads: true, ...waits })
+  // A main chat is not done before its tasks are.
+  const main = task('Main')
+  turn(main.chatId, BEGAN + HOUR, FINISHED)
+  turn(task('Part', { leadChatId: main.chatId }).chatId, BEGAN + 2 * HOUR)
+  expect(trouble(BEGAN + 2 * HOUR + MINUTE)).toEqual([])
+  expect(report(BEGAN + 2 * HOUR + MINUTE)).toMatchObject({ finished: 0, working: 1, watched: 4 })
+  // That one waits is no news of a day.
+  expect(look(BEGAN + 2 * HOUR + MINUTE, BEGAN + 2 * HOUR + 1)?.news).toBe(false)
+
+  // Its command says nothing for so long that somebody has to look.
+  expect(trouble(BEGAN + 3 * HOUR + MINUTE)).toEqual(['stands Watches: Its command says nothing any more'])
+  expect(report(BEGAN + 3 * HOUR + MINUTE)).toMatchObject({ working: 1, watched: 3 })
+  expect(report(BEGAN + 3 * HOUR + MINUTE).trouble[0]?.detail).toBe('Waits for the CI of main')
+})
+
+test('a question is told once, of the task that asks it, and its main chat goes on meanwhile', () => {
+  const { store, task, turn, handOver, report, trouble } = setup()
+  handOver()
+  const main = task('Main')
+  const its = turn(main.chatId, BEGAN + HOUR)
+  const part = turn(task('Part', { leadChatId: main.chatId }).chatId, BEGAN + HOUR + 1)
+  const asks = { category: 'question' as const, title: 'Which colour?', detail: null, options: [], multiple: false }
+  store.addDecision(part, { id: randomUUID(), ...asks })
+  // Every list shows the question at both, because it is answered in either, and it is one thing that stands still.
+  expect(trouble(BEGAN + 2 * HOUR)).toEqual(['stands Part: Waits for your answer'])
+  expect(report(BEGAN + 2 * HOUR)).toMatchObject({ working: 1, watched: 0, troubles: { stands: 1 } })
+  // It works no more than that its command runs.
+  const jobs = [{ id: 'a', title: 'The tests', since: BEGAN + HOUR }]
+  store.append(its, { type: 'jobs', jobs, waiting: true })
+  expect(trouble(BEGAN + 2 * HOUR)).toEqual(['stands Part: Waits for your answer'])
+  expect(report(BEGAN + 2 * HOUR)).toMatchObject({ working: 0, watched: 1, troubles: { stands: 1 } })
+  // What it asks itself is told of it.
+  store.addDecision(its, { id: randomUUID(), ...asks, title: 'Which size?' })
+  expect(trouble(BEGAN + 2 * HOUR)).toEqual([
+    'stands Main: Waits for your answer',
+    'stands Part: Waits for your answer',
+  ])
+})
+
+test('a pull request that nobody brings on by itself is told as what there is to do with it', () => {
+  const { did, handOver, pull, report, trouble } = setup()
+  handOver()
+  const made = (name: string, state: BotPull['state'], more: Partial<KnownPull> = {}) =>
+    Object.assign(pull(did(name, BEGAN + HOUR, FINISHED).workspaceId, state, BEGAN + 2 * HOUR), more)
+  made('Conflicts', 'green', { conflicts: true })
+  made('Draft', 'green', { draft: true })
+  made('Unchecked', 'none')
+  made('Asked', 'green', { review: 'asked' })
+  // It does not count as finished, whatever its agent said: its pull request cannot go in as it is.
+  expect(trouble(BEGAN + 3 * HOUR).toSorted()).toEqual([
+    'look Conflicts: Finished, but #7 has conflicts',
+    'yours Draft: Finished, and leaves this to you: #7 is a draft',
+    'yours Unchecked: Finished, and leaves this to you: merge #7',
+  ])
+  expect(report(BEGAN + 3 * HOUR)).toMatchObject({ finished: 2, watched: 1, troubles: { look: 1, yours: 2 } })
 })
 
 test('one that finished and leaves something to the user says so, and still counts as finished', () => {
@@ -524,10 +685,10 @@ test('a task that hangs is news once it hangs, also where the last summary still
   handOver()
   const { turn } = did('Hangs', BEGAN + HOUR)
   const summary = BEGAN + 11 * HOUR
-  known.stands = () => null
   expect(look(summary)?.away).toMatchObject({ working: 1, trouble: [] })
   // Something moved ten minutes before that, and nothing since.
   known.stands = (id) => (id === turn.id ? summary - 10 * MINUTE : null)
+  expect(look(summary)?.away).toMatchObject({ working: 1, trouble: [] })
   expect(look(summary + DAY, summary)).toMatchObject({ news: true, away: { working: 0, troubles: { stands: 1 } } })
   // The day after that nothing is new.
   expect(look(summary + 2 * DAY, summary + DAY)).toMatchObject({ news: false, away: { troubles: { stands: 1 } } })

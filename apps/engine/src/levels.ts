@@ -165,6 +165,9 @@ const NEED: { [M in Method]: Need | ((params: Params<M>) => Need) } = {
   'turn.stop': 'work',
   // It ends what goes on in a chat, or takes that back, and grants nothing.
   'chat.enough': 'work',
+  // The same for one or many, and it allows nothing that waits there.
+  'chat.done': 'work',
+  'chat.notDone': 'work',
   'chat.docs': 'work',
   'pause.get': 'read',
   'pause.look': 'read',

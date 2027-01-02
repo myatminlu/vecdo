@@ -79,8 +79,8 @@ export function sizeText(bytes: number, measured: number, of: number, format: (b
   return measured < of ? `over ${format(bytes)}` : format(bytes)
 }
 
-/** How many tasks were left out, as they work or wait for the user. */
+/** How many tasks were left out: their agents work, or wait for the user or for a command. */
 export const workingText = (many: number) =>
   many === 0
     ? ''
-    : `${tasksText(many)} ${many === 1 ? 'works or waits' : 'work or wait'} for you and ${many === 1 ? 'stays' : 'stay'}`
+    : `${tasksText(many)} ${many === 1 ? 'is in the middle of its work and stays' : 'are in the middle of their work and stay'}`

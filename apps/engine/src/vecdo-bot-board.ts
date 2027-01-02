@@ -19,11 +19,11 @@ import {
   isStepOver,
   leftNow,
   leftWithAge,
+  needsForPull,
   RequestError,
   type TaskIs,
   type TaskState,
   taskIs,
-  type WaitsFor,
 } from '@vecdo/protocol'
 import { droppedLast, leftToThem } from './asks.ts'
 import { placeWords } from './bot-pull-line.ts'
@@ -31,9 +31,11 @@ import { asksThen } from './let-do.ts'
 import { ENDED_BY_OWNER, GOES_ON_ITSELF, isOpen, managesOf, RESTS_FOR_OWNER, STOPPED_BY } from './managing.ts'
 import { withoutSecrets } from './masking.ts'
 import { isOwnFolder, makeOwnFolder, readOwn, writeOwn } from './own-files.ts'
+import { FOR_BOT, isForBot, standsFor } from './stands-words.ts'
 import type { Store } from './store.ts'
 import { MARKS, type ReadStep, readStep } from './todo-marks.ts'
 import { count, inLine, lowerFirst, shortId } from './vecdo-bot-lines.ts'
+import { isOver } from './vecdo-bot-pulls.ts'
 import { botRules, closedFor, lendable, taskModelOf } from './vecdo-bot-rules.ts'
 
 // What Vecdo Bot knows: the board, which the engine makes from its database each time, and the notes that the bot
@@ -61,6 +63,8 @@ const MOST_PLANS = 30
 const LISTED = 100
 /** How many letters clients get of a command that is set aside for the user. All of it is in its chat. */
 const ASIDE_LETTERS = 2_000
+/** After this long GitHub may say something else of a pull request than it did, so the bot reads when it did. */
+const OLD_MS = 60 * 60_000
 /** How many main chats with their tasks, and how many tasks of each. */
 const FAMILIES = 40
 const OF_FAMILY = 30
@@ -275,14 +279,23 @@ export function makeBoard(store: Store, parts: BoardParts, now = Date.now()): Bo
 const FINISHED = 6
 const AT_REST = 7
 /**
- * What needs someone first, the lowest number first: what waits for the bot, then for the owner, then what a problem
- * stopped. Each part of the board has a number of its own.
+ * What needs someone first, the lowest number first: what waits for the bot, then for the owner, then for somebody who
+ * brings its pull request on, then what a problem stopped. Each part of the board has a number of its own.
  */
 const URGENCY: Record<TaskIs, number> = {
   ...{ needs: 1, problem: 2, works: 3, watches: 4, paused: 5, done: FINISHED, new: AT_REST, stopped: AT_REST },
 }
+const ASKS = 0
+const BRINGS_ON = 1.5
 const GOES_ON = 3.5
-const urgencyOf = (task: BotTask): number => (task.asksBot ? 0 : task.lined ? GOES_ON : URGENCY[taskIs(task)])
+const HOLDS = 4.5
+function urgencyOf(task: BotTask): number {
+  const { asksBot, lined, state } = task
+  if (asksBot || state?.waitsFor === 'bot') return ASKS
+  if (lined) return GOES_ON
+  if (state && (needsForPull(state) || isForBot(state))) return BRINGS_ON
+  return state?.is === 'watches' && state.rests ? HOLDS : URGENCY[taskIs(task)]
+}
 const familyUrgency = ({ main, tasks }: BotFamily, of = urgencyOf): number => Math.min(...[main, ...tasks].map(of))
 /** The same for the bot: a task that Vecdo paused needs its owner, but no answer of theirs lets it go on. It is paused. */
 const rankOf = (task: BotTask): number => (task.status === 'paused' ? URGENCY.paused : urgencyOf(task))
@@ -403,9 +416,15 @@ export const lacksReason = ({ now }: BotGoal): boolean => now?.stands?.is === 'l
  * `goals`: how the engine sees each of them (bot-goals.ts), in the order of the list, so that the bot learns which step it
  * ticked although something speaks against that, what a step does not wait for any more, and where nobody knows what one
  * waits for. They have the task of a step also when `tasks`, those of its board, has it no more, like one that was over
- * yesterday: else the bot reads that there is none, and begins the same work again.
+ * yesterday: else the bot reads that there is none, and begins the same work again. `isPutAway`: whether the task that a
+ * step names was put away, for the same reason: no list has it, and it was there all the same.
  */
-export function todoText(todo: string, tasks: BotTask[], goals: readonly BotGoal[] = []): string {
+export function todoText(
+  todo: string,
+  tasks: BotTask[],
+  goals: readonly BotGoal[] = [],
+  isPutAway: (id: string) => boolean = () => false,
+): string {
   let goal = -1
   let step = -1
   let isSaid = false
@@ -435,7 +454,8 @@ export function todoText(todo: string, tasks: BotTask[], goals: readonly BotGoal
       if (!id) return come ? `${line} — ENGINE: ${come}` : line
       // One that the owner stopped, or that was over yesterday, stands in no list of the board, but at its goal.
       const task = [...tasks, ...(known ? [known] : [])].find(({ chatId }) => chatId.startsWith(id))
-      const says = task ? statusOf(task) : 'there is no such task any more'
+      const away = `its task was put away${now && !but ? `: ${lowerFirst(now.what)}` : ''}`
+      const says = task ? statusOf(task) : isPutAway(id) ? away : 'there is no such task any more'
       return `${line} — ENGINE: ${says}${but}${come && `. ${come}`}`
     })
     .join('\n')
@@ -507,11 +527,25 @@ function asideLines(board: BotBoard): string[] {
   return [`Set aside for the owner, who decides it when they are back (${aside.length}):`, ...lines, ...more]
 }
 
-/** The heading of the tasks that wait for their turn, which tells the bot that nobody has to go on with them. */
-const LINED = 'Go on by themselves, one after the other, so leave them'
-/** That of those that wait for something else, like the checks of a pull request, and of those that a problem stopped. */
-const WATCHING = 'Wait for something that nobody has to do'
-const PROBLEM = 'Stopped by a problem'
+/**
+ * The parts of the board, by how urgent they are. What goes on by itself is told apart from what nobody brings on: of the
+ * first the bot has to do nothing, and of the second nothing comes however long it waits.
+ */
+const PARTS: readonly (readonly [number, string])[] = [
+  [ASKS, 'Waiting for your answer'],
+  [URGENCY.needs, 'Waiting for the owner'],
+  [BRINGS_ON, 'Their pull request stays as it is until somebody brings it on'],
+  [URGENCY.problem, 'Stopped by a problem'],
+  [URGENCY.works, 'Working'],
+  [GOES_ON, 'Go on by themselves, one after the other, so leave them'],
+  [URGENCY.watches, 'Wait for something that nobody has to do'],
+  [HOLDS, 'On hold, because what they wait for does not come by itself'],
+  [URGENCY.paused, 'Paused'],
+  [FINISHED, 'Done today'],
+]
+/** Those in which the heading does not say why. */
+const WITH_WHY: ReadonlySet<number> = new Set([BRINGS_ON, URGENCY.problem, URGENCY.watches, HOLDS])
+
 /** Which tasks asked the owner something that is on their list, as the bot reads it: without a word of an agent. */
 function leftLines(left: readonly BotLeft[]): string[] {
   if (left.length === 0) return []
@@ -529,15 +563,6 @@ function leftLines(left: readonly BotLeft[]): string[] {
   ]
 }
 
-/** What a task waits for, in words for the bot, which are of Vecdo and call nobody "you" but the bot. */
-const WAITS_FOR: Partial<Record<WaitsFor, string>> = {
-  ...{ bot: 'you look at what it asks first', decider: 'the Decider looks at what it asks first' },
-  ...{ main: 'its main chat looks at what it asks first', tasks: 'waits for its tasks' },
-  ...{ limit: 'waits until its limit resets', command: 'waits for a command in the background' },
-  ...{ checks: 'waits for the checks of its pull request', pull: 'its pull request is still open' },
-  ...{ github: 'Vecdo asks GitHub about its pull request', time: 'looks at something again later' },
-}
-
 /** What cut a task short that cannot go on without the owner, in words for the bot. `null`: it only asks them something. */
 function cutShortBy({ status, state }: BotTask): string | null {
   if (state?.is !== 'needs' || state.waitsFor !== 'you' || state.asks) return null
@@ -553,11 +578,16 @@ function statusOf(task: BotTask): string {
   if (rests) return `${RESTS_FOR_OWNER}, so leave it until they do`
   if (asksBot) return ASKS_BOT
   if (lined) return GOES_ON_ITSELF
-  if (stoppedBy) return STOPPED_BY[stoppedBy]
   const is = taskIs(task)
-  if (is === 'watches') return (state?.waitsFor && WAITS_FOR[state.waitsFor]) || 'waits for something'
+  // All of its work went in, also of one that somebody had stopped: nothing of it is left.
+  if (is === 'done' && state?.what) return standsFor(state, FOR_BOT)
+  // What of it is nowhere but in its folder is told with who stopped it.
+  const left = is === 'stopped' && state?.detail ? `. ${state.detail}` : ''
+  if (stoppedBy) return `${STOPPED_BY[stoppedBy]}${left}`
   if (is === 'problem' && state?.what && status !== 'failed' && status !== 'interrupted') return lowerFirst(state.what)
-  return cutShortBy(task) ?? STATUS_WORDS[is === 'needs' ? 'waiting' : status] ?? status
+  const isSaid = state && (is === 'watches' || is === 'works' || needsForPull(state))
+  const words = isSaid ? standsFor(state, FOR_BOT) : cutShortBy(task)
+  return words ?? `${STATUS_WORDS[is === 'needs' ? 'waiting' : status] ?? status}${left}`
 }
 
 /** What says which task it is. One that is hidden the owner sees only when they look for it. */
@@ -586,9 +616,10 @@ const THEIR_PULLS =
  */
 export function boardText(board: BotBoard, tokens = BOT_LIMITS.board): string {
   const line = (task: BotTask) => {
-    const { project, lined } = task
+    const { project, lined, state } = task
     const isTheirs = task.enough || task.rests
-    const isTold = isTheirs || ['watches', 'problem'].includes(taskIs(task)) || cutShortBy(task) !== null
+    const isLooked = taskIs(task) === 'works' && state?.waitsFor === 'decider'
+    const isTold = isTheirs || isLooked || WITH_WHY.has(rankOf(task)) || cutShortBy(task) !== null
     const why = !lined && isTold ? `: ${statusOf(task)}` : ''
     return `- ${calledOf(task)} · ${inLine(project, 40)}${why}`
   }
@@ -598,47 +629,25 @@ export function boardText(board: BotBoard, tokens = BOT_LIMITS.board): string {
   // What was left to the owner or set aside for them has a part of its own below, with how much it is.
   const isLeft = new Set(board.left?.map(({ chatId }) => chatId))
   const isBelow = ({ chatId, state }: BotTask) => isLeft.has(chatId) || state?.waitsFor === 'step'
-  const part = (title: string, tasks: BotTask[], mine: boolean) => {
-    const own = tasks.filter(({ led }) => led === mine)
+  const { waiting, failed, working, lined = [], watching = [], paused, finished, pulls } = board
+  const all = [...waiting, ...failed, ...working, ...lined, ...watching, ...paused, ...finished]
+  const part = ([rank, title]: readonly [number, string], mine: boolean) => {
+    const own = all.filter((task) => task.led === mine && rankOf(task) === rank)
     const alone = own.filter((task) => !ofFamily.has(task.chatId) && !isBelow(task))
-    const at = Math.min(...own.map(rankOf))
-    const together = mine && own.length > 0 ? families.filter((family) => familyUrgency(family, rankOf) === at) : []
+    const together = mine && own.length > 0 ? families.filter((family) => familyUrgency(family, rankOf) === rank) : []
     return alone.length + together.length === 0
       ? []
       : [`${title} (${alone.length + together.length}):`, ...alone.map(line), ...together.flatMap(familyLines)]
   }
-  const { failed, working, lined = [], watching = [], finished, pulls } = board
-  const waiting = board.waiting.filter(({ status }) => status !== 'paused')
-  const paused = [...board.waiting.filter(({ status }) => status === 'paused'), ...board.paused]
-  const mine = [
-    ...part(
-      'Waiting for your answer',
-      working.filter(({ asksBot }) => asksBot),
-      true,
-    ),
-    ...part('Waiting for the owner', waiting, true),
-    ...part(PROBLEM, failed, true),
-    ...part(
-      'Working',
-      working.filter(({ asksBot }) => !asksBot),
-      true,
-    ),
-    ...part(LINED, lined, true),
-    ...part(WATCHING, watching, true),
-    ...part('Paused', paused, true),
-    ...part('Done today', finished, true),
-  ]
-  const others = [
-    ...part('Waiting for the owner', waiting, false),
-    ...part(PROBLEM, failed, false),
-    ...part('Working', working, false),
-    ...part(LINED, lined, false),
-    ...part(WATCHING, watching, false),
-    ...part('Done today', finished, false),
-  ]
-  const ofPulls = pulls.map(({ number, project, state, conflicts, draft, base, line: place, enough, url }) => {
+  const mine = PARTS.flatMap((one) => part(one, true))
+  // What the owner paused of their own is nothing that the bot has to know.
+  const others = PARTS.filter(([rank]) => rank !== URGENCY.paused).flatMap((one) => part(one, false))
+  const ofPulls = pulls.map((pull) => {
+    const { number, project, state, conflicts, draft, base, line: place, enough, url, at } = pull
     const ended = enough && `the work on it was ${ENDED_BY_OWNER}, so leave it as it is`
-    const how = [state, conflicts && 'conflicts', draft && 'a draft', place && placeWords(base, place), ended]
+    // What GitHub said a while ago, like before the internet went, may not be so any more.
+    const old = !isOver(pull) && board.at - at > OLD_MS && `as GitHub said at ${clock(at)}, and nothing since then`
+    const how = [state, conflicts && 'conflicts', draft && 'a draft', place && placeWords(base, place), ended, old]
     return `- #${number} of ${inLine(project, 40)}: ${how.filter(Boolean).join(', ')} · ${inLine(url, 120)}`
   })
   const lines = [
@@ -680,11 +689,26 @@ const KEYS_BY_ITSELF = `Vecdo takes one by itself while no account may start any
 const CALLED =
   'People also call one of these accounts a login. You say account yourself. The login of a product that a task works on is none of these, nor is their account on GitHub or in another service.'
 
-/** The brakes and the logins in words, for the bot. */
+/**
+ * How many of the agents that have a place work and how many only wait, in words for the bot: nobody reads there that all of
+ * them work.
+ */
+export function placesSaid(used: number, waits: number): string {
+  const works = used - waits
+  const wait =
+    waits === 1 ? '1 only waits, like for a command of its own' : `${waits} only wait, like for a command of their own`
+  return `${works} ${works === 1 ? 'works' : 'work'} now and ${wait}`
+}
+
+/**
+ * The brakes and the logins in words, for the bot. `waits`: how many of the agents that have a place only wait, so that it
+ * never tells the owner that all of them work.
+ */
 export function authorityText(
   { brakes, logins, keys = [] }: BotBoard,
   worksOn: string | null,
   byItself = false,
+  waits = 0,
 ): string {
   const { agents, tasks, wakes } = brakes
   const open = logins.filter(({ closed }) => closed === null)
@@ -693,8 +717,8 @@ export function authorityText(
     `${label} (${FAMILY_NAMES[family]}${left === null ? '' : `, ${leftWithAge({ left, sure: leftAt === null, at: leftAt })}`}${lentUntil ? `, all of it lent to you by the owner until ${clock(lentUntil)}` : ''})`
   return [
     agents.of === null
-      ? `- Agents that work now: ${agents.used}. No number holds you: start as many tasks as the work has parts, and Vecdo starts their agents one after the other, as fast as this computer has room for them.`
-      : `- Agents at once: ${agents.used} of ${agents.of}${agents.used >= agents.of ? '. Full: new_task is refused until one ends' : ''}.`,
+      ? `- ${waits === 0 ? `Agents that work now: ${agents.used}` : `Agents: ${placesSaid(agents.used, waits)}`}. No number holds you: start as many tasks as the work has parts, and Vecdo starts their agents one after the other, as fast as this computer has room for them.`
+      : `- Agents at once: ${agents.used} of ${agents.of}${waits === 0 ? '' : ` have a place: ${placesSaid(agents.used, waits)}`}${agents.used >= agents.of ? '. Full: new_task is refused until one ends' : ''}.`,
     `- Tasks started today: ${tasks.used}${tasks.of === null ? '' : ` of ${tasks.of}`}.`,
     `- Wake-ups today: ${wakes.used}.`,
     `- Accounts for your tasks: ${open.map(named).join(', ') || 'none now'}.`,

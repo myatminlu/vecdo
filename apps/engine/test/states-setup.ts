@@ -34,7 +34,8 @@ export const says = (decide: (string | object)[], left: string[] = []): TurnEven
 export const asks = (text: string, ...options: string[]) => ({ text, options })
 
 export function setup() {
-  const store = new Store(join(temporaryFolder(), 'vecdo.db'))
+  const file = join(temporaryFolder(), 'vecdo.db')
+  const store = new Store(file)
   onTestFinished(() => store.close())
   const clock = { now: NOW }
   vi.spyOn(Date, 'now').mockImplementation(() => clock.now)
@@ -75,6 +76,7 @@ export function setup() {
     list: [] as KnownPull[],
     silent: null as number | null,
     onGitHub: false,
+    pushed: false,
     asked: new Map<string, number>(),
   }
   /** As the engine has them: one is shown for each task, the one that holds it up most, and the others beside. */
@@ -99,9 +101,10 @@ export function setup() {
       store,
       pulls: {
         known: knownPulls,
-        of: (id) => github.list.filter(({ workspaceId }) => workspaceId === id),
+        of: (id) => inOrder(github.list.filter(({ workspaceId }) => workspaceId === id)),
         askedAt: (id) => github.asked.get(id) ?? null,
         isOnGitHub: () => github.onGitHub,
+        hasPushed: () => github.pushed,
         ...{ finds: async () => {}, lookAt: async () => {} },
       },
       ...{ stands: () => null, goesOn: () => 'no' as const },
@@ -132,6 +135,7 @@ export function setup() {
   return {
     ...{
       store,
+      file,
       clock,
       accountId,
       project,

@@ -1,10 +1,12 @@
 import {
+  type Account,
   type Automation,
   type AutomationMode,
   type AutomationRun,
   type AutomationTrigger,
   type Chat,
   GithubEvent,
+  isPaused,
   type McpServer,
   type News,
   nextDue,
@@ -30,17 +32,42 @@ export function dayWords(at: number, now = Date.now()): string {
   return new Date(at).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })
 }
 
+/** What else decides whether an automation runs: whether everything is paused, and its account, `null` when that is gone. */
+export interface RunsWith {
+  held: boolean
+  account: Pick<Account, 'pause'> | null
+}
+
+export const runsWith = (
+  { accountId }: Pick<Automation, 'accountId'>,
+  { pause, allAccounts }: { pause: { all: number | null }; allAccounts: Account[] },
+): RunsWith => ({
+  held: pause.all !== null,
+  account: allAccounts.find(({ id }) => id === accountId) ?? null,
+})
+
 /**
  * When it runs next, like "Next: tomorrow 9:00 am", or that it looks for what is new, for one that waits for something to
- * happen. Off, it says so.
+ * happen. Never that where nothing would start then, or where Vecdo cannot look: it says why. Off, it says so.
  */
 export function nextWords(
-  automation: Pick<Automation, 'on' | 'since' | 'schedule'> & { trigger?: AutomationTrigger },
+  automation: Pick<Automation, 'on' | 'since' | 'schedule' | 'blindSince'> & { trigger?: AutomationTrigger },
   now = Date.now(),
+  { held, account }: Partial<RunsWith> = {},
 ): string {
   if (!automation.on) return 'Off'
-  if (automation.trigger && automation.trigger.kind !== 'schedule') return 'Looks every 15 minutes'
-  const next = nextDue(automation.schedule, Math.max(now, automation.since))
+  if (held) return 'Held while everything is paused'
+  if (account === null) return 'Its account is gone'
+  const isWatcher = automation.trigger !== undefined && automation.trigger.kind !== 'schedule'
+  const next = isWatcher ? now : nextDue(automation.schedule, Math.max(now, automation.since))
+  // A pause may be over by then.
+  if (account && next !== null && isPaused(account, next)) return 'Its account is paused'
+  if (isWatcher) {
+    const { blindSince } = automation
+    if (blindSince === undefined) return 'Looks every 15 minutes'
+    const day = dayWords(blindSince, now)
+    return `Could not look since ${day === 'today' ? '' : `${day} `}${timeOfDay(blindSince)}`
+  }
   return next === null ? 'No time' : `Next: ${dayWords(next, now)} ${timeOfDay(next)}`
 }
 

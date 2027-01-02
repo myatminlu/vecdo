@@ -134,6 +134,13 @@ export class BotWaits {
     return wait
   }
 
+  /** Waits again for what `drop` gave, as it was. One that waits for the same by now has taken its place. */
+  back(dropped: readonly Wait[]): void {
+    const waits = this.list()
+    const again = dropped.filter((one) => !waits.some((other) => other.id === one.id || isSame(other.for, one.for)))
+    if (again.length > 0) this.#store.setWaits([...waits, ...again])
+  }
+
   /** What the clock alone says: which times have come, and what waited too long. */
   tick(now: number): void {
     for (const wait of this.list()) {

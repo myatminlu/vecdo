@@ -213,7 +213,10 @@ export class Automations {
       if (!asBefore()) return
       if (error instanceof RequestError) {
         this.#store.stopAutomation(automation.id, `Vecdo could not look for what is new: ${reason}`)
-      } else console.error(`The watcher of "${automation.name}" could not look`, error)
+      } else {
+        console.error(`The watcher of "${automation.name}" could not look`, error)
+        this.#store.setBlind(automation.id, now)
+      }
       // Without a look that worked, the next one is still the first, which only notes what is there.
       if (state) this.#store.setWatch(automation.id, { ...state, checkedAt: now })
       else this.#failed.set(automation.id, { at: now, waits: waitsFor(automation) })
@@ -222,6 +225,7 @@ export class Automations {
     const still = asBefore()
     if (!still) return
     this.#store.setWatch(still.id, look.state)
+    this.#store.setBlind(still.id, null)
     // It waits there, also while everything is paused, or while a run that the user started is being made.
     if (this.#closed || this.#store.held() || this.#starting.has(still.id)) return
     if (look.news.length === 0 || this.#busy(still) || this.#runsToday(still, now) >= RUNS_A_DAY) return
