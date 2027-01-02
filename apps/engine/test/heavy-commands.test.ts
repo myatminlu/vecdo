@@ -272,6 +272,8 @@ test('the same word is something else for another program', () => {
     'pnpm -w test': 'pnpm test',
     'pnpm -w exec tsc -p .': 'tsc',
     'pnpm -w exec eslint a.ts': null,
+    'pnpm exec -w tsc -p .': 'tsc',
+    'npm exec -w web -- tsc -p .': 'tsc',
     'make -w test': 'make test',
     // The file of the targets, and to do them once more.
     'make -f web.mk test': 'make test',

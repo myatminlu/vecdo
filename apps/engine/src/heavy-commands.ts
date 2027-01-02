@@ -391,7 +391,8 @@ function ofWords(words: readonly string[], seen: Seen, depth = 0, call?: Call): 
 function startsOf(words: readonly string[], seen: Seen, call?: Call): Iterable<Started> {
   const started = startedBy(words).words
   if (started.length === 0) return []
-  if (BY_NPX.has(programOf(started[0] ?? ''))) return ofNpx(started.slice(1))
+  const starter = programOf(started[0] ?? '')
+  if (BY_NPX.has(starter)) return ofNpx(starter, started.slice(1))
   const { path, args, inner } = runs(words)
   if (inner !== null) return [{ line: inner }]
   const program = programOf(path)
@@ -512,7 +513,7 @@ function ofPackage(program: string, args: readonly string[], seen: Seen): Starte
   if (at === undefined || name === undefined || (!isRun && OF_MANAGER.has(name))) return []
   const elsewhere = program === 'yarn' && !isRun ? inWorkspaces(name, args.slice(at + 1)) : null
   if (elsewhere) return [{ words: [program, ...elsewhere] }]
-  if (STARTS_PROGRAM.has(name) && !isRun) return ofNpx(args.slice(at + 1))
+  if (STARTS_PROGRAM.has(name) && !isRun) return ofNpx(program, args.slice(at + 1))
   if (args.some((word) => ONLY_TELLS.has(word))) return []
   seen.follows = true
   if (args.includes('--watch') || staysByName(name)) seen.stays = true
@@ -542,11 +543,11 @@ function ranByDart(program: string, args: readonly string[]): readonly string[] 
 }
 
 /** What npx and the like run: what stands behind their own options is the program's, like -c in `npx jest -c x.js`. */
-function ofNpx(args: readonly string[]): Started[] {
+function ofNpx(program: string, args: readonly string[]): Started[] {
   for (let at = 0; at < args.length; at++) {
     const word = args[at] ?? ''
     if (word === '-c' || word === '--call') return [{ line: args[at + 1] ?? '' }]
-    if (takesValue('npx', word)) at++
+    if (takesValue(program, word)) at++
     else if (!word.startsWith('-')) return [{ words: [withoutVersion(word), ...args.slice(at + 1)] }]
   }
   return []

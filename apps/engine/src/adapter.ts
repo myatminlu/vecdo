@@ -125,12 +125,15 @@ export interface TurnInput {
    */
   ask(question: Question, inWords?: boolean): Promise<string>
   /**
-   * To be called before every command the agent runs. Asks the user only when it matters. `folder`: where it runs,
+   * To be called before every command the agent runs. Asks the user only when it matters. It may take long until it
+   * answers, also where nobody is asked: a command that uses much of this computer waits here for its turn
+   * (command-places.ts), so no time limit of the CLI may have begun by then. `folder`: where it runs,
    * `undefined` for the folder of the task, and `null` when the CLI does not say where, like after a `cd` that its shell
    * keeps: never the folder of the task then, because what ran there counts (tried.ts). `about`: what the agent says
    * the command does, in its own words, which the user reads first. `shell`: the language of the command, sh unless the
    * agent wrote PowerShell or cmd, as on Windows. `tool`: the id of the tool that will run it, when the CLI gives one
-   * with its request, so that what is told goes with exactly that tool.
+   * with its request, so that what is told goes with exactly that tool. Without it nothing says when the command ends, so
+   * that it waits for no turn.
    */
   permit(
     command: string,

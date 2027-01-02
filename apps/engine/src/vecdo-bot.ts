@@ -135,7 +135,8 @@ import type { Workspaces } from './workspaces.ts'
 // the engine made from its database (vecdo-bot-board.ts). Nothing limits how often it is woken, as the owner
 // decided on 2026-12-23. Its brakes, how many agents work at once and how many tasks it starts a day, are counted from
 // what is written down before it happens (`bot_log`), so they hold when the engine ends in the middle or the clock
-// jumps, and only the user changes them. One button stops it and pauses everything that it started.
+// jumps, and only the user changes them. An agent that only waits does not count as one that works (bot-places.ts). One
+// button stops it and pauses everything that it started.
 
 const HOUR_MS = 60 * 60_000
 
