@@ -78,6 +78,7 @@ import { after, type Dropped, droppedOf, NEW_IDEA, savedIdea, textOfDropped } fr
 import { NewConversation } from '../new-conversation/NewConversation.tsx'
 import { modelName, type Place, placeParams } from '../new-conversation/plan.ts'
 import { useNotifications } from '../notify/useNotifications.ts'
+import { atWork } from '../panel/at-work.ts'
 import { changePages, NO_PAGES, openPage, showPage, type TaskPages } from '../panel/pages.ts'
 import { isOfShell } from '../panel/terminal-keys.ts'
 import {
@@ -388,6 +389,15 @@ export function Shell({
   }, [])
 
   const openTasks = useSame([shownTask, besideId].filter((id) => id !== null))
+
+  // The app hears whose pages of the browser stay as they are (panel/at-work.ts).
+  const working = atWork(data.chats, data.followUps).join(' ')
+  useEffect(() => {
+    if (!data.loaded) return
+    const tell = () => bridge?.browser.atWork(state.browsed.tabsOf(working === '' ? [] : working.split(' ')))
+    tell()
+    return state.browsed.subscribe(tell)
+  }, [data.loaded, working, state])
 
   // The page of the browser of a task ends when the task is gone or archived, and so does its dot.
   const browsing = data.workspaces

@@ -19,6 +19,7 @@ import { bridge } from '../engine.ts'
 import { Confirm } from '../parts/Confirm.tsx'
 import { Menu } from '../parts/Menu.tsx'
 import { Button, Icon } from '../parts/parts.tsx'
+import { pictureFrom, showPicture } from '../parts/picture.ts'
 import { ViewTab } from '../parts/ViewTab.tsx'
 import { Under } from '../shell/under.ts'
 import styles from './BrowserTool.module.css'
@@ -235,14 +236,8 @@ function BrowserPage({ tab, primary, focus }: { tab: string; primary: boolean; f
   // A picture of the page first, then the page hides, so that the menu over it is seen at once.
   useEffect(() => {
     if (!browser || !covered) return setFrozen(null)
-    let gone = false
-    browser.still(tab).then(
-      (picture) => !gone && setFrozen({ picture }),
-      () => !gone && setFrozen({ picture: null }),
-    )
-    return () => {
-      gone = true
-    }
+    const still = browser.still(tab).then((bytes) => bytes && pictureFrom(bytes, 'image/jpeg'))
+    return showPicture(still, (picture) => setFrozen({ picture }))
   }, [browser, tab, covered])
 
   const blank = state === null || state.url === '' || state.url === 'about:blank'

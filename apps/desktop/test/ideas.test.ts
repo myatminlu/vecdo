@@ -27,7 +27,7 @@ const byPath = {
 }
 const keep = (id: string) =>
   keepFile({
-    ...{ id, name: 'shot.png', mediaType: 'image/png', data: btoa('png'), size: 3, preview: null },
+    ...{ id, name: 'shot.png', mediaType: 'image/png', data: btoa('png'), size: 3 },
     ...{ from: null, thumb: null },
   })
 

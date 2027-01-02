@@ -721,6 +721,7 @@
   composes: mark;
   background: var(--status-running);
   animation: pulse 1.2s ease-in-out infinite;
+  --draws: 30ms;
 }
 
 .markDone {
@@ -1028,6 +1029,7 @@
     0 0 / 300% 100%;
   background-clip: text;
   animation: shine 2.4s linear infinite;
+  --draws: 30ms;
 }
 
 .workingStands {
