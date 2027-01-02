@@ -83,3 +83,15 @@ export const lowerFirst = (text: string): string => `${text.charAt(0).toLowerCas
 
 /** How the bot names a task: the start of the id of its chat, which is enough to find it and costs few tokens. */
 export const shortId = (id: string): string => id.slice(0, 8)
+
+/**
+ * A day with its time as people say it, like "2026-12-28 4:05 PM", as a program does: "2026-12-28T16:05". Anything else
+ * stays as it is. The bot tells the owner times that way, so it also writes them so where Vecdo reads one.
+ */
+export function in24Hours(text: string): string {
+  const said = /^(\d{4}-\d{2}-\d{2})(?:T|\s+)(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\.?$/i.exec(text.trim())
+  const [, day, hour, minute = '00', half = ''] = said ?? []
+  const hours = Number(hour)
+  if (!day || hours < 1 || hours > 12) return text
+  return `${day}T${String((hours % 12) + (half.toLowerCase() === 'p' ? 12 : 0)).padStart(2, '0')}:${minute}`
+}

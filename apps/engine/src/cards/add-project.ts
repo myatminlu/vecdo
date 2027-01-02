@@ -6,7 +6,7 @@ import { isNamed } from '../named-folders.ts'
 import { isWindows } from '../platform.ts'
 import { folderAt, lookAtFolder, onDisk, type Places, type ProjectFound, placesOf } from '../project-folder.ts'
 import type { Store } from '../store.ts'
-import { clock } from '../vecdo-bot-board.ts'
+import { personTime } from '../vecdo-bot-board.ts'
 import { inLine } from '../vecdo-bot-lines.ts'
 import { alike } from '../vecdo-bot-named.ts'
 import type { FoundFolder } from '../workspaces.ts'
@@ -106,7 +106,7 @@ export const addProjectAt = (placesFor: (data: string) => Places) => {
 
     describe: ({ path, name, git, servers: [server, ...more], goesOn, led, may }, { parts: { store } }) => {
       const twins = store.listProjects().filter((project) => alike(project.name) === alike(name))
-      const end = led && (led.until === null ? 'until you take it back' : `until ${clock(led.until)}`)
+      const end = led && (led.until === null ? 'until you take it back' : `until ${personTime(led.until)}`)
       return {
         title: `Add “${inLine(name, 200)}” as a project?`,
         rows: [

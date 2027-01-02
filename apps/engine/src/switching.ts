@@ -17,7 +17,7 @@ import { APART_MS, type GoingOn, isSameWork } from './going-on.ts'
 import { loginName } from './references.ts'
 import type { Runner } from './runner.ts'
 import type { Store } from './store.ts'
-import { clock } from './vecdo-bot-board.ts'
+import { personTime } from './vecdo-bot-board.ts'
 import { inLine } from './vecdo-bot-lines.ts'
 
 // Tasks go on with another account, model or effort, many at once: because the user wrote it to Vecdo Bot
@@ -97,7 +97,7 @@ export class Switching {
         : has === null
           ? 'nobody knows how much is left there'
           : `${has.replace('% left', '% is left there')}`
-      const until = resets ? `, and its limit resets at ${clock(resets)}` : ''
+      const until = resets ? `, and its limit resets at ${personTime(resets)}` : ''
       const together = works > 1 ? ' Together they may use it up at the same time.' : ''
       return `With this, ${tasks(works)} ${works === 1 ? 'works' : 'work'} on ${loginName(account)}: ${left}${until}.${together}`
     })

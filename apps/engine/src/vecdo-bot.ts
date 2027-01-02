@@ -58,14 +58,14 @@ import { type Authority, isScript, triedBefore } from './authority.ts'
 import { BotAfter, JUST_MERGED_MS } from './bot-after.ts'
 import { BotGoals, type GoalsKnown, STEP_LETTERS } from './bot-goals.ts'
 import { BotRounds, byTask, type OpenThing, openText } from './bot-rounds.ts'
-import { BotWaits, personTime, waitsText, waitWords } from './bot-waits.ts'
+import { BotWaits, waitsText, waitWords } from './bot-waits.ts'
 import type { Cards } from './cards.ts'
 import type { Computer } from './computer.ts'
 import { ENDED_THERE, STOPPED_THERE } from './enough-words.ts'
 import type { GitHub } from './github.ts'
 import { cameWords } from './goal-stands.ts'
 import { isHere, lastAway } from './here.ts'
-import { ownerRepliedTo } from './instructions.ts'
+import { type BotRules, ownerRepliedTo } from './instructions.ts'
 import { type LeftSteps, stepsForBot } from './left-steps.ts'
 import type { LetDo } from './let-do.ts'
 import { isUnderWay, type Main, type Member, mainOf, managesOf, membersOf, notWoken } from './managing.ts'
@@ -86,12 +86,14 @@ import {
   commandText,
   cutTo,
   dayStart,
+  fitRules,
   fitting,
   hasOpenSteps,
   isOpenStep,
   lacksReason,
   makeBoard,
   marksText,
+  personTime,
   readTodo,
   saysSomething,
   todoText,
@@ -221,7 +223,7 @@ export class VecdoBot implements BotWakes {
   readonly #runner: Runner
   readonly #pauses: Pauses
   readonly #skills: Pick<Skills, 'list'>
-  readonly #rules: () => { all: string; style: string; likes: string[] }
+  readonly #rules: () => BotRules
   readonly #pulls: BotPulls
   readonly #looked: (now: number) => Promise<void>
   readonly #stateOf: (chat: Chat) => TaskState | undefined
@@ -283,7 +285,8 @@ export class VecdoBot implements BotWakes {
     skills: Pick<Skills, 'list'>
     /** The folder of all notes of Vecdo. */
     notes: string
-    rules: () => { all: string; style: string; likes: string[] }
+    /** What the user wrote down for agents, as it is now. */
+    rules: () => BotRules
     pulls: BotPulls
     /** What the engine does with what GitHub said, after each look, like settling what a task asked (settled-asks.ts). */
     looked?: ((now: number) => Promise<void>) | undefined
@@ -963,7 +966,7 @@ export class VecdoBot implements BotWakes {
       throw new RequestError('invalid', 'Its limit resets at another time by now. Look at the card again.')
     }
     this.#store.setLent(accountId, until, now)
-    this.#log('lent', `You lent it all of ${loginName(account)} until ${clock(until)}.`)
+    this.#log('lent', `You lent it all of ${loginName(account)} until ${personTime(until)}.`)
     const { chatId } = this.#store.getBot()
     if (chatId) this.#wake('bot.lent', `lent:${accountId}:${now}`, chatId, {}, now + this.#delays.soonMs)
     return this.get()
@@ -1167,7 +1170,11 @@ export class VecdoBot implements BotWakes {
   instructions(): string {
     const unasked = this.#store.handedEverything(this.#now()) !== null && this.isAwake() && !this.#store.held()
     const cards = Boolean(this.#cards?.tool)
-    return botInstructions({ ...this.#rules(), answers: this.#gate?.isAnswering() ?? false, unasked, cards })
+    const rules = this.#rules()
+    return botInstructions({
+      ...{ ...rules, ...fitRules(rules.projects) },
+      ...{ answers: this.#gate?.isAnswering() ?? false, unasked, cards },
+    })
   }
 
   isAnswering(chatId: string): boolean {
@@ -1784,7 +1791,7 @@ export class VecdoBot implements BotWakes {
       const soon = until - SOON_OVER_MS
       if (now < soon || until - at < 2 * SOON_OVER_MS) return false
       if ((this.#store.lastBotLog(['soon']) ?? 0) >= soon) return false
-      const text = `Everything that you handed over is yours again at ${clock(until)}, and asks you again then.`
+      const text = `Everything that you handed over is yours again at ${personTime(until)}, and asks you again then.`
       if (this.#sayOfAll('soon', text)) this.#log('soon', text)
       return false
     }
@@ -1919,13 +1926,13 @@ export class VecdoBot implements BotWakes {
     const since = Math.max(all?.at ?? open[0]?.handedAt ?? now, this.#store.lastBotLog(['reminded']) ?? 0)
     if (now - since < MOST_HANDED_MS) return
     if (all) {
-      const text = `Vecdo Bot still leads everything for you, until you take it back: since ${clock(all.at)}, with ${this.#ledNow()} now, and none of them asks you.`
+      const text = `Vecdo Bot still leads everything for you, until you take it back: since ${personTime(all.at)}, with ${this.#ledNow()} now, and none of them asks you.`
       if (this.#sayOfAll('week', text)) this.#log('reminded', text)
       return
     }
     const each = open.map(({ id, name, handedAt }) => {
       const tasks = count(this.#ledIn(id).length, 'task')
-      return `“${inLine(name, 80)}” since ${clock(handedAt ?? now)}, with ${tasks} now`
+      return `“${inLine(name, 80)}” since ${personTime(handedAt ?? now)}, with ${tasks} now`
     })
     const text = `Vecdo Bot still leads for you, until you take ${each.length === 1 ? 'it' : 'them'} back: ${each.join('; ')}.`
     const about = { projectIds: open.map(({ id }) => id), workspaceIds: [] }
@@ -2381,7 +2388,7 @@ const start = (text: string, most: number) => (text.length > most ? `${text.slic
 const DRIFT_MS = 10 * 60_000
 
 /** Until when something is handed over, after what it is. */
-const untilWords = (until: number | null) => (until === null ? '' : ` until ${clock(until)}`)
+const untilWords = (until: number | null) => (until === null ? '' : ` until ${personTime(until)}`)
 /** The same as the bot reads it. */
 const endWords = (until: number | null) => (until === null ? 'until they take it back' : `until ${clock(until)}`)
 
