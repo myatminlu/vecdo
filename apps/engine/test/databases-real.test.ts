@@ -3,11 +3,12 @@ import { randomBytes } from 'node:crypto'
 import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { join } from 'node:path'
-import { afterAll, beforeAll, describe, expect, onTestFinished, test, vi } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, onTestFinished, test, vi } from 'vitest'
 import { type DatabaseItems, databaseAway, findServer, tidyDatabase } from '../src/database-backups.ts'
 import type { ServerDatabase } from '../src/database-servers.ts'
 import type { LocalEyes } from '../src/local-look.ts'
 import { probe } from '../src/local-servers.ts'
+import type { SpawnOptions } from '../src/processes.ts'
 import { setup } from './database-setup.ts'
 import { temporaryFolder } from './helpers.ts'
 
@@ -16,6 +17,28 @@ import { temporaryFolder } from './helpers.ts'
 // PostgreSQL with pgvector, MySQL and MariaDB, in containers that the test makes and removes with their volumes.
 
 vi.setConfig({ testTimeout: 120_000, hookTimeout: 120_000 })
+
+/** How the programs of a test ended that did not end well: the engine keeps that for itself, so a test that fails says it. */
+const failed = vi.hoisted(() => [] as string[])
+vi.mock('../src/processes.ts', async (original) => {
+  const real = await original<typeof import('../src/processes.ts')>()
+  const spawn = (file: string, args: string[], options: SpawnOptions) => {
+    const child = real.spawn(file, args, options)
+    let said = ''
+    child.stderr?.on('data', (part) => {
+      said += part
+    })
+    child.on('close', (code, signal) => {
+      if (code !== 0) failed.push(`${[file, ...args].join(' ')}\nended with ${code ?? signal}: ${said}`)
+    })
+    return child
+  }
+  return { ...real, spawn }
+})
+beforeEach(({ onTestFailed }) => {
+  failed.length = 0
+  onTestFailed(() => console.error(failed.join('\n')))
+})
 
 const DOCKER = process.env.VECDO_DATABASES === 'docker'
 const run = (file: string, args: string[], input = '') =>

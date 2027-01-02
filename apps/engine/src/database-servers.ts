@@ -166,6 +166,7 @@ export async function runTool(
       const parts: Buffer[] = []
       let said = ''
       let bytes = 0
+      let written = Promise.resolve()
       let error: Error | null = null
       const stop = (why: Error) => {
         error ??= why
@@ -175,12 +176,15 @@ export async function runTool(
         bytes += part.length
         if (bytes > room) return stop(new NotKept('its copy is bigger than what Vecdo keeps of a database'))
         if (!writing) return void parts.push(part)
-        // One part after another, so that a slow disk never fills the memory.
+        // One part after another, so that a slow disk never fills the memory. Each waits for the one before it all the
+        // same, because Node lets the output of a program that has ended go on by itself.
         child.stdout.pause()
-        writeAll(writing, part).then(
-          () => child.stdout.resume(),
-          () => stop(new NotKept('the copy could not be written to the disk')),
-        )
+        written = written
+          .then(() => writeAll(writing, part))
+          .then(
+            () => void child.stdout.resume(),
+            () => stop(new NotKept('the copy could not be written to the disk')),
+          )
       })
       child.stderr.on('data', (part: Buffer) => {
         if (said.length < 20_000) said += part.toString('utf8')
@@ -196,7 +200,8 @@ export async function runTool(
       child.on('error', (why) => {
         error ??= signal.aborted ? tookTooLong() : new ToolFailed(why.message)
       })
-      child.on('close', (code) => {
+      child.on('close', async (code) => {
+        await written
         if (error) failed(error)
         else if (signal.aborted) failed(tookTooLong())
         else if (code !== 0) failed(new ToolFailed(said))

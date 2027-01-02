@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import type { Socket } from 'node:net'
 import { delimiter, join } from 'node:path'
@@ -150,14 +151,16 @@ test('an agent that has ended counts as ended, also while a program that it left
 test.skipIf(process.platform === 'win32')(
   'a process that has ended but is not collected by its parent yet counts as ended',
   async () => {
-    const folder = temporaryFolder()
-    // The shell becomes a sleep that never collects the child it started.
-    const parent = spawn('/bin/sh', ['-c', 'sleep 0.1 & echo $! > pid; exec sleep 30'], {
-      cwd: folder,
-      stdio: 'ignore',
-    })
+    // The shell becomes a cat that never collects the child it started. While it is still a shell it would, and a slow
+    // one is that for a while, so the child ends only once the cat has answered.
+    const parent = spawn('/bin/sh', ['-c', 'sleep 1000 & echo $!; exec cat'], { stdio: ['pipe', 'pipe', 'ignore'] })
     onTestFinished(() => void parent.kill('SIGKILL'))
-    const pid = await vi.waitFor(() => Number(readFileSync(join(folder, 'pid'), 'utf8').trim()) || Promise.reject())
+    const pid = Number(String((await once(parent.stdout, 'data'))[0]))
+    expect(pid).toBeGreaterThan(1)
+    onTestFinished(() => void process.kill(pid, 'SIGKILL'))
+    parent.stdin.write('Are you the cat?')
+    await once(parent.stdout, 'data')
+    process.kill(pid, 'SIGKILL')
     await vi.waitFor(() => expect(isAlive(pid)).toBe(false), { timeout: 10_000 })
     // It is still there, as a zombie.
     expect(() => process.kill(pid, 0)).not.toThrow()
