@@ -14,7 +14,7 @@ import {
 } from '@vecdo/protocol'
 import { act, type ComponentProps, createElement, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, expect, onTestFinished, test, vi } from 'vitest'
 import { DEFAULT_SIDE, setSideView } from '../src/renderer/board/side-view.ts'
 import {
   appRows,
@@ -28,8 +28,8 @@ import {
   taskRows,
   UNKNOWN,
 } from '../src/renderer/bot/computer.ts'
-import type { BotPages } from '../src/renderer/bot/panel.ts'
-import { NO_PAGES } from '../src/renderer/panel/pages.ts'
+import { type BotPages, tabOfPage } from '../src/renderer/bot/panel.ts'
+import { NO_PAGES, openPage } from '../src/renderer/panel/pages.ts'
 import { type EngineData, EngineState, NO_DATA } from '../src/renderer/state/engine-state.ts'
 
 // How this computer is, beside the chat of Vecdo Bot and in its tab Computer, as the owner chose on 2026-12-23 (B1): the
@@ -128,17 +128,24 @@ const project = (name: string, computer = false): Project => ({
   ...{ createdAt: 0, repositories: [], hiddenAt: null, access: 'guarded', computer },
 })
 
-/** The page as the window has it, which keeps what is opened beside the chat. `set` shows and hides the board. */
+/** What a test does to the window: show and hide the board, and open a page beside the chat. */
+interface Sets {
+  board: (board: boolean) => void
+  pages: (change: (now: BotPages) => BotPages) => void
+}
+
+/** The page as the window has it, which keeps what is opened beside the chat. */
 function Window({
   page,
   set,
 }: {
   page: Pick<ComponentProps<typeof BotPage>, 'state' | 'data' | 'bot' | 'onOpenTask'>
-  set: { board: (board: boolean) => void }
+  set: Sets
 }) {
   const [board, setBoard] = useState(true)
   const [pages, setPages] = useState<BotPages>(NO_PAGES)
   set.board = setBoard
+  set.pages = setPages
   return createElement(BotPage, {
     ...{ ...page, board, room: true, onRoom: () => {}, onBoard: (is: boolean | null) => setBoard(is ?? true) },
     ...{ pages, onPages: setPages, busy: false, onResume: () => {}, onSettings: () => {}, onOpenSkill: () => {} },
@@ -189,7 +196,8 @@ async function shown(
         stopped.push(params)
         return { programs: [] }
       }
-      const answer = { 'computer.now': now, 'computer.look': look }[method] ?? null
+      const read = { kind: 'markdown', text: '# ပုံ ၃ မျိုး' }
+      const answer = { 'computer.now': now, 'computer.look': look, 'artifact.read': read }[method] ?? null
       if (answer instanceof Error) throw answer
       return answer
     },
@@ -203,7 +211,7 @@ async function shown(
   }
   const state = new EngineState(client)
   const opened: string[] = []
-  const set = { board: (_: boolean) => {} }
+  const set: Sets = { board: () => {}, pages: () => {} }
   const page = { state, data, bot, onOpenTask: (id: string) => void opened.push(id) }
   const holder = document.createElement('div')
   document.body.append(holder)
@@ -255,6 +263,11 @@ async function shown(
     opened,
     stopped,
     setBoard: (is: boolean) => act(async () => set.board(is)),
+    /** Opens a page that a task showed for its question. */
+    openPage: () =>
+      act(async () =>
+        set.pages((now) => openPage(now, tabOfPage({ name: 'options', title: 'ပုံ', kind: 'markdown' }, 'shop'))),
+      ),
   }
 }
 
@@ -437,6 +450,46 @@ test('with the keys alone its tab opens, closes and gives them back to the line 
   box.focus()
   await openTab()
   expect(document.activeElement).toBe(box)
+})
+
+test('it is as wide as the tasks, whose edge the user drags also without it, and a page keeps a width of its own', async () => {
+  // As wide as a page it was too wide, as the owner said on 2027-01-02. jsdom draws nothing, so the window is this wide.
+  const wide = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(1400)
+  onTestFinished(() => wide.mockRestore())
+  localStorage.setItem('vecdo.panelWidth', '600')
+  const { holder, button, click, openTab, openPage } = await shown()
+  const edge = () => holder.querySelector('hr[aria-label="Width of the panel"]') as HTMLElement
+  const press = (key: string) =>
+    act(async () => void edge().dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })))
+  /** How wide it is now, and what is kept: for the tasks and the computer, and for pages. */
+  const widths = () => [
+    holder.querySelector<HTMLElement>('[style*="--panel-width"]')?.style.getPropertyValue('--panel-width'),
+    ...['vecdo.listWidth', 'vecdo.panelWidth'].map((key) => localStorage.getItem(key)),
+  ]
+  expect(widths()).toEqual(['380px', null, '600'])
+  await openTab()
+  expect(widths()).toEqual(['380px', null, '600'])
+  await press('ArrowRight')
+  expect(widths()).toEqual(['364px', '364', '600'])
+  expect(edge().getAttribute('aria-valuenow')).toBe('364')
+
+  await openPage()
+  expect(widths()).toEqual(['600px', '364', '600'])
+  await press('ArrowLeft')
+  expect(widths()).toEqual(['616px', '364', '616'])
+  await click(button('Computer'))
+  expect(widths()).toEqual(['364px', '364', '616'])
+
+  // The tasks alone are as the user left them, and get their first width back with a double click.
+  await click(holder.querySelector('button[aria-label="Close ပုံ"]') as HTMLButtonElement)
+  await click(holder.querySelector('button[aria-label="Close Computer"]') as HTMLButtonElement)
+  expect(holder.querySelectorAll('[role="tab"]')).toHaveLength(0)
+  expect(widths()).toEqual(['364px', '364', '616'])
+  await press('ArrowLeft')
+  await press('ArrowLeft')
+  expect(widths()).toEqual(['396px', '396', '616'])
+  await act(async () => void edge().dispatchEvent(new MouseEvent('dblclick', { bubbles: true })))
+  expect(widths()).toEqual(['380px', null, '616'])
 })
 
 test('what the bot itself works on stands beside it, and what there is to know of that is never out of sight', async () => {

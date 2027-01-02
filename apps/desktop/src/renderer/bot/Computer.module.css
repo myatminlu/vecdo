@@ -256,6 +256,11 @@
   min-width: 60%;
 }
 
+/* Also on a line of its own, where a long one goes, it stands at the right, where the short one before it was. */
+.withPress > button {
+  margin-left: auto;
+}
+
 /* With nothing after it, it ends where all other rows do. */
 .withPress > .plain:last-child {
   margin-right: -6px;

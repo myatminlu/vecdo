@@ -28,7 +28,7 @@ import { bridge } from '../engine.ts'
 import { usageAge, usageLeft } from '../new-conversation/plan.ts'
 import { PanelEdge } from '../panel/PanelEdge.tsx'
 import { attachmentTab, NO_PAGES, openPage, showPage } from '../panel/pages.ts'
-import { keepPanelWidth, keptPanelWidth, panelMost, panelWidth } from '../panel/tools.ts'
+import { keepPanelWidth, keptPanelWidth, LIST_WIDTH_KEY, panelMost, panelWidth } from '../panel/tools.ts'
 import { useWindowWidth } from '../panel/width.ts'
 import { accountColour, Button } from '../parts/parts.tsx'
 import { type StopsLeft, stopsLeft } from '../parts/StopLeft.tsx'
@@ -190,13 +190,17 @@ export function BotPage(props: PageProps) {
     watch.observe(box)
     return () => watch.disconnect()
   }, [chatId])
-  // The tabs are as wide as the panel of a task, and the user drags the same edge.
-  const [chosenWidth, setChosenWidth] = useState(keptPanelWidth)
+  // A page or a file is as wide as in the panel of a task. The computer was too wide so, as the owner said on 2027-01-02: it
+  // is as wide as the tasks. The user drags the edge of both, also without tabs, and what they choose is kept for each.
+  const isPage = pages.list.some(({ name, kind }) => name === pages.shown && kind !== 'computer')
+  const [pageWidth, setPageWidth] = useState(keptPanelWidth)
+  const [ownWidth, setOwnWidth] = useState(() => keptPanelWidth(LIST_WIDTH_KEY))
   const [resizing, setResizing] = useState(false)
-  const width = panelWidth(chosenWidth, true, wide, useWindowWidth())
+  const width = panelWidth(isPage ? pageWidth : (ownWidth ?? listWidth(wide)), true, wide, useWindowWidth())
   const chooseWidth = (chosen: number | null) => {
-    setChosenWidth(chosen)
-    keepPanelWidth(chosen)
+    if (isPage) setPageWidth(chosen)
+    else setOwnWidth(chosen)
+    keepPanelWidth(chosen, isPage ? undefined : LIST_WIDTH_KEY)
   }
   const tabs = pages.list.length > 0
   const open = (tab: BotTab) => {
@@ -293,7 +297,7 @@ export function BotPage(props: PageProps) {
         ref={page}
         className={styles.page}
         data-covered={covered || undefined}
-        style={{ '--panel-width': `${width}px`, '--list-width': `${listWidth(wide)}px` } as CSSProperties}
+        style={{ '--panel-width': `${width}px` } as CSSProperties}
       >
         <div ref={view} className={styles.view} aria-hidden={covered || undefined}>
           <BotChat
@@ -310,7 +314,7 @@ export function BotPage(props: PageProps) {
             onPreview={(shown, projectId, from) => open(tabOfPage(shown, projectId, from))}
           />
         </div>
-        {board && tabs && room && !whole && (
+        {board && room && !(tabs && whole) && (
           <PanelEdge
             row={page}
             width={width}
