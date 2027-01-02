@@ -642,7 +642,7 @@ function reachesIn(command: string, cwd: string, depth: number, dialect: Dialect
     // say when the folder changes.
     if (program === 'eval') {
       const text = rest.join(' ')
-      return !(printsSetup(text.trim(), command) && !/\b(direnv|mise|rtx)\b/.test(text)) && inner(text)
+      return !(printsSetup(text.trim(), at) && !/\b(direnv|mise|rtx)\b/.test(text)) && inner(text)
     }
     // A file that the shell itself runs, read like a script, but one that sets up a shell and that nothing changed since
     // the chat or the engine began, like ~/.zshrc, which is read in no turn (setupPlaces), as the re-review of 65dbce5
@@ -3287,7 +3287,7 @@ function concernsOfCallBody(call: Call, at: Place, depth: number, dialect: Diale
   }
   if (program === 'eval') {
     const text = args.join(' ').trim()
-    if (printsSetup(text, at.line ?? '')) return []
+    if (printsSetup(text, at)) return []
     return [text, ...withLinesOf(text, call, at)].flatMap((line) => script(line, 'sh'))
   }
   // What osascript runs in a shell, like do shell script "…", besides what it does itself, as the re-review of cc88d93
@@ -5832,19 +5832,34 @@ function resolvedOf(path: string): string {
  * Whether eval runs what a tool prints to set up a shell, like eval "$(pyenv init -)", which only sets variables and
  * functions. In double quotes, $(…) keeps its text; without, it is $() and its text is in the line.
  */
-function printsSetup(text: string, line: string): boolean {
+function printsSetup(text: string, at: Place): boolean {
   // Not after the line, or one judged with it, changed what the name of the tool runs, like PATH=./bin:$PATH before it.
-  if (renamesIn([line, ...(judgedNow()?.lines ?? [])])) return false
-  return printedSetup(text, line)
+  if (renamesAt(at)) return false
+  return printedSetup(text, at.line ?? '')?.every((tool) => isToolAt(tool, at)) === true
 }
 
-/** Whether $(…) of eval is what a tool prints to set up a shell, by its words only, see `printsSetup`. */
-function printedSetup(text: string, line: string): boolean {
+/**
+ * The tools that print what $(…) of eval gives it, which sets up a shell, by their words only, see `printsSetup`. `null`:
+ * something else is among them.
+ */
+function printedSetup(text: string, line: string): string[] | null {
   const printed =
     text === '$()'
       ? [...line.matchAll(/\beval\s+\$\(([^()]*)\)/g)].map((match) => match[1]?.trim() ?? '')
       : [/^\$\(([^()]*)\)$/.exec(text)?.[1]?.trim() ?? '']
-  return printed.length > 0 && printed.every((setup) => SETS_UP_SHELL.test(setup))
+  if (printed.length === 0 || !printed.every((setup) => SETS_UP_SHELL.test(setup))) return null
+  return printed.map((setup) => wordsIn(setup)[0] ?? '')
+}
+
+/**
+ * Whether a tool that sets up a shell is that tool also where a path names it: one that is installed, see `isOfTool`, or
+ * where nothing is, which runs nothing. A file that only is called so, like ./brew, may say anything.
+ */
+function isToolAt(path: string, at: Place): boolean {
+  if (!path.includes('/') || isOfTool(path, at) || wasThere(path, at)) return true
+  const whole = placeOf(path, at)
+  const isOfTask = isTemporary(whole) || at.workspace.some((folder) => isInside(whole, folder))
+  return isAbsolute(path) && !isOfTask && !exists(whole) && writtenText(whole) === undefined
 }
 
 /** The question about git after the line changed its hooks or settings, see `changesWhatGitRuns`. */
@@ -9578,7 +9593,7 @@ function buildsNames(line: string): boolean {
       // One that is joined to its option, like D of printf -vD, stands nowhere as a name.
       const { next, joined } = namedByOptions(program, args)
       if (joined.length > 0 || next.some((name) => !literal.test(name) || named(name))) return true
-      if (program === 'eval') return !args.every((arg) => /^\$\(.*\)$/s.test(arg) && printedSetup(arg, line))
+      if (program === 'eval') return !args.every((arg) => /^\$\(.*\)$/s.test(arg) && printedSetup(arg, line) !== null)
       if (program === 'enable') return args.some((arg) => /^-\w*f/.test(arg))
       if (program === 'zmodload') return true
       if (program === 'hash') return args.some((arg) => arg.includes('='))
@@ -9742,7 +9757,7 @@ function writeOf(
     return undefined
   // Nor eval of what a tool prints to set up a shell, like eval "$(direnv export bash)", which only sets variables and
   // functions, as before npm test, whose package.json is then read (S-8).
-  if (program === 'eval' && printsSetup(args.join(' ').trim(), at.line ?? '')) return undefined
+  if (program === 'eval' && printsSetup(args.join(' ').trim(), at)) return undefined
   // One that gets its names from its input, through xargs, or that find runs with them, like xargs sed -i or
   // find … -exec sed -i {} +, or parallel: they may be the script, as the re-review of ad28958 found (R6-4).
   // Not when the names come from find, through a pipe or its own -exec, whose folders and names cannot be the file, as

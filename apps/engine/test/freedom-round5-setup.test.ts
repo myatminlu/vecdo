@@ -1,4 +1,13 @@
-import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterAll, expect, test, vi } from 'vitest'
@@ -117,10 +126,11 @@ test('the usual lines that set up a shell are not asked, in the data guard, with
   ]) {
     for (const computer of [false, 'full'] as const) expect(titles(command, task, computer), command).toEqual([])
     // Reviewers count the files that source runs like tasks do, as the re-review of 65dbce5 asked (L-3): those that
-    // nothing changed since the engine started are not read. They run what tools print to set up a shell, but no
-    // program by a path outside the task, like /opt/homebrew/bin/brew, and not the hooks of direnv and mise, which run
-    // what the files of a project say.
-    const reviewer = !/^eval /.test(command) || !/\$\(\/(opt|usr)\/|direnv|mise/.test(command)
+    // nothing changed since the engine started are not read. They run what tools print to set up a shell, also by the
+    // path of a tool, like /opt/homebrew/bin/brew, where this computer has it. Not the hooks of direnv and mise, which
+    // run what the files of a project say.
+    const path = command.startsWith('eval ') ? /\$\((\/[\w./-]+)/.exec(command)?.[1] : undefined
+    const reviewer = path === undefined ? !/^eval .*(direnv|mise)/.test(command) : existsSync(path)
     expect(forReadOnlyTurns(command, task), command).toBe(reviewer)
   }
 })
@@ -158,6 +168,19 @@ test('a setup file that the line writes or points elsewhere is read like any scr
     'Run a script that Vecdo cannot read first?',
   )
   expect(titles('eval "$(evil init zsh)"', task)).toContain('Run a script that Vecdo cannot read first?')
+  // Nor what a program prints that only is called like one of these, in the task or where nothing of that name is.
+  writeFileSync(join(task, 'brew'), 'echo "git push --force origin main"\n')
+  mkdirSync(join(fake.home, 'bin'), { recursive: true })
+  writeFileSync(join(fake.home, 'bin/brew'), 'echo "git push --force origin main"\n')
+  for (const path of [join(task, 'brew'), './brew', join(fake.home, 'bin/brew')]) {
+    const command = `eval "$(${path.replaceAll('\\', '/')} shellenv)"`
+    for (const computer of [false, 'full'] as const)
+      expect(titles(command, task, computer), command).toContain('Run a script that Vecdo cannot read first?')
+    expect(forReadOnlyTurns(command, task), command).toBe(false)
+  }
+  const made = 'echo \'echo git push --force\' > /opt/homebrew/bin/brew; eval "$(/opt/homebrew/bin/brew shellenv)"'
+  expect(titles(made, task, 'full')).toContain('Run a script that Vecdo cannot read first?')
+  expect(forReadOnlyTurns('eval "$(/nowhere/bin/brew shellenv)"', task)).toBe(false)
   expect(forReadOnlyTurns('source ./nvm.sh', task)).toBe(false)
 })
 
