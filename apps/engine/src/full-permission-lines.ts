@@ -11,6 +11,7 @@ import {
   SHARED,
   TOO_LONG,
   takingDatabases,
+  UNREADABLE,
 } from './policy.ts'
 import {
   ASSIGNMENT,
@@ -95,10 +96,13 @@ export function moreIn(line: string, where: Where, dialect: Dialect = 'sh'): Con
 
 class TooMuch extends Error {}
 
+/** What stays the user's also in a project with Full access, in whatever way a line comes to it. */
+const ALWAYS_THEIRS = split('data history secret spend')
+
 class Reader {
   readonly found: Concern[] = []
   readonly #where: Where
-  readonly #ends = performance.now() + BUDGET_MS
+  readonly #ends: number
   /** What the line itself calls by another name, like m after alias m='gh pr merge'. */
   readonly #aliases = new Map<string, string>()
   /** The line itself, in which what a command only names may stand, like the text of a variable. */
@@ -106,9 +110,10 @@ class Reader {
   /** The commands beside the one that it reads, in the same line or in the text that a shell gets there. */
   #beside: { calls: readonly Call[]; dialect: Dialect } = { calls: [], dialect: 'sh' }
 
-  constructor(where: Where, whole: string) {
+  constructor(where: Where, whole: string, ends = performance.now() + BUDGET_MS) {
     this.#where = where
     this.#whole = whole
+    this.#ends = ends
   }
 
   /** Where nothing holds the line either, what starts later does no more than what it runs now. */
@@ -149,6 +154,38 @@ class Reader {
     this.#words([path, ...args], depth, call)
   }
 
+  /**
+   * What a shell gets to run may stand in the line as well: in a heredoc, in what echo prints into it, or in a script that
+   * the line itself writes. policy.ts has judged that text by its rules. What only this module knows, and what stays the
+   * user's everywhere, is looked for there too.
+   */
+  #gets(program: string, args: readonly string[], call: Call, depth: number): void {
+    const runs = SHELLS.has(program) ? shellRuns(args) : { file: program }
+    if (this.#beside.dialect !== 'sh' || runs === 'nothing' || (typeof runs === 'object' && 'line' in runs)) return
+    const lastOf = (path: string) => path.split('/').at(-1)
+    const file = typeof runs === 'object' ? lastOf(runs.file) : null
+    const { producer } = call
+    const prints = producer !== undefined && ['echo', 'printf'].includes(producer.words[0] ?? '')
+    const texts =
+      file === null
+        ? [call.stdin, ...(prints ? producer.words.slice(1) : [])]
+        : this.#beside.calls.flatMap(({ outputs = [], stdin }) =>
+            outputs.some((one) => lastOf(one) === file) ? [stdin] : [],
+          )
+    for (const text of texts) {
+      if (text.trim() === '') continue
+      const inner = new Reader(this.#where, text, this.#ends)
+      try {
+        inner.line(text, 'sh', depth + 1)
+      } catch (error) {
+        // One that it cannot take apart, policy.ts could not either, and says so.
+        if (error instanceof TooMuch) throw error
+      }
+      // What nobody can read first there, policy.ts has found as well.
+      for (const one of inner.found) if (ALWAYS_THEIRS.has(one.category) && one.title !== UNREADABLE) this.#add(one)
+    }
+  }
+
   /** A command that something else runs: policy.ts did not see it, so it reads it too. */
   #judge(line: string, depth: number): void {
     if (depth >= DEEP) return
@@ -174,6 +211,7 @@ class Reader {
     const [path = '', ...args] = words
     const program = programOf(path).toLowerCase()
     if (args.length === 1 && /^(--help|--version|-V|help|version)$/.test(args[0] ?? '')) return
+    if (call !== null && (SHELLS.has(program) || path.includes('/'))) this.#gets(program, args, call, depth)
 
     const code = codeIn(program, args, call)
     if (code !== null) {
@@ -871,6 +909,12 @@ const signsIn = (words: readonly string[]): boolean =>
 
 // ---- Tools that publish, merge, show passwords or reach people ----
 
+/** Words of the tools of clouds that take something away there, and how such a word may begin. */
+const TAKES_IN_CLOUD = split('rm rb delete destroy purge terminate')
+const BEGINS_TAKING = ['delete-', 'terminate-', 'purge-', 'batch-delete-']
+const takesInCloud = (word = ''): boolean =>
+  TAKES_IN_CLOUD.has(word) || BEGINS_TAKING.some((begin) => word.startsWith(begin))
+
 type Judge = (words: string[], args: readonly string[]) => MoreKind | null
 const has = (args: readonly string[], pattern: RegExp) => args.some((arg) => pattern.test(arg))
 /** The kind when one of its first words is one of these. */
@@ -1281,7 +1325,8 @@ const PUBLISHES: ReadonlyMap<string, Judge> = byName<Judge>({
           ? 'signIn'
           : null
     if (first === 'config' && second === 'config-helper') return 'secret'
-    if (first !== 'secrets') return null
+    if (first !== 'secrets')
+      return [second, ...rest.slice(0, 3)].some((word) => TAKES_IN_CLOUD.has(word ?? '')) ? 'unkept' : null
     if (rest.includes('access')) return 'secret'
     return has(rest, /^(?:add|disable|enable|destroy)$/) ? 'deploy' : null
   },
@@ -1292,17 +1337,21 @@ const PUBLISHES: ReadonlyMap<string, Judge> = byName<Judge>({
             words.join(' '),
           )
         ? 'secret'
-        : words.some((word) => /^(?:config-zip|config-local-git|start|swap|sync)$/.test(word))
-          ? 'deploy'
-          : null,
-  aws: (words) =>
+        : words.slice(1, 5).some(takesInCloud)
+          ? 'unkept'
+          : words.some((word) => /^(?:config-zip|config-local-git|start|swap|sync)$/.test(word))
+            ? 'deploy'
+            : null,
+  aws: (words, args) =>
     /^(?:sso login|sso logout|login|logout|codeartifact login)\b/.test(words.join(' '))
       ? 'signIn'
       : /^(?:configure (?:export-credentials|get)|sso get-role-credentials|sts (?:get-session-token|assume-role\S*)|eks get-token)\b/.test(
             words.join(' '),
           )
         ? 'secret'
-        : null,
+        : takesInCloud(words[1]) || (words[0] === 's3' && words[1] === 'sync' && args.includes('--delete'))
+          ? 'unkept'
+          : null,
   kubectl: (words, args) => {
     const [first = '', second = ''] = words
     if (
