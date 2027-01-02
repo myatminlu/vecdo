@@ -134,7 +134,13 @@ async function world(
     if (!found) throw new Error('The chat is gone')
     return found
   }
-  const press = (on: boolean) => client.request('chat.enough', { id: chat.id, on })
+  /** As a client does it, once they said yes to what ends by it. */
+  const press = async (on: boolean) => {
+    if (!on) return client.request('chat.enough', { id: chat.id, on })
+    const { lastTurn } = await now()
+    await client.request('chat.done', { chatIds: [chat.id], ends: lastTurn ? [lastTurn.id] : [] })
+    return now()
+  }
   /** The user answers what waits for them there. Gives what it asks. */
   const answers = async (answer: string) => {
     const [asked] = await vi.waitFor(async () => {
@@ -808,7 +814,7 @@ test('checks that go on failing are left as they are when they say so, in words 
 test('the button ends it as their words do, once, and takes it back with what it had cancelled, and nothing begins', async () => {
   const when = new Date(Date.now() + 48 * 60 * 60_000).toISOString().slice(0, 10)
   const planned = tool('follow_up', { when, title: 'Look at the logs', task: 'cat README.md' })
-  const { events, writes, now, press, begins, client } = await world(
+  const { chatId, events, writes, now, press, begins, client } = await world(
     {
       works: ({ text }) => ({
         files: { [text === 'Plan it' ? 'later.txt' : 'a.txt']: 'x' },
@@ -821,7 +827,8 @@ test('the button ends it as their words do, once, and takes it back with what it
   // Taken back while the check still ends, nothing begins by that either. The chat has no word of it, but that it is open.
   await writes('Write it')
   await begins('check.started')
-  await Promise.all([press(true), press(false)])
+  const ends = [(await now()).lastTurn?.id ?? '']
+  await Promise.all([client().request('chat.done', { chatIds: [chatId], ends }), press(false)])
   await ended(events)
   await settled()
   expect(kinds(events)).toEqual(['check.started', 'turn.finished'])

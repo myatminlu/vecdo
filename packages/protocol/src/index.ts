@@ -6,7 +6,7 @@ import { MOST_DELIVERED } from './delivered.ts'
 import { ClientKind, Confirmation, Device, Level, Proof, Subject, Unproven } from './devices.ts'
 import { DockerSettings, ServiceNote } from './docker.ts'
 import { DocsAnswer, DocsOffer, DocsSetting, docsNames } from './docs.ts'
-import { Enough, EnoughNote, GoOn, MarkedDone, TakenBackDone } from './enough.ts'
+import { Enough, EnoughNote, GoOn, MarkedDone, MOST_DONE, TakenBackDone } from './enough.ts'
 import { FullAccess } from './full-access.ts'
 import { type GoalStands, goalStandsWords, type SaysWhen, type StepStands, stepStandsWords } from './goal-stands.ts'
 import { GoalNow, GoalReport, StepNow } from './goals.ts'
@@ -6030,8 +6030,9 @@ export const methods = {
   'turn.stop': { params: z.object({ id: Id }), result: Turn },
   /**
    * The user is satisfied with a chat, or wants nothing more of it: its checks, its review and its fixes end, and nobody
-   * is woken for what is left. `on`: false takes that back. Gives the chat, whose turn ends in a moment. `asked`: only
-   * the answer "Leave it as it is" to the question of that time (`Chat.goOn`), which changes nothing else.
+   * is woken for what is left. Where they have to be told something first, it is refused: `chat.done` says what. `on`:
+   * false takes that back, and lets go on what they had stopped. `asked`: only the answer "Leave it as it is" to the
+   * question of that time (`Chat.goOn`), which changes nothing else.
    */
   'chat.enough': { params: z.object({ id: Id, on: z.boolean(), asked: z.int().optional() }), result: Chat },
   /**
@@ -6042,9 +6043,9 @@ export const methods = {
    */
   'chat.done': {
     params: z.object({
-      chatIds: z.array(Id).min(1).max(1_000),
-      ends: z.array(Id).max(1_000).optional(),
-      goOnChatIds: z.array(Id).max(1_000).optional(),
+      chatIds: z.array(Id).min(1).max(MOST_DONE),
+      ends: z.array(Id).max(MOST_DONE).optional(),
+      goOnChatIds: z.array(Id).max(MOST_DONE).optional(),
     }),
     result: MarkedDone,
   },
@@ -6057,7 +6058,7 @@ export const methods = {
       chats: z
         .array(z.object({ id: Id, at: z.int() }))
         .min(1)
-        .max(1_000),
+        .max(MOST_DONE),
     }),
     result: TakenBackDone,
   },

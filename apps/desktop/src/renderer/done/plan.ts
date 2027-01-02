@@ -1,4 +1,4 @@
-import { type Chat, type DoneAsk, type MarkedDone, type Params, type Stood, stateOf } from '@vecdo/protocol'
+import { type Chat, type DoneAsking, type MarkedDone, type Params, type Stood, stateOf } from '@vecdo/protocol'
 import type { Task } from '../shell/plan.ts'
 
 // "Done", which the user says of a task themselves, as the owner asked on 2027-01-01: what an agent leaves or asks at its
@@ -7,8 +7,9 @@ import type { Task } from '../shell/plan.ts'
 //
 // What the app has for it is the same everywhere: one button (`DoneButton`), a row in the menu of a task and a button of
 // the bar for the chosen ones, which all go through one hook (`useMarkDone`), with one dialog where something runs and one
-// line with Undo. Here stands where the button is, and what is asked of the engine after each answer in that dialog. No
-// React, so that tests can check it.
+// line with Undo. Here stands where the button is, and of what they are told in that dialog. What is asked of the engine
+// after each answer is the same in every client (`doneWithAll` and `doneWithLess` of the protocol). No React, so that tests
+// can check it.
 
 /** What of a chat says whether it can be marked. */
 export type Markable = Stood & Pick<Chat, 'enough' | 'goOn'>
@@ -37,18 +38,12 @@ export const doneMeans = (one = true): string =>
     ? 'It is over as it is. Nothing is asked and nothing goes on in it any more, until you write there again.'
     : 'They are over as they are. Nothing is asked and nothing goes on in them any more, until you write there again.'
 
-type Request = Params<'chat.done'>
-
-/** What the user is told before these are marked: nothing is done yet. */
-export interface Asking {
-  /** What was asked for, with all that they had said yes to before. */
-  request: Request
-  /** Only of tasks that the app knows, because to what nobody showed them they say no yes. */
-  asks: readonly DoneAsk[]
-}
-
-/** `null`: the app knows none of these tasks yet. */
-export function askingOf(request: Request, { asks }: Pick<MarkedDone, 'asks'>, tasks: readonly Task[]): Asking | null {
+/** What the user is told before these are marked. `null`: the app knows none of these tasks yet. */
+export function askingOf(
+  request: Params<'chat.done'>,
+  { asks }: Pick<MarkedDone, 'asks'>,
+  tasks: readonly Task[],
+): DoneAsking | null {
   const known = new Set(tasks.map(({ chat }) => chat.id))
   const shown = asks.filter(({ id }) => known.has(id))
   return shown.length > 0 ? { request, asks: shown } : null
@@ -69,7 +64,7 @@ export interface Told {
   below: readonly ToldOf[]
 }
 
-export function toldOf({ request, asks }: Asking, tasks: readonly Task[]): Told {
+export function toldOf({ request, asks }: DoneAsking, tasks: readonly Task[]): Told {
   const byChat = new Map(tasks.map((task) => [task.chat.id, task]))
   const of = (isBelow: boolean) =>
     asks.flatMap(({ id, ends, below }): ToldOf[] => {
@@ -77,41 +72,4 @@ export function toldOf({ request, asks }: Asking, tasks: readonly Task[]): Told 
       return task && (below !== undefined) === isBelow ? [{ task, ends }] : []
     })
   return { chosen: request.chatIds.flatMap((id) => byChat.get(id) ?? []), runs: of(false), below: of(true) }
-}
-
-const turnsOf = (asks: readonly DoneAsk[]) => asks.flatMap(({ turnId }) => turnId ?? [])
-
-/** So many go with one request, as the engine takes them. */
-export const MOST = 1_000
-export const parts = <One>(all: readonly One[]): One[][] =>
-  Array.from({ length: Math.ceil(all.length / MOST) }, (_, n) => all.slice(n * MOST, (n + 1) * MOST))
-
-/**
- * They said yes to all of it: what was split off is done too, and the turns end of which they were told. That is another
- * request where it is too much for one, and it goes first, so that nobody is asked about it once more.
- */
-export function withAll({ request, asks }: Asking): Request[] {
-  const chosen = new Set(request.chatIds)
-  const below = asks.flatMap(({ id }) => (chosen.has(id) ? [] : [id]))
-  const all = { ...request, ends: [...(request.ends ?? []), ...turnsOf(asks)] }
-  return chosen.size + below.length > MOST
-    ? [...parts(below), [...chosen]].map((chatIds) => ({ ...all, chatIds }))
-    : [{ ...all, chatIds: [...chosen, ...below] }]
-}
-
-/**
- * The other answer: only what they chose, where something below that is open, which then goes on. Else only those in which
- * nothing runs. `null`: that is none, and there is no other answer.
- */
-export function withLess({ request, asks }: Asking): Request | null {
-  const below = asks.filter((ask) => ask.below !== undefined)
-  if (below.length > 0)
-    return {
-      ...request,
-      ends: [...(request.ends ?? []), ...turnsOf(asks.filter((ask) => ask.below === undefined))],
-      goOnChatIds: [...(request.goOnChatIds ?? []), ...below.map(({ id }) => id)],
-    }
-  const run = new Set(asks.map(({ id }) => id))
-  const chatIds = request.chatIds.filter((id) => !run.has(id))
-  return chatIds.length > 0 ? { ...request, chatIds } : null
 }

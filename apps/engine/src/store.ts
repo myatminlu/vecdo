@@ -364,7 +364,7 @@ export interface EnoughKept {
    */
   how?: 'stop' | 'pause' | undefined
   at: number
-  /** How they had stopped it for now before they ended it, which it is again when they take the end back. */
+  /** Only of an engine before `before`: how they had stopped it for now before they ended it. */
   was?: 'stop' | 'pause' | undefined
   /** The no of an end or a stop before it, which a pause is none of (`stoppedByUser`). */
   no?: number | undefined
@@ -372,11 +372,19 @@ export interface EnoughKept {
   words?: string | undefined
   /** They pressed that it is done, so nothing of theirs is read for it, and nobody is started by it. */
   pressed?: true | undefined
-  /** How they had stopped or ended it before that press, which it is again when they take it back. */
+  /**
+   * How they had stopped or ended it before this end, which it is again when they take this back. `asked`: what they had
+   * written there since waited for something, like a limit. What this end cut off stands with its turn (`from`).
+   */
   before?: EnoughKept | undefined
   /** There was something in the chat that they had not read when they pressed it, as there is when they take it back. */
   unread?: true | undefined
   left: string[]
+  /**
+   * What of that the end took away itself or left unanswered, which stays so. All else is looked at anew each time that the
+   * chat says it.
+   */
+  took?: string[] | undefined
   /** How many files of it were in no commit, where there were any. */
   files?: number | undefined
   /** The follow-ups that it cancelled, which come back when the user takes it back, but none that an end before it did. */
@@ -395,12 +403,17 @@ export interface EnoughKept {
   answered?: string | undefined
   /**
    * While it is `asked`: the turns with the words for which its agent hears something again, also one that a limit cut off,
-   * or that of another agent, which they had write there.
+   * or that of another agent, which they had write there. While it `stands`: they marked it as done meanwhile, which cut
+   * that off, and took the mark back. No agent is done with it and nobody reads it for that, so the chat says that it was
+   * stopped, and not how they had ended it, until they write there again or let it go on.
    */
   from?: string[] | undefined
   /** What they are asked once, because it would have to go on (`Chat.goOn`), and whether that is settled. */
   asks?: (GoOn & { settled?: true | undefined }) | undefined
 }
+
+/** Whether they ended it for good, and nothing that they wrote there since was cut off. */
+const isEnded = ({ is, how, from = [] }: EnoughKept): boolean => is === 'stands' && !how && from.length === 0
 
 /** What the engine keeps of the documents of a project that the work of a chat left behind (docs-offer.ts). */
 export interface DocsKept {
@@ -1719,7 +1732,7 @@ export class Store {
   /** The end that the user gave the work in a chat for good, while it holds: also nobody is woken for what is left. */
   enoughOf(chatId: string): EnoughKept | null {
     const kept = this.stopOf(chatId)
-    return kept?.how ? null : kept
+    return kept && isEnded(kept) ? kept : null
   }
 
   /** Whether they ended it for good, and nothing that they wanted first is left. */
@@ -1731,7 +1744,7 @@ export class Store {
   /** The chats in which the user ended the work for good, and in which that holds. */
   chatsWithEnough(): string[] {
     const all = Object.entries(this.#ofChats<EnoughKept>(ENOUGH))
-    return all.flatMap(([chatId, { is, how }]) => (is === 'stands' && !how ? [chatId] : []))
+    return all.flatMap(([chatId, kept]) => (isEnded(kept) ? [chatId] : []))
   }
 
   /** The chats that the user stopped in whatever way, and in which that holds. */
@@ -1743,7 +1756,7 @@ export class Store {
   /** Those of which something is still to be told or found out, like after the engine ended in between. */
   enoughsToSettle(): string[] {
     const all = Object.entries(this.#ofChats<EnoughKept>(ENOUGH))
-    return all.flatMap(([chatId, { is, untold }]) => (is === 'asked' || untold ? [chatId] : []))
+    return all.flatMap(([chatId, kept]) => (kept.is === 'asked' || (kept.untold && isEnded(kept)) ? [chatId] : []))
   }
 
   /** The chats whose last turn the user stopped, of which nothing is kept, as an older engine left them, with when. */
@@ -3889,12 +3902,14 @@ export class Store {
   #stopFor(chatId: string, status: ChatStatus, turnId: string | undefined): Pick<Chat, 'enough' | 'goOn' | 'answered'> {
     const kept = this.stopOf(chatId)
     if (!kept) return {}
-    const { at, left, files, how, asks, answered } = kept
+    const { at, left, files, how, from = [], asks, answered } = kept
     // Not where a line of before stands there again, nor where they want one more thing first: it comes after that.
     const isComing = kept.untold && kept.pressed && !kept.said && !kept.more
-    // Of one that they stopped or paused while it worked its last turn says so.
+    // Of one that they stopped or paused while it worked its last turn says so, and of one in which a press had cut off
+    // what they had written there.
     const isSaid =
-      how !== undefined && (status === 'paused' || status === 'running' || (how === 'stop' && status === 'stopped'))
+      from.length > 0 ||
+      (how !== undefined && (status === 'paused' || status === 'running' || (how === 'stop' && status === 'stopped')))
     const { settled, ...goOn } = asks ?? {}
     // Not while its agent still ends its step: only what rests can go on, and a "Go on" of before that would be lost.
     const isAsked = asks && !settled && status !== 'running' && status !== 'waiting'

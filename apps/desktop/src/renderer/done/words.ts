@@ -30,7 +30,7 @@ export function belowWords({ chosen, below }: Told): string {
   return `${tasksWords(below.length)} that ${chosen.length === 1 ? 'it' : 'they'} split off ${one ? 'is' : 'are'} not done yet:`
 }
 
-/** What the two answers say. `less`: what it is called where there is another one (`withLess`). */
+/** What the two answers say. `less`: what it is called where there is another one (`doneWithLess`). */
 export function answersOf({ chosen, runs, below }: Told): { all: string; less: string } {
   const all = chosen.length + below.length
   const others = chosen.length - runs.length

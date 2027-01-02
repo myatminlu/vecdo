@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import type { Params } from './index.ts'
 
 const Id = z.uuid()
 
@@ -110,3 +111,48 @@ export type MarkedDone = z.infer<typeof MarkedDone>
 /** What `chat.notDone` took back, and what stays as it is, with why. */
 export const TakenBackDone = MarkedDone.pick({ left: true }).extend({ done: z.array(Id) })
 export type TakenBackDone = z.infer<typeof TakenBackDone>
+
+/** So many chats go with one `chat.done`, and with one `chat.notDone`. */
+export const MOST_DONE = 1_000
+export const doneParts = <One>(all: readonly One[]): One[][] =>
+  Array.from({ length: Math.ceil(all.length / MOST_DONE) }, (_, n) => all.slice(n * MOST_DONE, (n + 1) * MOST_DONE))
+
+/** What a client asks the user before anything is marked: what it had asked the engine for, and what they have to know. */
+export interface DoneAsking {
+  /** With all that they had said yes to before. */
+  request: Params<'chat.done'>
+  /** Only of tasks that they are shown, because to another one they say no yes. */
+  asks: readonly DoneAsk[]
+}
+
+const turnsOf = (asks: readonly DoneAsk[]): string[] => asks.flatMap(({ turnId }) => turnId ?? [])
+
+/**
+ * What is asked for once they said yes to all of it: what was split off is done too, and the turns end of which they were
+ * told. That is another request where it is too much for one, and it goes first, so that nobody is asked about it once more.
+ */
+export function doneWithAll({ request, asks }: DoneAsking): Params<'chat.done'>[] {
+  const chosen = new Set(request.chatIds)
+  const below = asks.flatMap(({ id }) => (chosen.has(id) ? [] : [id]))
+  const all = { ...request, ends: [...(request.ends ?? []), ...turnsOf(asks)] }
+  return chosen.size + below.length > MOST_DONE
+    ? [...doneParts(below), [...chosen]].map((chatIds) => ({ ...all, chatIds }))
+    : [{ ...all, chatIds: [...chosen, ...below] }]
+}
+
+/**
+ * The other answer: only what they chose, where something below that is open, which then goes on. Else only those in which
+ * nothing runs. `null`: that is none, and there is no other answer.
+ */
+export function doneWithLess({ request, asks }: DoneAsking): Params<'chat.done'> | null {
+  const below = asks.filter((ask) => ask.below !== undefined)
+  if (below.length > 0)
+    return {
+      ...request,
+      ends: [...(request.ends ?? []), ...turnsOf(asks.filter((ask) => ask.below === undefined))],
+      goOnChatIds: [...(request.goOnChatIds ?? []), ...below.map(({ id }) => id)],
+    }
+  const run = new Set(asks.map(({ id }) => id))
+  const chatIds = request.chatIds.filter((id) => !run.has(id))
+  return chatIds.length > 0 ? { ...request, chatIds } : null
+}

@@ -289,10 +289,10 @@ When it would have to go on, like because the checks of its pull request failed 
 - It allows nothing. What waits for a yes gets none, and the pull request, the branch and the files stay as they are. The line of the chat says so, like when a pull request is still open or files are not committed.
 - Where an agent, a check, a job in the background or a merge still runs, you read first what ends by it. What is quiet is done at once.
 - Of a main chat whose tasks go on, you say whether these are done too or go on.
-- **Undo** puts every question back where it was, and starts nothing. What was cut off does not run again by itself, and what you had ended before stays ended.
+- **Undo** puts every question back where it was, and starts nothing. What was cut off does not run again by itself, and what you had ended, stopped or paused before is so again.
 - To Vecdo Bot you say it in your own words, also for many tasks at once.
 
-In the terminal: `vecdo enough <task>`, `vecdo enough <task> undo` and `vecdo resume <task>`.
+In the terminal, `vecdo enough <task>` marks a task as done. Where something runs, or tasks that it split off are not done yet, it says so and asks first. In a script nobody can answer, so there it changes nothing then. With `--anyway` it asks nothing: what runs there ends, and the tasks that it split off go on. `vecdo enough <task> undo` takes it back, and `vecdo resume <task>` goes on with what you stopped.
 
 ## Accounts and limits
 
@@ -496,7 +496,7 @@ Write what should be done and press enter. What the screen shows of a task while
 | `/status`, `/diff` | where the task is, and what it has changed, also what is not committed |
 | `/stop`, `/retry`, `/continue`, `/undo` | stop the agent, send the last message again, go on after an interruption, put the files back |
 | `/pause`, `/unpause` | hold the task once the step that runs has ended, or everything that works with `/pause all`, and go on with it, after `/pause all` with everything but what you stopped or paused by itself |
-| `/enough` | it is good as it is: end the work here, or take that back with `/enough undo` |
+| `/enough` | mark the task as done as it is, or take that back with `/enough undo` |
 | `/docs` | answer whether documents are brought up to date with finished work: `/docs yes`, `no` or `always` |
 | `/decisions` | what needs you, in all tasks |
 | `/copy`, `/clear` | copy the last answer, clear the screen (also ctrl+l) |

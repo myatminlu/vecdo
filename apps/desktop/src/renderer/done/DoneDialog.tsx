@@ -1,3 +1,4 @@
+import type { DoneAsking } from '@vecdo/protocol'
 import { useRef } from 'react'
 import { Confirm } from '../parts/Confirm.tsx'
 import { standsWords } from '../parts/task-marks.ts'
@@ -5,7 +6,7 @@ import list from '../selection/dialogs.module.css'
 import { TaskLine } from '../selection/dialogs.tsx'
 import type { Task } from '../shell/plan.ts'
 import styles from './DoneDialog.module.css'
-import { type Asking, type ToldOf, toldOf } from './plan.ts'
+import { type ToldOf, toldOf } from './plan.ts'
 import { answersMean, answersOf, belowWords, dialogTitle, endsWords } from './words.ts'
 
 /**
@@ -21,7 +22,7 @@ export function DoneDialog({
   onLess,
   onClose,
 }: {
-  asking: Asking
+  asking: DoneAsking
   tasks: readonly Task[]
   onAll: () => Promise<void>
   /** The other answer, where there is one. */

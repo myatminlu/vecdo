@@ -586,7 +586,8 @@ class Connection implements Viewer, Speaker {
       'folder.describe': ({ path }) => runner.describeFolder(path),
       'folder.look': ({ path }) => engine.look(path),
       'turn.stop': ({ id }) => runner.stop(id, 'user'),
-      'chat.enough': ({ id, on, asked }) => states.withState(enough.press(id, on, asked)),
+      'chat.enough': ({ id, on, asked }) =>
+        states.withState(on && asked === undefined ? marked.press(id) : enough.press(id, on, asked)),
       'chat.done': (params) => marked.mark(params),
       'chat.notDone': (params) => marked.takeBack(params),
       'chat.docs': (params) => states.withState(docs.answer(params)),

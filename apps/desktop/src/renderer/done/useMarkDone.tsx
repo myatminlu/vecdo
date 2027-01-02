@@ -1,5 +1,13 @@
 import type { EngineClient } from '@vecdo/client'
-import { MARK_DONE, type MarkedDone, type Params } from '@vecdo/protocol'
+import {
+  type DoneAsking,
+  doneParts,
+  doneWithAll,
+  doneWithLess,
+  MARK_DONE,
+  type MarkedDone,
+  type Params,
+} from '@vecdo/protocol'
 import {
   createContext,
   type Dispatch,
@@ -22,7 +30,7 @@ import { useLasting } from '../state/lasting.ts'
 import { useStable } from '../state/same.ts'
 import { beganAt, MEANT_MS } from '../voice/presses.ts'
 import { DoneDialog } from './DoneDialog.tsx'
-import { type Asking, askingOf, canMark, doneMeans, isMarked, parts, withAll, withLess } from './plan.ts'
+import { askingOf, canMark, doneMeans, isMarked } from './plan.ts'
 import { doneWords, MARK_NOT_DONE, NOT_DONE_MEANS, undoneWords } from './words.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -85,7 +93,7 @@ export function useMarkDone({
 }) {
   // All of it does nothing twice, however often it is asked for.
   const engine = useLasting(client)
-  const [asking, setAsking] = useState<(Asking & { doing: Doing }) | null>(null)
+  const [asking, setAsking] = useState<(DoneAsking & { doing: Doing }) | null>(null)
   const [busy, setBusy] = useState(NONE)
   /** The same at once: the second press of two can come before the window is drawn for the first. */
   const inFlight = useRef(new Set<string>())
@@ -178,7 +186,7 @@ export function useMarkDone({
     if (wanted.length === 0) return
     onProblem(null)
     fly(wanted, true)
-    const rest = parts(wanted).map((some) => ({ chatIds: some }))
+    const rest = doneParts(wanted).map((some) => ({ chatIds: some }))
     go({ ...how, rest, done: [], left: [], ended: false })
       .catch((error: unknown) => onProblem(messageOf(error)))
       .finally(() => {
@@ -202,7 +210,7 @@ export function useMarkDone({
     try {
       const back: string[] = []
       const left: MarkedDone['left'] = []
-      for (const chats of parts(doing.done)) {
+      for (const chats of doneParts(doing.done)) {
         const answer = await engine.request('chat.notDone', { chats })
         back.push(...answer.done)
         left.push(...answer.left)
@@ -233,14 +241,14 @@ export function useMarkDone({
   }
   const answer = (requests: readonly Params<'chat.done'>[], { doing }: { doing: Doing }) =>
     go({ ...doing, rest: [...requests, ...doing.rest] })
-  const less = asking && withLess(asking)
+  const less = asking && doneWithLess(asking)
   const dialog: ReactNode = asking && (
     <DoneDialog
       // Asked once more, like when something else began there meanwhile, it is another question.
       key={asking.asks.map(({ id, turnId }) => `${id} ${turnId}`).join()}
       asking={asking}
       tasks={tasks}
-      onAll={() => answer(withAll(asking), asking)}
+      onAll={() => answer(doneWithAll(asking), asking)}
       onLess={less && (() => void answer([less], asking).catch((error: unknown) => onProblem(messageOf(error))))}
       onClose={close}
     />

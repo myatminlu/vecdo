@@ -123,16 +123,32 @@ export function goesOnAsk(
 
 // ---- The lines of the chat ----
 
-/** The line of the chat: that the user ended the work or lets it rest, with what stayed as it was, or took that back. */
-export function endedLine({ on, left, now, pressed }: EnoughNote): string {
+/** How one stands that they had stopped already before they ended it, once they took only that end back. */
+const asBefore = ({ how, pressed }: Pick<EnoughKept, 'how' | 'pressed'>): string =>
+  `You had ${pressed ? 'marked it as done' : `${did({ how })} the work here`} before that, so ${
+    how
+      ? 'nothing goes on by itself until you let it, or write here what you want'
+      : 'it goes on only when you write here what you want'
+  }.`
+
+/**
+ * The line of the chat: that the user ended the work or lets it rest, with what stayed as it was, or took that back.
+ * `before`: how they had stopped it already, which holds again then.
+ */
+export function endedLine(
+  { on, left, now, pressed }: EnoughNote,
+  before?: Pick<EnoughKept, 'how' | 'pressed'>,
+): string {
   if (now)
     return on
       ? 'You paused the work here. Nothing goes on by itself until you let it, or write here what you want.'
       : 'You let the work here go on again.'
   if (!on) {
     const back = pressed
-      ? 'You took back that this is done. What was open is open again, and nothing started by that.'
-      : 'You opened the work here again. What was cut off does not start by itself: write here what you want.'
+      ? `You took back that this is done. ${before ? asBefore(before) : 'What was open is open again, and nothing started by that.'}`
+      : before
+        ? `You took back that the work here is over. ${asBefore(before)}`
+        : 'You opened the work here again. What was cut off does not start by itself: write here what you want.'
     return left.length > 0 ? `${back} Its agent has not heard what became of ${named(left)} meanwhile.` : back
   }
   // Where nothing was found it says nothing of it: what the last answer names as left may still stand right above it.
@@ -160,6 +176,9 @@ export const BOT_GOES_ON = 'Vecdo Bot goes on until you stop it or turn it off.'
 export const NOTHING_YET = 'Nothing was done here yet'
 export const IS_GONE = 'It is not there any more'
 export const DONE_AGAIN = 'You marked it as done once more after that'
+/** To a request whose answer cannot say what they have to know first (`MarkedByUser.press`). */
+export const TELL_FIRST =
+  'Nothing is marked as done yet, because something still goes on there or in a task that it split off. Mark it in the Vecdo app, which says first what ends'
 
 /** What was asked and nobody answers any more. */
 export const notAnswered = (asks: number): string =>

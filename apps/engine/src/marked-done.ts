@@ -1,7 +1,15 @@
-import type { Chat, DoneAsk, MarkedDone, Params, TakenBackDone, TaskState } from '@vecdo/protocol'
+import {
+  type Chat,
+  type DoneAsk,
+  type MarkedDone,
+  type Params,
+  RequestError,
+  type TakenBackDone,
+  type TaskState,
+} from '@vecdo/protocol'
 import type { Decider } from './decider.ts'
 import type { SaidEnough } from './enough.ts'
-import { ENDS_THERE, endsJob, IS_GONE } from './enough-words.ts'
+import { ENDS_THERE, endsJob, IS_GONE, TELL_FIRST } from './enough-words.ts'
 import { membersOf } from './managing.ts'
 import type { Runner } from './runner.ts'
 import type { Store } from './store.ts'
@@ -17,12 +25,12 @@ import type { Store } from './store.ts'
 // - What no Undo brings back: an agent in the middle of its work, its checks, its review, a command in the background for
 //   which it waits, or the merge of its pull request by the Decider. The answer says what ends, nothing is done yet, and the
 //   same request once more names the turns that may end. Another turn that began meanwhile they have not seen, so they are
-//   told of that one too. A task in which nothing runs is marked at once.
+//   told of that one too. A task in which nothing runs is marked at once. No client can leave this out (`press`).
 // - The tasks below a main chat. They neither end nor go on without a word: the answer names each in which something is
 //   open, and they say of all of them whether they are done too.
 //
 // An Undo names the moment of the end that it takes back, so one that comes late, or from another window, never takes back
-// another one. It starts nothing either.
+// another one. It starts nothing and has nothing read either: how they had stopped or ended the work before holds again.
 
 /** How a task stands in which something is open, so that its main chat is not marked over its head. */
 const IS_OPEN: ReadonlySet<TaskState['is']> = new Set(['works', 'watches', 'needs', 'problem', 'paused'])
@@ -35,7 +43,7 @@ const TOGETHER = 25
 
 export interface MarkParts {
   store: Store
-  enough: Pick<SaidEnough, 'mark' | 'isMarked' | 'cannotEnd' | 'takesBack'>
+  enough: Pick<SaidEnough, 'mark' | 'press' | 'isMarked' | 'cannotEnd' | 'takesBack'>
   runner: Pick<Runner, 'does'>
   decider: Pick<Decider, 'isMerging'>
   /** How the task of a chat stands now. */
@@ -78,6 +86,15 @@ export class MarkedByUser {
       }
     })
     return { done, left, asks: [] }
+  }
+
+  /**
+   * The same for one chat with `chat.enough`, whose answer has no room for what they have to be told first: where there is
+   * something of that, nothing is done, whoever asks.
+   */
+  press(id: string): Chat {
+    if (this.asks({ chatIds: [id] }).length > 0) throw new RequestError('invalid', TELL_FIRST)
+    return this.#parts.enough.press(id, true)
   }
 
   /** Takes back just these ends. What the user ended anew since, or went on with, stays. */

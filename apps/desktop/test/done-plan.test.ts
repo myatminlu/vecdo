@@ -1,6 +1,15 @@
-import { type Chat, type DoneAsk, MARK_DONE, type TaskIs, type TaskState } from '@vecdo/protocol'
+import {
+  type Chat,
+  type DoneAsk,
+  doneWithAll,
+  doneWithLess,
+  MARK_DONE,
+  MOST_DONE,
+  type TaskIs,
+  type TaskState,
+} from '@vecdo/protocol'
 import { expect, test } from 'vitest'
-import { askingOf, canMark, isMarked, MOST, toldOf, withAll, withLess } from '../src/renderer/done/plan.ts'
+import { askingOf, canMark, isMarked, toldOf } from '../src/renderer/done/plan.ts'
 import {
   answersMean,
   answersOf,
@@ -57,36 +66,36 @@ test('they say yes only to what they were shown, and to the turns of which they 
   expect(asking?.asks).toEqual([ask('A')])
   expect(askingOf(request, { asks: [ask('C')] }, tasks)).toBeNull()
   if (!asking) throw new Error('nothing asked')
-  expect(withAll(asking)).toEqual([{ ...request, ends: ['t-A'] }])
+  expect(doneWithAll(asking)).toEqual([{ ...request, ends: ['t-A'] }])
   // The other answer is for those in which nothing runs, and there is none where something runs in all of them.
-  expect(withLess(asking)).toEqual({ chatIds: ['c-B', 'c-C'] })
-  expect(withLess({ request: { chatIds: ['c-A'] }, asks: [ask('A')] })).toBeNull()
+  expect(doneWithLess(asking)).toEqual({ chatIds: ['c-B', 'c-C'] })
+  expect(doneWithLess({ request: { chatIds: ['c-A'] }, asks: [ask('A')] })).toBeNull()
   // Asked once more, because something else began there meanwhile: what they said before counts on.
   const again = { request: { chatIds: ['c-A'], ends: ['t-A'] }, asks: [ask('A', { turnId: 't-2' })] }
-  expect(withAll(again).map(({ ends }) => ends)).toEqual([['t-A', 't-2']])
+  expect(doneWithAll(again).map(({ ends }) => ends)).toEqual([['t-A', 't-2']])
 })
 
 test('what is too much for one request is done with more, those that were split off first', () => {
-  const chatIds = Array.from({ length: MOST - 1 }, (_, n) => `c-${n}`)
+  const chatIds = Array.from({ length: MOST_DONE - 1 }, (_, n) => `c-${n}`)
   const split = (count: number) =>
     Array.from({ length: count }, (_, n) => ask(`below-${n}`, { ends: [], turnId: null, below: 'c-0' }))
   const sizes = (count: number) =>
-    withAll({ request: { chatIds }, asks: [ask('0'), ...split(count)] }).map((one) => [
+    doneWithAll({ request: { chatIds }, asks: [ask('0'), ...split(count)] }).map((one) => [
       one.chatIds[0],
       one.chatIds.length,
     ])
-  expect(sizes(1)).toEqual([['c-0', MOST]])
+  expect(sizes(1)).toEqual([['c-0', MOST_DONE]])
   // The main chat comes last, so nobody is asked about its tasks once more.
   expect(sizes(2)).toEqual([
     ['c-below-0', 2],
-    ['c-0', MOST - 1],
+    ['c-0', MOST_DONE - 1],
   ])
-  expect(sizes(MOST + 1)).toEqual([
-    ['c-below-0', MOST],
-    [`c-below-${MOST}`, 1],
-    ['c-0', MOST - 1],
+  expect(sizes(MOST_DONE + 1)).toEqual([
+    ['c-below-0', MOST_DONE],
+    [`c-below-${MOST_DONE}`, 1],
+    ['c-0', MOST_DONE - 1],
   ])
-  const [first, last] = withAll({ request: { chatIds }, asks: [ask('0'), ...split(2)] })
+  const [first, last] = doneWithAll({ request: { chatIds }, asks: [ask('0'), ...split(2)] })
   expect([first?.ends, last?.ends]).toEqual([['t-0'], ['t-0']])
 })
 
@@ -98,8 +107,8 @@ test('the tasks that a main chat split off are done too, or go on, and never sil
     ask('Two', { below: 'c-Main' }),
   ]
   const asking = { request: { chatIds: ['c-Main'] }, asks }
-  expect(withAll(asking)).toEqual([{ chatIds: ['c-Main', 'c-One', 'c-Two'], ends: ['t-Main', 't-Two'] }])
-  expect(withLess(asking)).toEqual({ chatIds: ['c-Main'], ends: ['t-Main'], goOnChatIds: ['c-One', 'c-Two'] })
+  expect(doneWithAll(asking)).toEqual([{ chatIds: ['c-Main', 'c-One', 'c-Two'], ends: ['t-Main', 't-Two'] }])
+  expect(doneWithLess(asking)).toEqual({ chatIds: ['c-Main'], ends: ['t-Main'], goOnChatIds: ['c-One', 'c-Two'] })
   const told = toldOf(asking, tasks)
   const titles = (all: readonly { task: Task }[]) => all.map(({ task: { chat } }) => chat.title)
   expect([titles(told.runs), titles(told.below)]).toEqual([['Main'], ['One', 'Two']])

@@ -8,7 +8,15 @@ import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
-import { DONE_AGAIN, ENDS_THERE, ENOUGH_INSTRUCTIONS, endsJob, IS_GONE, NOTHING_YET } from '../src/enough-words.ts'
+import {
+  DONE_AGAIN,
+  ENDS_THERE,
+  ENOUGH_INSTRUCTIONS,
+  endsJob,
+  IS_GONE,
+  NOTHING_YET,
+  TELL_FIRST,
+} from '../src/enough-words.ts'
 import { ASKED_INSTRUCTIONS } from '../src/vecdo-bot-words.ts'
 import { addAccount, connect, isEnd, memorySecrets, temporaryFolder, temporaryRepository, textOf } from './helpers.ts'
 import { agreed, does, gate, PATIENTLY, type Script, says, settled, works } from './vecdo-bot-setup.ts'
@@ -213,6 +221,9 @@ test('what runs they are told first, of every task and once, and only the turn o
   const told = await done({ chatIds })
   // Until they say yes nothing at all is done, also not where nothing runs.
   expect([told.done, told.left]).toEqual([[], []])
+  // Nor by the request for one chat alone, whose answer cannot say what ends.
+  const alone = (id: string) => client().request('chat.enough', { id, on: true })
+  for (const { id } of told.asks) await expect(alone(id)).rejects.toThrow(TELL_FIRST)
   for (const id of chatIds) expect(await chatOf(id)).not.toHaveProperty('enough')
 
   const ends = told.asks.flatMap(({ turnId }) => turnId ?? [])
@@ -306,6 +317,8 @@ test('a main chat is done with its tasks or without them, as they say, and nobod
   ]
   // They are told of each in which something is open, and not of the one that is over.
   expect(await done({ chatIds: [main.id] })).toEqual({ done: [], left: [], asks: below })
+  await expect(client().request('chat.enough', { id: main.id, on: true })).rejects.toThrow(TELL_FIRST)
+  expect(await chatOf(main.id)).not.toHaveProperty('enough')
 
   // Alone: its tasks are as they were, and it says that one of them goes on.
   const alone = await done({ chatIds: [main.id], goOnChatIds: [asks.id, works.id] })
