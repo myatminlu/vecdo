@@ -57,22 +57,26 @@ test('an engine that an agent started hands on no mark of that one', () => {
 const A = `aaaaaaaaaaaa:${CHAT}`
 
 test('macOS: the marks of all programs, and nothing else of their environments', () => {
-  const found = marksIn(`501 1798800000123 0 0 0 1 0 ${A}
-502 1798800000456 1 0 0 1 1 -
-1 1798000000000 0 1 1 0 0 -
-503 1798800000789 0 0 0 1 0 PATH=/usr/bin
+  const device = '5C1F2E0A-3B7D-4C55-9A11-0123456789AB'
+  const found = marksIn(`501 1798800000123 0 0 1 0 - ${A}
+502 1798800000456 1 0 1 1 - -
+1 1798000000000 0 1 0 0 ${device} -
+503 1798800000789 0 0 1 0 - PATH=/usr/bin
 not a line of it
-504 1798800000789 0 0 0 1 0`)
+504 1798800000789 0 0 1 0
+505 1798800000789 0 1 0 0 ? -`)
   const none = {
     ...{ over: false, mark: null, shows: false, keep: false },
-    ...{ terminal: false, bySystem: false, simulator: false },
+    ...{ terminal: false, bySystem: false, simulator: null },
   }
   expect([...found]).toEqual([
     [501, { ...none, started: 1_798_800_000_123, mark: A, shows: true }],
     [502, { ...none, started: 1_798_800_000_456, terminal: true, shows: true, keep: true }],
-    [1, { ...none, started: 1_798_000_000_000, bySystem: true, simulator: true }],
+    [1, { ...none, started: 1_798_000_000_000, bySystem: true, simulator: device }],
     // What does not look like a mark is none.
     [503, { ...none, started: 1_798_800_000_789, shows: true }],
+    // A simulator of which nothing says which one it is.
+    [505, { ...none, started: 1_798_800_000_789, bySystem: true, simulator: '' }],
   ])
 })
 
@@ -99,7 +103,7 @@ n[::1]:61004->[::1]:3000
 f6
 n[::1]:9229
 `)
-  const { listens, uses, abroad } = joinedTcp(mac)
+  const { listens, uses, clients, abroad } = joinedTcp(mac)
   expect([...listens]).toEqual([
     [10, [5173]],
     [14, [9229]],
@@ -111,6 +115,8 @@ n[::1]:9229
   ])
   // Not one that uses a database elsewhere, nor one whose server on this computer is of another user.
   expect([...abroad]).toEqual([12])
+  // All of them are connected to something, which a server is not by those who are connected to it.
+  expect([...clients]).toEqual([11, 12, 13, 14])
 
   const linux = joinedTcp(
     linuxTcpIn(`LISTEN 0      511                *:3000             *:*     users:(("node",pid=20,fd=18))
@@ -177,7 +183,8 @@ test('where a part of it was not said, nobody can tell who uses what', () => {
   const tcp = 'p10\nf20\nn*:5173\nf21\nn127.0.0.1:5173->127.0.0.1:61000\np11\nf9\nn127.0.0.1:61000->127.0.0.1:5173'
   const apps = 'bundleID="com.google.Chrome"\n    pid = 401 type="Foreground" flavor=3'
   expect(macAroundIn(tcp, MAC_SOCKETS, apps)).toEqual({
-    ...{ listens: new Map([[10, [5173]]]), abroad: new Set(), windows: new Set([401]), sockets: new Set([30]) },
+    ...{ listens: new Map([[10, [5173]]]), clients: new Set([11]), abroad: new Set() },
+    ...{ windows: new Set([401]), sockets: new Set([30]) },
     uses: [
       { to: 10, by: 11 },
       { to: 30, by: 31 },
@@ -265,7 +272,7 @@ test('Linux: the mark of a program, its terminal, and whether systemd started it
   const marked = linuxMarkIn(stat(0, 1_234), env('HOME=/home/saya', `${TASK_MARK}=${A}`), session, 1_000_000, ours)
   expect(marked).toEqual({
     ...{ started: 1_012_340, over: false, mark: A, shows: true, keep: false },
-    ...{ terminal: false, bySystem: false, simulator: false },
+    ...{ terminal: false, bySystem: false, simulator: null },
   })
   // One that has ended stays in the list until what started it asks how.
   expect(linuxMarkIn(stat(0, 1_234, 'Z'), '', session, 1_000_000, ours)).toMatchObject({ over: true, mark: null })
@@ -320,7 +327,7 @@ test('the eyes of this system know a program by its mark, whoever started it, an
   }, SOON)
   const is = found?.get(pid)
   expect(marks.chatOf(is?.mark ?? null)).toBe(CHAT)
-  expect(is).toMatchObject({ shows: true, keep: false, terminal: false, bySystem: false, simulator: false })
+  expect(is).toMatchObject({ shows: true, keep: false, terminal: false, bySystem: false, simulator: null })
   expect(Math.abs((is?.started ?? 0) - startedBy)).toBeLessThan(3_000)
   // Only marks come back, never what else was there.
   expect(JSON.stringify([...(found ?? [])])).not.toContain('hunter2')
@@ -349,7 +356,7 @@ test('the eyes of this system know a program by its mark, whoever started it, an
 
   // Never a whole group, nor everything. No signal is real here, or a mistake would end all programs of whoever tests it.
   const kill = vi.spyOn(process, 'kill').mockReturnValue(true)
-  for (const id of [0, 1, -1, -pid, 1.5, Number.NaN]) eyes.signal(id, 'SIGKILL')
+  for (const id of [0, 1, -1, -pid, 1.5, Number.NaN]) eyes.signal(id, 'SIGTERM')
   expect(kill).not.toHaveBeenCalled()
   kill.mockRestore()
   const gone = once(child, 'exit')

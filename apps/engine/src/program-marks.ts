@@ -63,8 +63,8 @@ export interface Marked {
   terminal: boolean
   /** The system itself started it, or a service of it, and not another program. */
   bySystem: boolean
-  /** All that runs in a simulator of Apple is below this one. */
-  simulator: boolean
+  /** All that runs in this simulator of Apple is below this one: its id, and '' where nothing says which one it is. */
+  simulator: string | null
 }
 
 /** Who uses what of this computer, and what the user sees of it. */
@@ -73,6 +73,8 @@ export interface Around {
   listens: Map<number, number[]>
   /** `by` is connected to what `to` listens on. 0: somebody whom the system does not name, like another computer. */
   uses: Use[]
+  /** The programs that are connected to something themselves by TCP, on this computer or another one. */
+  clients: Set<number>
   /** The programs that are connected to another computer themselves, like a tunnel, but not to a database there. */
   abroad: Set<number>
   /** The programs with a window, or with a sign of their own on the screen. */
@@ -106,8 +108,12 @@ export interface MarkEyes {
   /** Asked only while one runs, because the question starts the service of the simulators otherwise. */
   simulators(): Promise<MarkedSimulator[] | null>
   shutDown(simulator: string): Promise<void>
+  /** Asks a program to end. Only what the user ends by hand is ever forced (`SIGKILL`). */
   signal(id: number, signal: 'SIGTERM' | 'SIGKILL'): void
 }
+
+/** The id of a simulator, and nothing else that `simctl` understands, like "all". */
+const A_SIMULATOR = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
 
 const quick = { ms: 8_000 }
 const orNull = <T>(ask: Promise<T>): Promise<T | null> => ask.catch(() => null)
@@ -132,7 +138,7 @@ const isLoopback = (address: string) => /^(127\.[\d.]+|\[::1\]|localhost):\d+$/.
 const isService = (address: string) => isKnownInside([address]) || [5671, 6380, 6543].includes(portOf(address))
 
 /** Who listens, who is connected to it, and who to another computer, from all ends of TCP that the system says. */
-export function joinedTcp(ends: readonly End[]): Pick<Around, 'listens' | 'uses' | 'abroad'> {
+export function joinedTcp(ends: readonly End[]): Pick<Around, 'listens' | 'uses' | 'clients' | 'abroad'> {
   const listens = new Map<number, number[]>()
   const ports = new Set<number>()
   const connected = new Map<string, number[]>()
@@ -146,15 +152,18 @@ export function joinedTcp(ends: readonly End[]): Pick<Around, 'listens' | 'uses'
     ports.add(port)
     for (const id of ids) listens.set(id, [...new Set([...(listens.get(id) ?? []), port])])
   }
-  const [uses, abroad] = [[] as Use[], new Set<number>()]
+  const [uses, clients, abroad] = [[] as Use[], new Set<number>(), new Set<number>()]
   for (const { ids, own, other } of ends) {
     if (other === null) continue
     const there = connected.get(`${plain(other)}>${plain(own)}`) ?? []
-    if (ports.has(portOf(own)))
+    if (ports.has(portOf(own))) {
       for (const to of ids) for (const by of there.length > 0 ? there : [0]) uses.push({ to, by })
-    else if (there.length === 0 && !isLoopback(other) && !isService(other)) for (const id of ids) abroad.add(id)
+      continue
+    }
+    for (const id of ids) clients.add(id)
+    if (there.length === 0 && !isLoopback(other) && !isService(other)) for (const id of ids) abroad.add(id)
   }
-  return { listens, uses, abroad }
+  return { listens, uses, clients, abroad }
 }
 
 /** The ports in connections that have ended, as address, port, other address and port. That of another computer is none. */
@@ -172,7 +181,8 @@ const endedAt = (found: Iterable<RegExpExecArray>, base: number): Set<number> =>
  * those of `OWN` in computer-look.ts, with getsid (310) and sysctl (202) for what a program was started with
  * (KERN_PROCARGS2, 49): the number of its words, its file, its words and then its environment. Where that is missing,
  * macOS keeps it back. A program that gives itself a longer title writes it over some of both, so what is to be kept is
- * looked for in all of it. What launchd started itself is in its session, 1.
+ * looked for in all of it. Of the words themselves only one thing is taken: which simulator it is that `launchd_sim` runs,
+ * whose folder they name. What launchd started itself is in its session, 1.
  */
 const MARKS = `my ($max, $length, @most) = ("\\0" x 4, pack('Q', 4), 1, 8);
 my $which = pack 'i2', @most;
@@ -188,7 +198,7 @@ for my $id (unpack 'i*', substr $list, 0, $bytes) {
   next if $user != $<;
   my ($size, @of) = (pack('Q', $room), 1, 49, $id);
   my $asked = pack 'i3', @of;
-  my ($shows, $keep, $mark) = (0, 0, '-');
+  my ($shows, $keep, $mark, $device) = (0, 0, '-', $name eq 'launchd_sim' ? '?' : '-');
   if (syscall(202, $asked, 3, $said, $size, 0, 0) == 0) {
     my $all = substr $said, 0, unpack('Q', $size);
     my $words = unpack 'i', $all;
@@ -197,25 +207,28 @@ for my $id (unpack 'i*', substr $list, 0, $bytes) {
     my $at = 0;
     for (split /\\0/, $all, -1) {
       $keep = 1 if /^${KEEP_MARK}=[^0]/;
+      $device = $1 if $device eq '?' and $at < $words and m{/Devices/([0-9A-Fa-f-]{36})/};
       next if $at++ < $words;
       $shows = 1 if /^[A-Za-z_]\\w*=/;
       $mark = $1 if /^${TASK_MARK}=([\\w:-]{1,120})\\z/;
     }
   }
   my $has = $terminal != 0 && $terminal != 0xffffffff;
-  my @is = map { $_ ? 1 : 0 } $has, syscall(310, $id) == 1, $name eq 'launchd_sim', $shows, $keep;
-  print join(' ', $id, int($started * 1000 + $after / 1000), @is, $mark), "\\n";
+  my @is = map { $_ ? 1 : 0 } $has, syscall(310, $id) == 1, $shows, $keep;
+  print join(' ', $id, int($started * 1000 + $after / 1000), @is, $device, $mark), "\\n";
 }`
 
-type Five = [boolean, boolean, boolean, boolean, boolean]
+type Four = [boolean, boolean, boolean, boolean]
 
 /** What MARKS prints, one program in a line. */
 export function marksIn(out: string): Map<number, Marked> {
   return new Map(
     out.split('\n').flatMap((line): [number, Marked][] => {
-      const [, id, started, is = '', mark = ''] = /^(\d+) (\d+) ([01](?: [01]){4}) (\S+)$/.exec(line) ?? []
+      const said = /^(\d+) (\d+) ([01](?: [01]){3}) (\S+) (\S+)$/.exec(line)
+      const [, id, started, is = '', device = '', mark = ''] = said ?? []
       if (id === undefined) return []
-      const [terminal, bySystem, simulator, shows, keep] = is.split(' ').map((one) => one === '1') as Five
+      const [terminal, bySystem, shows, keep] = is.split(' ').map((one) => one === '1') as Four
+      const simulator = device === '-' ? null : A_SIMULATOR.test(device) ? device : ''
       const known = { terminal, bySystem, simulator, shows, keep }
       return [[Number(id), { started: Number(started), over: false, mark: A_MARK.test(mark) ? mark : null, ...known }]]
     }),
@@ -277,9 +290,6 @@ export function macAroundIn(tcp: string, sockets: string, apps: string): Around 
   const { uses, ...joined } = joinedTcp(ends)
   return { ...joined, windows, sockets: named.sockets, uses: [...uses, ...named.uses] }
 }
-
-/** The id of a simulator, and nothing else that `simctl` understands, like "all". */
-const A_SIMULATOR = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
 
 /** `xcrun simctl list devices booted --json`. */
 export function simulatorIdsIn(out: string): { id: string; name: string }[] {
@@ -367,7 +377,7 @@ export function linuxMarkIn(
     keep: isKept(of(KEEP_MARK)),
     terminal: terminal !== 0,
     bySystem: unit.endsWith('.service') && unit !== ownUnit && !/^user@\d+\.service$/.test(unit),
-    simulator: false,
+    simulator: null,
   }
 }
 

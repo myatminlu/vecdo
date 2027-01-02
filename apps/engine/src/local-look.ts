@@ -54,8 +54,13 @@ export interface LocalEyes {
 }
 
 const LOOK_MS = 20_000
+/** How much longer one gets to end after it was told to. */
+const LATE_MS = 1_000
 
-/** What a program says that only looks. `env`: instead of the environment of the engine. */
+/**
+ * What a program says that only looks. `env`: instead of the environment of the engine. One that does not end in time, like
+ * where it waits for a disk that does not answer, counts as one that failed, because nobody can wait for it.
+ */
 export const said = (
   file: string,
   args: string[],
@@ -63,7 +68,10 @@ export const said = (
 ): Promise<string> =>
   new Promise((done, failed) => {
     const options = { encoding: 'utf8' as const, timeout: ms, maxBuffer: 32 * 1024 * 1024, windowsHide: true }
+    const late = setTimeout(() => failed(new Error(`${basename(file)} did not answer in time`)), ms + LATE_MS)
+    late.unref()
     execFile(file, args, { ...options, ...(env ? { env } : {}) }, (error, stdout) => {
+      clearTimeout(late)
       // lsof ends with 1 when it could not see everything, and docker when one of the containers that it was asked for is
       // gone. Both still say what they saw.
       if (error && typeof error.code !== 'number') failed(error)

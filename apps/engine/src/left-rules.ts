@@ -58,8 +58,11 @@ const TUNNEL =
   /^(cloudflared|ngrok|ssh|autossh|sshd.*|mosh.*|tailscaled?|bore|frpc|zrok|devtunnel|chisel|wstunnel|gost|kubectl)$/i
 export const isTunnel = (name: string): boolean => TUNNEL.test(name)
 /** What keeps data, by the whole names of their servers: what only talks to one, like `mysqldump`, is at work. */
-const DATABASE =
-  /^(postgres|postmaster|mysqld(-debug)?|mariadbd|mongo[ds]|redis-server|valkey-server|memcached|clickhouse(-server)?|cockroach|etcd|influxd|surreal|minio)$/i
+const [SQL, MORE] = [
+  'postgres|postmaster|mysqld(-debug)?|mariadbd|clickhouse(-server)?|cockroach|mongo[ds]|arangod|rethinkdb|surreal',
+  'redis-server|valkey-server|keydb-server|dragonfly|memcached|etcd|influxd|minio|qdrant|weaviate|meilisearch|typesense-server',
+]
+const DATABASE = new RegExp(`^(${SQL}|${MORE})$`, 'i')
 export const isNamedDatabase = (one: Pick<Running, 'file'>): boolean => DATABASE.test(fileName(one))
 /** A browser. One that began by itself and has no window is one whose agent is gone. */
 const BROWSER = /^(google chrome.*|chrome|chromium.*|chrome-headless-shell|headless_shell|firefox.*|microsoft edge.*)$/i
@@ -197,6 +200,17 @@ export function whyItStays(
   if (!hasPort && !hasSocket && !isIdleAnyway(tree)) return 'job'
   if (tree.all.some(({ id }) => isInMemory(around.listens.get(id) ?? []))) return 'data'
   return hasSocket && !servesMore(tree, around) ? 'socket' : null
+}
+
+/**
+ * Whether it is connected to something itself, so that it may be at work while it waits for an answer, like a script that
+ * changes the data of a database here or elsewhere. By a socket in a folder that is only so with a database: others, like
+ * what looks for changes of files, are connected to a helper all the time.
+ */
+export function reaches(tree: Tree, { programs, around: { clients, uses } }: Seen): boolean {
+  const ids = new Set(tree.all.map(({ id }) => id))
+  const bases = new Set(programs.all.filter(isNamedDatabase).map(({ id }) => id))
+  return tree.all.some(({ id }) => clients.has(id)) || uses.some(({ to, by }) => ids.has(by) && bases.has(to))
 }
 
 /**

@@ -12,6 +12,7 @@ import {
   mayNeedData,
   type Named,
   namedIn,
+  reaches,
   type Seen,
   type Stays,
   type Tree,
@@ -42,6 +43,8 @@ export interface Left {
   isBase: boolean
   /** It may be what asks such a one, like a web server. */
   asks: boolean
+  /** It may be at work although it does nothing now: it was for much of its time, or is connected to something itself. */
+  mayWork: boolean
   /**
    * How many processors it kept busy since the look before, and 0 for what has nothing that it could be at. `null`: nobody
    * can tell yet.
@@ -56,11 +59,16 @@ export interface Left {
   /** Its programs, and those that are connected to them from outside: 0 for somebody whom the system does not name. */
   ids: ReadonlySet<number>
   users: ReadonlySet<number>
-  /**
-   * Ends it. `may` is asked in the moment before something is done. Whether it ended, and `null` when nothing was done.
-   * `soon`: somebody waits for it.
-   */
-  end(may: () => boolean, soon?: boolean): Promise<boolean | null>
+  /** Ends it. `may` is asked in the moment before something is done. Whether it ended, `null`: nothing was done. */
+  end(may: () => boolean, how?: Ends): Promise<boolean | null>
+}
+
+/** How something ends. */
+export interface Ends {
+  /** Somebody waits for it. */
+  soon?: boolean
+  /** The user ends it themselves, so what does not end when it is asked to is forced, where nothing can be lost by that. */
+  byHand?: boolean
 }
 
 /** What runs at one moment. */
@@ -70,6 +78,9 @@ export interface Found {
   apps: ReadonlySet<number>
 }
 export const NOTHING: Found = { left: [], apps: new Set() }
+
+/** So much of one processor, from one look to the next, is work. A server that nobody uses takes far less. */
+export const BUSY = 0.25
 
 /** How long a program gets to end with those that it started, each of them by itself after that, and an emulator. */
 export interface EndTimes {
@@ -83,9 +94,10 @@ export const GAP_MS = 1_000
 /** How long each gets after a signal while somebody waits for it, like the archive of its task, and an emulator. */
 const SOON_MS = 3_000
 const SOON_EMULATOR_MS = 20_000
-/** How often it looks whether a program has ended, and how long after the last signal. */
+/** How long what the user ends by hand gets besides, before it is forced: ten seconds in all, as with Docker. */
+const FORCED_MS = 7_000
+/** How often it looks whether a program has ended. */
 const POLL_MS = 250
-const LAST_MS = 2_000
 /** What shows a simulator, or runs something in it. */
 const SHOWS_SIMULATOR = /\/(Simulator|Xcode[^/]*)\.app\/|(^|\/)(xcodebuild|simctl)$/
 
@@ -158,6 +170,12 @@ export class LeftPrograms {
     return new Set(others.flatMap(({ folder }) => folder ?? []))
   }
 
+  /** Whether one of these chats has something left, by the marks alone, which costs next to nothing. */
+  async isOf(chats: ReadonlySet<string>): Promise<boolean> {
+    const marks = await this.#parts.eyes.marks()
+    return [...(marks?.values() ?? [])].some(({ mark }) => chats.has(this.#parts.marks.chatOf(mark) ?? ''))
+  }
+
   #leftOf(tree: Tree, seen: Seen): Left {
     const { marks } = this.#parts
     const { chatId, top, all } = tree
@@ -165,17 +183,19 @@ export class LeftPrograms {
       isPlace: (folder: string) => this.#parts.isPlace(chatId, folder),
       isFromTurn: (started: number) => this.#parts.isFromTurn(chatId, started),
     }
-    const isBase = isDatabase(tree, seen.around)
+    const [isBase, stays] = [isDatabase(tree, seen.around), whyItStays(tree, seen, marks.chatOf, work)]
+    /** How many processors it kept busy since it began. */
+    const worked = all.reduce((sum, { used }) => sum + used, 0) / Math.max(1, (seen.programs.at - top.started) / 1_000)
     return {
       ...{ key: `program ${top.id}`, startedAt: top.started, chatId, folder: top.folder },
-      ...{ named: namedIn(tree, seen.around), stays: whyItStays(tree, seen, marks.chatOf, work) },
+      ...{ named: namedIn(tree, seen.around), stays },
       ...{ shared: isShared(tree, seen.around), ofProject: isOfProject(tree, seen.around) },
-      ...{ isBase, asks: mayNeedData(tree, seen.around) },
+      ...{ isBase, asks: mayNeedData(tree, seen.around), mayWork: worked >= BUSY || reaches(tree, seen) },
       cores: isIdleAnyway(tree) ? 0 : seen.busy && all.reduce((sum, { id }) => sum + (seen.busy?.get(id) ?? 0), 0),
       ports: all.flatMap(({ id }) => seen.around.listens.get(id) ?? []),
       words: isEmulator(tree) ? WITH_EMULATOR : [],
       ...{ ids: new Set(all.map(({ id }) => id)), users: usersOf(tree, seen) },
-      end: (may, soon) => this.#endTree(tree, isBase, may, soon === true),
+      end: (may, how) => this.#endTree(tree, may, how, isBase || stays === 'data'),
     }
   }
 
@@ -186,26 +206,28 @@ export class LeftPrograms {
   async #simulators({ marks, programs: { all }, around }: Seen): Promise<Left[]> {
     const { eyes, marks: ofVecdo, isFromTurn } = this.#parts
     const roots = all.filter(({ file }) => SIMULATOR.test(file))
-    const inside = new Set(roots.map(({ id }) => id))
-    for (const id of inside) for (const one of all) if (one.parent === id) inside.add(one.id)
     const isShown = all.some(({ file }) => SHOWS_SIMULATOR.test(file))
-    const chats = new Set(all.filter(({ id }) => inside.has(id)).map((one) => markOf(one, marks)?.mark ?? null))
-    const users = new Set(around.uses.filter(({ to, by }) => inside.has(to) && !inside.has(by)).map(({ by }) => by))
     const found = roots.length > 0 ? ((await eyes.simulators()) ?? []) : []
     return found.flatMap(({ id, mark, keep }): Left[] => {
       const chatId = ofVecdo.chatOf(mark)
       if (chatId === null) return []
-      // With several nobody can tell which programs are in which, so all of them count for each.
-      const isOwn = roots.every(({ started }) => isFromTurn(chatId, started))
+      const own = roots.filter((root) => markOf(root, marks)?.simulator?.toUpperCase() === id.toUpperCase())
+      // Where nothing says which programs are in which, all of them count for each.
+      const its = own.length > 0 ? own : roots
+      const inside = new Set(its.map((root) => root.id))
+      for (const above of inside) for (const one of all) if (one.parent === above) inside.add(one.id)
+      const isOwn = its.every(({ started }) => isFromTurn(chatId, started))
       // An app that another task started there uses it, as somebody who is connected does.
-      const isShared = [...chats].some((other) => other !== null && other !== mark)
+      const marked = all.filter((one) => inside.has(one.id)).map((one) => markOf(one, marks)?.mark ?? null)
+      const isShared = marked.some((other) => other !== null && other !== mark)
+      const users = around.uses.filter(({ to, by }) => inside.has(to) && !inside.has(by)).map(({ by }) => by)
       return [
         {
-          ...{ key: `simulator ${id}`, startedAt: Math.min(...roots.map(({ started }) => started)), chatId },
+          ...{ key: `simulator ${id}`, startedAt: Math.min(...its.map(({ started }) => started)), chatId },
           ...{ named: [{ name: 'a simulator of Apple', ports: [] }], folder: null, shared: false, ofProject: true },
           ...{ stays: !isOwn ? 'unknown' : keep ? 'kept' : isShown ? 'window' : null, cores: 0, ports: [] },
-          ...{ words: WITH_SIMULATOR, isBase: false, asks: false },
-          ...{ ids: new Set<number>(), users: isShared ? new Set([...users, 0]) : users },
+          ...{ words: WITH_SIMULATOR, isBase: false, asks: false, mayWork: false },
+          ...{ ids: new Set<number>(), users: new Set(isShared ? [...users, 0] : users) },
           end: async (may) => {
             if (!may()) return null
             return eyes.shutDown(id).then(
@@ -219,28 +241,31 @@ export class LeftPrograms {
   }
 
   /**
-   * Ends a tree: politely the first program, which ends what it started, then each of the others by itself, and then for
-   * sure, but never what has data (`isBase`) or an emulator, which may still write. The first one is asked only once,
-   * because many take a second time as an order to end at once. An emulator keeps its state first, which takes a while.
+   * Ends a tree: the first program, which ends what it started, and then each of the others by itself. Vecdo by itself
+   * never forces it, because nobody can tell which one still writes what it has, and for the user it forces nothing that
+   * has data (`keeps`), nor an emulator, which keeps its state first and takes a while for that. The first one is asked
+   * only once, because many take a second time as an order to end at once.
    */
-  async #endTree(tree: Tree, isBase: boolean, may: () => boolean, soon: boolean): Promise<boolean | null> {
+  async #endTree(tree: Tree, may: () => boolean, how: Ends = {}, keeps: boolean): Promise<boolean | null> {
+    const { soon = false, byHand = false } = how
     const { politeMs, endsMs, emulatorMs } = this.#parts.times
     const upTo = (ms: number, mostMs = SOON_MS) => (soon ? Math.min(ms, mostMs) : ms)
-    if (!(await this.#signal([tree.top], 'SIGTERM', may))) return null
+    if (!(await this.#ask([tree.top], may))) return null
     const firstMs = isEmulator(tree) ? upTo(emulatorMs, SOON_EMULATOR_MS) : upTo(politeMs)
     if (await this.#areGone(tree.all, firstMs)) return true
-    await this.#signal(tree.all.slice(1), 'SIGTERM')
-    if (await this.#areGone(tree.all, upTo(endsMs))) return true
-    if (isBase || isEmulator(tree)) return false
-    await this.#signal(tree.all, 'SIGKILL')
-    return this.#areGone(tree.all, LAST_MS)
+    await this.#ask(tree.all.slice(1))
+    const mayForce = byHand && !keeps && !isEmulator(tree)
+    if (await this.#areGone(tree.all, mayForce ? FORCED_MS : upTo(endsMs))) return true
+    if (!mayForce) return false
+    await this.#ask(tree.all, undefined, 'SIGKILL')
+    return this.#areGone(tree.all, SOON_MS)
   }
 
   /**
-   * Sends a signal to those of these programs that are still the same ones, which is looked at right before: the system
-   * gives the number of a program that has ended to another one. Whether one was there.
+   * Asks those of these programs to end that are still the same ones, which is looked at right before: the system gives
+   * the number of a program that has ended to another one. Whether one was there.
    */
-  async #signal(of: readonly Running[], signal: 'SIGTERM' | 'SIGKILL', may = () => true): Promise<boolean> {
+  async #ask(of: readonly Running[], may = () => true, signal: 'SIGTERM' | 'SIGKILL' = 'SIGTERM'): Promise<boolean> {
     const marks = await this.#parts.eyes.marks()
     const there = marks ? of.filter((one) => markOf(one, marks) !== null) : []
     if (there.length === 0 || !may()) return false
