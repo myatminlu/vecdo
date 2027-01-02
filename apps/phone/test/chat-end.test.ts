@@ -97,7 +97,7 @@ function phone(late: boolean, chat = chatEnd(late)) {
     }
     runs(0)
   }
-  /** What the user does to the page, or the phone for who hears it. */
+  /** Without a finger on the page: the phone itself, or for who hears it. */
   const moves = (by: number) => {
     move(page.at + by)
     runs(0)
@@ -113,11 +113,11 @@ function phone(late: boolean, chat = chatEnd(late)) {
     comes,
     goesOn,
     moves,
-    /** With their finger. */
-    drags(by: number) {
+    /** With their finger, maybe in more than one step. */
+    drags(...steps: number[]) {
       way = undefined
       chat.begins()
-      moves(by)
+      for (const by of steps) moves(by)
     },
     /** They press what leads to the end, or write on a page that glides there. */
     glides() {
@@ -173,8 +173,10 @@ test('whatever comes and goes, and however late a phone draws it or the app hear
     seed = (seed * 48271) % 2147483647
     return seed % most
   }
-  for (let round = 0; round < 600; round++) {
-    const { page, grows, runs, frame, glides, goesOn, left, stays } = phone(some(2) === 0)
+  for (let round = 0; round < 4000; round++) {
+    const { page, grows, runs, frame, drags, glides, goesOn, left, stays } = phone(some(2) === 0)
+    // Once they had their finger on it, each step back may be one of theirs.
+    if (some(2) === 0) drags(-30, 90)
     const press = some(20)
     for (let n = 0; n < 12; n++) {
       grows(some(3) === 0 ? -some(300) : some(300))
@@ -195,8 +197,8 @@ test.each([
 ])(
   'on %s who goes to the end, or writes there, sees the page go, and also gets to what came meanwhile',
   (_name, late) => {
-    const { page, comes, glides, goesOn, moves, left, stays, calls } = phone(late)
-    moves(-800)
+    const { page, comes, drags, glides, goesOn, left, stays, calls } = phone(late)
+    drags(-800)
     expect(stays()).toBe(false)
     glides()
     goesOn(100)
@@ -219,8 +221,8 @@ test.each([
 test('when the keyboard goes and something else comes in its place, a page that has glided before stays at its end', () => {
   for (let wait = 0; wait < 600; wait += 50) {
     for (let ahead = 0; ahead < 16; ahead++) {
-      const { grows, frame, glides, goesOn, moves, left, stays } = phone(true)
-      moves(-400)
+      const { grows, frame, drags, glides, goesOn, left, stays } = phone(true)
+      drags(-400)
       glides()
       goesOn(wait)
       for (const [by, frames] of [
@@ -266,8 +268,8 @@ test('a page that need not move, or has not moved yet, is sent from where it beg
 
 test('who takes hold of a page that glides stops it there', () => {
   for (const by of [-30, 0, 30]) {
-    const { page, comes, drags, glides, goesOn, moves } = phone(true)
-    moves(-2000)
+    const { page, comes, drags, glides, goesOn } = phone(true)
+    drags(-2000)
     glides()
     goesOn(100)
     const at = page.at
@@ -286,8 +288,11 @@ test('a page that is more than a chat is left alone until the user does somethin
   expect(end.moved({ all: 700, seen: SEEN, at: 0 })).toBe(false)
   end.changed(toEnd)
   expect(toEnd).not.toHaveBeenCalled()
-  // They go to its end themselves, and back.
+  // They go nearly to its end themselves, all the way, and back.
   end.begins()
+  expect(end.moved({ all: 1000, seen: SEEN, at: 290 })).toBe(false)
+  end.changed(toEnd)
+  expect(toEnd).not.toHaveBeenCalled()
   expect(end.moved({ all: 1000, seen: SEEN, at: 300 })).toBe(true)
   end.changed(toEnd)
   expect(toEnd).toHaveBeenCalledOnce()
@@ -315,29 +320,99 @@ test('that a message makes the way to the end longer is no move of the user', ()
 })
 
 test('who moved it back reads on there, however much comes', () => {
-  const { page, comes, moves, goesOn, stays } = phone(true)
-  // By a very slow finger, a point of the screen at a time.
-  for (let n = 0; n < 400; n++) moves(-0.3)
-  expect(page.at).toBeCloseTo(2180)
+  const { page, comes, drags, goesOn, stays } = phone(true)
+  // With a very slow finger, a point of the screen at a time.
+  drags(...Array<number>(480).fill(-0.25))
+  expect(page.at).toBe(2180)
   expect(stays()).toBe(false)
   comes(900)
   goesOn(3000)
-  expect(page.at).toBeCloseTo(2180)
-  // A little nearer to the end is not the end yet, and at the end it stays there again.
-  moves(300)
-  expect(stays()).toBe(false)
-  moves(700)
-  expect(stays()).toBe(true)
+  expect(page.at).toBe(2180)
+  // Nearly the end is not the end yet, and at the end it stays there again.
+  drags(300, 700)
+  expect([page.at, stays()]).toEqual([3180, false])
+  drags(100)
+  expect([page.at, stays()]).toEqual([3200, true])
   comes(200)
   goesOn(200)
   expect(page.at).toBe(3400)
 })
 
+test.each([
+  ['Android', true],
+  ['an iPhone', false],
+])('on %s who goes up with a finger, however little, is left there while more comes', (_name, late) => {
+  for (const by of [2, 12, 40, 59]) {
+    const { page, comes, drags, goesOn, left, stays } = phone(late)
+    // The bot writes, a line each second.
+    const writes = () => {
+      for (let n = 0; n < 4; n++) {
+        comes(24)
+        goesOn(1000)
+      }
+    }
+    writes()
+    expect(page.at).toBe(2396)
+    drags(-by)
+    writes()
+    expect([by, page.at, stays()]).toEqual([by, 2396 - by, false])
+    // Down again, but not to the end.
+    drags(96)
+    writes()
+    expect([by, page.at, stays()]).toEqual([by, 2492 - by, false])
+    // And all the way.
+    drags(900)
+    writes()
+    expect([by, left(), stays()]).toEqual([by, 0, true])
+  }
+})
+
+test('where the phone itself moves a page a little, without a finger on it, nobody has gone up', () => {
+  for (const late of [true, false]) {
+    const { comes, moves, drags, glides, goesOn, left, stays } = phone(late)
+    moves(-50)
+    comes(24)
+    goesOn(200)
+    expect([left(), stays()]).toEqual([0, true])
+    // Also where they had theirs on it, until they asked for the end.
+    drags(-50)
+    expect(stays()).toBe(false)
+    glides()
+    goesOn(1000)
+    moves(-50)
+    expect(stays()).toBe(true)
+    // Who hears the page goes up in larger steps, and a press on the clock of an iPhone leads to its top.
+    moves(-50)
+    expect(stays()).toBe(false)
+  }
+})
+
+test('a way back shows to who reads further up, and only once the end is far enough from there', () => {
+  const { chat, page, comes, drags, goesOn } = phone(true)
+  const isFar = () => chat.isFar(page.all - page.seen)
+  // It is on its way there itself.
+  expect(chat.isFar(5000)).toBe(false)
+  drags(-20)
+  expect(isFar()).toBe(false)
+  comes(39)
+  goesOn(100)
+  expect(isFar()).toBe(false)
+  comes(1)
+  goesOn(100)
+  expect(isFar()).toBe(true)
+  drags(1)
+  expect(isFar()).toBe(false)
+  drags(-500)
+  expect(isFar()).toBe(true)
+  drags(900)
+  expect(isFar()).toBe(false)
+})
+
 test('who reads on where the end was before is left there as well', () => {
-  const { page, comes, moves, goesOn, stays } = phone(true)
+  const { page, comes, drags, goesOn, stays } = phone(true)
   comes(200)
   goesOn(6000)
-  moves(-200)
+  drags(-200)
   expect(stays()).toBe(false)
   comes(900)
   goesOn(200)
@@ -345,17 +420,19 @@ test('who reads on where the end was before is left there as well', () => {
 })
 
 test('who moves it while it is on its way is not pulled along', () => {
-  const { page, comes, frame, moves, goesOn, stays } = phone(true)
+  const { page, comes, frame, drags, goesOn, stays } = phone(true)
   comes(500)
   frame()
-  moves(-10)
+  drags(-10)
   expect(stays()).toBe(false)
   goesOn(6000)
   expect(page.at).toBe(2290)
 })
 
 test('a phone that draws in two steps what the app hears of as one still goes to the end', () => {
-  const { chat } = phone(true)
+  const { chat, drags } = phone(true)
+  // Also once a finger was on it, so that a step back may be one of theirs.
+  drags(-30, 90)
   const toEnd = vi.fn(() => 2800)
   chat.changed(toEnd)
   expect(chat.moved({ all: 2600, seen: SEEN, at: 1900 })).toBe(true)
@@ -364,8 +441,8 @@ test('a phone that draws in two steps what the app hears of as one still goes to
 })
 
 test('what the user writes brings them to the end from wherever they read', () => {
-  const { chat, comes, moves, goesOn, left, stays } = phone(true)
-  moves(-1500)
+  const { chat, comes, drags, goesOn, left, stays } = phone(true)
+  drags(-1500)
   expect(stays()).toBe(false)
   chat.wanted()
   comes(90)

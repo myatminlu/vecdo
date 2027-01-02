@@ -31,7 +31,7 @@ import { BAR } from '@/look/bar-icons'
 import { inBar, projectColour, SIDE, TOUCH, useLook } from '@/look/look'
 import { Card, Line } from '@/parts/card'
 import { Doll } from '@/parts/doll'
-import { quietFor, useEnds } from '@/parts/ends'
+import { EACH_PLACE, useEnds } from '@/parts/ends'
 import { Floor } from '@/parts/floor'
 import { Mark } from '@/parts/mark'
 import { PageName } from '@/parts/page-name'
@@ -140,7 +140,7 @@ function Columns({
       showsHorizontalScrollIndicator={false}
       snapToInterval={wide + GAP}
       decelerationRate="fast"
-      scrollEventThrottle={quietFor(32)}
+      scrollEventThrottle={EACH_PLACE}
       onScroll={moved}
       style={{ marginHorizontal: -SIDE }}
       contentContainerStyle={{ gap: GAP, paddingHorizontal: SIDE }}

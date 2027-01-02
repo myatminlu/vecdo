@@ -13,7 +13,7 @@ import { Card, Line } from '@/parts/card'
 import { DemoTag } from '@/parts/chips'
 import { Composer } from '@/parts/composer'
 import { Doll } from '@/parts/doll'
-import { quietFor, useChatEnd, useEnds } from '@/parts/ends'
+import { EACH_PLACE, useChatEnd, useEnds } from '@/parts/ends'
 import { Floor } from '@/parts/floor'
 import { Mark } from '@/parts/mark'
 import { NO_TITLE, Page } from '@/parts/page'
@@ -250,7 +250,7 @@ export default function TaskPage() {
           setPast(fromTop(nativeEvent) > PAST)
           end.moved(stands(nativeEvent))
         }}
-        scrollEventThrottle={quietFor(64)}
+        scrollEventThrottle={EACH_PLACE}
         contentContainerStyle={{ gap: 18 }}
         floor={
           <Composer

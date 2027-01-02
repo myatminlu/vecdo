@@ -8,7 +8,10 @@ export interface Stands {
 /** Sends a page to its end as the app knows it, and says where that is. `from`: it is only sent on from there, and not back. */
 type ToEnd = (glides: boolean, from?: number) => number
 
-/** Nearer than this is the end. */
+/**
+ * So near its end the user still sees what was said last, and needs no way back there. And where no finger was on it, the
+ * phone itself moved a page back by so little, like for its bars.
+ */
 const NEAR = 60
 /** The app and the phone round a place in their own way, and differ by less than this. */
 const SAME = 1
@@ -22,8 +25,9 @@ const GLIDES = 400
 const TRIES = 5
 
 /**
- * Keeps a chat at its end until the user moves it back. With each message the end is farther away, and the page has yet to
- * go there: that it is not there says nothing of where the user reads.
+ * Keeps a chat at its end until the user moves it back, however little: then nobody moves it but they, as the owner asked on
+ * 2027-01-01. It goes on with its end again once they are there, press what leads there or write something. With each
+ * message the end is farther away, and the page has yet to go there: that it is not there says nothing of where they read.
  *
  * `late`: for Android, where React Native does what a page is told before it draws what has grown. So the page stops where
  * the end was before, and nobody hears of it. It is sent there again until the phone itself says that it has arrived.
@@ -32,6 +36,8 @@ const TRIES = 5
  */
 export function chatEnd(late: boolean, begun = true) {
   let stays = begun
+  /** Whether the user had their finger on it since they last asked for its end. */
+  let byHand = false
   // A page of the iPhone begins above its bars, and until it has moved nobody says where that is.
   let said: Stands = { all: 0, seen: 0, at: late ? 0 : Number.NEGATIVE_INFINITY }
   let again: ReturnType<typeof setTimeout> | undefined
@@ -73,6 +79,7 @@ export function chatEnd(late: boolean, begun = true) {
   /** From now on it stays at its end again. */
   const wanted = (): void => {
     begun = stays = true
+    byHand = false
   }
   return {
     changed,
@@ -94,17 +101,19 @@ export function chatEnd(late: boolean, begun = true) {
       // When something goes, like the keyboard, the end comes nearer, and the page goes back to it: by itself, or because it
       // was sent there, and then maybe before the phone has drawn that.
       const isSent = left <= SAME || sent.some((end) => Math.abs(end - now.at) <= SAME)
-      const isBack = !isSent && said.seen > 0 && said.at - now.at > NOTHING
+      const isBack = !isSent && said.seen > 0 && said.at - now.at > NOTHING && (byHand || left >= NEAR)
       said = now
       if (bySystem) return stays
       if (isBack) rest()
-      if (left < NEAR) stays = begun
+      if (left <= SAME) stays = begun
       else if (isBack) stays = false
       return stays
     },
+    /** Whether the user reads so far above its end, which is there now, that they need a way back. */
+    isFar: (end: number): boolean => !stays && end - said.at >= NEAR,
     /** The user has their finger on it and moves it. Where it glides, they stop it there. */
     begins(): void {
-      begun = true
+      begun = byHand = true
       if (!way) return
       rest()
       stays = false

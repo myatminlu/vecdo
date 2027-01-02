@@ -1,0 +1,72 @@
+appId: dev.vecdo.phone
+name: Who reads further up in the chat, however little, is left there, and at its end it goes on with what comes
+---
+- runFlow: parts/demo.yaml
+- tapOn:
+    id: open-bot
+- extendedWaitUntil:
+    visible:
+      id: say
+    timeout: 30000
+# Two answers first, so that there is more in the chat than the screen shows.
+- tapOn: What is going on\?
+- extendedWaitUntil:
+    visible: (.* working. |Nothing is working now).*
+    timeout: 30000
+- tapOn: What got done today\?
+- extendedWaitUntil:
+    visible: (.* done today. |Nothing is done yet).*
+    timeout: 30000
+# For each wish the bot starts a task, and about twenty seconds later it says by itself that this is ready.
+- runFlow:
+    file: parts/write.yaml
+    env: { FIELD: say, WORDS: Make the front page brighter }
+- tapOn:
+    id: send
+- runFlow: parts/keyboard-down.yaml
+- extendedWaitUntil:
+    visible: .*front page brighter.. I will tell you when it is ready.*
+    timeout: 30000
+# They go to the end with their own finger, as far as the phone lets them. It also takes the keyboard of an iPhone away.
+- swipe:
+    start: 50%, 45%
+    end: 50%, 15%
+    duration: 400
+- extendedWaitUntil:
+    visible: .*front page brighter. is ready.*
+    timeout: 60000
+- assertNotVisible: To the newest
+- takeScreenshot: 12-at-its-end
+- runFlow:
+    file: parts/write.yaml
+    env: { FIELD: say, WORDS: Make the last page brighter }
+- tapOn:
+    id: send
+- runFlow: parts/keyboard-down.yaml
+- swipe:
+    start: 50%, 45%
+    end: 50%, 15%
+    duration: 400
+# Up again, by less than a line or two, and so slowly that the page does not go on by itself.
+- swipe:
+    start: 50%, 40%
+    end: 50%, 45%
+    duration: 1200
+# A computer may be so slow that this was ready before, and then nothing comes any more.
+- runFlow:
+    when:
+      notVisible: .*last page brighter. is ready.*
+    commands:
+      - extendedWaitUntil:
+          visible: To the newest
+          timeout: 60000
+      - takeScreenshot: 12-left-there
+      - tapOn: To the newest
+      - extendedWaitUntil:
+          notVisible: To the newest
+          timeout: 15000
+      - extendedWaitUntil:
+          visible: .*last page brighter. is ready.*
+          timeout: 60000
+      - assertNotVisible: To the newest
+      - takeScreenshot: 12-at-its-end-again

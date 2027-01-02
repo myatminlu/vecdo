@@ -20,10 +20,10 @@ export function useBars(): { top: number; bottom: number } {
 export const FIRST = 8
 
 /**
- * For how long a page that moves may say nothing of it, in milliseconds. Android leaves out for good what comes sooner, and
- * that may be where the page stops. So there it says all of it.
+ * With this as its `scrollEventThrottle` a page that moves says each place where it is. With a longer one both phones leave
+ * out for good what comes sooner, and that may be where it stops.
  */
-export const quietFor = (most: number): number => (IOS ? most : 16)
+export const EACH_PLACE = 16
 
 /**
  * Moves a page to its top, its end and a place in it, and says how far it is from them. What a scroll view of the iPhone
@@ -44,16 +44,18 @@ export function useEnds(onGrown?: () => void) {
       onGrown?.()
     },
   } satisfies Omit<PageProps, 'children'>
+  /** Where the end is, as far as the app knows how high the page is. */
+  const endIs = (): number => Math.max(-top, heights.current.all - heights.current.seen + bottom)
   return {
     moves,
+    endIs,
     toTop: () => page.current?.scrollTo({ y: -top, animated: true }),
     /** So that what begins there is the first that is seen. */
     toPlace: (y: number) => page.current?.scrollTo({ y: y - FIRST - top, animated: true }),
-    /** Says where the end is, as far as the app knows how high the page is. `from`: it is only sent on from there, and not back. */
+    /** Says where that is. `from`: it is only sent on from there, and not back. */
     toEnd(glides: boolean, from = Number.NEGATIVE_INFINITY): number {
-      const { all, seen } = heights.current
-      const y = Math.max(-top, all - seen + bottom)
-      if (seen > 0 && y > from) page.current?.scrollTo({ y, animated: glides })
+      const y = endIs()
+      if (heights.current.seen > 0 && y > from) page.current?.scrollTo({ y, animated: glides })
       return y
     },
     fromTop: ({ contentOffset }: NativeScrollEvent) => contentOffset.y + top,
@@ -85,8 +87,12 @@ export function useStaysAtEnd() {
   const end = useChatEnd()
   const moved = useRef({ byHand: false, settled: 0 })
   const [below, setBelow] = useState(false)
-  const { moves, toEnd, stands } = useEnds(() => stay())
-  const stay = () => end.changed(() => toEnd(false))
+  const { moves, endIs, toEnd, stands } = useEnds(() => stay())
+  const look = () => setBelow(end.isFar(endIs()))
+  const stay = () => {
+    end.changed(() => toEnd(false))
+    look()
+  }
   const settle = useEffectEvent(() => {
     moved.current = { byHand: false, settled: ticks() + SETTLES }
     stay()
@@ -112,11 +118,12 @@ export function useStaysAtEnd() {
       },
       onScroll({ nativeEvent }: NativeSyntheticEvent<NativeScrollEvent>) {
         const { byHand, settled } = moved.current
-        setBelow(!end.moved(stands(nativeEvent), IOS && !byHand && (!focused || ticks() < settled)))
+        end.moved(stands(nativeEvent), IOS && !byHand && (!focused || ticks() < settled))
+        look()
       },
-      scrollEventThrottle: quietFor(64),
+      scrollEventThrottle: EACH_PLACE,
     } satisfies Omit<PageProps, 'children'>,
-    /** Whether something newer stands below what the user reads. */
+    /** Whether the user reads further up, and what was said last stands below that. */
     below,
     toEnd: () => end.glides(toEnd),
     /** From now on it stands at its end again. */
