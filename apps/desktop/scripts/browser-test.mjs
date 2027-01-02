@@ -79,9 +79,12 @@ const ORDER = `<!doctype html><title>Order</title>
 <ul role="listbox"><li role="option" tabindex="0" onclick="window.colour = 'Red'">Red</li></ul>
 <div id="note" contenteditable="true" aria-label="Note"></div>
 <button onclick="first.remove()">Next</button><button onclick="window.menu = true">Menu</button><a href="/long">Long</a>
+<canvas style="position: absolute; left: 10px; top: 300px; touch-action: none" width="200" height="100"></canvas>
 <script>window.keys = ''
 addEventListener('keydown', ({ key }) => (window.keys += key))
-note.addEventListener('beforeinput', (event) => { event.preventDefault(); window.noted = event.data })</script>`
+note.addEventListener('beforeinput', (event) => { event.preventDefault(); window.noted = event.data })
+window.drawn = 0
+document.querySelector('canvas').addEventListener('pointermove', () => window.drawn++)</script>`
 
 /** A page of an agent that wants the keys, as the chat and the panel show it in a frame. */
 const WANTS_KEYS = `<!doctype html><body style="margin: 0"><input id="field" style="width: 100%; height: 100px">
@@ -173,7 +176,7 @@ function colours(reply) {
 /** Waits until something is so, which takes longer while the computer is busy. */
 async function until(isSo, timeoutMs = 15_000) {
   const end = Date.now() + timeoutMs
-  while (!isSo() && Date.now() < end) await wait(50)
+  while (!(await isSo()) && Date.now() < end) await wait(50)
   return isSo()
 }
 
@@ -586,7 +589,7 @@ async function frames(base) {
 async function rests(window, base) {
   const { Browsers } = await import('../src/main/browser.ts')
   const { runForAgent } = await import('../src/main/agent-browser.ts')
-  const REST = 1_500
+  const REST = 2_500
   const heard = []
   const browsers = new Browsers(listening(window, heard), { restMs: REST, restLookMs: 250 })
   const agent = (tab, command) => runForAgent(browsers, tab, command)
@@ -616,6 +619,19 @@ async function rests(window, base) {
   await agent('filled', { action: 'run', script: "document.querySelector('input').value = 'Aye'" })
   await order('opened', ['Menu'])
   await agent('opened', { action: 'run', script: "document.querySelector('input').value" })
+  // The user signs with a finger, as on a Windows with a touch screen, and scrolls another page with one.
+  const finger = async (tab, y) => {
+    const touch = (type, ...at) =>
+      browsers.existing(tab).debugger.sendCommand('Input.dispatchTouchEvent', { type, touchPoints: at })
+    await touch('touchStart', { x: 50, y })
+    for (const step of [1, 2, 3, 4, 5]) await touch('touchMove', { x: 50 + step * 4, y: y - step * 15 })
+    await touch('touchEnd')
+  }
+  await order('signed')
+  await finger('signed', 390)
+  await agent('scrolled', { action: 'open', url: `${base}/long` })
+  await wait(300)
+  await finger('scrolled', 500)
   await order('went', ['Name', 'Aye'], ['Long'])
 
   // The user presses it, as above.
@@ -629,18 +645,20 @@ async function rests(window, base) {
 
   browsers.go('read', `${base}/red`)
   await waitForTitle(browsers, 'read', 'Red')
-  for (const tab of ['read', 'unsaved']) browsers.go(tab, `${base}/long${tab === 'read' ? '' : '/unsaved'}`)
+  browsers.go('read', `${base}/long`)
+  await until(async () => (await inPage('read', 'scrollTo(0, 3000); scrollY')) === 3000)
+  browsers.go('unsaved', `${base}/long/unsaved`)
   await agent('agent', { action: 'open', url: `${base}/long` })
   await agent('typed', { action: 'open', url: `${base}/long` })
   const field = (await agent('typed', { action: 'look' })).text.match(/\[?(e\d+)\]?[^\n]*/)?.[1]
   const typed = await agent('typed', { action: 'type', ref: field, text: 'Not sent yet', submit: false })
   check('an agent writes in a page', typed.ok && (await inPage('typed', 'field.value')) === 'Not sent yet', typed.error)
   browsers.place(null, null)
-  await wait(400)
-  await inPage('read', 'scrollTo(0, 3000)')
-  await wait(REST + 1_500)
 
-  check('a page that nobody uses gives its program back', program('read') === 0 && program('agent') === 0)
+  const isOver = await until(() => program('read') === 0 && program('agent') === 0)
+  check('a page that nobody uses gives its program back', isOver, `${program('read')} and ${program('agent')}`)
+  // The last one in which something was done was looked at after these.
+  await wait(REST)
   const state = browsers.state('read')
   check(
     'and keeps its tab, its address and its history, without a word of a problem',
@@ -656,6 +674,7 @@ async function rests(window, base) {
     ['one whose own editor took what an agent wrote', 'noted', 'window.noted', 'Ring twice'],
     ['one that took a key of an agent', 'pressed', 'window.keys', 'b'],
     ['one that a script of an agent filled in', 'filled', "document.querySelector('input').value", 'Aye'],
+    ['one in which a finger drew', 'signed', 'String(window.drawn > 1)', 'true'],
   ]) {
     const stands = program(tab) > 0 ? await inPage(tab, script) : 'its program has ended'
     check(`${what} stays`, stands === kept, stands)
@@ -668,6 +687,7 @@ async function rests(window, base) {
   browsers.close(signIn)
   check('until that is closed', await until(() => program('asks') === 0))
   check('one in which only a menu was opened rests', program('opened') === 0)
+  check('and one that a finger only scrolled', program('scrolled') === 0)
   const went = browsers.state('went')
   check(
     'and so does one that came after the one in which something was written',
@@ -676,20 +696,23 @@ async function rests(window, base) {
   )
 
   browsers.place('read', PANEL)
-  await waitForTitle(browsers, 'read', 'Long')
-  await wait(900)
-  const back = await inPage('read', '[scrollY, sessionStorage.visits, innerWidth].join()')
-  check('it comes back in the panel, where it was scrolled to, with what it kept', back === '3000,2,500', back)
+  await until(() => program('read') > 0 && !browsers.state('read').loading)
+  const now = () => inPage('read', '[scrollY, sessionStorage.visits, innerWidth].join()')
+  const isBack = await until(async () => (await now()) === '3000,2,500')
+  check('it comes back in the panel, where it was scrolled to, with what it kept', isBack, await now())
   browsers.act('read', 'back')
   check('and goes back to the page before it', await waitForTitle(browsers, 'read', 'Red'))
   browsers.place(null, null)
 
-  const look = await agent('agent', { action: 'look' })
-  check('its agent hears that it loaded again', look.ok && /loaded again just now/.test(look.text), look.error)
+  const shown = await agent('agent', { action: 'screenshot' })
+  check('its agent hears that it loaded again', shown.ok && /so it loaded again/.test(shown.text), shown.error)
   const own = await inPage('agent', "innerWidth + 'x' + innerHeight")
   check('and has it at the size of a laptop', own === '1280x800', own)
   const again = await agent('agent', { action: 'look' })
-  check('once', again.ok && !/loaded again just now/.test(again.text), again.error)
+  check('once', again.ok && !/so it loaded again/.test(again.text), again.error)
+  const gone = await agent('opened', { action: 'click', ref: 'e1' })
+  const isTold = !gone.ok && /so it loaded again.*\n\nThere is no such element/.test(gone.error)
+  check('also when what it wants to press is not there any more', isTold, gone.error)
   browsers.closeAll()
 }
 

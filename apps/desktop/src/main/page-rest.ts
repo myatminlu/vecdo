@@ -1,4 +1,4 @@
-import { net, type WebContents, type WebFrameMain } from 'electron'
+import { type InputEvent, type MouseInputEvent, net, type WebContents, type WebFrameMain } from 'electron'
 import { isLocal, opensInBrowser, type PressedKey } from '../shared/browser.ts'
 
 // A page of the browser that nobody uses rests: Vecdo ends its program and keeps its tab, its address, its history and
@@ -18,7 +18,7 @@ export const REST_MS = 4 * 60 * 60_000
 /** How often Vecdo looks which pages may rest. */
 export const REST_LOOK_MS = 5 * 60_000
 /** How far the mouse goes, held down, until it drew or moved something. A click moves a little too. */
-export const DREW_PX = 8
+const DREW_PX = 8
 
 /** A page that rests, or is about to, and where it comes back to. */
 export interface Rest {
@@ -52,6 +52,40 @@ const WRITES = new Set(['Backspace', 'Delete', 'Dead', 'Process', 'Compose', 'Un
 export function mayWrite({ key, meta, control, alt }: PressedKey): boolean {
   if ((meta || control) && !alt) return ['v', 'x', 'z', 'y'].includes(key.toLowerCase())
   return WRITES.has(key) || (key !== ' ' && [...key].length === 1)
+}
+
+/**
+ * Tells of each event of a page, also in a frame of it, whether somebody has drawn or moved something there by now: with
+ * the mouse held down, or with a finger, which Chromium gives to the page unless it scrolls with it.
+ */
+export function drawing(): (input: InputEvent) => boolean {
+  let held: { x: number; y: number } | null = null
+  let finger: 'rests' | 'moves' | 'scrolls' = 'rests'
+  return (input) => {
+    switch (input.type) {
+      case 'mouseDown':
+        held = input as MouseInputEvent
+        return false
+      case 'mouseMove': {
+        const { x, y, modifiers = [] } = input as MouseInputEvent
+        if (!modifiers.includes('leftbuttondown')) held = null
+        return held !== null && Math.hypot(x - held.x, y - held.y) > DREW_PX
+      }
+      case 'touchStart':
+        finger = 'rests'
+        return false
+      case 'touchMove':
+        if (finger === 'rests') finger = 'moves'
+        return false
+      case 'touchScrollStarted':
+        finger = 'scrolls'
+        return false
+      case 'touchEnd':
+        return finger === 'moves'
+      default:
+        return false
+    }
+  }
 }
 
 /**

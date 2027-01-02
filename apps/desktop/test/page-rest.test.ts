@@ -27,6 +27,8 @@ const fake = await vi.hoisted(async () => {
     loses: unknown = false
     /** What it says of the field into which an agent wants to type. */
     field: unknown = { ready: true }
+    /** What it says of an element that an agent names. */
+    point: unknown = ''
     frames: { osProcessId: number; frameTreeNodeId: number }[] = []
     /** The frame that opened it, while that is there and the two can talk to each other. */
     opener: { frameTreeNodeId: number } | null = null
@@ -74,6 +76,7 @@ const fake = await vi.hoisted(async () => {
       if (code.includes('hasBeenActive')) return typeof this.says === 'function' ? this.says() : this.says
       if (code.includes('initEvent')) return typeof this.loses === 'function' ? this.loses() : this.loses
       if (code.includes('not a field to type into')) return this.field
+      if (code.includes('const about = (element)')) return this.point
       return ''
     }
     async executeJavaScript(code: string) {
@@ -269,12 +272,49 @@ test('its agent finds the page loaded again, and hears that what was open in it 
   await pass(5 * HOUR)
   const look = runForAgent(browsers, 'shop', { action: 'look' })
   await pass(MINUTE)
-  expect(await look).toMatchObject({ ok: true, url: SHOP, text: expect.stringContaining('it loaded again just now') })
+  expect(await look).toMatchObject({ ok: true, url: SHOP, text: expect.stringContaining('so it loaded again') })
   expect(page.loads).toHaveLength(2)
   // Only once: the next answer is about the page alone.
   const next = runForAgent(browsers, 'shop', { action: 'look' })
   await pass(MINUTE)
   expect(await next).toMatchObject({ ok: true, text: '' })
+})
+
+test.each<[string, BrowserCommand, string]>([
+  ['a script gives its result', { action: 'run', script: 'its own' }, 'null'],
+  ['a click finds its element no more', { action: 'click', ref: 'e1' }, 'There is no such element'],
+  ['what the engine asks before a click finds it no more', { action: 'about', ref: 'e1' }, 'There is no such element'],
+])('its agent hears it also when %s', async (_what, command, answer) => {
+  const page = open('shop')
+  page.point = { missing: true }
+  await pass(5 * HOUR)
+  const reply = runForAgent(browsers, 'shop', command)
+  await pass(MINUTE)
+  const said = await reply
+  expect(said.ok ? said.text : said.error).toMatch(new RegExp(`so it loaded again.*\n\n${answer}`))
+})
+
+test('its agent hears it with what it reads itself, also when the user looked at the page first', async () => {
+  const page = open('shop')
+  page.point = { about: '{}' }
+  await pass(5 * HOUR)
+  browsers.place('shop', PANEL)
+  browsers.place(null, null)
+  // These two only the engine reads.
+  expect(await runForAgent(browsers, 'shop', { action: 'where' })).toMatchObject({ text: '' })
+  const about = runForAgent(browsers, 'shop', { action: 'about', ref: 'e1' })
+  await pass(MINUTE)
+  expect(await about).toMatchObject({ ok: true, text: '{}' })
+  const logs = runForAgent(browsers, 'shop', { action: 'logs' })
+  await pass(MINUTE)
+  expect(await logs).toMatchObject({ ok: true, text: expect.stringContaining('so it loaded again') })
+  // Where the user went to another address meanwhile, nothing of it is left to tell.
+  await pass(5 * HOUR)
+  browsers.place('shop', PANEL)
+  browsers.go('shop', 'http://localhost:3000/cart')
+  const look = runForAgent(browsers, 'shop', { action: 'look' })
+  await pass(MINUTE)
+  expect(await look).toMatchObject({ ok: true, url: 'http://localhost:3000/cart', text: '' })
 })
 
 test('to ask where the page is, or what its console said, loads nothing', async () => {
@@ -304,6 +344,10 @@ const key = (press: Record<string, unknown>) => [
   { preventDefault() {} },
   { type: 'keyDown', code: '', meta: false, control: false, shift: false, alt: false, ...press },
 ]
+/** A finger comes down in the page, and then this. */
+const touches = (page: Page, ...then: string[]) => {
+  for (const type of ['touchStart', ...then]) page.emit('input-event', {}, { type })
+}
 const STAYS: [string, (page: Page) => void][] = [
   ['the panel shows it', () => browsers.place('shop', PANEL)],
   ['a menu covers it in the panel', () => browsers.place('shop', null)],
@@ -317,6 +361,13 @@ const STAYS: [string, (page: Page) => void][] = [
     (page) => {
       page.emit('input-event', {}, { type: 'mouseDown', x: 10, y: 10, modifiers: ['leftbuttondown'] })
       page.emit('input-event', {}, { type: 'mouseMove', x: 30, y: 10, modifiers: ['leftbuttondown'] })
+    },
+  ],
+  [
+    'the user scrolled in it with a finger, and then drew with one',
+    (page) => {
+      touches(page, 'touchMove', 'touchScrollStarted', 'touchMove', 'touchEnd')
+      touches(page, 'touchMove', 'touchMove', 'touchEnd')
     },
   ],
   ['something was typed or chosen in it', (page) => (page.says = { pressed: true, holds: true, x: 0, y: 0 })],
@@ -334,6 +385,14 @@ const STAYS: [string, (page: Page) => void][] = [
     (page) => {
       page.loading = true
       page.emit('input-event', {}, { type: 'mouseDown', x: 10, y: 10, modifiers: ['leftbuttondown'] })
+      page.loading = false
+    },
+  ],
+  [
+    'a finger pressed something in it before it had loaded',
+    (page) => {
+      page.loading = true
+      touches(page, 'touchEnd', 'gestureTap')
       page.loading = false
     },
   ],
@@ -395,8 +454,13 @@ test('once the window of a sign-in is closed, the page that opened it rests, and
   expect(ended).toEqual([program, 1_000 + site.id])
 })
 
-test('a click, and keys with which somebody reads, do not hold a page', async () => {
+test('a click, and a finger or keys with which somebody reads, do not hold a page', async () => {
   const page = open('shop')
+  touches(page, 'touchEnd', 'gestureTap')
+  // Chromium says that it scrolls once the finger has moved a little, and the page hears of it until the end.
+  touches(page, 'touchMove', 'touchScrollStarted', 'touchMove', 'touchMove', 'touchEnd')
+  touches(page, 'touchMove', 'touchCancel')
+  touches(page, 'touchEnd', 'gestureTap')
   page.emit('input-event', {}, { type: 'mouseDown', x: 10, y: 10, modifiers: ['leftbuttondown'] })
   page.emit('input-event', {}, { type: 'mouseMove', x: 13, y: 12, modifiers: ['leftbuttondown'] })
   page.emit('input-event', {}, { type: 'mouseMove', x: 300, y: 300 })

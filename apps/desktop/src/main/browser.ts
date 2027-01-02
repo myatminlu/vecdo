@@ -7,7 +7,6 @@ import {
   type HandlerDetails,
   Menu,
   type MenuItemConstructorOptions,
-  type MouseInputEvent,
   type NativeImage,
   nativeImage,
   session,
@@ -36,7 +35,7 @@ import {
 } from '../shared/browser.ts'
 import {
   couldRest,
-  DREW_PX,
+  drawing,
   mayWrite,
   othersNeed,
   REST_LOOK_MS,
@@ -251,6 +250,8 @@ export class Browsers {
   readonly #settleMs: number
   /** The pages whose program Vecdo ended, or ends now, until somebody uses them again. */
   readonly #resting = new Map<string, Rest>()
+  /** The pages that loaded again after they rested, until their agents hear it. */
+  readonly #cameBack = new Set<string>()
   /** When somebody used each page last: looked at it, opened an address in it, or its agent did something in it. */
   readonly #usedAt = new Map<string, number>()
   /** The clock of `#usedAt`, which stands still while the computer sleeps, and when it was looked at last. */
@@ -339,10 +340,7 @@ export class Browsers {
     this.#loads(tab, () => void webContents.loadURL(url).catch(() => {}))
   }
 
-  /**
-   * Somebody uses a page. One that rests loads again, where it was scrolled to: `true` says so, so that an agent waits
-   * for it and knows that what was open in it is gone.
-   */
+  /** Somebody uses a page. One that rests loads again, where it was scrolled to: `true` says so, so that an agent waits. */
   wake(tab: string): boolean {
     const rest = this.#resting.get(tab)
     const contents = this.existing(tab)
@@ -357,7 +355,13 @@ export class Browsers {
       })
       contents.reload()
     })
+    this.#cameBack.add(tab)
     return true
+  }
+
+  /** Whether a page rested and loaded again since its agent used it last. It is said once, for the agent. */
+  cameBack(tab: string): boolean {
+    return this.#cameBack.delete(tab)
   }
 
   /** An agent types, chooses or presses a key in a page, which holds that like what the user writes there. */
@@ -373,6 +377,7 @@ export class Browsers {
   /** Loads something into a page that somebody uses. One whose program is just ending, to rest, takes it after that. */
   #loads(tab: string, load: () => void): void {
     this.#usedAt.set(tab, this.#now())
+    this.#cameBack.delete(tab)
     const rest = this.#resting.get(tab)
     const now = () => {
       this.#resting.delete(tab)
@@ -728,6 +733,7 @@ export class Browsers {
     this.#logs.delete(tab)
     for (const pages of [this.#driven, this.#emulated, this.#unsure, this.#blankFirst, this.#covered]) pages.delete(tab)
     for (const pages of [this.#resting, this.#usedAt, this.#holding, this.#sent, this.#coming]) pages.delete(tab)
+    this.#cameBack.delete(tab)
     this.#fitting.delete(tab)
     clearTimeout(this.#settling.get(tab))
     this.#settling.delete(tab)
@@ -853,17 +859,12 @@ export class Browsers {
       const watches = [{ code: escapeWatchScript() }, { code: typedWatchScript() }]
       void contents.executeJavaScriptInIsolatedWorld(AGENT_WORLD, watches).catch(() => {})
     })
-    // What the user draws or moves with the mouse held down counts as written too, also in a frame of the page. So does
-    // each press while the page loads, because nothing hears yet what it chose there.
-    let held: { x: number; y: number } | null = null
+    // What the user draws counts as written too, and so does each press while the page loads, because nothing hears yet
+    // what it chose there.
+    const draws = drawing()
     contents.on('input-event', (_event, input) => {
-      if (input.type !== 'mouseDown' && input.type !== 'mouseMove') return
-      const { x, y, modifiers = [] } = input as MouseInputEvent
-      if (input.type === 'mouseDown') {
-        held = { x, y }
-        if (contents.isLoading()) this.#holding.add(tab)
-      } else if (!modifiers.includes('leftbuttondown')) held = null
-      else if (held && Math.hypot(x - held.x, y - held.y) > DREW_PX) this.#holding.add(tab)
+      const isPress = input.type === 'mouseDown' || input.type === 'gestureTap'
+      if (draws(input) || (isPress && contents.isLoading())) this.#holding.add(tab)
     })
     contents.on('before-input-event', (event, input) => {
       const press = {

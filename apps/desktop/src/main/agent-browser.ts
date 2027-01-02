@@ -108,26 +108,31 @@ const CHANGED =
 const takenBy = (other: string) =>
   `Nothing was clicked: "${other}" would get the click there, and not this element. Click that one, or close what is in the way first.`
 const AGAIN =
-  'Nobody had used this page for a long time, so it loaded again just now: what was open in it, or changed by a script, is not any more.'
+  'Nobody had used this page for a long time, so it loaded again since you used it last: what was open in it, or changed by a script, is not any more, and its elements have other names.'
 const CLOSED = 'The user closed the browser of this task. Open the page again with browser_open when you need it.'
 
 /** What may press something in the page, and so open another one. */
 const PRESSES: ReadonlySet<BrowserCommand['action']> = new Set(['click', 'type', 'press', 'run'])
 
-/** Does what an agent asked in the page of `tab`, and answers with the page after it. */
-export function runForAgent(browsers: Browsers, tab: string, command: BrowserCommand): Promise<BrowserReply> {
+/**
+ * Does what an agent asked in the page of `tab`, and answers with the page after it. With the first answer that the agent
+ * reads of a page that rested since (page-rest.ts) it hears that this one loaded again, also when the user woke it.
+ */
+export async function runForAgent(browsers: Browsers, tab: string, command: BrowserCommand): Promise<BrowserReply> {
   const work = () => does(browsers, tab, command)
-  return PRESSES.has(command.action) ? browsers.pressedByAgent(tab, work) : work()
+  const reply = await (PRESSES.has(command.action) ? browsers.pressedByAgent(tab, work) : work())
+  const isForEngine = reply.ok && (command.action === 'where' || command.action === 'about')
+  if (isForEngine || !browsers.cameBack(tab)) return reply
+  if (!reply.ok) return failure(`${AGAIN}\n\n${reply.error}`)
+  return { ...reply, text: [AGAIN, reply.text].filter(Boolean).join('\n\n') }
 }
 
 async function does(browsers: Browsers, tab: string, command: BrowserCommand): Promise<BrowserReply> {
   const reply = async (said: string, contents: WebContents, look = true): Promise<BrowserReply> => {
     const page = look ? await lookAt(contents) : ''
-    const text = [look ? again : '', said, page].filter(Boolean).join('\n\n')
+    const text = [said, page].filter(Boolean).join('\n\n')
     return { ok: true, url: contents.getURL(), title: contents.getTitle(), text, picture: null }
   }
-  /** What the agent hears with the page when that rested until now and loaded again for it (page-rest.ts). */
-  let again = ''
   if (command.action === 'where') {
     const contents = browsers.existing(tab)
     return { ok: true, url: contents?.getURL() ?? '', title: contents?.getTitle() ?? '', text: '', picture: null }
@@ -152,7 +157,6 @@ async function does(browsers: Browsers, tab: string, command: BrowserCommand): P
   }
   // What the console said the app keeps itself. For all else a page that rests loads again first.
   if (command.action !== 'logs' && browsers.wake(tab)) {
-    again = AGAIN
     await wait(150)
     await loaded(contents)
     const problem = browsers.problem(tab)
