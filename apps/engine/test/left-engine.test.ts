@@ -325,6 +325,31 @@ onUnix(
 )
 
 onUnix(
+  'before the folder of a task is deleted too, and what it left elsewhere ends later, once nobody uses it',
+  async () => {
+    const elsewhere = temporaryFolder()
+    const { client, server } = await setup(
+      (input) => {
+        leavesServer(input)
+        leavesServer({ ...input, cwd: elsewhere })
+      },
+      // Not by the clock where macOS says nothing of connections, so that one is looked at only where it does.
+      { times: { restMs: 3_600_000 } },
+    )
+    const { workspace, say } = await chatOf(client)
+    await say('Start them')
+    const [inIt, other] = [await server(workspace.path), await server(elsewhere)]
+    await client.request('workspace.delete', { id: workspace.id })
+    expect(isAlive(inIt.id)).toBe(false)
+    expect(existsSync(workspace.path)).toBe(false)
+    expect(isAlive(other.id)).toBe(true)
+    if ((await markEyes()?.ended()) === null) return
+    await vi.waitFor(() => expect(isAlive(other.id)).toBe(false), GONE)
+  },
+  90_000,
+)
+
+onUnix(
   '`vecdo quit` ends what nobody uses, and never what its agent was told to keep',
   async () => {
     const made = await setup(

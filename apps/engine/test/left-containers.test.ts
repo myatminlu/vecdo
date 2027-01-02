@@ -267,7 +267,10 @@ test('somebody who is connected, a docker command and a shell in it keep it, and
     await pass(2 * HOUR)
     expect(containers.done).toEqual([])
   }
+  // It may have been used until now.
   containers.command = false
+  await pass(25 * MINUTE)
+  expect(containers.done).toEqual([])
   made.execs.push('a-shell')
   await pass(2 * HOUR)
   expect(containers.done).toEqual([])

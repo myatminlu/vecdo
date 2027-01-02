@@ -151,10 +151,9 @@ const isBusy = ({ cores }: Left) => (cores ?? 0) >= BUSY
 
 /** What else of the project of a database is left and may ask it: what serves something else, and what is at work. */
 function askersOf(base: Left, projects: ReadonlyMap<Left, string>): Left[] {
-  const mayAsk = (one: Left) => one !== base && one.asks && (one.ports.length > 0 || isBusy(one))
-  return base.isBase
-    ? [...projects.keys()].filter((one) => mayAsk(one) && projects.get(one) === projects.get(base))
-    : []
+  const isAsker = (one: Left) => one !== base && one.asks && (one.ports.length > 0 || isBusy(one))
+  const isOfIts = (one: Left) => projects.get(one) === projects.get(base)
+  return base.isBase ? [...projects.keys()].filter((one) => isAsker(one) && isOfIts(one)) : []
 }
 
 /** Those of them that nobody uses, or may ask, but others of them. */
@@ -285,10 +284,8 @@ export class LeftBehind {
   /** For the next look, and before it for where connections ended. */
   #setTimer(): void {
     const now = this.#now()
-    const next = this.#watches ? Math.min(this.#lookAt, now + this.#times.watchMs) : this.#lookAt
-    if (this.#closed || !this.#programs || next === Number.POSITIVE_INFINITY) return
-    // None lies further ahead, unless the clock of the computer was put back.
-    const at = Math.min(next, now + this.#mostMs)
+    const at = this.#watches ? Math.min(this.#lookAt, now + this.#times.watchMs) : this.#lookAt
+    if (this.#closed || !this.#programs || at === Number.POSITIVE_INFINITY) return
     if (this.#timer && this.#wakeAt <= at) return
     if (this.#timer) clearTimeout(this.#timer)
     this.#wakeAt = at
@@ -302,14 +299,11 @@ export class LeftBehind {
     this.#timer.unref()
   }
 
-  get #mostMs(): number {
-    return Math.max(this.#times.firstMs, this.#times.everyMs)
-  }
-
   async #wake(): Promise<void> {
     if (this.#watches) await this.#watch()
     const inMs = this.#lookAt - this.#now()
-    if (inMs <= 0 || (inMs > this.#mostMs && this.#lookAt !== Number.POSITIVE_INFINITY)) await this.look()
+    // No look is planned further ahead than these, unless the clock of the computer was put back since.
+    if (inMs <= 0 || inMs > Math.max(this.#times.firstMs, this.#times.everyMs)) await this.look()
   }
 
   /** Whose port somebody was connected to until a moment ago is used. */
@@ -355,21 +349,22 @@ export class LeftBehind {
     if (found.all)
       for (const key of this.#clocks.keys()) if (!judged.some(({ left }) => left.key === key)) this.#clocks.delete(key)
     for (const one of judged) this.#tellStays(one)
-    const planned = this.#going(judged)
-    if (planned.length > 0) {
-      // Once more, because the first look is old by now, like when somebody connected meanwhile.
+    if (this.#going(judged).length > 0) {
+      // Once more, because the first look is old by now, like when somebody connected meanwhile. What only this one finds
+      // has a clock that begins now.
       const again = await this.#found()
       if (this.#closed) return
-      await this.#end(this.#going(this.#judge(again, isShort), { of: planned }))
+      await this.#end(this.#going(this.#judge(again, isShort)))
     }
     const open = judged.filter((one) => !isOver(one))
     this.#watches = open.length > 0 || (!found.all && this.#clocks.size > 0)
     if (!this.#watches && found.all) return
     const now = this.#now()
     const due = open.map(({ dueAt }) => dueAt - now).filter((ms) => ms > 0)
+    const { firstMs, everyMs } = this.#times
     // Only a second look says how busy something is.
-    const isSoon = isShort || open.some(({ left }) => left.cores === null)
-    this.#plan(isSoon ? this.#times.firstMs : Math.max(this.#times.firstMs, Math.min(this.#times.everyMs, ...due)))
+    const isSoon = open.some(({ left }) => left.cores === null)
+    this.#plan(isSoon ? firstMs : Math.max(firstMs, Math.min(everyMs, ...due)))
   }
 
   async #found(more: readonly LeftSource[] = this.#more): Promise<Look> {
@@ -532,21 +527,12 @@ export class LeftBehind {
     return chat ? this.#store.findWorkspace(chat.workspaceId) : this.#store.deletedTaskOf(chatId)
   }
 
-  /**
-   * Those whose time is over, and of which it is known that they are not at work. `now`: whatever the clock says. `of`:
-   * none but these.
-   */
-  #going(judged: readonly Judged[], { now = false, of }: { now?: boolean; of?: readonly Judged[] } = {}): Judged[] {
+  /** Those whose time is over, and of which it is known that they are not at work. `now`: whatever the clock says. */
+  #going(judged: readonly Judged[], now = false): Judged[] {
     const at = this.#now()
-    const keys = of && new Set(of.map(({ left }) => left.key))
     const over = judged.filter(
       ({ left, stays, rests, clock, dueAt }) =>
-        stays === null &&
-        left.cores !== null &&
-        rests &&
-        !clock.failed &&
-        (now || dueAt <= at) &&
-        (!keys || keys.has(left.key)),
+        stays === null && left.cores !== null && rests && !clock.failed && (now || dueAt <= at),
     )
     const isNamed = this.#named(over.map(({ left }) => left))
     for (const { left, clock } of over) if (isNamed.has(left)) Object.assign(clock, { named: true, since: at })
@@ -780,7 +766,7 @@ export class LeftBehind {
       const look = async () => this.#judge(await this.#found(), false)
       if ((await look()).length === 0) return
       await this.#wait(GAP_MS)
-      await this.#end(this.#going(await look(), { now: true }), 'because Vecdo ended')
+      await this.#end(this.#going(await look(), true), 'because Vecdo ended')
     } catch (error) {
       console.error('What tasks left running could not be stopped', error)
     }

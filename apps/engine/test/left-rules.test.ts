@@ -5,7 +5,7 @@ import {
   isOfProject,
   isShared,
   leftSince,
-  mayAsk,
+  mayNeedData,
   namedIn,
   type Stays,
   type Tree,
@@ -186,7 +186,7 @@ test('what may ask a database without being connected to it at the moment', () =
     const { it, leaves, only } = computer()
     const top = leaves(file, more)
     if (below) leaves(below[0], { parent: top, ...below[1] })
-    return mayAsk(only(), it.seen().around)
+    return mayNeedData(only(), it.seen().around)
   }
   const postgres: [string, Partial<One>] = ['/opt/pg/bin/postgres', { listens: [5433] }]
   expect(of('/opt/homebrew/bin/node', { listens: [5173] })).toBe(true)

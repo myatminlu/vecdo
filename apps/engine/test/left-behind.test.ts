@@ -580,6 +580,20 @@ test('another task that works now and names its port keeps it', async () => {
   await pass(12 * MINUTE)
   expect(computer.done).toEqual([`SIGTERM ${server}`])
 
+  // Nobody knows until when it used it, also where it ended right after that was seen first.
+  const once = left()
+  const short = once.add('The tests')
+  once.make()
+  once.task.ends()
+  short.begin()
+  short.say({ type: 'text.delta', text: 'I look at http://localhost:5173' })
+  await once.pass(33 * MINUTE)
+  short.ends()
+  await once.pass(25 * MINUTE)
+  expect(once.computer.done).toEqual([])
+  await once.pass(12 * MINUTE)
+  expect(once.computer.done).toEqual([`SIGTERM ${once.server}`])
+
   // Not for a longer number that only has this one in it.
 
   const beside = left()
@@ -785,6 +799,15 @@ test('a database stays for what was to be kept, for what is at work, and for a s
     expect(computer.done).not.toContain(`SIGTERM ${database}`)
     expect(computer.all.has(database)).toBe(true)
   }
+  // Also for a server to be kept that has a database of its own beside it.
+  const both = left(setup(), { keep: true })
+  both.task.leaves(POSTGRES, { parent: both.server, listens: [5434], keep: true })
+  const beside = both.task.leaves(POSTGRES, { listens: [5433] })
+  both.make()
+  both.task.ends()
+  await both.pass(6 * HOUR)
+  expect(both.computer.done).toEqual([])
+  expect(both.computer.all.has(beside)).toBe(true)
   // But not for what nobody can connect to and that is not at work, like one that waits for changes of files.
   const { computer, task, server, make, pass } = left(setup(), { listens: [] })
   const database = task.leaves(POSTGRES, { listens: [5433] })
@@ -817,11 +840,16 @@ test('a database that is asked by its socket stays for its project, and its chat
   await pass(20_000)
   await over
   expect(computer.done).toHaveLength(1)
-  // Once no task of its project is there, nobody is who would ask it.
+  // Nobody looks at it again and again, as long as a task of its project is there.
   const third = make()
+  await pass(HOUR)
+  const { looks } = computer
   store.archiveWorkspace(other.id, Date.now())
+  await pass(HOUR)
+  expect(computer.looks).toBe(looks)
+  // Once none is, nobody is who would ask it.
   store.archiveWorkspace(task.id, Date.now())
-  await Promise.all([pass(5_000), third.leaves(store.getWorkspace(other.id))])
+  await Promise.all([pass(5_000), third.leaves({ ...store.getWorkspace(task.id), path: join('/work', 'gone') })])
   await pass(10 * MINUTE)
   expect(computer.done).toEqual([`SIGTERM ${server}`, `SIGTERM ${database}`])
 })
@@ -854,6 +882,21 @@ test('what keeps a processor busy may be at work: it stays, and its chat says so
   for (const id of [server, render]) Object.assign(computer.all.get(id) ?? {}, { started: Date.now(), cores: 0 })
   await pass(HOUR)
   expect(computer.all.has(render)).toBe(true)
+})
+
+test('of another one that is called the same and came later the chat says it again', async () => {
+  const { computer, task, server, make, pass } = left(setup(), { cores: 1 })
+  make()
+  task.ends()
+  await pass(HOUR)
+  expect(task.told()).toHaveLength(1)
+  computer.ends(server)
+  task.begin()
+  task.leaves(NODE, { listens: [5173], cores: 1 })
+  task.ends()
+  await pass(HOUR)
+  expect(task.told()).toHaveLength(2)
+  expect(new Set(task.told()).size).toBe(1)
 })
 
 test('what a server began may be at work too', async () => {
@@ -1022,6 +1065,22 @@ test('another program that got its number gets no signal, neither the first nor 
   expect(computer.done).toEqual([`SIGTERM ${server}`])
   expect(computer.all.get(server)?.file).toContain('Notes')
   expect(task.told()).toEqual([STOPPED])
+})
+
+test('another server of a task that got the number of one that ended has a time of its own', async () => {
+  const { computer, task, server, make, pass } = left()
+  make()
+  task.ends()
+  await pass(25 * MINUTE)
+  // So quickly that no look sees any of it.
+  computer.ends(server)
+  task.begin()
+  task.leaves(NODE, { id: server, listens: [5173], started: Date.now() })
+  task.ends()
+  await pass(25 * MINUTE)
+  expect(computer.done).toEqual([])
+  await pass(8 * MINUTE)
+  expect(computer.done).toEqual([`SIGTERM ${server}`])
 })
 
 test('of one that ended just before, its number means nothing', async () => {
@@ -1240,6 +1299,16 @@ test('a simulator that a task booted is shut down, and one of the user never', a
   await late.pass(6 * HOUR)
   expect(late.computer.done).toEqual([])
 
+  // One that the user wants to keep.
+  const keeps = setup()
+  const its5 = keeps.task()
+  its5.begin()
+  keeps.computer.boots('SIM-5', its5.mark, true)
+  keeps.make()
+  its5.ends()
+  await keeps.pass(6 * HOUR)
+  expect([...keeps.computer.done, ...its5.told()]).toEqual([])
+
   // One that the user booted, in which an agent started an app.
   const users = setup()
   const other = users.task()
@@ -1448,7 +1517,7 @@ test('what all of a project use does not end with the folders of one task while 
   expect(computer.done.toSorted()).toEqual([server, database, emulator].map((id) => `SIGTERM ${id}`).toSorted())
 })
 
-test('where nobody can tell how busy something is, it goes on also without its folders', async () => {
+test('where nobody can tell how busy something is, it goes on also without its folders and without Vecdo', async () => {
   const { store, computer, task, make, pass } = left()
   const behind = make()
   task.ends()
@@ -1459,10 +1528,12 @@ test('where nobody can tell how busy something is, it goes on also without its f
     const said = await programs()
     return said && { ...said, at }
   }
-  const over = behind.leaves(store.getWorkspace(task.id))
-  await pass(20_000)
-  await over
-  expect(computer.done).toEqual([])
+  for (const ends of [() => behind.leaves(store.getWorkspace(task.id)), () => behind.close(true)]) {
+    const over = ends()
+    await pass(20_000)
+    await over
+    expect(computer.done).toEqual([])
+  }
 })
 
 test('an archive never fails for it, and takes no more than some seconds', async () => {

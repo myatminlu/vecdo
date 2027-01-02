@@ -145,7 +145,7 @@ const servesMore = ({ all }: Tree, around: Around) =>
  * Whether it may ask a database of its project, also where it is not connected to it at the moment: a pool lets its
  * connections go after some seconds. What keeps data itself does not, nor what only runs the apps of others.
  */
-export const mayAsk = (tree: Tree, around: Around): boolean =>
+export const mayNeedData = (tree: Tree, around: Around): boolean =>
   !isIdleAnyway(tree) && !ADB.test(fileName(tree.top)) && (!isDatabase(tree, around) || servesMore(tree, around))
 
 /** Whether all tasks of a project may use it, like its database or an emulator. */
