@@ -1960,6 +1960,40 @@ test('when Vecdo ends for good, what nobody uses ends with it, and else it is le
   expect(computer.looks).toBe(looks)
 })
 
+test('when Vecdo ends for good, what a task needs that goes on stays, and so does a server that works hard', async () => {
+  const { computer, server, make, pass, add } = left()
+  const other = add('A film')
+  other.begin()
+  const busy = other.leaves(NODE, { listens: [3000], cores: 1 })
+  other.ends()
+  const engine = make()
+  await pass(3 * MINUTE)
+  const over = engine.close(true)
+  await pass(20_000)
+  await over
+  expect(computer.done).toEqual([])
+  for (const id of [server, busy]) expect(computer.all.has(id)).toBe(true)
+})
+
+test('when Vecdo ends for good a moment after it began, it looks twice, and waits for nothing where nothing is left', async () => {
+  const { computer, task, server, make, pass } = left()
+  task.ends()
+  // One look alone does not say what is at work.
+  const over = make().close(true)
+  await pass(20_000)
+  await over
+  expect(computer.done).toEqual([`SIGTERM ${server}`])
+
+  let isOver = false
+  void make()
+    .close(true)
+    .then(() => {
+      isOver = true
+    })
+  await pass(0)
+  expect(isOver).toBe(true)
+})
+
 test('nobody looks while nothing of a task runs, but a moment after each turn', async () => {
   const { computer, make, pass, ...made } = setup()
   let marks = 0
