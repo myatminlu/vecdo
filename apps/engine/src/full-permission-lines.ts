@@ -1,4 +1,5 @@
 import type { DecisionCategory } from '@vecdo/protocol'
+import { onEmulator, staysOnPhone } from './on-emulator.ts'
 import { onlyEdits, textsOfPython } from './only-edits.ts'
 import {
   type Concern,
@@ -196,6 +197,14 @@ class Reader {
     this.line(line, 'sh', depth + 1)
   }
 
+  /** A line that runs on an emulator: the files and databases that it changes are those of that virtual phone. */
+  #onPhone(line: string, depth: number): void {
+    const inner = new Reader(this.#where, line, this.#ends)
+    inner.#judge(line, depth)
+    const isOnlyThere = staysOnPhone(line)
+    for (const one of inner.found) if (one.category !== 'data' || !isOnlyThere) this.#add(one)
+  }
+
   #add(concern: Concern): void {
     const { goes: _, ...rest } = concern
     if (!this.found.some(({ title, rule }) => title === rest.title && rule === rest.rule)) this.found.push(rest)
@@ -251,6 +260,12 @@ class Reader {
     if (tool) {
       if (HAS_COMMANDS.has(tool[0] ?? '')) this.#judge(shown(tool), depth)
       else this.#words(tool, depth, null)
+      return
+    }
+
+    const onPhone = this.#beside.dialect === 'sh' ? onEmulator(words, this.#beside.calls) : null
+    if (onPhone !== null) {
+      this.#onPhone(onPhone, depth)
       return
     }
 
