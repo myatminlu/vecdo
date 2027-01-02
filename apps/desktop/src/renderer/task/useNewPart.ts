@@ -17,6 +17,7 @@ import {
   sawOf,
   type Visit,
   visitOf,
+  wroteIn,
 } from './new-part.ts'
 import { bringTo, watchSide } from './to-line.ts'
 
@@ -88,9 +89,9 @@ export function useNewPart({
   const sideOf = (from: Place | null | undefined) => (place && place.of === from ? place.at : null)
   const looked = { seen: seen && !under && !hidden, up: up !== null && up.end !== 'shows', sends }
   const hasNews: Now['hasNews'] = (part) => lineOf(shown, { part, unread: false }) !== null
-  const drawn = useMemo(() => drawnTo(shown), [shown])
+  const [drawn, wrote] = useMemo(() => [drawnTo(shown), wroteIn(shown.blocks)], [shown])
   const knew = (chat && sawTasks.get(chat.id)) ?? null
-  const now = chat && visitOf(visit, { ...looked, chat, drawn, line: sideOf(visit?.part?.from), hasNews, knew })
+  const now = chat && visitOf(visit, { ...looked, chat, drawn, wrote, line: sideOf(visit?.part?.from), hasNews, knew })
   // Before anything is drawn with it. Asked again with the same it stays the same.
   if (now !== visit) setVisit(now)
 

@@ -1004,7 +1004,7 @@ function asksStill(block: Block, text: string): boolean {
 }
 
 /** The event that a block starts with: every key begins with it. */
-export const seqOf = ({ key }: Block): number => Number.parseInt(key, 10)
+export const seqOf = ({ key }: Pick<Block, 'key'>): number => Number.parseInt(key, 10)
 
 /**
  * What is read of a chat, after what came before that in the turn in which it begins, for `transcript` and all else that

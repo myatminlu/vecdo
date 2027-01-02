@@ -334,6 +334,30 @@ test.each(CHATS)('In the chat of %s the line goes once they leave it, and once t
   expect([line(), below(), way()]).toEqual([null, 0, null])
 })
 
+test.each(CHATS)(
+  'In the chat of %s it goes with a message that they write elsewhere, whose answer they see come',
+  async (...of) => {
+    const { engine, opens, line, below, way, dot, box } = await open(of, { read: 9 })
+    await opens()
+    expect(line()).not.toBeNull()
+    // From their phone, a terminal or a card of another page.
+    const id = [...engine.stored.keys()].find((one) => (engine.stored.get(one)?.length ?? 0) === 36) ?? ''
+    const comes = async (...events: TurnEvent[]) => {
+      act(() => {
+        engine.comes(id, 'turn-13', ...events)
+        engine.chat(id, { lastSeq: engine.stored.get(id)?.length ?? 0 })
+      })
+      await settle()
+      await settle()
+    }
+    await comes(begins('And the letters?'))
+    expect([line(), below()]).toEqual([null, 0])
+    await comes(says(`They are fine. ${LINES.repeat(20)}`), ENDS)
+    expect(box().textContent).toContain('They are fine.')
+    expect([line(), way(), below(), dot()]).toEqual([null, null, 0, false])
+  },
+)
+
 test.each([1100, 700])(
   'A chat that came in from the right has the line too, and keeps it on the whole page',
   async (width) => {

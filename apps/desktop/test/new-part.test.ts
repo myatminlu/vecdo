@@ -15,6 +15,7 @@ import {
   type Visit,
   visitOf,
   withLine,
+  wroteIn,
 } from '../src/renderer/task/new-part.ts'
 import { type Block, blocksAfter, isOwnWords, seqOf, transcript } from '../src/renderer/task/transcript.ts'
 import { withWakesFolded } from '../src/renderer/task/wakes.ts'
@@ -406,7 +407,7 @@ test('in a main chat the line is further up until its tasks are read back as far
 function visits(more: Partial<Now['chat']> = {}, begins: Partial<Omit<Now, 'chat'>> = {}) {
   let chat: Now['chat'] = { id: 'chat', status: 'finished', lastSeq: 10, readSeq: 10, ...more }
   let now: Omit<Now, 'chat' | 'line'> = {
-    ...{ drawn: own(1), seen: true, up: false, hasNews: () => true, sends: false, knew: null },
+    ...{ drawn: own(1), seen: true, up: false, hasNews: () => true, sends: false, wrote: 0, knew: null },
   }
   /** Where the line was seen last, and of which part it was. */
   let place: { of: Place | undefined; at: Side } | null = null
@@ -458,6 +459,27 @@ test('what comes while another window is in front is new when they come back, al
   look({ readSeq: 25 }, { line: 'above' })
   look({}, { seen: false })
   expect(look({ lastSeq: 30 }).part).toMatchObject(between(20, null))
+})
+
+test('the line goes with a message of theirs, also one that they wrote elsewhere, and the answer to that which they see come has none', () => {
+  const { look } = visits({ readSeq: 4 }, { wrote: 3 })
+  // What they wrote before is none of it.
+  expect(look({ readSeq: 10 })).toMatchObject({ part: between(4, 10), unread: true })
+  expect(look({ lastSeq: 11 }, { wrote: 11 })).toMatchObject({ part: null, unread: false })
+  expect(look({ lastSeq: 14, readSeq: 14 })).toMatchObject({ part: null, unread: false })
+  // The same where they marked it as unread, and where they read further up. What comes after that is new then.
+  expect(look({ readSeq: 13 })).toMatchObject({ part: between(13, 14), byHand: true })
+  expect(look({}, { up: true, line: 'above' }).part).toMatchObject(between(13, 14))
+  expect(look({ lastSeq: 15 }, { wrote: 15, hasNews: () => false })).toMatchObject({ part: null, byHand: false })
+  expect(look({ lastSeq: 17 }, { hasNews: () => true }).part).toMatchObject(between(14, null))
+  // Which message that is.
+  const chat = chatOf()
+  expect(wroteIn([])).toBe(0)
+  const asked = chat.asks('One')
+  chat.says('First answer.')
+  chat.begins('Look once more', { byBot: true })
+  const sending = { type: 'user', key: 'sending:x', text: 'Two', about: null, at: 1 } as Block
+  expect(wroteIn([...shownOf(chat).blocks, sending])).toBe(asked)
 })
 
 test('words that they saw an agent write are not new to them, though the engine has told of none of them', () => {
@@ -596,7 +618,7 @@ test('the line goes when they send something, and an engine that does not say wh
   expect(look({}, { sends: true }).part).toBeNull()
   expect(look({ lastSeq: 12, readSeq: 12 }, { sends: false }).part).toBeNull()
   const { readSeq: _, ...old } = { id: 'chat', status: 'finished', lastSeq: 10, readSeq: 0 } as const
-  const how = { up: false, line: null, hasNews: () => true, sends: false, knew: null }
+  const how = { up: false, line: null, hasNews: () => true, sends: false, wrote: 0, knew: null }
   const visit = visitOf(null, { chat: old, drawn: own(12), seen: true, ...how })
   expect(visit.part).toBeNull()
   const later = { ...old, lastSeq: 20 }

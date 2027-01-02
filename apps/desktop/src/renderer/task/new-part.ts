@@ -87,6 +87,8 @@ export interface Now {
   knew: number | null
   /** They are sending something. */
   sends: boolean
+  /** The last message in the chat that they wrote themselves (`wroteIn`), also in another app or on a card. */
+  wrote: number
 }
 
 export const seesOf = ({ seen, up }: Pick<Now, 'seen' | 'up'>): Sees => (!seen ? 'none' : up ? 'up' : 'all')
@@ -120,6 +122,8 @@ export function visitOf(before: Visit | null, now: Now): Visit {
   const next = before?.chatId === chat.id ? { ...before } : arrives(now)
   // They look away, and have seen all that was there by then.
   if (sees !== 'all') next.saw = sawOf(next, drawn)
+  // They have written something after it: they are done with it, as where they send that here.
+  if (next.part?.to && now.wrote > next.part.to.seq) Object.assign(next, { part: null, unread: false, byHand: false })
   const begins = (part: Part, alone: boolean) =>
     Object.assign(next, { part, unread: false, byHand: false, passed: false, alone })
   const showsLine = () => line === 'shows' && next.part !== null && next.part.from === before?.part?.from
@@ -187,6 +191,10 @@ const ENDS: ReadonlySet<Block['type']> = new Set(['worked', 'done', 'unread', 'd
 /** What the user wrote here themselves, also in another app. */
 const isTheirs = (block: Block): boolean =>
   isOwnWords(block) && !block.woke && !block.letDo && (block.by ?? 'user') === 'user'
+
+/** The event of the last message that they wrote themselves, 0 where there is none. */
+export const wroteIn = (blocks: readonly Block[]): number =>
+  seqOf(blocks.findLast((block) => isTheirs(block) && seqOf(block) > 0) ?? { key: '0' })
 
 /** What Vecdo Bot, the Decider or another task wrote to the agent of this chat. */
 const isOfOthers = (block: Block): boolean =>
