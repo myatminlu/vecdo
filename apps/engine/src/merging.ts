@@ -60,6 +60,9 @@ export type Green = (turn: Turn, how: How & { base: string; from?: string }) => 
 /** The CI of the project on this computer, see `Runner.localCiForMerge`. */
 export type LocalCi = (turn: Turn, how: How & { sha: string }) => Promise<LocalCiResult>
 
+/** Waits for what nobody works on here, like the checks on GitHub, so that others may work meanwhile, see `Runner.asleep`. */
+export type Asleep = <T>(turn: Turn, wait: () => Promise<T>) => Promise<T>
+
 /** How often GitHub is asked again while its checks run or it works out whether it can merge. */
 export const POLL_MS = 30_000
 /** How long the checks on GitHub may take, as the owner chose (2A). Then what still runs is the user's. */
@@ -133,6 +136,7 @@ export class Merging {
   readonly #ownBranches: Pick<OwnBranches, 'standsOn' | 'hasPushed'>
   readonly #green: Green
   readonly #localCi: LocalCi
+  readonly #asleep: Asleep
   readonly #pollMs: number
   readonly #waitMs: number
   readonly #noChecksMs: number
@@ -144,6 +148,7 @@ export class Merging {
     ownBranches,
     green,
     localCi,
+    asleep = (_, wait) => wait(),
     pollMs = POLL_MS,
     waitMs = WAIT_MS,
     noChecksMs = NO_CHECKS_MS,
@@ -154,6 +159,7 @@ export class Merging {
     ownBranches: Pick<OwnBranches, 'standsOn' | 'hasPushed'>
     green: Green
     localCi: LocalCi
+    asleep?: Asleep | undefined
     /** Shorter in tests. */
     pollMs?: number | undefined
     waitMs?: number | undefined
@@ -165,6 +171,7 @@ export class Merging {
     this.#ownBranches = ownBranches
     this.#green = green
     this.#localCi = localCi
+    this.#asleep = asleep
     this.#pollMs = pollMs
     this.#waitMs = waitMs
     this.#noChecksMs = noChecksMs
@@ -311,7 +318,8 @@ export class Merging {
       return files.some((file) => file === '.github' || file.startsWith('.github/'))
     }
     const why = () => still() ?? this.#turnedOff(turn)
-    const ci = await this.#githubCi(repo, pr.number, head, { step, still: why, signal, workflowsChanged })
+    const how = { step, still: why, signal, workflowsChanged }
+    const ci = await this.#asleep(turn, () => this.#githubCi(repo, pr.number, head, how))
     if (signal.aborted) return stopped()
     if (ci.kind === 'left') return left(ci.why)
     if (ci.kind === 'not-run') {
@@ -329,7 +337,7 @@ export class Merging {
       if (!local.ok) return left(`The CI on GitHub could not run (${ci.why}), and ${local.why}`)
     }
 
-    const blocked = await this.#mergeable(repo, pr.number, base, { step, signal })
+    const blocked = await this.#asleep(turn, () => this.#mergeable(repo, pr.number, base, { step, signal }))
     if (signal.aborted) return stopped()
     if (blocked !== null) return left(blocked)
 

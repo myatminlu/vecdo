@@ -55,7 +55,7 @@ const WHOLE = split(`
   pytest py.test unittest tox nox behave robot rspec cucumber parallel_rspec parallel_test minitest
   phpunit pest paratest codecept ctest gotestsum ginkgo
   tsc tsgo vue-tsc svelte-check mypy pyright basedpyright phpstan psalm staticcheck dialyzer
-  webpack rspack rsbuild rslib rollup parcel tsup tsdown unbuild microbundle electron-builder electron-packager
+  webpack rspack rsbuild rslib rollup tsup tsdown unbuild microbundle electron-builder electron-packager
   typedoc knip madge depcruise detekt ninja
 `)
 /** Linters, which take a moment for a few files. */
@@ -75,6 +75,7 @@ const WITH_WORD: ReadonlyMap<string, ReadonlySet<string>> = new Map(
     'electron-vite': 'build',
     'electron-forge': 'make package',
     vinxi: 'build',
+    parcel: 'build',
     remix: 'build vite:build',
     'react-router': 'build',
     astro: 'build check',
@@ -107,7 +108,7 @@ const WITH_WORD: ReadonlyMap<string, ReadonlySet<string>> = new Map(
     tuist: 'build test generate',
     flutter: 'build test analyze drive',
     dart: 'test analyze compile',
-    build_runner: 'build',
+    build_runner: 'build test',
     dotnet: 'test build publish pack',
     bazel: 'build test coverage',
     bazelisk: 'build test coverage',
@@ -130,6 +131,7 @@ const WITH_WORD: ReadonlyMap<string, ReadonlySet<string>> = new Map(
     artisan: 'test',
     hatch: 'test build',
     coverage: 'run',
+    stryker: 'run',
     hugo: 'build',
     jekyll: 'build',
   }).map(([name, words]) => [name, split(words)]),
@@ -138,12 +140,12 @@ const WITH_WORD: ReadonlyMap<string, ReadonlySet<string>> = new Map(
 /** With these words a program only tells something and ends at once, whatever it does else. */
 const ONLY_TELLS = split(`
   --help --version --listTests --list-tests --showConfig --show-config --print-config --list --collect-only
-  --co --init --clearCache --env-info --dry-run --dry --dry=json --stop --status
+  --co --init --clearCache --env-info --dry-run --dry --dry=json --stop --status --tasks
 `)
-const TELLS_ALONE = split('-v -V -h -version list init')
+const TELLS_ALONE = split('-v -V -h -T -version list init')
 /** And with these it stays until somebody ends it. */
 const STAYS_WITH = split(`
-  --watch --watchAll --watch-all --watch=true --ui --serve --continuous --no-exit --debug --open watch dev serve
+  --watch --watchAll --watch-all --watch=true --ui --serve --continuous --no-exit watch dev serve
 `)
 /** Of these, -w is to watch and not to write, to warn or to name a workspace. */
 const SHORT_WATCH = split('vitest tsc tsgo vue-tsc mocha ava webpack rollup rspack')
@@ -184,6 +186,7 @@ const SERVES: ReadonlyMap<string, ReadonlySet<string>> = new Map(
     dotnet: 'watch',
     turbo: 'watch',
     nx: 'watch serve',
+    build_runner: 'watch serve',
   }).map(([name, words]) => [name, split(words)]),
 )
 /** Those that build first, and then run what they built, which may be a server. */
@@ -212,10 +215,12 @@ const STARTS_PROGRAM = split('exec dlx x')
 /** Their options with a value of its own, which is no name of a script. */
 const TAKES_VALUE = split(`
   -C --dir --prefix --cwd -F --filter -w --workspace --loglevel --reporter -f --file -p --project --projects --scope
-  --exclude --ignore --since
+  --exclude --ignore --since --sdk -sdk --toolchain
 `)
-/** They run a file by its name, like `bundle exec rspec`, `xcrun xcodebuild` or `php artisan`. */
-const BY_FILE_NAME = split('php ruby bundle xcrun fvm')
+/** They run a file by its name, like `bundle exec rspec`, `xcrun xcodebuild`, `php artisan` or `c8 mocha`. */
+const BY_FILE_NAME = split('php ruby bundle xcrun fvm c8 nyc')
+/** What may stand before `run` where Dart starts a program of a package, like `flutter pub run build_runner build`. */
+const BEFORE_RUN_OF_DART = split('pub packages global')
 const CONTAINERS = split('docker podman nerdctl docker-compose podman-compose')
 /** What they do that may be such work, and what else: the first of both says it, as one may have a container called build. */
 const IN_CONTAINERS = split('build bake up exec run')
@@ -225,13 +230,15 @@ const ELSE_IN_CONTAINERS = split(`
   rename search update down ls prune watch
 `)
 /** They run the scripts of several packages, or several scripts, by their names. */
-const RUNS_NAMES = split('turbo nx lerna rush moon wireit npm-run-all npm-run-all2 run-p run-s wsrun ultra composer')
+const RUNS_NAMES = split(`
+  turbo nx lerna rush moon wireit npm-run-all npm-run-all2 run-p run-s wsrun ultra composer melos
+`)
 /** Behind these options of nx stand its targets, when it runs them in several projects. */
 const TARGETS_OF_NX = split('-t --target --targets')
 /** They run what a file of theirs says behind a name. */
 const BY_TARGET = split('make gmake nmake just task go-task rake invoke inv poe gulp grunt jake mage mise fastlane')
-/** Without a name these build what stands first in their file. */
-const BUILDS_ALONE = split('make gmake nmake')
+/** Without a name these build what stands first in their file, and Rake runs what is its default, mostly the tests. */
+const BUILDS_ALONE = split('make gmake nmake rake')
 
 /** Parts of the names that people give to scripts and targets that do such work. */
 const NAMES = split(`
@@ -334,9 +341,14 @@ function startsOf(words: readonly string[], seen: Seen, call?: Call): Iterable<S
   if (CONTAINERS.has(program)) return ofContainer(args, seen)
   if (program === 'node' || program === 'tsx' || program === 'ts-node') return ofNode(args, seen)
   if (program.startsWith('python') || program === 'py') return ofPython(args, seen)
+  if (program === 'dart' || program === 'flutter' || program === 'pub') {
+    const ran = ranByDart(program, args)
+    if (ran) return [{ words: ran[0] === 'test' ? ['dart', ...ran] : ran }]
+  }
   if (BY_FILE_NAME.has(program)) {
-    const at = args.findIndex((word) => !word.startsWith('-'))
-    return at < 0 ? [] : [{ words: [withoutEnding(args[at] ?? ''), ...args.slice(at + 1)] }]
+    // Not the value of an option, like in `php -d memory_limit=-1 vendor/bin/phpunit`.
+    const at = placesOfWords(args).find((place) => !args[place]?.includes('='))
+    return at === undefined ? [] : [{ words: [withoutEnding(args[at] ?? ''), ...args.slice(at + 1)] }]
   }
   const does = kindOf(program, args)
   if (does === 'heavy' || does === 'builds') seen.heavy.push(program)
@@ -363,7 +375,9 @@ function kindOf(program: string, args: readonly string[]): Kind {
   const [first = ''] = words
   const isWatched =
     args.some((word) => word.startsWith('--') && STAYS_WITH.has(word)) ||
-    (SHORT_WATCH.has(program) && args.includes('-w'))
+    (SHORT_WATCH.has(program) && args.includes('-w')) ||
+    // Only this one waits for somebody then. With others that is a kind of build, like `flutter build apk --debug`.
+    (program === 'playwright' && args.includes('--debug'))
   if (program === 'gradle' || program === 'gradlew') return ofGradle(args, isWatched)
   if (program === 'mvn' || program === 'mvnw' || program === 'mvnd')
     return words.some((word) => OF_MAVEN.has(word)) ? 'heavy' : null
@@ -380,7 +394,8 @@ function kindOf(program: string, args: readonly string[]): Kind {
   const verb = words.find((word) => !word.startsWith('+')) ?? ''
   if (WITH_WORD.get(program)?.has(verb)) return isWatched ? 'stays' : 'heavy'
   const byTarget = BY_TARGET.has(program)
-  if (!byTarget && !RUNS_NAMES.has(program)) return null
+  // Also one that no list has, like the `esbuild … --watch` of a script that is called build:js.
+  if (!byTarget && !RUNS_NAMES.has(program)) return isWatched ? 'stays' : null
   const names = namesIn(program, args)
   if (names.length === 0 && BUILDS_ALONE.has(program)) return 'heavy'
   if (!names.some((name) => isNamed(name) || (byTarget && TARGETS.has(name)))) return null
@@ -422,8 +437,11 @@ function ofPackage(program: string, args: readonly string[], seen: Seen): Starte
   const own = placesOfWords(args)
   const isRun = ['run', 'run-script'].includes(args[own[0] ?? 0] ?? '')
   const at = own[isRun ? 1 : 0]
-  const name = args[at ?? args.length]
+  const said = args[at ?? args.length]
+  const name = !isRun && (said === 't' || said === 'tst') ? 'test' : said // as npm and pnpm also call it
   if (at === undefined || name === undefined || (!isRun && OF_MANAGER.has(name))) return []
+  const elsewhere = program === 'yarn' && !isRun ? inWorkspaces(name, args.slice(at + 1)) : null
+  if (elsewhere) return [{ words: [program, ...elsewhere] }]
   if (STARTS_PROGRAM.has(name) && !isRun) {
     const program = args.slice(at + 1).findIndex((word) => !word.startsWith('-'))
     return program < 0 ? [] : [{ words: args.slice(at + 1 + program) }]
@@ -434,6 +452,26 @@ function ofPackage(program: string, args: readonly string[], seen: Seen): Starte
   else if (isNamed(name)) seen.named.push([program, name])
   // All but npm also start a program of the project by its name, like `yarn jest`.
   return program === 'npm' ? [] : [{ words: args.slice(at) }]
+}
+
+/**
+ * What Yarn is to run in other packages, as it would be written there: of `yarn workspace web build`, and of
+ * `yarn workspaces foreach -A run test`. `null` where it runs nothing in others.
+ */
+function inWorkspaces(name: string, rest: readonly string[]): readonly string[] | null {
+  if (name === 'workspace') return rest.slice(1) // behind the name of the package
+  if (name !== 'workspaces') return null
+  const at = rest.findIndex((word) => word === 'run' || word === 'exec')
+  return at >= 0 ? rest.slice(at) : rest[0] === 'foreach' ? rest.slice(1) : []
+}
+
+/** What `dart run` and `flutter pub run` start, `null` where they do something else, like `flutter run`. */
+function ranByDart(program: string, args: readonly string[]): readonly string[] | null {
+  const at = args.indexOf('run')
+  if (at < (program === 'flutter' ? 1 : 0)) return null
+  if (!args.slice(0, at).every((word) => BEFORE_RUN_OF_DART.has(word))) return null
+  const from = args.findIndex((word, place) => place > at && !word.startsWith('-'))
+  return from < 0 ? [] : args.slice(from)
 }
 
 /** What npx and the like run: what stands behind their own options is the program's, like -c in `npx jest -c x.js`. */

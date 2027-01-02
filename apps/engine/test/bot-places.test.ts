@@ -34,7 +34,8 @@ function setup(agents: number | null = 2) {
   const overs = new Map<string, AbortController>()
   return {
     ...{ is, places, idle, held, runs, ended },
-    begins: (name: string, isTheirs = false) => places.begins({ id: name, chatId: `chat-${name}` }, isTheirs),
+    begins: (name: string, how: Parameters<BotPlaces['begins']>[1] = {}) =>
+      places.begins({ id: name, chatId: `chat-${name}` }, how),
     /** One of its commands wants to run. */
     asks: async (name: string) => {
       const over = overs.get(name) ?? new AbortController()
@@ -109,6 +110,81 @@ test('a short wait costs nothing, so that no place goes back and forth', async (
   expect([runs, idle.size]).toEqual([['a'], 0])
 })
 
+test('one that thinks or writes beside its own question works, and only its silence costs it its place', async () => {
+  const { begins, asks, places, runs, idle } = setup(1)
+  begins('a')
+  begins('b')
+  await asks('b')
+  places.waits('a', true) // by all else it does nothing but wait for the answer
+  for (let n = 0; n < 5; n++) {
+    await vi.advanceTimersByTimeAsync(6 * SECOND)
+    places.says('a')
+  }
+  expect([runs, [...idle]]).toEqual([[], []])
+  await vi.advanceTimersByTimeAsync(11 * SECOND)
+  expect([runs, [...idle]]).toEqual([['b'], ['a']])
+  // It thinks of something more: it counts again, for as long as it says something, and that place is gone.
+  places.says('a')
+  expect([[...idle], places.lacks('a'), places.lacks('b')]).toEqual([[], true, false])
+  await vi.advanceTimersByTimeAsync(11 * SECOND)
+  expect([[...idle], places.lacks('a')]).toEqual([['a'], false])
+  // What one says that works already, or that has ended, changes nothing.
+  places.says('b')
+  places.says('unknown')
+  expect([[...idle], places.lacks('b')]).toEqual([['a'], false])
+})
+
+test('one for which this computer has no room yet keeps no place from one that works, and gets what is left over', async () => {
+  const { begins, asks, places, runs } = setup(2)
+  begins('a')
+  begins('new', { isLined: true })
+  expect(places.lacks('new')).toBe(false) // nobody else wants it
+  // One that goes on after a while, although it comes later.
+  begins('b')
+  await asks('b')
+  expect([runs, places.lacks('new')]).toEqual([['b'], true])
+  places.waits('a', true)
+  await vi.advanceTimersByTimeAsync(11 * SECOND)
+  expect(places.lacks('new')).toBe(false)
+  places.waits('a', false)
+  await asks('a')
+  expect([runs, places.lacks('new')]).toEqual([['b', 'a'], true])
+  // Now this computer has room for it. It begins, and from now on it is one like any other.
+  places.starts('new')
+  places.starts('new')
+  await asks('new')
+  begins('later')
+  await asks('later')
+  expect(runs).toEqual(['b', 'a'])
+  places.ends('b')
+  await vi.advanceTimersByTimeAsync(0)
+  expect(runs).toEqual(['b', 'a', 'new'])
+  // What the user begins has its place, whatever the computer does.
+  begins('mine', { isTheirs: true, isLined: true })
+  await asks('mine')
+  expect(runs).toEqual(['b', 'a', 'new', 'mine'])
+  places.starts('unknown')
+})
+
+test('of those that want a place one that works comes first, then one that seems only to wait, then one that is new', async () => {
+  const { begins, asks, places, runs } = setup(1)
+  begins('a')
+  begins('new', { isLined: true })
+  await vi.advanceTimersByTimeAsync(SECOND)
+  begins('waits')
+  places.waits('waits', true)
+  await vi.advanceTimersByTimeAsync(SECOND)
+  begins('works')
+  await asks('works')
+  places.ends('a')
+  await vi.advanceTimersByTimeAsync(0)
+  expect([runs, places.lacks('waits'), places.lacks('new')]).toEqual([['works'], true, true])
+  places.ends('works')
+  expect([places.lacks('waits'), places.lacks('new')]).toEqual([false, true])
+  places.ends('waits')
+  expect(places.lacks('new')).toBe(false)
+})
+
 test('a command waits in line whatever its agent seems to do, and that place ends like any other', async () => {
   const { begins, asks, places, runs, idle } = setup(1)
   begins('a')
@@ -134,7 +210,7 @@ test('a command waits in line whatever its agent seems to do, and that place end
 test('what the user starts, writes or answers never waits, and counts all the same', async () => {
   const { begins, asks, places, runs } = setup(1)
   begins('a')
-  begins('mine', true)
+  begins('mine', { isTheirs: true })
   await asks('mine')
   expect(runs).toEqual(['mine'])
   begins('b')

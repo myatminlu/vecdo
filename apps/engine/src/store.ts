@@ -429,6 +429,11 @@ export interface BotState {
   ordered: string[]
   /** When they took back what they had written to it, with Stop on it or "Take everything back". */
   noAt: number | null
+  /**
+   * The chats whose new agents were refused, because as many work as the user allows, and for which it was not told since
+   * that there is room: its own, or a main chat that it leads. How many they wanted, and for how many was room.
+   */
+  refused: Record<string, { agents: number; room: number }>
 }
 
 /** What says that something is handed to Vecdo Bot, and until when. */
@@ -484,7 +489,7 @@ const NO_BOT: BotState = {
     halted: null,
     lent: {},
     everything: null,
-    ...{ order: null, ordered: [], noAt: null },
+    ...{ order: null, ordered: [], noAt: null, refused: {} },
   },
 }
 

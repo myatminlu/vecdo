@@ -60,7 +60,9 @@ export class CommandPlaces {
   readonly #changed: () => void
   /** By the ids of their steps. */
   readonly #commands = new Map<string, Command>()
-  /** Those that wait, the one that waits the longest first. */
+  /** Those that want a place and have none yet, also while the computer is only being measured for that. */
+  readonly #coming = new Set<Command>()
+  /** Those of them of which the chat knows that they wait, the one that waits the longest first. */
   readonly #waiting = new Map<Command, Held>()
   readonly #over = new AbortController()
   #isHurried = false
@@ -87,6 +89,11 @@ export class CommandPlaces {
   /** Aborted once the run is over, or was told to end. */
   get over(): AbortSignal {
     return this.#over.signal
+  }
+
+  /** How many of them want to run and have no place yet. */
+  get coming(): number {
+    return this.#coming.size
   }
 
   /** Whether one of them waits for its turn. */
@@ -122,7 +129,11 @@ export class CommandPlaces {
         const since = Date.now()
         const waits = (waitsFor: Held['waitsFor']) => this.#tell(command, { what: heavy.name, since, waitsFor })
         const over = AbortSignal.any([this.#over.signal, command.over.signal])
-        const leave = await this.#queue.enter(over, waits, this.#by).finally(() => this.#tell(command, null))
+        this.#coming.add(command)
+        const leave = await this.#queue.enter(over, waits, this.#by).finally(() => {
+          this.#coming.delete(command)
+          this.#tell(command, null)
+        })
         if (!leave || over.aborted) {
           leave?.()
           throw new TurnEnded()
@@ -165,7 +176,7 @@ export class CommandPlaces {
    */
   hurries(): void {
     this.#isHurried = true
-    for (const command of [...this.#waiting.keys()]) command.over.abort()
+    for (const command of [...this.#coming]) command.over.abort()
   }
 
   /** The run was told to end: nothing of it waits any more. What runs has its place until it is over. */

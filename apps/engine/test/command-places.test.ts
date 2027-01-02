@@ -1,6 +1,6 @@
 import type { Held } from '@vecdo/protocol'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import { CheckQueue } from '../src/check-queue.ts'
+import { type Beside, CheckQueue } from '../src/check-queue.ts'
 import { CommandPlaces } from '../src/command-places.ts'
 import { TurnEnded } from '../src/decisions.ts'
 
@@ -162,6 +162,24 @@ test('where its agent has only a moment left, what waits does not run any more, 
   b.places.close()
   await vi.advanceTimersByTimeAsync(0)
   expect(c.began).toEqual(['3'])
+})
+
+test('the same while the computer is only being measured, in which nobody is told yet that something waits', async () => {
+  const computer: { is: ReturnType<Beside> } = { is: 'free' }
+  const queue = new CheckQueue({ places: 2, beside: () => computer.is })
+  const [a, b] = [run(queue, 'a'), run(queue, 'b')]
+  await a.asks('1', 'pnpm exec vitest run')
+  computer.is = 'unknown'
+  await b.asks('2', 'pytest')
+  await b.asks('3', 'cargo test')
+  expect([b.began, b.told]).toEqual([[], []])
+  b.places.hurries()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(b.ended.toSorted()).toEqual(['2', '3'])
+  computer.is = 'free'
+  await vi.advanceTimersByTimeAsync(MINUTE)
+  expect(b.began).toEqual([])
+  expect(b.places.isBusy).toBe(false)
 })
 
 test('a command that cannot be looked at runs at once, as one of which nothing is known', async () => {

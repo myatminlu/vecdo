@@ -84,6 +84,60 @@ test('tests, type checks, linters and builds are heavy, in whatever way they are
   expect(ofEach(Object.keys(lines))).toEqual(lines)
 })
 
+test('a debug build is a build, in other packages as well, and so is one that a tool of its language starts', () => {
+  const lines = {
+    ...{
+      'flutter build apk --debug': 'flutter',
+      'flutter build ios --debug --no-codesign': 'flutter',
+      'npx tauri build --debug': 'tauri',
+      'npx next build --debug': 'next',
+      './gradlew assembleDebug --debug': 'gradlew',
+      // Only this one then waits for somebody at the screen.
+      'npx playwright test --debug': null,
+      'cargo doc --open': 'cargo',
+    },
+    ...{
+      'yarn workspace web build': 'yarn build',
+      'yarn workspace @acme/web run test': 'yarn test',
+      'yarn workspace web jest --ci': 'jest',
+      'yarn workspaces run test': 'yarn test',
+      'yarn workspaces foreach -A run test': 'yarn test',
+      'yarn workspaces foreach -Apt -j 4 --exclude docs exec tsc': 'tsc',
+      'yarn workspaces foreach --all lint': 'yarn lint',
+      'yarn workspace web dev': null,
+      'yarn workspace test add left-pad': null,
+      'yarn workspaces focus build': null,
+      'yarn workspaces foreach -A run dev': null,
+      'npm t': 'npm test',
+    },
+    ...{
+      'dart run build_runner build --delete-conflicting-outputs': 'build_runner',
+      'flutter pub run build_runner build': 'build_runner',
+      'fvm flutter packages pub run build_runner build': 'build_runner',
+      'dart run test': 'dart',
+      'dart run melos run test:unit': 'melos test:unit',
+      'dart run build_runner watch': null,
+      'dart run bin/server.dart': null,
+      'flutter pub get': null,
+      // This one is no program of a package: it builds the app and runs it.
+      'flutter run -d macos --debug': 'flutter and stays',
+    },
+    ...{
+      'npx c8 --reporter text vitest run': 'vitest',
+      'npx nyc mocha': 'mocha',
+      'npx stryker run': 'stryker',
+      'php -d memory_limit=-1 vendor/bin/phpunit': 'phpunit',
+      'xcrun --sdk iphoneos xcodebuild -scheme App': 'xcodebuild',
+      'bundle exec rake': 'rake',
+      'rake -T': null,
+      'rake db:migrate': null,
+      'npx parcel build index.html': 'parcel',
+      'npx parcel index.html': null,
+    },
+  }
+  expect(ofEach(Object.keys(lines))).toEqual(lines)
+})
+
 test('a line counts by all that it runs: behind others, in a shell, in a loop, with a time limit', () => {
   const lines = {
     'cd apps/web && pnpm exec vitest run 2>&1 | tail -40': 'vitest',
@@ -199,8 +253,26 @@ test('what builds first and then stays says so', () => {
     'npx vitest run && npx vite preview &': 'vitest and stays',
     // Nobody can tell what this one does.
     'pnpm build:serve': 'pnpm build:serve and stays',
+    'pnpm build && npx tailwindcss -i a.css -o b.css --watch': 'pnpm build and stays',
   }
   expect(ofEach(Object.keys(lines))).toEqual(lines)
+})
+
+posix('a script that is called like a build, and watches, would keep its place for good', () => {
+  const scripts = {
+    'build:css': 'tailwindcss -i a.css -o b.css --watch',
+    'build:js': 'esbuild a.ts --bundle --watch',
+    'build:once': 'esbuild a.ts --bundle',
+    'check:types': 'tsc -b --watch',
+  }
+  const cwd = folder({ 'package.json': JSON.stringify({ scripts }) })
+  const lines = {
+    'npm run build:css': 'npm build:css and stays',
+    'npm run build:js': 'npm build:js and stays',
+    'npm run build:once': 'npm build:once',
+    'npm run check:types': 'npm check:types and stays',
+  }
+  expect(ofEach(Object.keys(lines), cwd)).toEqual(lines)
 })
 
 posix('the scripts of a package.json and of the shell are followed to what they run', () => {

@@ -74,7 +74,7 @@ import type { Pauses } from './pauses.ts'
 import { loginName, type Named, namedIn, namedShort, namedText } from './references.ts'
 import type { Runner } from './runner.ts'
 import type { Skills } from './skills.ts'
-import type { KnownGoal, KnownPull, OfPhone, Store, Wake } from './store.ts'
+import type { BotState, KnownGoal, KnownPull, OfPhone, Store, Wake } from './store.ts'
 import { BOT, type Round, ToAndFro } from './to-and-fro.ts'
 import {
   authorityText,
@@ -215,11 +215,6 @@ export class VecdoBot implements BotWakes {
   readonly #runner: Runner
   /** Who of its tasks works now, and the places of agents that are being started, of which the database has no chat yet. */
   readonly #places: BotPlaces
-  /**
-   * The chats whose new agents were refused, because as many work as the user allows, and for which the bot was not told
-   * since that there is room: its own, or a main chat that it leads. How many they wanted, and for how many was room.
-   */
-  readonly #refused = new Map<string, { agents: number; room: number }>()
   readonly #pauses: Pauses
   readonly #skills: Pick<Skills, 'list'>
   readonly #rules: () => { all: string; style: string; likes: string[] }
@@ -663,8 +658,9 @@ export class VecdoBot implements BotWakes {
       const last = this.#store.findChat(chatId)?.lastTurn
       if (last?.status === 'running') await this.#runner.stop(last.id, 'user')
     }
-    // Its stop ends with it: what it paused stays paused, and the user goes on with each task themselves.
-    this.#store.changeBot({ stopped: null })
+    // Its stop ends with it: what it paused stays paused, and the user goes on with each task themselves. Nor does it hear
+    // of room for what it wanted once, when it is on again one day.
+    this.#store.changeBot({ stopped: null, refused: {} })
     return this.get()
   }
 
@@ -1227,7 +1223,7 @@ export class VecdoBot implements BotWakes {
     if (wake.kind === 'bot.place') {
       if (!this.#mayAskAgain(chatId)) return { gone: 'Its task was put away, stopped or taken back.' }
       if (this.#roomFor(chatId) <= 0) {
-        this.#refused.set(chatId, { agents: 1, room: 0 })
+        this.#noteRefused(chatId, { agents: 1, room: 0 })
         return { gone: 'As many agents work again as the user allows.' }
       }
       const name = this.is(chatId) ? '' : this.#nameOf(chatId)
@@ -1394,9 +1390,11 @@ export class VecdoBot implements BotWakes {
   reserve(agents: number, tasks: number, chatId = this.#ownChat): () => void {
     this.mayStart(agents, tasks, chatId)
     const leave = this.#places.reserve(agents)
-    const more = agents > 0 ? (this.#refused.get(chatId)?.agents ?? 0) - agents : 0
-    if (more > 0) this.#refused.set(chatId, { agents: more, room: Math.max(0, this.#room()) })
-    else if (agents > 0) this.#refused.delete(chatId)
+    const more = agents > 0 ? (this.#refused[chatId]?.agents ?? 0) - agents : 0
+    const room = this.#room()
+    // Where the user took the number away since, there is room for all of it, which is news too.
+    if (more > 0) this.#noteRefused(chatId, { agents: more, room: Number.isFinite(room) ? Math.max(0, room) : 0 })
+    else if (agents > 0) this.#noteRefused(chatId, null)
     this.#startingTasks += tasks
     let open = true
     return () => {
@@ -1414,7 +1412,7 @@ export class VecdoBot implements BotWakes {
     const brakes = this.#brakes(settings, this.#now())
     const room = Math.max(0, this.#room())
     if (agents > room) {
-      this.#refused.set(chatId, { agents: Math.max(agents, this.#refused.get(chatId)?.agents ?? 0), room })
+      this.#noteRefused(chatId, { agents: Math.max(agents, this.#refused[chatId]?.agents ?? 0), room })
       const { used, of } = brakes.agents
       const what =
         room > 0 ? `There is room for ${room} more, not for ${agents}. Start ${room} and put the rest` : 'Put it'
@@ -1446,6 +1444,16 @@ export class VecdoBot implements BotWakes {
   #roomFor(chatId: string): number {
     const counts = this.is(chatId) || atWorkForBot(this.#store).some(({ id }) => id === chatId)
     return this.#room() - (counts ? 0 : 1)
+  }
+
+  get #refused(): BotState['refused'] {
+    return this.#store.getBot().refused
+  }
+
+  /** What a chat was refused and the bot is to hear of, `null` for nothing. In the database, so that no restart forgets it. */
+  #noteRefused(chatId: string, refused: BotState['refused'][string] | null): void {
+    const { [chatId]: before, ...others } = this.#refused
+    if (refused || before) this.#store.changeBot({ refused: refused ? { ...others, [chatId]: refused } : others })
   }
 
   /** Whether a chat that was refused new agents may still start some: it was not put away, stopped or taken back since. */
@@ -1708,10 +1716,15 @@ export class VecdoBot implements BotWakes {
     this.#touch()
     this.#waits.tick(now)
     // An agent that began to wait gives its place away without an end that the bot would hear of.
-    for (const [id, { room }] of this.#refused) {
+    for (const [id, refused] of Object.entries(this.#refused)) {
       const isOver = !this.#mayAskAgain(id)
-      if (!isOver && this.#roomFor(id) <= room) continue
-      this.#refused.delete(id)
+      const room = Math.max(0, this.#roomFor(id))
+      if (!isOver && room <= refused.room) {
+        // Others took what there was meanwhile, so that the next one is news.
+        if (room < refused.room) this.#noteRefused(id, { ...refused, room })
+        continue
+      }
+      this.#noteRefused(id, null)
       if (!isOver) this.#wake('bot.place', `place:${id}:${now}`, id, {}, now + this.#delays.soonMs)
     }
     for (const id of this.#working()) {
@@ -2232,7 +2245,7 @@ export class VecdoBot implements BotWakes {
   /** What the gate has to know of a turn of the bot: whose words it has before it, and which questions. */
   #begins(turnId: string, { from, asks }: { from: string[]; asks: string[] }): void {
     // It reads on its board that there is room, so nothing has to tell it what it was refused itself.
-    if (this.#room() > (this.#refused.get(this.#ownChat)?.room ?? 0)) this.#refused.delete(this.#ownChat)
+    if (this.#room() > (this.#refused[this.#ownChat]?.room ?? 0)) this.#noteRefused(this.#ownChat, null)
     this.#gate?.reads(turnId, from)
     this.#gate?.shows(turnId, asks)
     this.#todoAt = { turnId, todo: this.notes.todo, goals: this.#store.getGoals()?.list ?? [] }

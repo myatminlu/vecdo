@@ -93,7 +93,7 @@ import { type LocalEyes, serviceFiles } from './local-look.ts'
 import { LocalSetup } from './local-setup.ts'
 import { Many } from './many.ts'
 import { McpServers } from './mcp-servers.ts'
-import { Merging } from './merging.ts'
+import { type Asleep, Merging } from './merging.ts'
 import { Moves } from './moves.ts'
 import type { Network } from './network.ts'
 import { networkProbe, type Online } from './online.ts'
@@ -876,14 +876,15 @@ export async function startEngine(
   const settings = Object.values(adapters).flatMap((adapter) => adapter.projectSettings?.() ?? [])
   const widens = new Widens({ store, workspaces, github, checker, settings })
   const green = widens.after((turn, how) => runner.greenForMerge(turn, how))
+  const asleep: Asleep = (turn, wait) => runner.asleep(turn, wait)
   const merging = new Merging({
-    ...{ store, workspaces, github, ownBranches, green, ...options.merging },
+    ...{ store, workspaces, github, ownBranches, green, asleep, ...options.merging },
     localCi: (turn, how) => runner.localCiForMerge(turn, how),
   })
   decider.useMerging(merging)
   // And what a task asks to merge while the user handed over everything and is not asked.
   const ownMerges = new OwnMerges({
-    ...{ store, github, merging, green, checker, order, ...options.merging },
+    ...{ store, github, merging, green, checker, order, asleep, ...options.merging },
     // A stop of theirs counts more than what lets it merge.
     whyNot: (turn) => {
       const stop = store.stopOf(turn.chatId)
