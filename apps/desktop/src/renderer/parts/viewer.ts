@@ -44,8 +44,7 @@ export const TEXT_SHOWN = 200_000
 
 /** The words of a file given as base64, as UTF-8. */
 export function textOf(data: string): string {
-  const bytes = Uint8Array.from(atob(data), (char) => char.charCodeAt(0))
-  return new TextDecoder().decode(bytes.subarray(0, TEXT_SHOWN * 4)).slice(0, TEXT_SHOWN)
+  return new TextDecoder().decode(bytesOf(data).subarray(0, TEXT_SHOWN * 4)).slice(0, TEXT_SHOWN)
 }
 
 /** The full UTF-8 text of a file given as base64, for copying without preview truncation. */
@@ -90,9 +89,15 @@ export function pictureType(mediaType: string, name: string): string {
   return types[extension] ?? mediaType
 }
 
-/** The bytes of a file given as base64. */
+/**
+ * The bytes of a file given as base64. One by one, because a function for each letter, as `Uint8Array.from` takes it,
+ * held the window up for 50 ms for a screenshot of 2 MB, and this takes 2 ms.
+ */
 export function bytesOf(data: string): Uint8Array<ArrayBuffer> {
-  return Uint8Array.from(atob(data), (char) => char.charCodeAt(0))
+  const letters = atob(data)
+  const bytes = new Uint8Array(letters.length)
+  for (let at = 0; at < letters.length; at++) bytes[at] = letters.charCodeAt(at)
+  return bytes
 }
 
 export function previewFormat(mediaType: string, name: string) {

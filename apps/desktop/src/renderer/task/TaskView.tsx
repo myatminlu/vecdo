@@ -34,11 +34,12 @@ import { type Command, ownCommand } from '../composer/commands.ts'
 import { useKeysBack, writesOn } from '../composer/cursor.ts'
 import { readPick, savePick, useDraft, useDraftAbout, useDraftPick, useDraftReply } from '../composer/drafts.ts'
 import { spentWithKeys } from '../composer/limits.ts'
-import { focusComposer, hasWords } from '../composer/MessageEditor.tsx'
+import { backToComposer, focusComposer, hasWords } from '../composer/MessageEditor.tsx'
 import { hasMessage, send as sendAway, usePressOnce, useSending } from '../composer/sending.ts'
 import { useMentions } from '../composer/useMentions.ts'
 import { adviceForDecision } from '../decider/plan.ts'
 import type { Rate } from '../decider/Rating.tsx'
+import { MarkDone } from '../done/DoneButton.tsx'
 import { bridge } from '../engine.ts'
 import { isEmpty, modelName, usageAge, usageLeft } from '../new-conversation/plan.ts'
 import { DiffView } from '../panel/DiffView.tsx'
@@ -82,8 +83,8 @@ import { holdsAsks, isCutOff, sendAnswer, signsIn } from './card-answers.ts'
 import { DecisionCard } from './DecisionCard.tsx'
 import type { SaysOfDocs } from './Docs.tsx'
 import { Earlier, KeepsPlace, nearsStart } from './Earlier.tsx'
-import { EnoughButton, GoOnCard } from './Enough.tsx'
-import { canEnd, goesOnHow, inRounds } from './enough.ts'
+import { GoOnCard } from './Enough.tsx'
+import { canEnd, goesOnHow, inRounds, markedNow } from './enough.ts'
 import { familyLines, readSince, splitsOf, withFamily } from './family.ts'
 import { type ChatPreview, OpenPreview } from './file-preview.ts'
 import { foldsNow, isFolded, setFolds, settled, useFolds, withFold } from './fold.ts'
@@ -233,7 +234,8 @@ export function TaskView({
   const read = useChat(state, chat.id)
   const { start, before, events, problem: readProblem } = read
   const known = useMemo(() => knownOf({ before, events }), [before, events])
-  const told = useMemo(() => transcript(known), [known])
+  const marked = useMemo(() => markedNow(events, chat), [events, chat])
+  const told = useMemo(() => transcript(marked ? [...known, marked] : known), [known, marked])
   const blocks = useMemo(() => blocksAfter(told, start), [told, start])
   const jobs = useMemo(() => jobsOf(known), [known])
   /** How long the last turn has really worked, from its events, so that a reload shows the same. */
@@ -294,8 +296,9 @@ export function TaskView({
   )
   const shownBlocks = useMemo(() => {
     if (!isThere) return NO_BLOCKS
-    return members.length > 0 ? withFamily(blocks, events, lines, splitsOf(members), since) : blocks
-  }, [isThere, members, blocks, events, lines, since])
+    if (members.length === 0) return blocks
+    return withFamily(blocks, marked ? [...events, marked] : events, lines, splitsOf(members), since)
+  }, [isThere, members, blocks, events, marked, lines, since])
   // What the user sent and the engine does not have yet stands at the end already.
   const { sending, problem: notSent } = useSending(draftKey, (message) => {
     if (message.to !== null && !memberReads.has(message.to)) return false
@@ -430,6 +433,8 @@ export function TaskView({
   const { is, what } = stateOf(chat)
   const stuck = is === 'problem' ? what : null
   const hasTodo = todoOf(chat) !== null
+  // They marked it as done while it ran, and what ran for it ends now.
+  const ends = chat.enough?.untold === true
   /** The turn that runs now, for the line at the end of the chat. */
   const turn = useMemo(
     () =>
@@ -444,8 +449,9 @@ export function TaskView({
             ...(stuck ? { stuck } : {}),
             colour: workingColour,
             todo: hasTodo,
+            ...(ends ? { waiting: false, label: 'Ending what still runs' } : {}),
           },
-    [turnRunning, runsSince, worked, waitsForUser, waitsFor, stuck, workingColour, hasTodo],
+    [turnRunning, runsSince, worked, waitsForUser, waitsFor, stuck, workingColour, hasTodo, ends],
   )
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: another task starts at its end
@@ -905,14 +911,28 @@ export function TaskView({
     setProblem(null)
     say(CONTINUE).catch((error: unknown) => setProblem(messageOf(error)))
   })
-  // The user ends the work here for good, or takes that back (enough.ts).
-  const endHere = (on: boolean) => client.request('chat.enough', { id: chat.id, on }).then(() => undefined)
-  const undoEnough = useSteady(() => endHere(false))
+  // The user takes back that the work here is over, or marks it as done: that goes, and the keys stay where they write.
+  const undoEnough = useSteady(async () => {
+    await client.request('chat.enough', { id: chat.id, on: false })
+    backToComposer()
+  })
   const rounds = useMemo(() => running && inRounds(blocks), [running, blocks])
+  const markable = task.workspace.archivedAt === null && canEnd(chat, { rounds, led: onOpenBot !== undefined })
+  const onMark = useSteady(() => {
+    // The line of the chat that says it has Undo, and stands at its end: that shows, unless they moved since.
+    const shows = end.sending()
+    return () => {
+      shows()
+      backToComposer()
+    }
+  })
+  const marks = { chatId: chat.id, title: chat.title, onPress: onMark }
+  // biome-ignore lint/correctness/useExhaustiveDependencies: of `marks` only these change
+  const markDone = useMemo(() => (markable ? <MarkDone {...marks} here /> : null), [markable, chat.id, chat.title])
   const saysOfDocs = useSteady<Parameters<SaysOfDocs>, Promise<void>>(async (answer, asked) => {
     await client.request('chat.docs', { id: chat.id, answer, asked })
     // The line goes, and the keys stay where the user writes.
-    focusComposer(false)
+    backToComposer()
   })
   /** It goes on although they had stopped it, because they say so to the question about it. */
   const goOnNow = async () => {
@@ -920,7 +940,7 @@ export function TaskView({
     const how = asks && goesOnHow(asks, chat).by
     if (how === 'followUp' && asks?.followUp) await client.request('followup.start', { id: asks.followUp })
     else if (how === 'resume' && onResume) onResume(chat.id)
-    else if (how === 'opens') await endHere(false)
+    else if (how === 'opens') await undoEnough()
     else await say(CONTINUE)
   }
   // What the chat is given stays the same, so that a letter in the composer draws nothing of it.
@@ -1081,6 +1101,7 @@ export function TaskView({
                     onPassed={onOpenBot ? openPassed : undefined}
                     onYes={task.workspace.archivedAt === null ? sayYes : undefined}
                     onUndoEnough={chat.enough && task.workspace.archivedAt === null ? undoEnough : null}
+                    markDone={markDone}
                     docs={task.workspace.archivedAt === null ? (chat.docs ?? null) : null}
                     onDocs={saysOfDocs}
                     onJump={followNoMore}
@@ -1227,18 +1248,9 @@ export function TaskView({
                       permission={<PermissionChip project={project ?? null} chatId={chat.id} />}
                       enough={
                         // Who writes what they want does not end it: Send comes beside Stop then, and takes its place.
+                        // Over a file that covers the chat the window says it, because its line is out of sight.
                         !(running && text.trim()) &&
-                        canEnd(chat, { rounds, led: onOpenBot !== undefined }) && (
-                          <EnoughButton
-                            onEnd={() =>
-                              endHere(true).then(
-                                // The button goes, and the keys stay where the user writes.
-                                () => focusComposer(false),
-                                (error: unknown) => setProblem(messageOf(error)),
-                              )
-                            }
-                          />
-                        )
+                        markable && <MarkDone look="icon" {...marks} here={shownFile === null} />
                       }
                       mentions={mentions}
                       to={

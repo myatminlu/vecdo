@@ -15,7 +15,7 @@ import { dayLabel } from '../decisions/plan.ts'
 import { modelName, type Place } from '../new-conversation/plan.ts'
 import { type NewsKind, shownAfter } from '../parts/closing.ts'
 import { keptChoice, lets, stillThere } from '../parts/filtering.ts'
-import { isAtWork, type MarkIs, markOf, NAME_OF_MARK } from '../parts/task-marks.ts'
+import { isAtWork, type MarkIs, markOf, NAME_OF_MARK, saysDone } from '../parts/task-marks.ts'
 import { inView, isAway } from './hiding.ts'
 import { leadOf, type Member, membersByLead } from './lead.ts'
 
@@ -371,12 +371,16 @@ export interface TaskGroup {
  * the box leaves out.
  */
 const STATUS_GROUPS: readonly MarkIs[] = ['asks', 'problem', 'works', 'next', 'watches', 'rests', 'done']
-/** Under which of them a task stands, as on the Board: whether its agent waits for the user or not, both need them. */
+/**
+ * Under which of them a task stands, as on the Board: whether its agent waits for the user or not, both need them, and it
+ * is done also where only they say so.
+ */
 function groupOf({ chat }: Task): MarkIs {
   const state = stateOf(chat)
   if (state.is === 'needs') return 'asks'
   if (isOnHold(state)) return 'rests'
   const is = markOf(chat)
+  if (saysDone(is)) return 'done'
   // One of which somebody looks at the question first stands among those that work.
   return isAtWork(is) ? 'works' : is
 }
@@ -488,7 +492,7 @@ export function tabMark(chat: ReadSide & Stood, colour: string, seen: boolean): 
   if (stateOf(chat).is === 'needs') return { is, colour, news: 'question' }
   if (isAtWork(is)) return { is, colour, news: 'working' }
   if (isUnreadChat(chat, seen)) return { is: 'fresh', colour, news: 'answer' }
-  return is === 'done' || is === 'stopped' || is === 'new' ? null : { is, colour, news: null }
+  return saysDone(is) || is === 'stopped' || is === 'new' ? null : { is, colour, news: null }
 }
 
 /**

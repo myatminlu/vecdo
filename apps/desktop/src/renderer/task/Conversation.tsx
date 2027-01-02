@@ -21,6 +21,7 @@ import {
   type Quote,
   type Reference,
   type SharedFolder,
+  type StatusKind,
   stoppedBy,
   type TextChip,
   type WaitsYours,
@@ -86,13 +87,14 @@ import type { MenuRow } from '../parts/Menu.tsx'
 import { useOptionKey } from '../parts/optionKey.ts'
 import { PixelV, StillV } from '../parts/PixelV.tsx'
 import { AccountTile, Button, Icon } from '../parts/parts.tsx'
+import { usePicture } from '../parts/picture.ts'
 import { QuoteLine } from '../parts/QuoteLine.tsx'
 import { TaskMark } from '../parts/TaskMark.tsx'
 import type { AnswerLead } from '../parts/TaskNames.tsx'
 import { type MarkTone, markOf as markOfTask, NAME_OF_MARK, standsWords, toneOfMark } from '../parts/task-marks.ts'
 import { useRowMenu } from '../parts/useRowMenu.tsx'
 import { type Origin, Viewer } from '../parts/Viewer.tsx'
-import { kindOfFile, pictureType } from '../parts/viewer.ts'
+import { kindOfFile } from '../parts/viewer.ts'
 import type { Member } from '../shell/lead.ts'
 import { keysOf } from '../shell/shortcuts.ts'
 import { useAtEnd } from './at-end.ts'
@@ -115,7 +117,7 @@ import { DocsLine, type SaysOfDocs } from './Docs.tsx'
 import { DoneLine } from './DoneLine.tsx'
 import { type HandedOver, markdownOfHandedOver } from './delivered.ts'
 import { EnoughLine } from './Enough.tsx'
-import { lastEnough } from './enough.ts'
+import { ENDS_WITH_IT, lastEnough, STAYS_ENDED, whatIsLeft } from './enough.ts'
 import { FollowUpCard } from './FollowUpCard.tsx'
 import type { FamilyLine } from './family.ts'
 import { useFileViewer } from './file-preview.ts'
@@ -186,7 +188,10 @@ const NOTHING_OPENED: ReadonlySet<string> = new Set()
 /** The name of an account, also of one that was removed. */
 export type NameOf = (accountId: string) => { name: string; account: Account | null }
 
-/** The turn that runs now, see `Conversation`. `id`: whose checks may wait for their turn. */
+/**
+ * The turn that runs now, see `Conversation`. `id`: whose checks may wait for their turn. `label`: what goes on there, in
+ * place of what its agent does.
+ */
 type RunningTurn = {
   id?: string
   worked: Worked
@@ -247,6 +252,7 @@ export const Conversation = memo(function Conversation({
   onPassed,
   onYes,
   onUndoEnough = null,
+  markDone = null,
   docs = null,
   onDocs,
   onJump,
@@ -341,6 +347,8 @@ export const Conversation = memo(function Conversation({
   onYes?: SendsYes | undefined
   /** Takes back that the user ended the work here, or lets it rest. `null` while that does not hold. */
   onUndoEnough?: (() => Promise<void>) | null
+  /** The button that marks the task as done, for the card that says what is left. `null` where that means nothing. */
+  markDone?: ReactNode
   /** The documents of the project that its finished work left behind, which it offers once at its end. */
   docs?: DocsOffer | null
   onDocs?: SaysOfDocs
@@ -395,7 +403,14 @@ export const Conversation = memo(function Conversation({
   const leads = folded?.leads ?? NO_LEADS
   const terminal = useMemo(() => new Map(fromTerminal.map((decision) => [decision.id, decision])), [fromTerminal])
   /** Where the chat says last that the user ended the work here, which they can take back while it holds. */
-  const enoughKey = onUndoEnough && lastEnough(blocks)
+  const lastEnd = lastEnough(blocks)
+  // Waiting questions are answered in the bottom DecisionCard with DeciderAdvice; avoid duplicating a giant LeftCard in chat.
+  const isDrawn = (card: Extract<Block, { type: 'left' }>) =>
+    !card.superseded && !card.left?.decisionId && !(limitCard && card.atLimit && card.open)
+  const leaves = whatIsLeft(blocks, isDrawn)
+  const footOf = (card: string) => (leaves.card === card ? markDone : null)
+  const overOf = ({ key, cutOff }: Extract<Block, { type: 'text' }>) =>
+    leaves.ended === key ? ENDS_WITH_IT : cutOff && STAYS_ENDED
   // A page shown again under the same name replaces it: only the last one is live, the earlier ones say so.
   const lastOfPage = new Map(
     blocks.flatMap((block) => (block.type === 'artifact' ? [[block.name, block.key] as const] : [])),
@@ -581,6 +596,8 @@ export const Conversation = memo(function Conversation({
                       onReply={onReply}
                       links={links}
                       handedOver={block.handedOver ?? null}
+                      foot={footOf(block.key)}
+                      over={overOf(block)}
                     />
                   ) : (
                     <Markdown
@@ -590,6 +607,8 @@ export const Conversation = memo(function Conversation({
                       onReply={onReply}
                       links={links}
                       handedOver={block.handedOver ?? null}
+                      foot={footOf(block.key)}
+                      over={overOf(block)}
                     />
                   )}
                 </div>
@@ -835,8 +854,7 @@ export const Conversation = memo(function Conversation({
             case 'secret':
               return <SecretCard key={block.key} name={block.name} note={block.note} by={block.by} actions={secrets} />
             case 'left':
-              // Waiting questions are answered in the bottom DecisionCard with DeciderAdvice; avoid duplicating a giant LeftCard in chat.
-              if (block.superseded || block.left?.decisionId || (limitCard && block.atLimit && block.open)) return null
+              if (!isDrawn(block)) return null
               return (
                 <LeftCard
                   key={block.id}
@@ -859,6 +877,7 @@ export const Conversation = memo(function Conversation({
                   goesOn={block.open && goesOn?.turnId === block.turnId ? goesOn : null}
                   stays={block.open && stays?.turnId === block.turnId ? stays : null}
                   onHold={onHold}
+                  foot={footOf(block.id)}
                 />
               )
             case 'steps':
@@ -871,9 +890,9 @@ export const Conversation = memo(function Conversation({
               return block.steps.map((step) => <DidLine key={`${block.key}:${step.log ?? step.id}`} step={step} />)
             case 'enough': {
               const { key, text, on, now } = block
-              return (
-                <EnoughLine key={key} text={text} on={on} now={now} onUndo={key === enoughKey ? onUndoEnough : null} />
-              )
+              const isNewest = key === lastEnd?.key
+              const undo = isNewest && on ? onUndoEnough : null
+              return <EnoughLine key={key} {...{ text, on, now, isNewest }} onUndo={undo} />
             }
             case 'worked':
               return (
@@ -1101,7 +1120,7 @@ function Working({
   useDrawnAt(retry?.at ?? null)
   // While the turn waits for jobs in the background, the clock is theirs: since the first of them started. The turn
   // counts that time as work.
-  const waitsForJobs = jobs?.waiting === true && jobs.jobs.length > 0 && !turn.waiting
+  const waitsForJobs = jobs?.waiting === true && jobs.jobs.length > 0 && !turn.waiting && !turn.label
   const jobsSince = waitsForJobs ? Math.min(...(jobs?.jobs ?? []).map((job) => job.since)) : null
   const { ms, since } = turn.worked
   useEffect(() => {
@@ -1815,6 +1834,8 @@ function Report({
   onReply,
   links,
   handedOver,
+  foot,
+  over,
 }: {
   text: string
   lead: AnswerLead | null | undefined
@@ -1827,6 +1848,9 @@ function Report({
   links: ChatLinks | null
   /** What the agent handed over with this answer, which stays in the report. */
   handedOver: HandedOver | null
+  /** What can be done with what the report leaves, and what of it is over. */
+  foot: ReactNode
+  over: readonly StatusKind[] | undefined
 }) {
   const kept = useKept(card)
   return (
@@ -1837,6 +1861,8 @@ function Report({
       onReply={onReply}
       links={links}
       handedOver={handedOver}
+      foot={foot}
+      over={over}
       decideApart={decidesApart(apart, replyId, kept)}
     />
   )
@@ -2222,20 +2248,8 @@ function FileOfMessage({
   /** Opens it in the viewer. */
   onView?: () => void
 }) {
-  const [picture, setPicture] = useState<string | null>(null)
+  const picture = usePicture(file, read)
   const kind = kindOfFile(file.mediaType, file.name)
-  const isPicture = kind === 'picture'
-  useEffect(() => {
-    if (!isPicture || !read) return
-    let gone = false
-    read(file.id).then(
-      ({ mediaType, data }) => !gone && setPicture(`data:${pictureType(mediaType, file.name)};base64,${data}`),
-      () => {}, // it shows its name then
-    )
-    return () => {
-      gone = true
-    }
-  }, [file.id, file.name, isPicture, read])
   return picture ? (
     <button
       type="button"
@@ -2624,7 +2638,7 @@ function MemberLine({
           <TaskNumber member={line.member} tone="quiet" />
           <div className={styles.memberBody}>
             {who}
-            <MemberSaid text={line.text} />
+            <MemberSaid text={line.text} over={line.over} />
           </div>
         </div>
       )
@@ -2635,7 +2649,7 @@ function MemberLine({
 const SAID_WHOLE_PX = 210
 
 /** What a task said, in its main chat: whole when it is short, else its first lines, and all of it with Show all. */
-function MemberSaid({ text }: { text: string }) {
+function MemberSaid({ text, over }: { text: string; over: readonly StatusKind[] | undefined }) {
   const words = useRef<HTMLDivElement>(null)
   const [long, setLong] = useState(false)
   const [open, setOpen] = useState(false)
@@ -2653,7 +2667,7 @@ function MemberSaid({ text }: { text: string }) {
     <>
       <div className={long && !open ? styles.memberSaidCut : undefined}>
         <div ref={words} className={styles.memberSaid} data-words>
-          <Markdown text={text} />
+          <Markdown text={text} over={over} />
         </div>
       </div>
       {long && (

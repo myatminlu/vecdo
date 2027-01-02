@@ -476,10 +476,14 @@ test('what they let rest with words to the bot goes on only when they ask for th
   await settled()
   expect(await has('Shop', 'paused')).toMatchObject({ state: { is: 'needs', waitsFor: 'answer' } })
 
-  // Words that name it let the bot write there, and it goes on.
-  plan.checks.push(agreed('Shop ကို ဆက်လုပ်ခိုင်း'))
+  // Words that name it let the bot write there, and it goes on. That they asked for more than an answer is looked at once
+  // its agent is done, so after that it is a task like any other.
+  const names = agreed('Shop ကို ဆက်လုပ်ခိုင်း')
+  plan.checks.push(names, names)
   expect(await write(world, 'အိုကေ၊ Shop ကို ဆက်လုပ်ခိုင်းလိုက်', go())).toContain('"Shop" works on it now')
-  await vi.waitFor(async () => expect((await chatOf(world, id)).lastTurn?.text).toBe('Go on.'), PATIENTLY)
-  expect(await chatOf(world, id)).not.toHaveProperty('goOn')
+  const goesOn = await has('Shop', 'finished')
+  expect(goesOn.lastTurn?.text).toBe('Go on.')
+  for (const kept of ['goOn', 'enough']) expect(goesOn).not.toHaveProperty(kept)
   await client().request('chat.enough', { id, on: true })
+  expect(await chatOf(world, id)).toMatchObject({ enough: { at: expect.any(Number) } })
 })

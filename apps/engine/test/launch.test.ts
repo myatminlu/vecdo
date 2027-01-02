@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { EngineClient } from '@vecdo/client'
+import { EngineClient } from '@vecdo/client'
 import { afterAll, expect, onTestFinished, test, vi } from 'vitest'
 import { isAlive, temporaryRepository } from './helpers.ts'
 
@@ -150,6 +150,20 @@ test.skipIf(process.platform === 'win32')(
     await expect(openEngine({ node: join(home, 'gone') })).rejects.toThrow('A part of Vecdo is missing')
   },
 )
+
+test('only who ends the engine for good says so: what its tasks left running goes on while another one comes', async () => {
+  const asks = vi.spyOn(EngineClient.prototype, 'request')
+  onTestFinished(() => asks.mockRestore())
+  ;(await openEngine()).close()
+  // Like the app before an update.
+  expect(await stopEngine()).toBe(true)
+  expect(asks).toHaveBeenCalledWith('engine.quit', {})
+  asks.mockClear()
+  ;(await openEngine()).close()
+  // Like `vecdo quit`.
+  expect(await stopEngine(undefined, undefined, { forGood: true })).toBe(true)
+  expect(asks).toHaveBeenCalledWith('engine.quit', { forGood: true })
+})
 
 // Like one of 0.1.6, which waits for ever for an agent that never ends.
 test.skipIf(process.platform === 'win32')(

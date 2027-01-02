@@ -422,6 +422,7 @@ test('Shell holds keptUnread using live lastSeq when row menu opened before a ne
       if (
         method === 'decision.list' ||
         method === 'automation.list' ||
+        method === 'followup.list' ||
         method === 'idea.list' ||
         method === 'preference.list' ||
         method === 'skill.list' ||

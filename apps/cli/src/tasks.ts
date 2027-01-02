@@ -6,16 +6,24 @@ import type { EngineClient } from '@vecdo/client'
 import {
   type Account,
   type Chat,
+  type DoneAsk,
+  type DoneAsking,
+  doneParts,
+  doneWithAll,
+  doneWithLess,
   type Effort,
   type Family,
   GOES_ON_SOON,
   goesOnAt,
   goesOnBy,
   isOutOfSight,
+  MARK_DONE,
+  type MarkedDone,
   nameOfState,
   needsForPull,
   newTaskModel,
   newTaskStart,
+  type Params,
   type Project,
   mostLeft as protocolMostLeft,
   startWith as protocolStartWith,
@@ -269,32 +277,161 @@ export async function resumeTasks(
   return lines.length > 0 ? lines : ['Nothing is paused.']
 }
 
+/** What the user has to know before a task is marked as done, and what they may say to it, besides leaving it as it is. */
+export interface DoneQuestion {
+  /** Like "Mark login as done?". */
+  title: string
+  lines: string[]
+  answers: { label: string; means: string; requests: Params<'chat.done'>[] }[]
+}
+
+/** Asks them. `null`: they leave it as it is. */
+export type AskDone = (question: DoneQuestion) => Promise<DoneQuestion['answers'][number] | null>
+
+/** "1 task that it split off", "2 tasks that it split off". */
+const splitOff = (count: number): string => `${count === 1 ? '1 task' : `${count} tasks`} that it split off`
+
+/** What they are told of the task of this name, like in the dialog of the app, with the same answers. */
+function doneQuestion(asking: DoneAsking, name: string, tasks: Task[]): DoneQuestion {
+  const ends = asking.asks.flatMap((ask) => (ask.below === undefined ? ask.ends : []))
+  const below = asking.asks.filter((ask) => ask.below !== undefined)
+  const [are, those] = below.length === 1 ? ['is', 'That one stays as it is'] : ['are', 'Those stay as they are']
+  const howItStands = ({ id, ends }: DoneAsk): string => {
+    const task = tasks.find(({ chat }) => chat.id === id)
+    if (!task) return '  A new task'
+    const { is, left } = standsNow(task.chat)
+    return `  ${taskName(task.workspace)}: ${ends.length > 0 ? ends.join(', ') : [is, left].filter(Boolean).join(', ')}`
+  }
+  const less = doneWithLess(asking)
+  return {
+    title: `Mark ${name} as done?`,
+    lines: [
+      ...(ends.length > 0 ? ['This ends with it, and undo does not start it again:'] : []),
+      ...ends.map((what) => `  ${what}`),
+      ...(below.length > 0 ? [`${splitOff(below.length)} ${are} not done yet:`] : []),
+      ...below.map(howItStands),
+    ],
+    answers: [
+      {
+        label: below.length > 0 ? `Mark all ${below.length + 1} as done` : MARK_DONE,
+        means: below.some((ask) => ask.ends.length > 0) ? 'What runs there ends too' : '',
+        requests: doneWithAll(asking),
+      },
+      ...(less ? [{ label: 'Only this one', means: those, requests: [less] }] : []),
+    ],
+  }
+}
+
+/** How long a command waits until Vecdo has found out what stays as it is, like files that are not committed. */
+const LEFT_MS = 10_000
+
 /**
- * The user ends the work of a task for good, or takes that back with `on: false`, like with the button of the app: its
+ * Marks a task as done for the user, like the button of the app (`chat.done`). What ends with it and no undo brings back,
+ * and which tasks it split off are not done yet, they are told first: `ask` asks them. Where nobody can be asked, like in
+ * a script, that is an error, and nothing is done but with `anyway`, by which they said yes beforehand, for this task alone.
+ */
+async function markDone(
+  client: EngineClient,
+  { chat, workspace }: Task,
+  { ask, anyway, screen, back }: { ask?: AskDone; anyway: boolean; screen: boolean; back: string },
+): Promise<string> {
+  const name = taskName(workspace)
+  const marked: string[] = []
+  const ended: string[] = []
+  const failed: MarkedDone['left'] = []
+  const requests: Params<'chat.done'>[] = [{ chatIds: [chat.id] }]
+  for (let request = requests.shift(); request; request = requests.shift()) {
+    const { done, left, asks } = await client.request('chat.done', request)
+    marked.push(...done.map(({ id }) => id))
+    failed.push(...left)
+    if (asks.length === 0) continue
+    const question = doneQuestion({ request, asks }, name, await listTasks(client))
+    const answer = anyway ? question.answers.at(-1) : await ask?.(question)
+    if (answer) {
+      if (anyway) ended.push(...asks.flatMap((one) => (one.below === undefined ? one.ends : [])))
+      requests.unshift(...answer.requests)
+    } else if (marked.length === 0) {
+      if (ask) return 'Nothing has changed.'
+      const [first, ...rest] = question.lines
+      const what = question.answers.length > 1 ? 'only this one' : 'it'
+      const how = `Mark ${what} as done all the same: vecdo enough ${name} --anyway`
+      throw new Error([`Nothing has changed yet. ${first}`, ...rest, how].join('\n'))
+    }
+  }
+  const [stays] = failed
+  if (marked.length === 0 && stays) throw new Error(stays.why)
+  if (marked.length === 0) return `${name} is marked as done already. ${back}`
+  const below = marked.filter((id) => id !== chat.id)
+  const who = [...(marked.includes(chat.id) ? [name] : []), ...(below.length > 0 ? [splitOff(below.length)] : [])]
+  return [
+    `Marked ${who.join(' and ')} as done.`,
+    ...failed.map(({ why }) => `One stays as it was: ${why}.`),
+    ...(ended.length > 0 ? [`This ended with it, and undo does not start it again: ${ended.join('; ')}.`] : []),
+    // In the screen the chat itself has a line with what stays as it is, and how it goes on.
+    ...(screen ? [] : await leftIn(client, marked, chat.id)),
+    ...(screen ? [] : [`${marked.length > 1 ? 'They go on' : 'It goes on'} only when you write there what you want.`]),
+    back,
+  ].join(' ')
+}
+
+/** What stays as it is in tasks that were just marked as done, in a sentence for each. `own`: the one that was named. */
+async function leftIn(client: EngineClient, chatIds: string[], own: string): Promise<string[]> {
+  for (const until = Date.now() + LEFT_MS; ; ) {
+    const tasks = (await listTasks(client)).filter(({ chat }) => chatIds.includes(chat.id))
+    if (Date.now() < until && tasks.some(({ chat }) => chat.enough?.untold)) {
+      await new Promise((resolve) => setTimeout(resolve, 200))
+      continue
+    }
+    return tasks.flatMap(({ chat, workspace }) => {
+      const left = chat.enough?.left ?? []
+      const where = chat.id === own ? '' : ` in ${taskName(workspace)}`
+      return left.length > 0 ? [`Left as it is${where}: ${left.join('; ')}.`] : []
+    })
+  }
+}
+
+const CUT_OFF = 'What was cut off does not start by itself.'
+
+/**
+ * The user marks a task as done as it is, or takes that back with `on: false`, like with the button of the app: its
  * checks, its review and its fixes end, and nothing goes on there by itself. Gives what to say.
  */
 export async function endTask(
   client: EngineClient,
   { chat, workspace }: Task,
-  { on, screen = false }: { on: boolean; screen?: boolean },
+  { on, ask, anyway = false, screen = false }: { on: boolean; ask?: AskDone; anyway?: boolean; screen?: boolean },
 ): Promise<string> {
   const name = taskName(workspace)
+  const tasks = await listTasks(client)
   // As it is now: an open one may have changed since it was opened.
-  const now =
-    (await client.request('chat.list', { workspaceId: workspace.id })).find(({ id }) => id === chat.id) ?? chat
-  // While its agent still ends a step, only the engine knows whether they stopped it.
-  const isEnding = now.status === 'running'
-  if (!on && !isEnding && !now.enough && !now.goOn && !['stopped', 'paused'].includes(now.status))
-    return `The work of ${name} is open already.`
-  // To the question whether it goes on that is the other answer, as "Leave it as it is" in the app.
-  const asked = on ? now.goOn?.at : undefined
-  const { enough } = await client.request('chat.enough', { id: chat.id, on, ...(asked === undefined ? {} : { asked }) })
-  if (!on && isEnding) return `The work of ${name} is open.`
-  if (!on) return `The work of ${name} is open again. What was cut off does not start by itself.`
-  if (asked !== undefined) return `${name} stays as it is. It goes on only when you write there what you want.`
-  const left = enough?.left.length ? ` Left as it is: ${enough.left.join('; ')}.` : ''
-  const back = screen ? '/enough undo' : `vecdo enough ${name} undo`
-  return `Ended the work of ${name}.${left} It goes on only when you write there what you want. Take it back: ${back}`
+  const now = tasks.find((task) => task.chat.id === chat.id)?.chat ?? chat
+  const { enough, goOn } = now
+  if (on && goOn) {
+    // To the question whether it goes on that is the other answer, as "Leave it as it is" in the app.
+    await client.request('chat.enough', { id: chat.id, on, asked: goOn.at })
+    return `${name} stays as it is. It goes on only when you write there what you want.`
+  }
+  if (on) {
+    const back = `Take it back: ${screen ? '/enough undo' : `vecdo enough ${name} undo`}`
+    return markDone(client, { chat, workspace }, { ...(ask ? { ask } : {}), anyway, screen, back })
+  }
+  if (enough && !enough.now) {
+    // Of what it split off, those that were marked with it.
+    const below = tasks.filter(({ workspace: { leadChatId }, chat: { enough: its } }) => {
+      return leadChatId === chat.id && its !== undefined && !its.now && its.at === enough.at
+    })
+    const chats = [now, ...below.map((task) => task.chat)].map(({ id }) => ({ id, at: enough.at }))
+    for (const some of doneParts(chats)) {
+      const why = (await client.request('chat.notDone', { chats: some })).left.find(({ id }) => id === chat.id)?.why
+      if (why) throw new Error(why)
+    }
+    const all = below.length > 0 ? `${name} and ${splitOff(below.length)} are as they were` : `${name} is as it was`
+    return `${all} before. ${CUT_OFF}`
+  }
+  await client.request('chat.enough', { id: chat.id, on })
+  // Only the engine knows whether they had stopped it before that too, or at all, so this does not say that it is open.
+  const rests = enough !== undefined || goOn !== undefined || now.status === 'stopped' || now.status === 'paused'
+  return `${name} is as it was before.${rests && now.status !== 'running' ? ` ${CUT_OFF}` : ''}`
 }
 
 /** Under a list with work that they stopped and that would have to go on: how each answer is given. */

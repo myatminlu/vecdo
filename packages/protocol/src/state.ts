@@ -81,6 +81,11 @@ export const TaskState = z.object({
    * nothing goes on in it until somebody does something there, and it stands with what rests, not with what is watched.
    */
   rests: z.literal(true).optional().catch(undefined),
+  /**
+   * Of one that is done: the user ended it themselves (`Chat.enough`), as it was, so that it never looks like one whose
+   * agent has finished everything.
+   */
+  byUser: z.literal(true).optional().catch(undefined),
 })
 export type TaskState = z.infer<typeof TaskState>
 

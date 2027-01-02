@@ -1,5 +1,6 @@
 import { Reference, type SharedFolder, type TextChip } from '@vecdo/protocol'
 import { shortPath } from '../../shared/paths.ts'
+import { bytesOf } from '../parts/viewer.ts'
 import { type Draft, FILES_ONLY, FOLDERS_ONLY } from './attachments.ts'
 
 // Files and folders in the words of a message, as chips, like in Conductor, as the owner asked on 2026-12-10: added
@@ -393,10 +394,9 @@ export interface KeptFile extends Draft {
 }
 
 /** The address of a picture for its chip. */
-export function thumbOf(draft: Draft): string | null {
-  if (!draft.preview) return null
-  const bytes = Uint8Array.from(atob(draft.data), (char) => char.charCodeAt(0))
-  return URL.createObjectURL(new Blob([bytes], { type: draft.mediaType }))
+export function thumbOf({ mediaType, data }: Draft): string | null {
+  if (!/^image\/(png|jpeg|gif|webp)$/.test(mediaType)) return null
+  return URL.createObjectURL(new Blob([bytesOf(data)], { type: mediaType }))
 }
 
 /** The files of chips, by their ids, kept while Vecdo runs, so that a chip can be copied into another composer. */
@@ -436,8 +436,7 @@ export async function fileOfEngine(
   try {
     const { name, mediaType, data } = await read(id)
     const size = Math.floor((data.length * 3) / 4) - (data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0)
-    const preview = /^image\/(png|jpeg|gif|webp)$/.test(mediaType) ? `data:${mediaType};base64,${data}` : null
-    const draft = { id: as, name, mediaType, data, size, preview }
+    const draft = { id: as, name, mediaType, data, size }
     return { ...draft, from: null, thumb: thumbOf(draft) }
   } catch {
     return null

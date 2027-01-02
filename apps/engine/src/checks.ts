@@ -160,7 +160,8 @@ export interface CheckResult {
 
 /**
  * Runs a check in the data guard, because an agent may have changed what it runs, or without it in a project with Full
- * access, where `guard` leaves the command as it is. Ends early when `signal` aborts, and after 20 minutes.
+ * access, where `guard` leaves the command as it is. Ends early when `signal` aborts, and after 20 minutes. `marks`: by
+ * which Vecdo knows what it left running (program-marks.ts).
  */
 export function runCheck(
   command: string,
@@ -168,13 +169,13 @@ export function runCheck(
   guard: Guard,
   writable: string[],
   signal: AbortSignal,
-  timeoutMs = TIMEOUT_MS,
+  { timeoutMs = TIMEOUT_MS, marks = {} }: { timeoutMs?: number; marks?: Record<string, string> } = {},
 ): Promise<CheckResult> {
   const started = Date.now()
   const shell = shellStart(guard(inShell(command), writable))
   const [file = '', ...args] = givingWay(shell.command)
   // Tools run once and without questions when they see CI.
-  const env = { ...cleanEnv(gitAsksNobody()), CI: '1', FORCE_COLOR: '0', NO_COLOR: '1' }
+  const env = { ...cleanEnv({ ...gitAsksNobody(), ...marks }), CI: '1', FORCE_COLOR: '0', NO_COLOR: '1' }
   const child = spawn(file, args, {
     cwd,
     env,

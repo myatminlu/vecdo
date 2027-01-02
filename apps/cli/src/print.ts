@@ -89,11 +89,11 @@ import {
   wokeLine,
   wokeTasks,
 } from '@vecdo/protocol'
-import { readAnswer } from './answer.ts'
+import { readAnswer, readNumber } from './answer.ts'
 import { DoneCount, doneTitle, notRunWords } from './done.ts'
 import { Reading } from './reading.ts'
 import { deliveredText, STATUS_COLOURS, statusText, trueColour } from './status.ts'
-import { taskName } from './tasks.ts'
+import { type AskDone, taskName } from './tasks.ts'
 
 export const dim = (text: string) => styleText('dim', text)
 export const bold = (text: string) => styleText('bold', text)
@@ -1162,6 +1162,10 @@ export function triedLine(tried: TriedInGuard): string {
   return printed ? `${words} “${printed}”` : words
 }
 
+/** One of several choices, with the number that takes it. */
+const choiceLine = (index: number, label: string, means?: string | null): string =>
+  `  ${index + 1}  ${label}${means ? dim(`  ${means}`) : ''}`
+
 export function printDecision(decision: Decision): void {
   const { about, detail, options, multiple } = decision
   for (const line of botWords(decision)) console.log(dim(line))
@@ -1170,11 +1174,20 @@ export function printDecision(decision: Decision): void {
   if (detail) console.log(dim(detail))
   if (decision.tried) console.log(dim(triedLine(decision.tried)))
   for (const [n, { label, description, picture }] of options.entries()) {
-    console.log(`  ${n + 1}  ${label}${description ? dim(`  ${description}`) : ''}`)
+    console.log(choiceLine(n, label, description))
     // Its picture, which the app shows on the choice: here where it is.
     if (picture) console.log(dim(`     Picture: ${picture.from ?? picture.name}`))
   }
   if (multiple) console.log(dim('  Several are possible, like 1,3'))
+}
+
+/** Tells the user in the terminal what ends with a task that they mark as done, and asks which of the answers they take. */
+export const askDone: AskDone = async ({ title, lines, answers }) => {
+  console.log(bold(title))
+  for (const line of lines) console.log(line)
+  for (const [n, { label, means }] of answers.entries()) console.log(choiceLine(n, label, means))
+  const number = await readNumber('Number, or enter to leave it as it is: ', answers.length)
+  return number === null ? null : (answers[number - 1] ?? null)
 }
 
 /**

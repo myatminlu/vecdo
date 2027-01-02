@@ -1,12 +1,12 @@
 import { z } from 'zod'
 import { BotAway, BotTold } from './away.ts'
 import { BotCard, CardWords } from './cards.ts'
-import { ComputerLook, ComputerNow } from './computer.ts'
+import { ComputerLook, ComputerNow, LeftProgram } from './computer.ts'
 import { MOST_DELIVERED } from './delivered.ts'
 import { ClientKind, Confirmation, Device, Level, Proof, Subject, Unproven } from './devices.ts'
 import { DockerSettings, ServiceNote } from './docker.ts'
 import { DocsAnswer, DocsOffer, DocsSetting, docsNames } from './docs.ts'
-import { Enough, EnoughNote, GoOn } from './enough.ts'
+import { Enough, EnoughNote, GoOn, MarkedDone, MOST_DONE, TakenBackDone } from './enough.ts'
 import { FullAccess } from './full-access.ts'
 import { type GoalStands, goalStandsWords, type SaysWhen, type StepStands, stepStandsWords } from './goal-stands.ts'
 import { GoalNow, GoalReport, StepNow } from './goals.ts'
@@ -415,6 +415,8 @@ export const AgentEvent = z.discriminatedUnion('type', [
     settles: z.array(z.string()).min(1).optional().catch(undefined),
     // The user ended the work here, or lets it rest, or took that back, with what stayed as it was.
     enough: EnoughNote.optional().catch(undefined),
+    // What the work here left running, like a server: whether Vecdo stopped it, or that it still runs.
+    programs: z.array(LeftProgram).min(1).optional().catch(undefined),
   }),
   // A page that an agent shows the user, like a plan or a report, kept in the notes of the project (`artifact.read`).
   z.object({ type: z.literal('artifact'), name: ArtifactName, title: z.string(), kind: ArtifactKind }),
@@ -430,7 +432,15 @@ export const AgentEvent = z.discriminatedUnion('type', [
   // newest last; empty when nothing runs any more. `waiting`: the agent has ended its answer, and the turn waits for
   // these, because the agent goes on when one of them ends.
   z.object({ type: z.literal('jobs'), jobs: z.array(Job), waiting: z.boolean() }),
-  z.object({ type: z.literal('turn.finished') }),
+  /**
+   * `cut`: what went on after its agent had answered when the user ended the work there, and nobody finished: a command for
+   * which it waited, its checks, its review, or what was fixed for these. So it is not taken for done once they take that
+   * back.
+   */
+  z.object({
+    type: z.literal('turn.finished'),
+    cut: z.enum(['rests', 'checks', 'review', 'fixes']).optional().catch(undefined),
+  }),
   /**
    * `kept`: its agent did not begin, because its login had less by then than the user keeps of it for themselves. It goes
    * on when that limit resets, like after any other. `resetsAt`: when the limit resets that stopped it, where its CLI
@@ -769,6 +779,7 @@ export type DecisionCategory = z.infer<typeof DecisionCategory>
  * with an API key, as far as the budget that the user set for it. Of what the rules of Vecdo cannot read, `read`: two
  * models of the login of its agent read all that it runs and found nothing that only the user decides, `looks`: each word
  * of it is known to only look, and `own`: it takes away only what the same answer of its agent made on another computer.
+ * `left`: Vecdo itself stopped what the work of a task had left running, like a server that nobody used any more.
  */
 export const PassedBy = z.enum([
   'fullPermission',
@@ -786,6 +797,7 @@ export const PassedBy = z.enum([
   'read',
   'looks',
   'own',
+  'left',
 ])
 export type PassedBy = z.infer<typeof PassedBy>
 
@@ -5354,9 +5366,10 @@ export const methods = {
   },
   /**
    * Ends the engine and everything it runs, after the answer, like the signal SIGTERM does on macOS and Linux. Windows
-   * has no such signal: there ending a process from outside gives it no time to stop its agents.
+   * has no such signal: there ending a process from outside gives it no time to stop its agents. `forGood`: no other one
+   * starts right after it, like for an update, so what the tasks left running and nobody uses ends first.
    */
-  'engine.quit': { params: z.object({}), result: z.object({}) },
+  'engine.quit': { params: z.object({ forGood: z.boolean().optional() }), result: z.object({}) },
   /** The task that the diagnostics would hold, the newest of all chats, which the user sees before saving them. */
   'diagnostics.task': { params: z.object({}), result: z.object({ turnId: Id, title: z.string() }).nullable() },
   /**
@@ -6084,10 +6097,38 @@ export const methods = {
   'turn.stop': { params: z.object({ id: Id }), result: Turn },
   /**
    * The user is satisfied with a chat, or wants nothing more of it: its checks, its review and its fixes end, and nobody
-   * is woken for what is left. `on`: false takes that back. Gives the chat, whose turn ends in a moment. `asked`: only
-   * the answer "Leave it as it is" to the question of that time (`Chat.goOn`), which changes nothing else.
+   * is woken for what is left. Where they have to be told something first, it is refused: `chat.done` says what. `on`:
+   * false takes that back, and lets go on what they had stopped. `asked`: only the answer "Leave it as it is" to the
+   * question of that time (`Chat.goOn`), which changes nothing else.
    */
   'chat.enough': { params: z.object({ id: Id, on: z.boolean(), asked: z.int().optional() }), result: Chat },
+  /**
+   * The user marks chats as done, each as `chat.enough` does: nobody goes on there, whatever is left or asked, and no agent
+   * starts for it. What no Undo brings back they are told first, in `asks` of the answer, and then nothing is done yet: the
+   * same request again says what they were told. `ends`: the turns that may end with it. `goOnChatIds`: those of tasks below
+   * that go on without their main chat. One that is marked already stays so and is in no list of the answer.
+   */
+  'chat.done': {
+    params: z.object({
+      chatIds: z.array(Id).min(1).max(MOST_DONE),
+      ends: z.array(Id).max(MOST_DONE).optional(),
+      goOnChatIds: z.array(Id).max(MOST_DONE).optional(),
+    }),
+    result: MarkedDone,
+  },
+  /**
+   * Takes that back, and nothing begins by it: what they were asked stands there again, and what had ended stays so until
+   * they write. `at`: when it was ended, so that a late Undo never takes back what they did after that.
+   */
+  'chat.notDone': {
+    params: z.object({
+      chats: z
+        .array(z.object({ id: Id, at: z.int() }))
+        .min(1)
+        .max(MOST_DONE),
+    }),
+    result: TakenBackDone,
+  },
   /**
    * What the user says to the offer of a chat (`Chat.docs`), with the time of that offer. `yes` and `always` begin a turn
    * that does only that, `no` ends the offers in this chat, and `always` is kept for its project as well (`project.docs`).

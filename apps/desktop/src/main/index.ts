@@ -401,6 +401,9 @@ ipcMain.on('vecdo:browser-close', (_, tab: unknown) => {
 ipcMain.on('vecdo:browser-keep', (_, tabs: unknown) => {
   if (Array.isArray(tabs) && tabs.every(isBrowserTab)) browsers?.keep(tabs)
 })
+ipcMain.on('vecdo:browser-work', (_, tabs: unknown) => {
+  if (Array.isArray(tabs) && tabs.every(isBrowserTab)) browsers?.atWork(tabs)
+})
 ipcMain.handle('vecdo:browser-clear', () => clearBrowsingData())
 // The sign-ins of the user's own browsers, site by site. Only the names of sites go to the window, never a cookie.
 const isSite = (site: unknown): site is string => typeof site === 'string' && /^[a-z0-9.-]{1,253}$/i.test(site)

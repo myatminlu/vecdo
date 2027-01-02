@@ -210,6 +210,40 @@ test('everything that works is paused with one command, and goes on with another
   await vi.waitFor(asksThree, { timeout: SLOW_MS, interval: 300 })
 }, 150_000)
 
+test('a task is marked as done with one command, which ends what runs there only once the user said so', async () => {
+  const { vecdo } = setup()
+  await vecdo('accounts', 'add', 'echo', 'Parrot', '--default')
+  await vecdo('new', 'Add the login')
+  // Nothing runs there, so it is done at once.
+  const quiet = await vecdo('enough', 'add-the-login')
+  expect(quiet).toMatchObject({ code: 0 })
+  expect(quiet.output).toContain('Marked add-the-login as done. ')
+  expect(quiet.output).toContain('Take it back: vecdo enough add-the-login undo')
+  expect((await vecdo('enough', 'add-the-login')).output).toContain('add-the-login is marked as done already.')
+  expect((await vecdo('enough', 'add-the-login', 'undo')).output).toContain('add-the-login is as it was before.')
+
+  const working = vecdo('new', 'job 3600000 Building the app')
+  const task = 'job-3600000-building-the'
+  const isAtIt = async () => (await vecdo('tasks')).output.includes(`${task}  watching`)
+  await vi.waitFor(async () => expect(await isAtIt()).toBe(true), { timeout: SLOW_MS, interval: 300 })
+  // Nobody is there to be asked, as in a script: it says what would end, and how, and nothing has happened.
+  const told = await vecdo('enough', task)
+  expect(told.code).toBe(1)
+  const ends = '“Building the app”, for which its agent waits'
+  expect(told.output).toBe(
+    `Nothing has changed yet. This ends with it, and undo does not start it again:\n  ${ends}\nMark it as done all the same: vecdo enough ${task} --anyway\n`,
+  )
+  expect(await isAtIt()).toBe(true)
+  const done = await vecdo('enough', task, '--anyway')
+  expect(done.code).toBe(0)
+  expect(done.output).toBe(
+    `Marked ${task} as done. This ended with it, and undo does not start it again: ${ends}. It goes on only when you write there what you want. Take it back: vecdo enough ${task} undo\n`,
+  )
+  // Who watched it hears that it ended.
+  await working
+  expect(await isAtIt()).toBe(false)
+}, 150_000)
+
 test('rules and notes', async () => {
   const { vecdo, pipe } = setup()
   await vecdo('accounts', 'add', 'echo', 'Parrot', '--default')

@@ -4,6 +4,7 @@ import iconArchive from '../assets/icon-archive.svg'
 import iconDown from '../assets/icon-chevron-down-14.svg'
 import iconClose from '../assets/icon-close-12.svg'
 import iconEffort from '../assets/icon-effort.svg'
+import iconEnough from '../assets/icon-enough.svg'
 import iconHide from '../assets/icon-hide.svg'
 import iconSelect from '../assets/icon-list-checks.svg'
 import iconModels from '../assets/icon-models.svg'
@@ -15,6 +16,7 @@ import iconTrash from '../assets/icon-trash.svg'
 import iconUsers from '../assets/icon-users.svg'
 import type { MenuRow } from '../parts/Menu.tsx'
 import { CheckBox, Icon } from '../parts/parts.tsx'
+import { isSecondHalf } from '../parts/useMeant.ts'
 import type { Task } from '../shell/plan.ts'
 import { ChangeMenu } from './ChangeMenu.tsx'
 import { type Act, type Now, type Offered, offeredFor, type Picked, pickedOf, tasksWords } from './plan.ts'
@@ -27,7 +29,9 @@ import type { Choosing, Many } from './useMany.tsx'
 // with them. Only what means something to one of them is there, with for how many it is where that is not all of them, so
 // that nobody finds out only afterwards. The menu of a chosen task has the same.
 
-const LOOKS: Record<Exclude<Act, 'change'>, { name: string; icon: string }> = {
+/** `of`: how it is said of several tasks in the menu of one of them, where its name alone does not say it. */
+const LOOKS: Record<Exclude<Act, 'change'>, { name: string; icon: string; of?: (tasks: string) => string }> = {
+  done: { name: 'Done', icon: iconEnough, of: (tasks) => `Mark ${tasks} as done` },
   hide: { name: 'Hide', icon: iconHide },
   show: { name: 'Show', icon: iconShow },
   archive: { name: 'Archive', icon: iconArchive },
@@ -294,7 +298,10 @@ function Action({
       className={`${styles.action} ${danger ? styles.danger : ''}`}
       title={title}
       aria-disabled={off}
-      onClick={off ? undefined : onClick}
+      // One that is gone with its press leaves its place to the next one, like "Done" to "Hide".
+      onClick={(event) => {
+        if (!off && !isSecondHalf(event)) onClick()
+      }}
     >
       <Icon src={icon} size={14} colour="currentColor" className={styles.icon} />
       {name}
@@ -382,8 +389,8 @@ export function chosenRows(
         ...{ key: menu, icon, name: `Change ${menu} of ${of}…`, title: one.title, disabled },
         onPick: () => many.openMenu(menu),
       }))
-    const { name, icon } = LOOKS[one.act]
-    const words = one.tasks.length === 0 ? name : `${name} ${of}`
+    const { name, icon, of: says = (tasks: string) => `${name} ${tasks}` } = LOOKS[one.act]
+    const words = one.tasks.length === 0 ? name : says(of)
     return [
       {
         ...{ key: one.act, icon, title: one.title, disabled },

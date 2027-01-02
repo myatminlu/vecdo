@@ -1,0 +1,9 @@
+/* What ends in the one task that the dialog is about. */
+.ends {
+  composes: ui main from "../type.module.css";
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0 0 0 18px;
+}

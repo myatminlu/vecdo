@@ -13,6 +13,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { AntigravityAdapter } from '../src/adapters/antigravity.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
@@ -43,14 +44,19 @@ const SCRIPT = { address: 'https://chatgpt.com/codex/install.sh', hosts: ['chatg
 /** A program of a test that only runs, until something ends it. */
 const FOREVER = 'setInterval(() => {}, 1000)'
 
+/** As long as this file is there, what `works` starts runs on, unless something ends it. */
+const runsIn = (folder: string) => join(folder, 'runs-on')
+
 /** In place of an installer: it starts a program of its own, does `first`, says in a file that both run, and never ends. */
 const works = (folder: string, first = '') => `
   const fs = require('node:fs')
-  const own = require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(FOREVER)}], { stdio: 'inherit' })
+  fs.writeFileSync(${JSON.stringify(runsIn(folder))}, '')
+  const runsOn = ${JSON.stringify([fileURLToPath(new URL('fakes/runs-on.mjs', import.meta.url)), runsIn(folder)])}
+  const own = require('node:child_process').spawn(process.execPath, runsOn, { stdio: 'inherit' })
   ${first}
   fs.writeFileSync(${JSON.stringify(join(folder, 'begins'))}, JSON.stringify([process.pid, own.pid]))
   fs.renameSync(${JSON.stringify(join(folder, 'begins'))}, ${JSON.stringify(join(folder, 'pids'))})
-  ${FOREVER}`
+  setInterval(() => fs.existsSync(${JSON.stringify(runsIn(folder))}) || process.exit(), 100)`
 
 /** The numbers of what `works` runs, once it does. */
 async function started(folder: string): Promise<number[]> {
@@ -58,9 +64,7 @@ async function started(folder: string): Promise<number[]> {
   await vi.waitFor(() => expect(existsSync(file)).toBe(true), WAIT())
   const pids: number[] = JSON.parse(readFileSync(file, 'utf8'))
   rmSync(file)
-  onTestFinished(() => {
-    for (const pid of pids.filter(isAlive)) process.kill(pid, 'SIGKILL')
-  })
+  onTestFinished(() => rmSync(runsIn(folder), { force: true })) // where the test failed, they end then
   return pids
 }
 

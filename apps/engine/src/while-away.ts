@@ -520,11 +520,15 @@ export function against(
   for (const event of events) reviews.add(event)
   const review = reviews.outcome?.review ?? 'fixed'
   const red = pulls.find(({ state }) => state === 'red')
+  const end = events.findLast((event) => event.type === 'turn.finished')
+  const cut = end?.type === 'turn.finished' ? end.cut : undefined
   return [
     ...(red ? [{ what: `the checks of its pull request ${nameOf(red)} failed`, isOpen: true }] : []),
     ...(failed.length > lacking.length ? [{ what: 'its last checks did not pass', isOpen: true }] : []),
     ...(lacking.length > 0 && !tested ? [{ what: needsOf(lacking, 'its'), isOpen: false }] : []),
-    ...(REVIEWED[review] ? [{ what: REVIEWED[review], isOpen: review === 'open' }] : []),
+    // Nothing of it begins by itself, also once they took back that they had ended the work.
+    ...(cut ? [{ what: CUT_OFF[cut], isOpen: true }] : []),
+    ...(REVIEWED[review] && cut !== 'review' ? [{ what: REVIEWED[review], isOpen: review === 'open' }] : []),
   ]
 }
 
@@ -561,6 +565,14 @@ const REVIEWED = {
   open: 'its review still finds problems',
   found: 'nobody looked again at what its review found',
   skipped: 'its review gave no answer',
+}
+
+/** What nobody finished where the user had ended the work and took that back. */
+const CUT_OFF = {
+  rests: 'the command for which it waited was stopped',
+  checks: 'its checks were cut off',
+  review: 'its review was cut off',
+  fixes: 'what it still had to fix was cut off',
 }
 
 /**

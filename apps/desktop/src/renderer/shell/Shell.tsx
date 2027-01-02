@@ -76,6 +76,7 @@ import { EditModels } from '../composer/ModelMenu.tsx'
 import { onReturned } from '../composer/sending.ts'
 import { DecisionsPage } from '../decisions/DecisionsPage.tsx'
 import { DeviceNotes } from '../devices/DeviceNotes.tsx'
+import { MarksDone, useMarkDone } from '../done/useMarkDone.tsx'
 import { bridge, pathOfFile } from '../engine.ts'
 import { AddedNote } from '../ideas/AddedNote.tsx'
 import { IdeaBox } from '../ideas/IdeaBox.tsx'
@@ -85,6 +86,7 @@ import { after, type Dropped, droppedOf, NEW_IDEA, savedIdea, textOfDropped } fr
 import { NewConversation } from '../new-conversation/NewConversation.tsx'
 import { modelName, type Place, placeParams } from '../new-conversation/plan.ts'
 import { useNotifications } from '../notify/useNotifications.ts'
+import { atWork } from '../panel/at-work.ts'
 import { changePages, NO_PAGES, showPage, type TaskPages } from '../panel/pages.ts'
 import { isOfShell } from '../panel/terminal-keys.ts'
 import {
@@ -379,6 +381,15 @@ export function Shell({
 
   /** The task on the screen, whose browser the user may see in its panel. */
   const shownTask = route.kind === 'task' ? route.workspaceId : null
+
+  // The app hears whose pages of the browser stay as they are (panel/at-work.ts).
+  const working = atWork(data.chats, data.followUps).join(' ')
+  useEffect(() => {
+    if (!data.loaded) return
+    const tell = () => bridge?.browser.atWork(state.browsed.tabsOf(working === '' ? [] : working.split(' ')))
+    tell()
+    return state.browsed.subscribe(tell)
+  }, [data.loaded, working, state])
 
   // The page of the browser of a task ends when the task is gone or archived, and so does its dot.
   const browsing = data.workspaces
@@ -735,6 +746,8 @@ export function Shell({
     onSelect: selecting ? undefined : () => selection.ask('sidebar'),
     onProblem: setProblem,
   })
+  /** "Done", which the user says of tasks: for the buttons and menus of one, and for all that are chosen. */
+  const marking = useMarkDone({ client, tasks: realTasks, onNote: setNote, onProblem: setProblem })
   /** The tasks that can be chosen, as the lists show them: not those that are only being made. */
   const choosing = useMemo(() => {
     const made = new Set(pendingTasks.map(({ workspaceId }) => workspaceId))
@@ -743,7 +756,7 @@ export function Shell({
   }, [lists.tasks, lists.sidebar.chats, pendingTasks, data.pause.pausing])
   /** What is done to all the tasks that the user chose. */
   const many = useMany({
-    ...{ client, selection, manage, pausing },
+    ...{ client, selection, manage, pausing, marking },
     tasks: realTasks,
     onTaskGone: taskGone,
     onNote: setNote,
@@ -751,7 +764,7 @@ export function Shell({
     openId: shownTask,
     onOpen: (workspaceId) => go({ kind: 'task', workspaceId }),
   })
-  const rowsOfTask = (item: Task) => [...pausing.taskRows(item), ...bots.taskRows(item), ...manage.taskRows(item)]
+  const rowsOfTask = (item: Task) => [marking, pausing, bots, manage].flatMap((one) => one.taskRows(item))
   /** The menu of a task where tasks can be chosen: the way to choose it, and for all that are chosen when it is one. */
   const taskRows = (item: Task) => {
     if (pendingIds.has(item.workspace.id)) return []
@@ -783,6 +796,7 @@ export function Shell({
               .request('chat.rename', { id: task.chat.id, title: name })
               .catch((error: unknown) => setProblem(messageOf(error))),
           more: [
+            ...marking.taskRows(task),
             ...(task.workspace.branch && !task.workspace.copy
               ? [
                   {
@@ -1498,6 +1512,7 @@ export function Shell({
                 )}
                 {manage.dialog}
                 {many.dialog}
+                {marking.dialog}
                 {pausing.dialog}
                 {bots.dialog}
                 {route.kind === 'bot' && everything.loaded && bot && (
@@ -1922,7 +1937,9 @@ export function Shell({
                           <VoiceContext value={voice}>
                             <Connecting value={connecting}>
                               <Pulls value={state.pulls}>
-                                <SelectionContext value={selection}>{screen}</SelectionContext>
+                                <SelectionContext value={selection}>
+                                  <MarksDone value={marking.marks}>{screen}</MarksDone>
+                                </SelectionContext>
                               </Pulls>
                             </Connecting>
                           </VoiceContext>

@@ -1,4 +1,12 @@
-import { askingPart, type Located, lastStatusJson, readStatus, STATUS_FENCE, type StatusSection } from '@vecdo/protocol'
+import {
+  askingPart,
+  type Located,
+  lastStatusJson,
+  readStatus,
+  STATUS_FENCE,
+  type StatusKind,
+  type StatusSection,
+} from '@vecdo/protocol'
 import { createContext, isValidElement, memo, type ReactNode, useContext, useMemo, useState } from 'react'
 import ReactMarkdown, { type Components, defaultUrlTransform } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -299,10 +307,17 @@ function textOf(node: ReactNode): string {
 const words = (text: string) => <Words text={text} />
 
 /**
- * What the agent handed over with the answer that is drawn, and the JSON of its last status, whose card ends with it:
- * an answer has one status, and when an agent wrote more, only the last one shows the list.
+ * What belongs to the last status of the answer that is drawn, which is found by its JSON: an answer has one, and when an
+ * agent wrote more, only the last one counts. What the agent handed over, what can be done with what is left, and what of
+ * it is over.
  */
-const HandedOverWith = createContext<{ handedOver: HandedOver; json: string } | null>(null)
+interface WithStatus {
+  json: string
+  handedOver: HandedOver | null
+  foot: ReactNode
+  over: readonly StatusKind[] | undefined
+}
+const WithLastStatus = createContext<WithStatus | null>(null)
 
 /**
  * The card of a status, with what the agent handed over with the answer as its last group. A status without points
@@ -318,11 +333,11 @@ function Status({
   json: string
   onReply?: ((point: string) => void) | undefined
 }) {
-  const with_ = useContext(HandedOverWith)
-  const handedOver = with_ && with_.json.trim() === json.trim() ? with_.handedOver : null
+  const last = useContext(WithLastStatus)
+  const { handedOver = null, foot, over } = last?.json.trim() === json.trim() ? last : {}
   if (status.length === 0 && !handedOver) return null
   return (
-    <StatusCard status={status} onReply={onReply} words={words}>
+    <StatusCard status={status} onReply={onReply} words={words} foot={foot} over={over}>
       {handedOver && <HandedOverInCard handedOver={handedOver} />}
     </StatusCard>
   )
@@ -480,6 +495,8 @@ export const Markdown = memo(function Markdown({
   onReply,
   links = null,
   handedOver = null,
+  foot = null,
+  over,
   decideApart = false,
   lead,
 }: {
@@ -492,6 +509,10 @@ export const Markdown = memo(function Markdown({
   links?: ChatLinks | null
   /** What the agent handed over with this answer, which the card of its status ends with. */
   handedOver?: HandedOver | null
+  /** What can be done with what its status leaves, under all of that. The same element as long as it is the same. */
+  foot?: ReactNode
+  /** What of its status is over, because the user ended the work after this answer. The same list as long as it is the same. */
+  over?: readonly StatusKind[] | undefined
   /** What the user decides in its status shows in the card of what is left to them instead. */
   decideApart?: boolean | undefined
 }) {
@@ -511,17 +532,17 @@ export const Markdown = memo(function Markdown({
     ),
     [text, onRun, onReply, paths, isNamed, decideApart],
   )
-  // The same while the answer and what it handed over stay the same, so that the card is not drawn again.
-  const withStatus = useMemo(() => {
-    const json = handedOver ? lastStatusJson(text) : null
-    return handedOver && json !== null ? { handedOver, json } : null
-  }, [text, handedOver])
+  // The same while the answer and what belongs to it stay the same, so that the card is not drawn again.
+  const withStatus = useMemo<WithStatus | null>(() => {
+    const json = handedOver || foot || over ? lastStatusJson(text) : null
+    return json === null ? null : { json, handedOver, foot, over }
+  }, [text, handedOver, foot, over])
   return (
     <div className={styles.text}>
       <Links.Provider value={links}>
-        <HandedOverWith.Provider value={withStatus}>
+        <WithLastStatus.Provider value={withStatus}>
           <Lead value={lead ?? null}>{read}</Lead>
-        </HandedOverWith.Provider>
+        </WithLastStatus.Provider>
       </Links.Provider>
     </div>
   )

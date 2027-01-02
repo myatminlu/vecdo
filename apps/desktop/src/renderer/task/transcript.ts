@@ -171,6 +171,8 @@ export type Block =
       at?: number
       card?: { id: string; apart: boolean; replyId?: string }
       handedOver?: HandedOver
+      /** What its agent waited for in the background ended when the user ended the work, and nothing starts it again. */
+      cutOff?: true
     }
   /** Message / Activity: what the agent did between two things it said, with the checks and the review. */
   | {
@@ -571,6 +573,7 @@ export function transcript(events: ChatEvent[]): Block[] {
         ended(turnId, key)
         const ms = work.worked?.ms
         if (ms !== undefined) blocks.push({ type: 'worked', key, ms, ...reviews.outcome })
+        if (said && event.cut === 'rests') said.cutOff = true
         // What the agent left to the user in its status: a card of its own under the answer, mostly optional.
         const id = `${chatId}:${seq}:agent`
         const left = said ? agentCardOf(id, said.text) : null
@@ -703,7 +706,12 @@ export function transcript(events: ChatEvent[]): Block[] {
         }
         const { service, text, enough } = event
         if (enough) {
-          blocks.push({ type: 'enough', key, text, on: enough.on, now: enough.now === true })
+          const now = enough.now === true
+          // Only the newest of these lines says how it stands: one before it goes, where nobody wrote or did anything since.
+          const n = blocks.findLastIndex(({ type }) => ['enough', 'user', 'text', 'activity'].includes(type))
+          const before = blocks[n]
+          if (before?.type === 'enough' && before.now === now) blocks.splice(n, 1)
+          blocks.push({ type: 'enough', key, text, on: enough.on, now })
           break
         }
         const begun = service && forDocker.get(turnId)
@@ -925,8 +933,10 @@ export function transcript(events: ChatEvent[]): Block[] {
       block.open = block.answered === null && !block.dropped
       continue
     }
-    // Where they ended the work after it, nobody waits for an answer, unless they took that back.
-    const end = after.findLast((other) => other.type === 'enough' && !other.now)
+    // Where they ended the work after it, nobody waits for an answer, unless they took that back. The card of the agent
+    // comes only with the end of its turn, so where the turn ended by that, the line of it may stand before the card.
+    const said = blocks.findIndex((other) => other.type === 'text' && other.card?.id === block.id)
+    const end = blocks.slice((said < 0 ? n : said) + 1).findLast((other) => other.type === 'enough' && !other.now)
     if (reply === undefined && end?.type === 'enough' && end.on) block.ended = true
     block.open = reply === undefined && !block.ended
     const until = reply === undefined ? after : after.slice(0, after.indexOf(reply))

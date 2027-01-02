@@ -4,6 +4,7 @@ import {
   GOES_ON_SOON,
   goesOnPart,
   goesOnWithAll,
+  MARKED_DONE,
   needsForPull,
   ON_HOLD,
   STATE_NAMES,
@@ -20,17 +21,19 @@ import { urlIn, withoutUrl } from '../task/left.ts'
 // of the task (`stateOf`), so that no two places of the app disagree. No React here, so that tests can check it.
 
 /**
- * What the mark in front of a task shows: how it stands, with three of these told apart. `asks`: it needs the user, but it
+ * What the mark in front of a task shows: how it stands, with four of these told apart. `asks`: it needs the user, but it
  * holds no agent up, like a question at the end of an answer. `later`: the same, and it goes on by itself with all of it
  * where nobody answers (`goesOnWithAll`), so nothing there waits for them. `next`: it works in a moment, at its turn
  * (`Chat.lined`). `looks`: its agent waits until Vecdo Bot or the Decider has looked at what it asks, so nothing in it
  * moves meanwhile. `rests`: it waits for something that does not come by itself (`TaskState.rests`), so nobody watches it.
+ * `marked`: it is done because the user says so, with whatever was left, and not by what its agent did.
  */
-export type MarkIs = TaskIs | 'asks' | 'later' | 'next' | 'looks' | 'rests'
+export type MarkIs = TaskIs | 'asks' | 'later' | 'next' | 'looks' | 'rests' | 'marked'
 
 /** What each mark says, for the pointer that rests on it and for who hears the screen: the mark itself has no words. */
 export const NAME_OF_MARK: Record<MarkIs, string> = {
   ...STATE_NAMES,
+  marked: MARKED_DONE,
   // Told apart in words too, like by the two marks.
   needs: `${STATE_NAMES.needs} now`,
   asks: STATE_NAMES.needs,
@@ -48,7 +51,7 @@ export interface MarkCount {
 /** In which order they are counted: what works, what goes on soon, what waits for something, and then what stands still. */
 const COUNTED: readonly MarkIs[] = [
   ...(['works', 'looks', 'next', 'watches', 'needs', 'asks', 'later'] as const),
-  ...(['problem', 'rests', 'paused', 'stopped', 'new', 'done'] as const),
+  ...(['problem', 'rests', 'paused', 'stopped', 'new', 'done', 'marked'] as const),
 ]
 
 /** How many of these tasks stand in each way, by the same marks as in every list, so that nothing that waits is told as work. */
@@ -83,6 +86,7 @@ export const holdsUp = (chat: Stood): boolean => isHeldUp(stateOf(chat), chat)
 
 /** The mark of a state as the engine says it, also of a task of which only the board of Vecdo Bot tells here. */
 export function markOfState(state: TaskState, task: Pick<Stood, 'status' | 'lined'>): MarkIs {
+  if (state.is === 'done' && state.byUser) return 'marked'
   if (state.is === 'needs') return isHeldUp(state, task) ? 'needs' : goesOnWithAll(state) ? 'later' : 'asks'
   if (state.is === 'watches') return state.rests ? 'rests' : 'watches'
   if (state.is !== 'works') return state.is
@@ -91,6 +95,9 @@ export function markOfState(state: TaskState, task: Pick<Stood, 'status' | 'line
 }
 
 export const markOf = (chat: Stood): MarkIs => markOfState(stateOf(chat), chat)
+
+/** Whether a mark says that a task is done, whoever says so: what the engine knows of its work, or the user. */
+export const saysDone = (is: MarkIs): boolean => is === 'done' || is === 'marked'
 
 /** Whether nothing is open in a task, so that it may be put away with others. Also one in which nobody wrote yet. */
 export function hasNothingOpen(chat: Stood): boolean {
@@ -119,6 +126,8 @@ export function standsWords(chat: Stood, now = Date.now()): string {
   const name = NAME_OF_MARK[mark]
   // Who looks at it: what it asks is for them first.
   if (mark === 'looks') return what ?? name
+  // What the user left as it was when they said that it is done, which its mark alone does not say.
+  if (mark === 'marked') return [what ?? MARKED_DONE, detail].filter(Boolean).join(': ')
   // Of what has no line, and of what was stopped, which says there only what of its work is left.
   const own = [what, detail === what ? null : detail].filter(Boolean).join(' · ')
   const says = left && is !== 'stopped' ? `${left.text}${left.more > 0 ? ` +${left.more}` : ''}` : own

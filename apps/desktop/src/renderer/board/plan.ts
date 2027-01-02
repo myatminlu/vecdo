@@ -132,6 +132,7 @@ export const KINDS = {
   merged: { column: 'done', name: PULL_NAMES.merged, mark: 'done', rests: true },
   closed: { column: 'done', name: PULL_NAMES.closed, mark: 'done', rests: true },
   finished: { column: 'done', name: 'Without a pull request', mark: 'done', rests: true },
+  marked: { column: 'done', name: 'You said it is done', mark: 'marked', rests: true },
 } as const satisfies Record<string, Kind>
 
 export type KindIs = keyof typeof KINDS
@@ -206,7 +207,7 @@ const WAITS: Partial<Record<WaitsFor, KindIs>> = {
 
 /** In which group a task stands that is not one of those that need the user. `null`: its main chat asks for it. */
 function kindOf(chat: Chat): KindIs | null {
-  const { is, waitsFor, rests, asOf } = stateOf(chat)
+  const { is, waitsFor, rests, asOf, byUser } = stateOf(chat)
   const [pull] = chat.pulls ?? []
   if (is === 'needs') return null
   if (is === 'works')
@@ -216,6 +217,8 @@ function kindOf(chat: Chat): KindIs | null {
     return waitsFor === 'tasks' ? 'below' : asOf === undefined ? 'behind' : 'silent'
   }
   if (is !== 'done') return is
+  // Whatever became of its pull request: that may be open still.
+  if (byUser) return 'marked'
   return !pull ? 'finished' : pull.is === 'closed' ? 'closed' : 'merged'
 }
 
@@ -263,6 +266,8 @@ function lineOf(is: KindIs, chat: Chat, now: number): string | null {
   const says = what && what !== KINDS[is].name ? besidesMark(what, pulls) : null
   const own = detail && detail !== what ? besidesMark(detail, pulls) : null
   const when = until !== undefined && until > now ? stateLine({ what: null, until, waitsFor }, now) : null
+  // What was left as it is. That the user said so stands above it.
+  if (is === 'marked') return own
   // What is asked says more than who looks at it.
   if (is === 'looks' || is === 'decides' || is === 'first') return own ?? says
   if (is === 'time') return [when, own].filter(Boolean).join(' · ') || says

@@ -72,10 +72,7 @@ export interface Member {
 
 /** The tasks of a main chat that are not archived. */
 export function membersOf(store: Store, mainChatId: string): Member[] {
-  const own = store
-    .listWorkspaces()
-    .filter(({ leadChatId, archivedAt }) => leadChatId === mainChatId && archivedAt === null)
-  const there = own.flatMap((workspace) => {
+  const there = store.listMembers(mainChatId).flatMap((workspace) => {
     const chat = store.listChats(workspace.id).at(-1)
     return chat ? [{ chat, workspace }] : []
   })

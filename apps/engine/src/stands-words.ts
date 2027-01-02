@@ -32,7 +32,7 @@ export const stoodOf = (chat: Chat, states: StatesOf): TaskState => stateOf({ ..
 
 /** `user`: what the user is called there. `isBot`: Vecdo Bot reads it. */
 export function standsFor(state: TaskState, { user = 'the user', isBot = false } = {}): string {
-  const { is, waitsFor, what, detail, rests } = state
+  const { is, waitsFor, what, detail, rests, byUser } = state
   const own = what && lowerFirst(what)
   if (waitsFor === 'decider') return 'the Decider looks at what it asks first'
   if (waitsFor === 'bot') return isBot ? 'waits for your answer' : 'Vecdo Bot looks at what it asks first'
@@ -41,7 +41,7 @@ export function standsFor(state: TaskState, { user = 'the user', isBot = false }
   if (is === 'needs') return waitsFor === 'you' ? `waits for something that only ${user} can do` : `waits for ${user}`
   if (is === 'works') return own ? `working, but ${own}` : 'working'
   if (is === 'problem') return own ? `stopped by a problem: ${own}` : 'stopped by a problem'
-  if (is === 'done' && what === ENDED_HERE) return `ended by ${user}${beside(detail)}`
+  if (is === 'done' && byUser) return `${what === ENDED_HERE ? 'ended' : 'marked as done'} by ${user}${beside(detail)}`
   if (is === 'done') return own ? `finished: ${own}` : 'finished'
   if (is === 'paused') return 'paused'
   // What of its work is nowhere but in its folder is not over with it.
