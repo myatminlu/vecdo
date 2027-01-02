@@ -27,15 +27,18 @@ const fake = await vi.hoisted(async () => {
     loses: unknown = false
     /** What it says of the field into which an agent wants to type. */
     field: unknown = { ready: true }
-    frames: { osProcessId: number }[] = []
+    frames: { osProcessId: number; frameTreeNodeId: number }[] = []
+    /** The frame that opened it, while that is there and the two can talk to each other. */
+    opener: { frameTreeNodeId: number } | null = null
     readonly mainFrame = (() => {
       const contents = this
       return {
+        frameTreeNodeId: contents.id,
         get frames() {
           return contents.frames
         },
         get framesInSubtree() {
-          return [{ osProcessId: contents.program }, ...contents.frames]
+          return [{ osProcessId: contents.program, frameTreeNodeId: contents.id }, ...contents.frames]
         },
       }
     })()
@@ -349,17 +352,26 @@ const STAYS: [string, (page: Page) => void][] = [
     'somebody pressed something in it and it has a frame, in which nobody sees what was put there',
     (page) => {
       page.says = { pressed: true, holds: false, x: 0, y: 0 }
-      page.frames = [{ osProcessId: 7 }]
+      page.frames = [{ osProcessId: 7, frameTreeNodeId: 700 }]
     },
   ],
   ['pages of its site work together', (page) => (page.workers = [{ url: 'http://localhost:3000/worker.js' }])],
   [
     'a frame of another page is in its program',
     (page) => {
-      open('other').frames = [{ osProcessId: page.program }]
+      open('other').frames = [{ osProcessId: page.program, frameTreeNodeId: 700 }]
       browsers.place('other', PANEL)
     },
   ],
+  ['the window of a sign-in that it opened is still there', (page) => (open('sign-in').opener = page.mainFrame)],
+  [
+    'one that a frame of it opened is still there',
+    (page) => {
+      page.frames = [{ osProcessId: 7, frameTreeNodeId: 700 }]
+      open('sign-in').opener = { frameTreeNodeId: 700 }
+    },
+  ],
+  ['the page that opened it is still there', (page) => (page.opener = open('site').mainFrame)],
 ]
 test.each(STAYS)('a page stays as it is while %s', async (_why, given) => {
   const page = open('shop')
@@ -368,6 +380,19 @@ test.each(STAYS)('a page stays as it is while %s', async (_why, given) => {
   await pass(24 * HOUR)
   expect(ended).not.toContain(program)
   expect(page.loads).toHaveLength(1)
+})
+
+test('once the window of a sign-in is closed, the page that opened it rests, and it held no other one', async () => {
+  const site = open('site')
+  const signIn = open('sign-in')
+  const other = open('other')
+  signIn.opener = site.mainFrame
+  const { program } = other
+  await pass(5 * HOUR)
+  expect(ended).toEqual([program])
+  browsers.close('sign-in')
+  await pass(6 * MINUTE)
+  expect(ended).toEqual([program, 1_000 + site.id])
 })
 
 test('a click, and keys with which somebody reads, do not hold a page', async () => {

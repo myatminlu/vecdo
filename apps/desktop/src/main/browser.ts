@@ -38,11 +38,11 @@ import {
   couldRest,
   DREW_PX,
   mayWrite,
+  othersNeed,
   REST_LOOK_MS,
   REST_MS,
   type Rest,
   type RestSays,
-  sharesProgram,
 } from './page-rest.ts'
 import {
   AGENT_WORLD,
@@ -441,7 +441,7 @@ export class Browsers {
     if (this.#pages.get(tab) !== view || this.#looked(tab, view)) return false
     if ([this.#resting, this.#holding, this.#sent, this.#working].some((pages) => pages.has(tab))) return false
     const others = [...this.#pages.values()].filter((other) => other !== view).map(({ webContents }) => webContents)
-    return couldRest(view.webContents) && !sharesProgram(view.webContents, others)
+    return couldRest(view.webContents) && !othersNeed(view.webContents, others)
   }
 
   /**

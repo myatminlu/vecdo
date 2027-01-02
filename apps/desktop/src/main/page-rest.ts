@@ -1,4 +1,4 @@
-import { net, type WebContents } from 'electron'
+import { net, type WebContents, type WebFrameMain } from 'electron'
 import { isLocal, opensInBrowser, type PressedKey } from '../shared/browser.ts'
 
 // A page of the browser that nobody uses rests: Vecdo ends its program and keeps its tab, its address, its history and
@@ -66,18 +66,25 @@ export function couldRest(contents: WebContents): boolean {
   )
 }
 
+const isOneOf = (frames: WebFrameMain[], frame: WebFrameMain | null) =>
+  frame !== null && frames.some(({ frameTreeNodeId }) => frameTreeNodeId === frame.frameTreeNodeId)
+
 /**
- * Whether something else would end with the program of a page: another page, or a frame of one, that Chromium put into
- * the same one, or what pages of its site share to work for all of them.
+ * Whether something else needs the program of a page: another page, or a frame of one, that Chromium put into the same
+ * one, what pages of its site share to work for all of them, or a page that it opened, or that opened it, as long as both
+ * are there, like the window of a sign-in, which tells its site once the user is done.
  */
-export function sharesProgram(contents: WebContents, others: WebContents[]): boolean {
+export function othersNeed(contents: WebContents, others: WebContents[]): boolean {
   const program = contents.getOSProcessId()
   const site = new URL(contents.getURL()).origin
+  const own = contents.mainFrame.framesInSubtree
   return (
     contents.getAllSharedWorkers().some(({ url }) => URL.canParse(url) && new URL(url).origin === site) ||
-    others.some(
-      (other) =>
-        !other.isCrashed() && other.mainFrame.framesInSubtree.some(({ osProcessId }) => osProcessId === program),
-    )
+    others.some((other) => {
+      if (isOneOf(own, other.opener)) return true
+      if (other.isCrashed()) return false
+      const frames = other.mainFrame.framesInSubtree
+      return isOneOf(frames, contents.opener) || frames.some(({ osProcessId }) => osProcessId === program)
+    })
   )
 }

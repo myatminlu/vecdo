@@ -99,6 +99,11 @@ document.querySelector('iframe').src = location.origin.replace('127.0.0.1', 'loc
 const SIGN_IN = `<!doctype html><title>Sign in</title><script>
 opener?.postMessage('signed in', '*'); setTimeout(() => close(), 700)</script>`
 
+/** A site that asks the user to sign in in a window of another site, which stays until they are done there. */
+const ASKS = `<!doctype html><title>Asks</title>
+<button style="position: absolute; left: 10px; top: 10px; width: 100px; height: 30px"
+onclick="open(location.origin.replace('127.0.0.1', 'localhost') + '/green', 'login', 'width=480,height=600')">Sign in</button>`
+
 /** What a browser says of itself, in a page, in a frame of another site and in the workers. */
 const NAMES = `<!doctype html><title>Names</title><script>
 window.names = Promise.all([
@@ -125,6 +130,7 @@ const server = createServer((request, response) => {
   if (request.url === '/worker.js') return response.end(WORKER)
   if (request.url === '/site') return response.end(SITE)
   if (request.url === '/sign-in') return response.end(SIGN_IN)
+  if (request.url === '/asks') return response.end(ASKS)
   if (request.url === '/frame') return response.end(SITE.slice(0, SITE.indexOf('<a ')))
   if (request.url === '/names') return response.end(NAMES)
   if (request.url === '/name') return response.end("<script>parent.postMessage(navigator.userAgent, '*')</script>")
@@ -448,20 +454,21 @@ async function run() {
   window.destroy()
 }
 
+/** The window of Vecdo, which would hear of the pages that a page opens: here it only keeps what it heard. */
+const listening = (window, heard) => ({
+  ...{ contentView: window.contentView, isDestroyed: () => false, isFocused: () => false },
+  getContentSize: () => window.getContentSize(),
+  webContents: {
+    send: (name, ...args) => name !== 'vecdo:browser-state' && heard.push([name.slice(14), ...args]),
+    getZoomFactor: () => 1,
+    focus() {},
+  },
+})
+
 /** What a site sees of the browser, and the pages that it opens itself. */
 async function signIns(window, base) {
-  // The window of Vecdo would hear of them: here it only keeps what it heard.
   const heard = []
-  const told = {
-    ...{ contentView: window.contentView, isDestroyed: () => false, isFocused: () => false },
-    getContentSize: () => window.getContentSize(),
-    webContents: {
-      send: (name, ...args) => name !== 'vecdo:browser-state' && heard.push([name.slice(14), ...args]),
-      getZoomFactor: () => 1,
-      focus() {},
-    },
-  }
-  const browsers = new Browsers(told)
+  const browsers = new Browsers(listening(window, heard))
   const inPage = (tab, code) => browsers.existing(tab).executeJavaScript(code, true)
 
   await runForAgent(browsers, 'names', { action: 'open', url: `${base}/names` })
@@ -580,7 +587,8 @@ async function rests(window, base) {
   const { Browsers } = await import('../src/main/browser.ts')
   const { runForAgent } = await import('../src/main/agent-browser.ts')
   const REST = 1_500
-  const browsers = new Browsers(window, { restMs: REST, restLookMs: 250 })
+  const heard = []
+  const browsers = new Browsers(listening(window, heard), { restMs: REST, restLookMs: 250 })
   const agent = (tab, command) => runForAgent(browsers, tab, command)
   const inPage = (tab, script) => browsers.existing(tab).executeJavaScript(script)
   const program = (tab) => browsers.existing(tab).getOSProcessId()
@@ -609,6 +617,15 @@ async function rests(window, base) {
   await order('opened', ['Menu'])
   await agent('opened', { action: 'run', script: "document.querySelector('input').value" })
   await order('went', ['Name', 'Aye'], ['Long'])
+
+  // The user presses it, as above.
+  await agent('asks', { action: 'open', url: `${base}/asks` })
+  for (const type of ['mousePressed', 'mouseReleased'])
+    await browsers
+      .existing('asks')
+      .debugger.sendCommand('Input.dispatchMouseEvent', { type, x: 30, y: 25, button: 'left', clickCount: 1 })
+  await until(() => heard.length > 0)
+  const signIn = heard[0]?.[2]
 
   browsers.go('read', `${base}/red`)
   await waitForTitle(browsers, 'read', 'Red')
@@ -643,6 +660,13 @@ async function rests(window, base) {
     const stands = program(tab) > 0 ? await inPage(tab, script) : 'its program has ended'
     check(`${what} stays`, stands === kept, stands)
   }
+  check(
+    'one whose window for a sign-in with another site is still open stays, and so does that',
+    program('asks') > 0 && program(signIn) > 0 && program(signIn) !== program('asks'),
+    `${program('asks')} and ${program(signIn)}`,
+  )
+  browsers.close(signIn)
+  check('until that is closed', await until(() => program('asks') === 0))
   check('one in which only a menu was opened rests', program('opened') === 0)
   const went = browsers.state('went')
   check(
