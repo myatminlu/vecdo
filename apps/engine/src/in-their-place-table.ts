@@ -414,7 +414,13 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
   'skill.remove': askedNow('Remove a skill'),
   'skill.update': askedNow('Update a skill'),
   'mcp.list': looks('List the MCP servers'),
-  'mcp.add': askedNow('Add an MCP server', 'Remove it'),
+  // The client secret of Google is a password, which only the form takes from them.
+  'mcp.add': {
+    place: ({ client }) => (client && 'secret' in client ? 'person' : 'askedNow'),
+    does: 'Add an MCP server',
+    where: 'Settings › MCP and skills › Add server › Gmail or Calendar, for these two',
+    back: 'Remove it',
+  },
   'mcp.found': looks('List the MCP servers of the CLIs'),
   'mcp.importFound': askedNow('Bring in the MCP servers of the CLIs', 'Remove them'),
   'mcp.import': askedNow('Bring in MCP servers', 'Remove them'),

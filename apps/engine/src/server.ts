@@ -240,6 +240,7 @@ const NO_SOCKET = {
 class Connection implements Viewer, Speaker {
   readonly #socket: WebSocket
   readonly #store: Store
+  readonly #mcp: McpServers
   readonly #handlers: Handlers
   readonly #live = new Set<string>()
   readonly #devices: Devices
@@ -323,6 +324,7 @@ class Connection implements Viewer, Speaker {
     }
     this.#socket = socket
     this.#store = store
+    this.#mcp = mcp
     this.#devices = devices
     this.#cards = cards
     this.#confirmations = confirmations
@@ -859,6 +861,8 @@ class Connection implements Viewer, Speaker {
       if (!Object.hasOwn(methods, method)) throw new RequestError('invalid', `Unknown method ${method}`)
       const parsed = methods[method as Method].params.safeParse(params)
       if (!parsed.success) throw new RequestError('invalid', parsed.error.message)
+      // Only the form of Settings takes the client secret of Google, and what the user types in their own terminal is theirs.
+      if (method !== 'mcp.add' && method !== 'terminal.write') this.#mcp.refuseClientSecret(parsed.data)
       const handler = this.#handlers[method as Method] as (params: unknown) => unknown
       const level = this.#level()
       const need = needOf(method as Method, parsed.data as never)

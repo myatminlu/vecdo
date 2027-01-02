@@ -20,6 +20,7 @@ import {
 } from '@vecdo/protocol'
 import { WebSocketServer } from 'ws'
 import type { Devices } from './devices.ts'
+import type { McpServers } from './mcp-servers.ts'
 import { type IsAway, phoneBot, phoneCards, phoneEvent, phoneEvents, phoneTasks } from './phone-view.ts'
 import type { Store } from './store.ts'
 import type { VecdoBot } from './vecdo-bot.ts'
@@ -72,6 +73,7 @@ const PAGE = 500
 class PhoneRefused extends RequestError {}
 
 const NOT_KNOWN = 'Your computer does not know this phone. Add it again on the computer.'
+const HAS_SECRET = 'This has a secret in it that only your computer keeps. Take it out first.'
 const BOT_IS_OFF = 'Vecdo Bot is off. Turn it on on your computer, in Settings › Vecdo Bot.'
 
 /** The parts of the view, each as it is now. */
@@ -86,6 +88,8 @@ interface Parts {
   store: Store
   devices: Devices
   bot: Pick<VecdoBot, 'is' | 'get' | 'say' | 'stop'>
+  /** Knows the client secret of Gmail and Google Calendar, which no message may bring into a chat. */
+  mcp: Pick<McpServers, 'hasClientSecret'>
   isAway: IsAway
 }
 
@@ -204,7 +208,7 @@ class PhoneLine implements Line {
     this.#ended = closed
     this.#quietMs = quietMs
     this.#endAfter(proveMs, 'It took too long')
-    const { store, devices, bot } = parts
+    const { store, devices, bot, mcp } = parts
     this.#handlers = {
       'phone.hello': ({ version }) => {
         if (this.#challenge !== null) throw new PhoneRefused('unauthorized', NOT_KNOWN)
@@ -235,6 +239,8 @@ class PhoneLine implements Line {
         if (!on || !chatId) throw new PhoneRefused('invalid', BOT_IS_OFF)
         // Without the phone that says it, it would count as written in an app.
         if (!this.#phone) throw new PhoneRefused('unauthorized', NOT_KNOWN)
+        // As for an app (server.ts), which this line never goes through.
+        if (mcp.hasClientSecret(text)) throw new PhoneRefused('invalid', HAS_SECRET)
         bot.say({ id, chatId, text }, this.#phone)
         return {}
       },

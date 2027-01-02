@@ -1,4 +1,11 @@
-import type { Account, FoundMcpServer, McpServer, Skill } from '@vecdo/protocol'
+import {
+  type Account,
+  type FoundMcpServer,
+  GOOGLE_SERVERS,
+  googleServerAt,
+  type McpServer,
+  type Skill,
+} from '@vecdo/protocol'
 import { useContext, useEffect, useRef, useState } from 'react'
 import { isSamePath } from '../../shared/paths.ts'
 import iconChevronDown from '../assets/icon-chevron-down-14.svg'
@@ -10,6 +17,7 @@ import { PermissionHere } from '../permission/FullPermission.tsx'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import { theKeychain } from '../where.ts'
 import { DirectLogins } from './DirectLogins.tsx'
+import { AddGoogle, RemovedAtGoogle, WaitingForGoogle } from './GoogleServers.tsx'
 import page from './page.module.css'
 import { foundDetail, hasSignIn, headerOf, serverStatus, shortPath, splitCommand, toolName, toolsNote } from './plan.ts'
 import { FixedValue, SettingsHeading, SettingsList, SettingsRow } from './rows.tsx'
@@ -40,6 +48,20 @@ export function SkillsPage({
   const [opened, setOpened] = useState<string | null>(null)
   const [adding, setAdding] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
+
+  /** Signs in to each, one after the other, since each opens a page in the browser. One that does not work ends it. */
+  const signIn = async (servers: McpServer[]) => {
+    setProblem(null)
+    try {
+      for (const { id } of servers) {
+        const server = await client.request('mcp.login', { id })
+        // Cancelled, here or in another window.
+        if (server.status !== 'connected') return
+      }
+    } catch (error) {
+      setProblem(messageOf(error))
+    }
+  }
 
   // The skills in .agents/skills of each project, besides those for every project, also after one was added.
   // biome-ignore lint/correctness/useExhaustiveDependencies: asked again when the skills for every project change
@@ -78,7 +100,20 @@ export function SkillsPage({
           }
         />
         <SettingsList label="MCP servers">
-          {adding && <AddServer state={state} onDone={() => setAdding(false)} />}
+          {adding && (
+            <AddServer
+              state={state}
+              servers={data.servers}
+              onDone={() => setAdding(false)}
+              onSignIn={(servers) => {
+                setAdding(false)
+                void signIn(servers)
+              }}
+            />
+          )}
+          {data.servers.map((server) => (
+            <WaitingForGoogle key={server.id} state={state} server={server} onProblem={setProblem} />
+          ))}
           {!adding && data.servers.length === 0 && (
             <p className={styles.empty}>
               No MCP servers yet. Those of your other agents come in by themselves, and every agent on every account
@@ -395,7 +430,9 @@ function ServerRow({
               )}
               {/* It is there before it says something, so that who hears the screen hears what comes into it. */}
               <span role="status">{signingIn && <StateMark is="asks" label="Waiting for the browser…" />}</span>
-              <span className={styles.space} />
+              <span className={styles.space}>
+                {sure && googleServerAt(server.url, GOOGLE_SERVERS) && <RemovedAtGoogle />}
+              </span>
               {removeButton}
             </div>
           )}
@@ -405,10 +442,24 @@ function ServerRow({
   )
 }
 
-/** Adds an MCP server: a program that the engine starts, or the address of one that runs elsewhere. */
-function AddServer({ state, onDone }: { state: EngineState; onDone: () => void }) {
+/**
+ * Adds an MCP server: a program that the engine starts, the address of one that runs elsewhere, or Gmail or Google
+ * Calendar with an OAuth client of the user's own, as the owner decided on 2026-12-09.
+ */
+function AddServer({
+  state,
+  servers,
+  onDone,
+  onSignIn,
+}: {
+  state: EngineState
+  servers: McpServer[]
+  onDone: () => void
+  /** These were added, and the user signs in to them now. */
+  onSignIn: (servers: McpServer[]) => void
+}) {
   const [name, setName] = useState('')
-  const [way, setWay] = useState<'program' | 'address'>('program')
+  const [way, setWay] = useState<'program' | 'address' | 'google'>('program')
   const [command, setCommand] = useState('')
   const [address, setAddress] = useState('')
   const [header, setHeader] = useState('')
@@ -442,6 +493,28 @@ function AddServer({ state, onDone }: { state: EngineState; onDone: () => void }
     }
   }
 
+  const ways = (
+    <fieldset className={styles.ways} aria-label="What it is">
+      {(['program', 'address', 'google'] as const).map((each) => (
+        <button
+          key={each}
+          type="button"
+          aria-pressed={way === each}
+          className={way === each ? styles.waySelected : styles.way}
+          onClick={() => setWay(each)}
+        >
+          {each === 'program' ? 'A program' : each === 'address' ? 'An address' : 'Gmail or Calendar'}
+        </button>
+      ))}
+    </fieldset>
+  )
+  if (way === 'google') {
+    return (
+      <AddGoogle state={state} servers={servers} onCancel={onDone} onAdded={onSignIn}>
+        {ways}
+      </AddGoogle>
+    )
+  }
   return (
     <form
       className={styles.add}
@@ -450,6 +523,7 @@ function AddServer({ state, onDone }: { state: EngineState; onDone: () => void }
         void add()
       }}
     >
+      {ways}
       <label className={styles.field}>
         <span className={styles.label}>Name</span>
         <input
@@ -461,19 +535,6 @@ function AddServer({ state, onDone }: { state: EngineState; onDone: () => void }
           onChange={(event) => setName(event.target.value)}
         />
       </label>
-      <fieldset className={styles.ways} aria-label="What it is">
-        {(['program', 'address'] as const).map((each) => (
-          <button
-            key={each}
-            type="button"
-            aria-pressed={way === each}
-            className={way === each ? styles.waySelected : styles.way}
-            onClick={() => setWay(each)}
-          >
-            {each === 'program' ? 'A program' : 'An address'}
-          </button>
-        ))}
-      </fieldset>
       {way === 'program' ? (
         <label className={styles.field}>
           <span className={styles.label}>Command</span>

@@ -446,6 +446,9 @@ test('whoever calls again and again keeps no phone out that is proven, and takes
   expect(await line.ask('phone.watch', { chatId: null, afterSeq: 0 })).toEqual({})
 })
 
+/** What stands for the client secret of Google here. */
+const SECRET = 'GOCSPX-only-for-the-keychain'
+
 /**
  * The door alone, with a phone that the engine knows, and a wire that the test holds: what is said on it is there at once,
  * so that no slow machine is taken for a phone that is slow.
@@ -465,7 +468,7 @@ async function doorAlone(bot: Partial<ConstructorParameters<typeof Phones>[0]['b
   const board = { waiting: [], working: [], paused: [], failed: [], finished: [] }
   const phones = new Phones(
     {
-      ...{ store, devices, isAway: () => false },
+      ...{ store, devices, isAway: () => false, mcp: { hasClientSecret: (text) => text.includes(SECRET) } },
       bot: { is: () => false, get: () => ({ ...state, board }) as never, say: vi.fn(), stop: vi.fn(), ...bot },
     },
     { viewMs: 5 },
@@ -526,6 +529,23 @@ test('a phone that says nothing any more is cut off, and one that is there says 
   expect(here.cut).toEqual([])
   await after(PHONE_QUIET_MS)
   expect(here.cut).toEqual(['The phone is gone'])
+})
+
+test('what has the client secret of Google in it does not get into the chat from a phone either', async () => {
+  const say = vi.fn()
+  const { open } = await doorAlone({
+    get: () => ({ on: true, chatId: randomUUID(), stopped: null, next: null, board: EMPTY }) as never,
+    say,
+  })
+  const phone = await open()
+  phone.say(3, 'phone.say', { id: randomUUID(), text: `Gmail signs in with ${SECRET}` })
+  const last = () => JSON.parse(phone.sent.at(-1) ?? '')
+  await vi.waitFor(() => expect(last()).toMatchObject({ type: 'error', id: 3, code: 'invalid' }), PATIENTLY)
+  expect(phone.sent.join()).not.toContain(SECRET)
+  expect(say).not.toHaveBeenCalled()
+  phone.say(4, 'phone.say', { id: randomUUID(), text: 'Gmail signs in' })
+  await vi.waitFor(() => expect(last()).toMatchObject({ type: 'result', id: 4 }), PATIENTLY)
+  expect(say).toHaveBeenCalledOnce()
 })
 
 test('a phone that reads too slowly is cut off, instead of filling the memory of the engine', async () => {

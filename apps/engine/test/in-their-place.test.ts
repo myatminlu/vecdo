@@ -174,7 +174,7 @@ test('what gives power, works later or cannot be taken back counts only from the
   const now: Place = 'askedNow'
   for (const method of [
     ...['project.access', 'bot.lend', 'bot.hand', 'bot.handProject', 'bot.handEverything', 'bot.handOver'],
-    ...['checks.set', 'ci.set', 'automation.save', 'mcp.add', 'mcp.trust', 'skill.add', 'skill.write', 'context.write'],
+    ...['checks.set', 'ci.set', 'automation.save', 'mcp.trust', 'skill.add', 'skill.write', 'context.write'],
     ...['workspace.move', 'workspace.delete', 'project.remove', 'account.remove', 'preference.save'],
   ] as const)
     expect(REQUESTS[method].place, method).toBe(now)
@@ -202,8 +202,12 @@ test('what gives power, works later or cannot be taken back counts only from the
   expect(settings({ vecdoBot: { keep: 10 } })).toBe(now)
   // With which one a new task works, of those that they ticked, only their words of this turn say.
   expect(APP['task.withKey'].place).toBe(now)
-  const placeOf = (method: 'storage.clean' | 'pause.resume' | 'bot.resume' | 'account.pause' | 'followup.change') =>
-    REQUESTS[method].place as (params: object) => Place
+  const placeOf = (
+    method: 'storage.clean' | 'pause.resume' | 'bot.resume' | 'account.pause' | 'followup.change' | 'mcp.add',
+  ) => REQUESTS[method].place as (params: object) => Place
+  // The client secret of Google is a password, which the form alone takes from them.
+  const clients = [undefined, { of: id(42) }, { id: 'of the user', secret: 'x' }]
+  expect(clients.map((client) => placeOf('mcp.add')({ client }))).toEqual([now, now, 'person'])
   expect(['built', 'copies'].map((what) => placeOf('storage.clean')({ what }))).toEqual([now, 'person'])
   for (const method of ['pause.resume', 'bot.resume'] as const)
     expect([{}, { keys: false }, { keys: true }].map(placeOf(method)), method).toEqual([now, now, 'person'])

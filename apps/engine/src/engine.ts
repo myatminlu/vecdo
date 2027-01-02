@@ -6,6 +6,7 @@ import {
   type EngineInfo,
   FAMILY_NAMES,
   Family,
+  type GoogleServer,
   isOutOfSight,
   type Params,
   RequestError,
@@ -180,6 +181,8 @@ interface Options {
   userSkills?: string | null
   /** Whether the Figma desktop app is on this computer, whose own server is suggested then. Not in tests. */
   figmaApp?: () => boolean
+  /** The servers that sign in with an OAuth client of the user's own, in tests instead of Google's. */
+  google?: readonly GoogleServer[]
   /** Opens a page in the browser, for the sign-in of an MCP server. */
   openBrowser?: (url: string) => Promise<void>
   /** The data guard for the checks of projects. The adapters have it as well. */
@@ -584,7 +587,9 @@ export async function startEngine(
     ...{ store, secrets, adapters, openBrowser, guard, folder: join(dataDir, 'mcp'), dataDir },
     callbackUrl: () => hub.callbackUrl,
     figmaApp,
+    ...(options.google ? { google: options.google } : {}),
   })
+  taskSecrets.isClientSecret = (value) => mcp.hasClientSecret(value)
   const hub = new Hub({ store, decisions, servers: mcp })
   await hub.start()
   mcp.connectAll()
@@ -1458,7 +1463,7 @@ export async function startEngine(
     return chat && task?.hiddenAt ? isOutOfSight(task, { ...chat, state: states.of(chat) }) : false
   }
   // Last, so that a phone is told what everything else has heard already.
-  const phones = options.phones ? new Phones({ store, devices, bot: vecdoBot, isAway }, options.phones) : null
+  const phones = options.phones ? new Phones({ store, devices, bot: vecdoBot, mcp, isAway }, options.phones) : null
   const phoneDoor = phones && (await openPhoneDoor(phones, options.phones))
 
   // Once a day, each CLI by itself: one that works now waits until it rests, like an update that the user asked for. A
