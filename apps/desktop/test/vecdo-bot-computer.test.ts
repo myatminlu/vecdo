@@ -171,10 +171,15 @@ async function shown(
   } as unknown as VecdoBot
   const { now = NOW, look = LOOK } = answers
   const asked: string[] = []
+  const stopped: unknown[] = []
   const client = {
     ...{ onTerminal: () => {}, watch: async () => {}, unwatch: async () => {} },
-    request: async (method: string) => {
+    request: async (method: string, params: unknown) => {
       if (method.startsWith('computer.')) asked.push(method)
+      if (method === 'leftRunning.stop') {
+        stopped.push(params)
+        return { programs: [] }
+      }
       const answer = { 'computer.now': now, 'computer.look': look }[method] ?? null
       if (answer instanceof Error) throw answer
       return answer
@@ -235,6 +240,7 @@ async function shown(
     after,
     asked,
     opened,
+    stopped,
     setBoard: (is: boolean) => act(async () => set.board(is)),
   }
 }
@@ -331,6 +337,25 @@ test('a click opens its tab beside the chat, with what uses it by task and by ap
   })
   await click(button('Old'))
   expect(opened).toEqual([LOOK.left?.[0]?.workspaceId])
+})
+
+test('what a finished task left can be stopped there, where its task surely started it', async () => {
+  const own = [{ name: 'node', ports: [5174], ended: false, id: 'program 7 100' }]
+  const [mine, unknown] = [
+    { ...task('Mine', use({ node: 1 }, 0, 0.2, [5174])), since: 0, own },
+    { ...task('Of nobody', use({ vim: 1 }, 0, 0.1)), since: 0, own: [] },
+  ]
+  const { holder, rows, openTab, click, opened, stopped } = await shown({ look: { ...LOOK, left: [mine, unknown] } })
+  await openTab()
+  const section = holder.querySelector('section[aria-label="Left behind by finished tasks"]') as HTMLElement
+  const buttons = () => [...section.querySelectorAll('button')].map((one) => one.textContent)
+  expect(rows('Left behind by finished tasks')).toHaveLength(2)
+  expect(buttons().filter((one) => one === 'Stop')).toHaveLength(1)
+  await click(section.querySelector('button[aria-label="Stop node on port 5174"]') as HTMLButtonElement)
+  expect(stopped).toEqual([{ ids: ['program 7 100'] }])
+  expect(buttons()).toContain('Stopped')
+  // That is no press on its row, which opens the task.
+  expect(opened).toEqual([])
 })
 
 test('with the keys alone its tab opens, closes and gives them back to the line that opened it', async () => {

@@ -158,6 +158,10 @@ test('work goes on while the user is away, until the user says otherwise', async
   expect((await vecdo('nonstop', 'docker', 'off')).output).toContain('Docker that is closed stays closed')
   expect((await vecdo('nonstop', 'docker', 'on')).output).toContain('with what the project uses in it.')
   expect((await vecdo('nonstop', 'docker', 'maybe')).output).toContain('"docker off"')
+  // What tasks leave running, as the owner chose on 2027-01-02.
+  expect(at).toContain('ends once nobody has used it for a while.')
+  expect((await vecdo('nonstop', 'servers', 'off')).output).toContain('goes on until somebody ends it.')
+  expect((await vecdo('nonstop', 'servers', 'on')).output).toContain('ends once nobody has used it for a while.')
   expect((await vecdo('nonstop', 'sometimes')).output).toContain('Say "vecdo nonstop reset off"')
 }, 150_000)
 

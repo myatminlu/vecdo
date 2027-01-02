@@ -14,6 +14,7 @@ import { WentOn } from './goes-on.ts'
 import { NotYet } from './holding.ts'
 import { LeftOption, LeftToYou } from './left.ts'
 import { DidStep, DoneBy, LeftStep } from './left-out.ts'
+import { LeftSettings } from './left-running.ts'
 import { DAILY_DAY_RE, MemoryDay } from './memory.ts'
 import { TIME_OF_DAY } from './schedule.ts'
 import { PULL_NAMES, type TaskIs, TaskPull, TaskState } from './state.ts'
@@ -3145,6 +3146,8 @@ export const Settings = z.object({
   voice: VoiceSettings.optional(),
   /** Whether Vecdo opens Docker by itself, and closes it again. Older engines do neither and do not say it. */
   docker: DockerSettings.optional(),
+  /** Whether Vecdo ends by itself what tasks left running. Older engines do not and do not say it. */
+  leftRunning: LeftSettings.optional(),
 })
 export type Settings = z.infer<typeof Settings>
 
@@ -5334,6 +5337,7 @@ export const methods = {
         voice: VoiceSettings.partial().optional(),
         fullAccess: FullAccess.partial().optional(),
         docker: DockerSettings.partial().optional(),
+        leftRunning: LeftSettings.partial().optional(),
       }),
     result: Settings,
   },
@@ -6082,6 +6086,15 @@ export const methods = {
    */
   'computer.now': { params: z.object({}), result: ComputerNow },
   'computer.look': { params: z.object({}), result: ComputerLook },
+  /**
+   * The user stops what the work of a task left running, by the `id` of a `LeftProgram`, whatever the clock says and
+   * whoever uses it. `data`: also where its data may be gone then, which is refused without this. The chat of each says
+   * it. Refused too where it does not run any more, or where somebody else has a part in it.
+   */
+  'leftRunning.stop': {
+    params: z.object({ ids: z.array(z.string().min(1).max(200)).min(1).max(50), data: z.boolean().optional() }),
+    result: z.object({ programs: z.array(LeftProgram) }),
+  },
   /** Vecdo Bot with its board. An engine from before it answers that it does not know this. */
   'bot.get': { params: z.object({}), result: VecdoBot },
   /**
@@ -6735,6 +6748,7 @@ export * from './holding.ts'
 export * from './leading.ts'
 export * from './left.ts'
 export * from './left-out.ts'
+export * from './left-running.ts'
 export * from './memory.ts'
 export * from './part.ts'
 export * from './permission.ts'

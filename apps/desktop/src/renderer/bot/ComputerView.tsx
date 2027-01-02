@@ -2,12 +2,14 @@ import type { ComputerLook, ComputerNow } from '@vecdo/protocol'
 import { computerSays, memoryText } from '@vecdo/protocol'
 import { type ReactNode, useState } from 'react'
 import { Segmented } from '../parts/parts.tsx'
+import { StopLeft, type StopsLeft } from '../parts/StopLeft.tsx'
 import styles from './Computer.module.css'
 import {
   appRows,
   coresText,
   factsText,
   leftRows,
+  leftSays,
   machineRows,
   type PlainRow,
   partsOf,
@@ -32,17 +34,22 @@ function Meter({ percent, tone }: { percent: number; tone: string | null }) {
 
 /**
  * The tab Computer beside the chat of Vecdo Bot: how this computer is and what uses it, by task and by app, what
- * finished tasks left running, and the simulators and containers. It only shows: nothing here ends a program.
+ * finished tasks left running, and the simulators and containers. Only what a task surely started can be stopped here.
  */
 export function ComputerView({
   now,
   seen: { look, problem },
+  ends,
   onOpenTask,
+  onStop,
 }: {
   /** The numbers over the tasks, which are there before the first look at all programs is. */
   now: ComputerNow | null
   seen: Seen<ComputerLook>
+  /** Whether Vecdo ends by itself what nobody uses. An older engine does not say it. */
+  ends?: boolean | undefined
   onOpenTask: (workspaceId: string) => void
+  onStop?: StopsLeft | undefined
 }) {
   const [whose, setWhose] = useState<'tasks' | 'apps'>('tasks')
   const [by, setBy] = useState<UseBy>('cores')
@@ -133,13 +140,14 @@ export function ComputerView({
 
             <section aria-label="Left behind by finished tasks">
               <div className={styles.heading}>LEFT BEHIND BY FINISHED TASKS</div>
-              <Rows rows={left} none="Nothing." onOpen={onOpenTask} end={wordOf} />
-              {left && left.length > 0 && (
-                <p className={styles.hint}>
-                  They run on although nobody works in these tasks. Vecdo ends none of them: write to a task to end its
-                  own.
-                </p>
-              )}
+              <Rows
+                rows={left}
+                none="Nothing."
+                onOpen={onOpenTask}
+                end={wordOf}
+                beside={({ own }) => onStop && own.length > 0 && <StopLeft programs={own} onStop={onStop} />}
+              />
+              {left && left.length > 0 && <p className={styles.hint}>{leftSays(ends)}</p>}
             </section>
 
             <section aria-label="Simulators and containers">
@@ -156,8 +164,8 @@ export function ComputerView({
 const wordOf = ({ word }: PlainRow) => <span className={styles.word}>{word}</span>
 
 /**
- * Rows with what each is, and its numbers at the right: `columns` for two under their heads. Of many only the first ones
- * show, until the user asks for all.
+ * Rows with what each is, and its numbers at the right: `columns` for two under their heads. `beside`: what can be done
+ * with one, after its row. Of many only the first ones show, until the user asks for all.
  */
 function Rows<T extends { key: string; name: string; about: string; title?: string }>({
   rows,
@@ -165,6 +173,7 @@ function Rows<T extends { key: string; name: string; about: string; title?: stri
   columns = false,
   onOpen,
   end,
+  beside,
 }: {
   /** `null`: this system did not say it. */
   rows: T[] | null
@@ -174,6 +183,7 @@ function Rows<T extends { key: string; name: string; about: string; title?: stri
   /** A click on a row opens the task that its key is of. */
   onOpen: ((key: string) => void) | null
   end: (row: T) => ReactNode
+  beside?: (row: T) => ReactNode
 }) {
   const [all, setAll] = useState(false)
   if (!rows || rows.length === 0) return <p className={styles.hint}>{rows ? none : UNKNOWN}</p>
@@ -193,13 +203,20 @@ function Rows<T extends { key: string; name: string; about: string; title?: stri
             {end(row)}
           </>
         )
-        return onOpen ? (
+        const line = onOpen ? (
           <button key={row.key} type="button" {...about} onClick={() => onOpen(row.key)}>
             {words}
           </button>
         ) : (
           <div key={row.key} {...about}>
             {words}
+          </div>
+        )
+        if (!beside) return line
+        return (
+          <div key={row.key} className={styles.withPress}>
+            {line}
+            {beside(row)}
           </div>
         )
       })}

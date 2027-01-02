@@ -209,6 +209,8 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo nonstop awake off                 the computer may sleep while agents work or wait. On: it stays awake
   vecdo nonstop docker off                Docker that is closed stays closed. On: Vecdo opens it when work needs it, and
                                           starts what the project uses in it. Close: it also closes it again after the work
+  vecdo nonstop servers off               what tasks leave running, like a server, goes on until somebody ends it. On: Vecdo
+                                          ends it once nobody has used it for a while
   vecdo nonstop login on                  Vecdo starts with your computer, and again after a crash. Off: when you use it
   vecdo automations                       the tasks that Vecdo starts by itself at the times you set. Made in the app
   vecdo automations run <name>            start one now, also while it is off. Its next time stays
@@ -655,10 +657,12 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     }
     if (what === 'docker' && Object.hasOwn(docker, value)) {
       await client.request('settings.set', { docker: docker[value as keyof typeof docker] })
+    } else if (what === 'servers' && (value === 'on' || value === 'off')) {
+      await client.request('settings.set', { leftRunning: { ends: value === 'on' } })
     } else if (what) {
       if (!(Object.hasOwn(keys, what) || what === 'login') || (value !== 'on' && value !== 'off'))
         throw new Error(
-          'Say "vecdo nonstop reset off", "restart off", "awake off", "tell off", "docker off" or "login on", or the other.',
+          'Say "vecdo nonstop reset off", "restart off", "awake off", "tell off", "docker off", "servers off" or "login on", or the other.',
         )
       if (what === 'login') await client.request('service.set', { on: value === 'on' })
       else await client.request('settings.set', { [keys[what as keyof typeof keys]]: value === 'on' })

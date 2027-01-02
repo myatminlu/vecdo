@@ -241,6 +241,21 @@
   grid-template-columns: minmax(0, 1fr) 76px 76px;
 }
 
+/* A row with what can be done with it after it, and under both why that failed. */
+.withPress {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 6px;
+  padding-right: 6px;
+}
+
+.withPress > .plain {
+  flex: 1 1 0;
+  width: auto;
+  min-width: 60%;
+}
+
 .more {
   composes: meta quiet from "../type.module.css";
   padding: 5px 6px;

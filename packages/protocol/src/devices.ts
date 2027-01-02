@@ -178,11 +178,13 @@ export const GOVERNING = [
   'voice',
   // Whether Vecdo opens and closes an app of the user by itself.
   'docker',
+  // And whether it ends what tasks left running.
+  'leftRunning',
 ] as const
 export const isGoverning = (key: string): boolean => (GOVERNING as readonly string[]).includes(key)
 
 /** The settings of which each switch is granted by itself, since one request can change only some of them. */
-const IN_PARTS = new Set(['askBefore', 'decider', 'fullAccess', 'vecdoBot', 'voice', 'docker'])
+const IN_PARTS = new Set(['askBefore', 'decider', 'fullAccess', 'vecdoBot', 'voice', 'docker', 'leftRunning'])
 
 /** What a value of a governing setting grants: one subject, or one for each of its switches. */
 export function settingSubjects(key: string, value: unknown): Subject[] {

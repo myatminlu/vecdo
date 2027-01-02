@@ -1,7 +1,7 @@
-import type { LeftProgram, TurnEvent } from '@vecdo/protocol'
+import { type LeftProgram, leftWords, type TurnEvent } from '@vecdo/protocol'
 import { nameOf, SAME_MS } from './computer.ts'
 import { EMULATOR, type Programs, type Running } from './computer-look.ts'
-import { andList, leftRunning } from './instructions.ts'
+import { leftRunning } from './instructions.ts'
 import { isKnownInside } from './missing-service.ts'
 import type { Around, Marked, Marks } from './program-marks.ts'
 
@@ -237,21 +237,13 @@ export function namedIn(tree: Tree, { listens }: Around): Named[] {
   })
 }
 
-const inWord = ({ name, ports }: Named): string =>
-  ports.length === 0 ? name : `${name} on port${ports.length === 1 ? '' : 's'} ${andList(ports.map(String))}`
-
-/** Programs in words, like "node on port 5173 and postgres on port 5433". Alike ones once, with how many they are. */
-export const inWords = (all: readonly Named[]): string =>
-  andList(
-    [...Map.groupBy(all.map(inWord), (one) => one)].map(([one, { length }]) =>
-      length > 1 ? `${length} × ${one}` : one,
-    ),
-  )
-
 /** What an agent is told of what it had left running, from the events of its last turn: of each the last that was said. */
 export function leftSince(events: readonly TurnEvent[]): string {
   const said = events.flatMap((event) => (event.type === 'notice' && event.programs) || [])
-  const last = [...new Map(said.map((one) => [inWord(one), one.ended]))]
-  const of = (is: boolean) => andList(last.filter(([, ended]) => ended === is).map(([one]) => one))
-  return leftRunning(of(true), of(false))
+  const last = [...new Map(said.map((one) => [leftWords([one]), one])).values()]
+  return leftRunning({
+    stopped: leftWords(last.filter(({ ended, byUser }) => ended && !byUser)),
+    byUser: leftWords(last.filter(({ ended, byUser }) => ended && byUser)),
+    there: leftWords(last.filter(({ ended }) => !ended)),
+  })
 }

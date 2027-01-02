@@ -157,11 +157,10 @@ function setup(folder = join(temporaryFolder(), 'docker', 'started')) {
   return { ...made, add: made.task, task, its, containers, database, notes, folder }
 }
 
-const STOPPED = (what: string) =>
-  `Vecdo stopped what this task had left running, because nobody had used it for 30 minutes: ${what}. Write here when you need it again, and its agent starts it.`
+const STOPPED = (what: string) => `Vecdo stopped ${what}, because nobody had used it for 30 minutes.`
 
 const STAYS = (what: string) =>
-  `Still running from this task: the container ${what}, which nobody uses now. Vecdo leaves it, because its data may be gone once it stops. Write here when its agent should stop it.`
+  `Still running from this task: the container ${what}, which nobody uses now. Vecdo leaves it, because its data may be gone once it stops.`
 
 test('a container that a task left is stopped after half an hour, and never removed', async () => {
   const { containers, database, task, its, make, pass, log, notes } = setup()
@@ -393,7 +392,7 @@ test.each([
     // Once, and the database that it may still need goes on.
     expect(containers.done).toEqual(['POST shop-web-1 stop?t=60'])
     expect(task.told()).toEqual([
-      'What this task had left running did not end: the container shop-db-1 and the container shop-web-1 on port 8080.',
+      'This did not end: the container shop-db-1 and the container shop-web-1 on port 8080.',
     ])
   },
 )
@@ -489,7 +488,7 @@ test('one at work stays, and so does one that nobody can connect to, or of which
   await pass(5 * HOUR)
   expect(containers.done).toEqual([])
   expect(task.told()).toEqual([
-    'Still running from this task: the container shop-import on port 5433, which keeps about 2 processors busy. Vecdo leaves it, because it may be at work. Write here when its agent should stop it.',
+    'Still running from this task: the container shop-import on port 5433, which keeps about 2 processors busy. Vecdo leaves it, because it may be at work.',
   ])
 })
 

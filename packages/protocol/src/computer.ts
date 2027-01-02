@@ -54,19 +54,31 @@ export type ComputerTask = z.infer<typeof ComputerTask>
 export const ComputerApp = ComputerUse.extend({ name: z.string() })
 export type ComputerApp = z.infer<typeof ComputerApp>
 
+/**
+ * Something that the work of a task left running, like a server: what it is called, its ports, and whether it was stopped.
+ * `ended: false`: it still runs, because it did not end, or because Vecdo left it.
+ */
+export const LeftProgram = z.object({
+  name: z.string(),
+  ports: z.array(z.int()),
+  ended: z.boolean(),
+  /** By this the engine knows it for as long as it runs (`leftRunning.stop`). What belongs together has the same. */
+  id: z.string().optional(),
+  /** Its data may be gone once it stops. */
+  loses: z.boolean().optional(),
+  /** The user stopped it, and not Vecdo by itself. */
+  byUser: z.boolean().optional(),
+})
+export type LeftProgram = z.infer<typeof LeftProgram>
+
 /** Programs that still run in the folders of a task although no agent works there and nothing that runs started them. */
 export const ComputerLeft = ComputerTask.extend({
   /** When the oldest of them started. */
   since: z.int(),
+  /** What of it that task surely started, which the user can stop here. Older engines do not say it. */
+  own: z.array(LeftProgram).optional(),
 })
 export type ComputerLeft = z.infer<typeof ComputerLeft>
-
-/**
- * Something that the work of a task left running, like a server: what it is called, its ports, and whether Vecdo stopped
- * it. `ended: false`: it still runs, because it did not end, or because Vecdo left it.
- */
-export const LeftProgram = z.object({ name: z.string(), ports: z.array(z.int()), ended: z.boolean() })
-export type LeftProgram = z.infer<typeof LeftProgram>
 
 /** The task that started something, `null` where nobody says it. */
 const StartedBy = z.object({ workspaceId: z.uuid(), name: z.string() }).nullable()

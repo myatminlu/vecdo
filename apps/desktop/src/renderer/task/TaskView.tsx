@@ -60,6 +60,7 @@ import { useWidthOf, useWindowWidth } from '../panel/width.ts'
 import { Menu, type MenuRow } from '../parts/Menu.tsx'
 import { accountColour, Button } from '../parts/parts.tsx'
 import { Slide } from '../parts/Slide.tsx'
+import { type StopsLeft, stopsLeft } from '../parts/StopLeft.tsx'
 import { useSteady } from '../parts/steady.ts'
 import { markOf, NAME_OF_MARK } from '../parts/task-marks.ts'
 import { ViewTab } from '../parts/ViewTab.tsx'
@@ -786,6 +787,9 @@ export function TaskView({
   /** Sends the yes of the user to what Vecdo showed as left out, as a reply to exactly that. */
   const sayYes: SendsYes = useSteady(({ words, to }: SaysYes, id: string) => answerLeft(words, id, to))
 
+  /** Ends what this task had left running, like a server. */
+  const stopLeft: StopsLeft = useSteady((ids, data) => stopsLeft(client)(ids, data))
+
   /** What the last answer asks waits for the user, or goes on now with what its agent recommends. */
   const holdAsks: HoldsAsks = useSteady((what, turnId) => holdsAsks(client, chat.id)(what, turnId))
 
@@ -1075,6 +1079,7 @@ export function TaskView({
                     onQuote={openQuote}
                     onPassed={onOpenBot ? openPassed : undefined}
                     onYes={task.workspace.archivedAt === null ? sayYes : undefined}
+                    onStopLeft={stopLeft}
                     onUndoEnough={chat.enough && task.workspace.archivedAt === null ? undoEnough : null}
                     docs={task.workspace.archivedAt === null ? (chat.docs ?? null) : null}
                     onDocs={saysOfDocs}

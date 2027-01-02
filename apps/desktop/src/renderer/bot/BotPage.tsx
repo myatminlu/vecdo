@@ -31,6 +31,7 @@ import { attachmentTab, NO_PAGES, openPage, showPage } from '../panel/pages.ts'
 import { keepPanelWidth, keptPanelWidth, panelMost, panelWidth } from '../panel/tools.ts'
 import { useWindowWidth } from '../panel/width.ts'
 import { accountColour, Button } from '../parts/parts.tsx'
+import { type StopsLeft, stopsLeft } from '../parts/StopLeft.tsx'
 import { useSteady } from '../parts/steady.ts'
 import { tasksOf } from '../shell/plan.ts'
 import { shortcutOf, taskKeyOf } from '../shell/shortcuts.ts'
@@ -215,6 +216,7 @@ export function BotPage(props: PageProps) {
   const seesOwn = useSideView().open.includes('bot') && seesTasks
   const computerNow = useComputer(state.client, 'computer.now', seesTasks && onPages !== undefined)
   const computerLook = useComputer(state.client, 'computer.look', board && tabShown?.kind === 'computer')
+  const stopLeft: StopsLeft = useSteady((ids, data) => stopsLeft(client)(ids, data))
   /** The tabs lie over the chat: over the whole window, or in a narrow one, where nothing of it is left to see. */
   const covered = board && tabs && (whole || !room)
   /** Puts away what stands beside the chat, or over it in a narrow window. The message box has the keys then. */
@@ -357,7 +359,15 @@ export function BotPage(props: PageProps) {
                     />
                   </>
                 }
-                computer={<ComputerView now={computerNow.look} seen={computerLook} onOpenTask={onOpenTask} />}
+                computer={
+                  <ComputerView
+                    now={computerNow.look}
+                    seen={computerLook}
+                    ends={settings?.leftRunning?.ends}
+                    onOpenTask={onOpenTask}
+                    onStop={stopLeft}
+                  />
+                }
               />
             </div>
           </div>

@@ -13,6 +13,7 @@ import {
   forUser,
   isUnderWay,
   type Job,
+  type LeftProgram,
   type LetDo,
   lackWords,
   lastStatusJson,
@@ -336,6 +337,7 @@ export type Block =
         /** `retry`: Vecdo tries the turn again by itself at that time, or waits for the internet (`null`). */
         | { kind: 'notice'; text: string; retry?: { at: number | null } }
         | DockerNote
+        | LeftRunningNote
         | { kind: 'failed'; reason: FailureReason; message: string; ms?: number }
         /**
          * A limit stopped it `at` this time, and Vecdo goes on with it by itself, as `turn.waits` says last. In the place
@@ -358,6 +360,19 @@ export type Block =
  * that was said.
  */
 export type DockerNote = ServiceNote & { kind: 'docker'; text: string; turnId: string; over: boolean }
+
+/**
+ * What became of what the task had left running. `seq`: the place of that in the chat, for a reply to it. `stopped`: what
+ * of it has ended since, by its ids. `over`: the chat went on since.
+ */
+export interface LeftRunningNote {
+  kind: 'leftRunning'
+  text: string
+  programs: LeftProgram[]
+  seq: number
+  stopped: string[]
+  over: boolean
+}
 
 type Note = Extract<Block, { type: 'note' }>
 type Failed = Extract<Note['note'], { kind: 'failed' }>
@@ -413,6 +428,8 @@ export function transcript(events: ChatEvent[]): Block[] {
     const ms = work.worked?.ms
     return ms === undefined ? {} : { ms }
   }
+  /** What was said since the last message about what the task had left running. */
+  let lefts: LeftRunningNote[] = []
   /** The line at the end of a turn that a limit stopped, and how it was before it said that the chat waits. */
   let atLimit: { line: Note; failed: Failed; at: number; accountId: string | null } | null = null
   /** The account that works on the turn. */
@@ -526,6 +543,8 @@ export function transcript(events: ChatEvent[]): Block[] {
         skills = new Map()
         unanswered('turn')
         noLongerAtLimit()
+        for (const left of lefts) left.over = true
+        lefts = []
         worksWith = event.accountId
         if (event.movedFrom) note(`${key}:moved`, { kind: 'moved', from: event.movedFrom, to: event.accountId, at })
         blocks.push({
@@ -737,6 +756,15 @@ export function transcript(events: ChatEvent[]): Block[] {
             ...{ open: true, answered: null, source: 'decider', ...beside() },
             ...(event.stays ? { atLimit: true } : {}),
           })
+          break
+        }
+        if (event.programs) {
+          const { programs } = event
+          const ended = programs.flatMap((one) => (one.ended && one.id) || [])
+          for (const left of lefts) left.stopped.push(...ended)
+          const left: LeftRunningNote = { kind: 'leftRunning', text, programs, seq, stopped: [], over: false }
+          lefts.push(left)
+          note(key, left)
           break
         }
         if (!service) {

@@ -322,6 +322,13 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
   },
   'computer.now': looks('Say how this computer is'),
   'computer.look': looks('Look at what uses this computer'),
+  'leftRunning.stop': {
+    place: ({ data }) => (data ? 'askedNow' : 'asked'),
+    does: 'Stop what a task left running, like a server',
+    has: 'by the ids in `own` of computer.look',
+    back: 'Write in its task, and its agent starts it again',
+    butNot: ({ data }) => (data ? ', but not its data, which may be gone once it stops' : ''),
+  },
 
   'bot.get': looks('Read the board'),
   'bot.switch': askedNow('Turn Vecdo Bot off'),

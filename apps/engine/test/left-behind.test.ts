@@ -14,8 +14,11 @@ import { APP, ENGINE, HOUR, MINUTE, setup } from './pretend-left.ts'
 const NODE = '/opt/homebrew/bin/node'
 const POSTGRES = '/opt/pg/bin/postgres'
 const EMULATOR = '/sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64'
-const STOPPED =
-  'Vecdo stopped what this task had left running, because nobody had used it for 30 minutes: node on port 5173. Write here when you need it again, and its agent starts it.'
+const STOPPED = 'Vecdo stopped node on port 5173, because nobody had used it for 30 minutes.'
+
+/** The mark of a chat of this Vecdo that nobody knows. */
+const marksOfNobody = ({ mark, chatId }: { mark: string | null; chatId: string }) =>
+  mark?.replace(chatId, randomUUID()) ?? null
 
 /** A task that left a server running in a turn that has ended, and that the user has read. */
 function left(made = setup(), more: Parameters<ReturnType<ReturnType<typeof setup>['task']>['leaves']>[1] = {}) {
@@ -92,9 +95,7 @@ test('a database is never ended for sure, and what does not end is told once and
   task.ends()
   await pass(3 * HOUR)
   expect(computer.done.toSorted()).toEqual([database, search].map((id) => `SIGTERM ${id}`))
-  expect(task.told()).toEqual([
-    'What this task had left running did not end: postgres on port 5433 and java on port 9200.',
-  ])
+  expect(task.told()).toEqual(['This did not end: postgres on port 5433 and java on port 9200.'])
   expect(log()).toHaveLength(2)
   // Nor is it tried again while Vecdo looks at something else, like what somebody uses.
   const other = made.task('A page')
@@ -141,9 +142,7 @@ test('what began in work that the user stopped goes soon, and what was there bef
   task.ends({ type: 'turn.stopped', by: 'user' })
   await pass(8 * MINUTE)
   expect(computer.done).toEqual([`SIGTERM ${since}`])
-  expect(task.told()).toEqual([
-    'Vecdo stopped what this task had left running, because the work was stopped: node on port 3000. Write here when you need it again, and its agent starts it.',
-  ])
+  expect(task.told()).toEqual(['Vecdo stopped node on port 3000, because the work was stopped.'])
   await pass(26 * MINUTE)
   expect(computer.done).toEqual([`SIGTERM ${since}`, `SIGTERM ${before}`])
 
@@ -206,7 +205,7 @@ test('sooner while this computer is short of memory', async () => {
   await pass(3 * MINUTE)
   expect(computer.done).toEqual([`SIGTERM ${server}`])
   expect(task.told()[0]).toMatch(
-    /because this computer is short of memory and nobody had used it for [56] minutes: node on port 5173/,
+    /^Vecdo stopped node on port 5173, because this computer is short of memory and nobody had used it for [56] minutes\.$/,
   )
   // But what they have not read gets its half hour.
   const unread = left()
@@ -234,9 +233,7 @@ test('of a task that is archived it goes once nobody used it for some minutes', 
   await pass(6 * MINUTE)
   expect(computer.done).toEqual([`SIGTERM ${server}`])
   // Nobody writes there any more, so nobody is told to.
-  expect(task.told()).toEqual([
-    'Vecdo stopped what this task had left running, because the task is archived: node on port 5173.',
-  ])
+  expect(task.told()).toEqual(['Vecdo stopped node on port 5173, because the task is archived.'])
 })
 
 test('what all of a project may use waits for its other tasks, also when its own is archived', async () => {
@@ -271,7 +268,7 @@ test('what all of a project may use waits for its other tasks, also when its own
   only.ends()
   await alone.pass(10 * MINUTE)
   expect(only.told()).toEqual([
-    'Vecdo stopped what this task had left running, because all tasks that could use it are archived: postgres on port 5433.',
+    'Vecdo stopped postgres on port 5433, because all tasks that could use it are archived.',
   ])
 })
 
@@ -309,7 +306,7 @@ test('nothing that the user started is touched, nor what another Vecdo did', asy
     // A copy of the data has the same chats, and its programs the marks of that one.
     computer.start(NODE, { listens: [3001], mark: `bbbbbbbbbbbb:${task.chatId}`, folder: task.path }),
     // A chat that nobody knows, like one of a task that was deleted.
-    computer.start(NODE, { listens: [3002], mark: task.mark?.replace(task.chatId, randomUUID()) ?? null }),
+    computer.start(NODE, { listens: [3002], mark: marksOfNobody(task) }),
   ]
   make()
   task.ends()
@@ -703,7 +700,7 @@ test('an emulator gets a minute to keep its state, less while somebody waits for
   expect(made.computer.done).toEqual([emulator, helper].map((id) => `SIGTERM ${id}`))
   expect((at[1] as number) - (at[0] as number)).toBe(MINUTE)
   expect(made.computer.all.has(emulator)).toBe(true)
-  expect(task.told()).toEqual(['What this task had left running did not end: an emulator of Android.'])
+  expect(task.told()).toEqual(['This did not end: an emulator of Android.'])
 
   // The folders of its task go, and who pressed that looks at it.
   const other = setup()
@@ -829,7 +826,7 @@ test('a database that is asked by its socket stays for its project, and its chat
   await pass(6 * HOUR)
   expect(computer.done).toEqual([`SIGTERM ${server}`])
   const stays =
-    'Still running from this task: postgres on port 5433, to which nobody is connected now. Vecdo leaves it, because it cannot see who asks it for a moment by its socket. Write here when its agent should stop it.'
+    'Still running from this task: postgres on port 5433, to which nobody is connected now. Vecdo leaves it, because it cannot see who asks it for a moment by its socket.'
   expect(task.told()).toEqual([STOPPED, stays])
   // Nor does another engine say it again, or end it when Vecdo ends for good.
   await first.close()
@@ -874,8 +871,8 @@ test('what keeps a processor busy may be at work: it stays, and its chat says so
   await pass(6 * HOUR)
   expect(computer.done).toEqual([])
   expect(task.told()).toEqual([
-    'Still running from this task: node on port 5173, which keeps a processor busy. Vecdo leaves it, because it may be at work. Write here when its agent should stop it.',
-    'Still running from this task: python3, which keeps about 4 processors busy. Vecdo leaves it, because it may be at work. Write here when its agent should stop it.',
+    'Still running from this task: node on port 5173, which keeps a processor busy. Vecdo leaves it, because it may be at work.',
+    'Still running from this task: python3, which keeps about 4 processors busy. Vecdo leaves it, because it may be at work.',
   ])
   expect(task.isRead()).toBe(true)
   // Once it rests, the server goes as always, and what nobody can connect to ends by itself some day.
@@ -1001,9 +998,7 @@ test('what nobody can end holds up nothing else, and its chat says that it did n
   task.ends()
   await pass(3 * HOUR)
   expect(computer.done).toEqual([`SIGTERM ${server}`])
-  expect(task.told()).toEqual([
-    `${STOPPED} What this task had left running did not end: the container shop-db on port 5433.`,
-  ])
+  expect(task.told()).toEqual([`${STOPPED} This did not end: the container shop-db on port 5433.`])
   // It is left alone after that.
   expect(ends).toHaveBeenCalledOnce()
   expect(errors).toHaveBeenCalledOnce()
@@ -1121,7 +1116,7 @@ test('no signal goes out, and nothing counts as ended, while the system does not
   computer.beforeSignal = () => computer.silent.add('marks')
   await pass(6 * MINUTE)
   expect(computer.done).toEqual([`SIGTERM ${server}`])
-  expect(task.told()).toEqual(['What this task had left running did not end: node on port 5173.'])
+  expect(task.told()).toEqual(['This did not end: node on port 5173.'])
 })
 
 // ---- The app of the user ----
@@ -1573,9 +1568,7 @@ test('when Vecdo ends for good, what nobody uses ends with it, and else it is le
   await over
   expect(computer.done).toEqual([`SIGTERM ${server}`])
   for (const id of [job, used]) expect(computer.all.has(id)).toBe(true)
-  expect(task.told()).toEqual([
-    'Vecdo stopped what this task had left running, because Vecdo ended: node on port 5173. Write here when you need it again, and its agent starts it.',
-  ])
+  expect(task.told()).toEqual(['Vecdo stopped node on port 5173, because Vecdo ended.'])
   // Nothing of it goes on after that.
   const { looks } = computer
   await pass(2 * HOUR)
@@ -1618,6 +1611,116 @@ test('what Vecdo itself stopped is no work of an agent, whose turn only answered
   expect(await didSomething({ store, workspaces }, turn)).toBe(false)
   store.pass(turn, { category: 'push', title: 'Push a branch?', detail: 'git push', by: 'fullPermission' }, null)
   expect(await didSomething({ store, workspaces }, turn)).toBe(true)
+})
+
+// ---- By hand, and when the user wants none of it ----
+
+test('the user stops by hand what Vecdo leaves, whoever uses it and whatever the clock says', async () => {
+  const { computer, task, server, make, pass, log } = left(setup(), { cores: 1, keep: true })
+  computer.use(server, computer.start('/usr/bin/curl'))
+  const behind = make()
+  task.ends()
+  await pass(2 * MINUTE)
+  const [mine] = (await behind.list()).get(task.id) ?? []
+  expect(mine).toMatchObject({ name: 'node', ports: [5173], ended: false })
+  const over = behind.stop([mine?.id ?? ''])
+  await pass(5_000)
+  expect(await over).toMatchObject([{ name: 'node', ports: [5173], ended: true }])
+  expect(computer.done).toEqual([`SIGTERM ${server}`])
+  expect(task.told()).toEqual(['You stopped node on port 5173.'])
+  // It is no step that went on without them, and its agent hears who did it.
+  expect(log()).toEqual([])
+  expect(task.heard()).toContain(
+    'The user has stopped this, which you had left running: node on port 5173. Start it again only when they ask for it.',
+  )
+  await expect(behind.stop([mine?.id ?? ''])).rejects.toThrow('It does not run any more.')
+})
+
+test('by hand a server goes before its database, and Vecdo Bot does it only as the user wrote', async () => {
+  const { computer, task, server, make, pass } = left()
+  const database = task.leaves(POSTGRES, { listens: [5433] })
+  const behind = make()
+  task.ends()
+  await pass(2 * MINUTE)
+  const ids = ((await behind.list()).get(task.id) ?? []).flatMap(({ id = '' }) => id)
+  const over = behind.stop(ids, { byBot: true })
+  await pass(5_000)
+  await over
+  expect(computer.done).toEqual([`SIGTERM ${server}`, `SIGTERM ${database}`])
+  expect(task.told()).toEqual(['Vecdo Bot stopped node on port 5173 and postgres on port 5433, as you wrote.'])
+})
+
+test('by hand nothing ends in which somebody else has a part, or that has the number of one that ended', async () => {
+  const { computer, task, server, make, pass } = left()
+  const behind = make()
+  task.ends()
+  await pass(2 * MINUTE)
+  const id = (await behind.list()).get(task.id)?.[0]?.id ?? ''
+  // Of another chat of this Vecdo, like one that asked the daemon of pm2 for something.
+  const theirs = computer.start(NODE, { parent: server, folder: task.path, mark: marksOfNobody(task) })
+  await expect(behind.stop([id])).rejects.toThrow('Somebody else has a part in node on port 5173')
+  expect(await behind.list()).toEqual(new Map())
+  computer.ends(theirs)
+  computer.ends(server)
+  computer.start('/Applications/Notes.app/Contents/MacOS/Notes', { id: server, started: Date.now() })
+  await expect(behind.stop([id])).rejects.toThrow('It does not run any more.')
+  expect(computer.done).toEqual([])
+})
+
+test('by hand what may lose its data ends only when the user said so', async () => {
+  const { computer, task, make, pass } = left()
+  const notebook = task.leaves('/usr/bin/python3', { listens: [8888] })
+  const behind = make()
+  task.ends()
+  await pass(2 * MINUTE)
+  const its = ((await behind.list()).get(task.id) ?? []).find(({ name }) => name === 'python3')
+  expect(its?.loses).toBe(true)
+  await expect(behind.stop([its?.id ?? ''])).rejects.toThrow(
+    'The data of python3 on port 8888 may be gone once it stops.',
+  )
+  const over = behind.stop([its?.id ?? ''], { data: true })
+  await pass(5_000)
+  await over
+  expect(computer.done).toEqual([`SIGTERM ${notebook}`])
+})
+
+test('what does not end by hand either is told, and left alone by the clock', async () => {
+  const { computer, task, server, make, pass } = left(setup(), { deaf: ['SIGTERM', 'SIGKILL'] })
+  const behind = make()
+  task.ends()
+  await pass(2 * MINUTE)
+  const id = (await behind.list()).get(task.id)?.[0]?.id ?? ''
+  const over = behind.stop([id])
+  await pass(10_000)
+  expect(await over).toMatchObject([{ ended: false, id }])
+  expect(task.told()).toEqual(['This did not end: node on port 5173.'])
+  const { length } = computer.done
+  await pass(3 * HOUR)
+  expect(computer.done).toHaveLength(length)
+  expect(computer.all.has(server)).toBe(true)
+})
+
+test('when the user wants none of it, nothing ends by itself, also not with a folder or with Vecdo', async () => {
+  const { store, computer, task, server, make, pass } = left(setup(), { cores: 0 })
+  store.changeSettings({ leftRunning: { ends: false } })
+  const first = make()
+  task.ends()
+  await pass(6 * HOUR)
+  await first.leaves(store.getWorkspace(task.id))
+  await first.close(true)
+  expect([...computer.done, ...task.told()]).toEqual([])
+  // Nobody looks either, but by hand it goes.
+  const { looks } = computer
+  const second = make()
+  await pass(6 * HOUR)
+  expect(computer.looks).toBe(looks)
+  const ids = ((await second.list()).get(task.id) ?? []).flatMap(({ id = '' }) => id)
+  expect(ids).toHaveLength(1)
+  // Once it is on again, it is looked at as always.
+  store.changeSettings({ leftRunning: { ends: true } })
+  second.begin()
+  await pass(33 * MINUTE)
+  expect(computer.done).toEqual([`SIGTERM ${server}`])
 })
 
 test('a chat of This computer leaves no marks, because what runs there is for the user', () => {

@@ -7,6 +7,7 @@ import {
   type ComputerSimulator,
   type ComputerTask,
   type ComputerUse,
+  type LeftProgram,
   RequestError,
   type Workspace,
 } from '@vecdo/protocol'
@@ -290,6 +291,7 @@ export class Computer {
   /** Vecdo's own folder, whose disk counts. */
   readonly #folder: string
   readonly #online: () => Promise<boolean>
+  readonly #own: () => Promise<ReadonlyMap<string, LeftProgram[]>>
   readonly #gapMs: number
   readonly #clock: () => number
   /** What the processors and the programs had done at the last look. */
@@ -307,6 +309,8 @@ export class Computer {
     store: Pick<Store, 'listProjects' | 'listWorkspaces' | 'listChats'>
     folder: string
     online: () => Promise<boolean>
+    /** What the user can stop of what tasks left running, by their ids (left-behind.ts). */
+    own?: (() => Promise<ReadonlyMap<string, LeftProgram[]>>) | undefined
     /** How far apart two looks have to be. Shorter in tests. */
     gapMs?: number | undefined
     now?: (() => number) | undefined
@@ -315,6 +319,7 @@ export class Computer {
     this.#store = parts.store
     this.#folder = parts.folder
     this.#online = parts.online
+    this.#own = parts.own ?? (async () => new Map())
     this.#gapMs = parts.gapMs ?? GAP_MS
     this.#clock = parts.now ?? Date.now
   }
@@ -427,11 +432,14 @@ export class Computer {
     const { cores } = now.cpu
     const tasks = this.#tasks(now.at)
     const used = seen && whoUses({ ...seen, cores, ports, tasks, engine: process.pid })
+    // Mostly nothing is left, and then nobody is asked.
+    const own = used?.left?.length ? await this.#own().catch(() => null) : null
+    const left = used?.left?.map((one) => ({ ...one, ...(own ? { own: own.get(one.workspaceId) ?? [] } : {}) }))
     this.#lastLook = {
       ...now,
       ...{ tookMs: Math.round(performance.now() - started), upMs: Math.round(eyes.upMs()) },
       ...{ battery, online, graphics },
-      ...{ tasks: used?.tasks ?? null, apps: used?.apps ?? null, left: used?.left ?? null },
+      ...{ tasks: used?.tasks ?? null, apps: used?.apps ?? null, left: left ?? null },
       simulators: used && [...applesOf(simulators ?? [], used), ...used.emulators],
       docker: {
         // On Linux containers run beside the other programs, without a machine of their own.

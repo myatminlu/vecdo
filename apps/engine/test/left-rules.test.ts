@@ -1,7 +1,6 @@
-import type { TurnEvent } from '@vecdo/protocol'
+import { leftHint, leftWords, startAgain, type TurnEvent } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import {
-  inWords,
   isOfProject,
   isShared,
   leftSince,
@@ -354,11 +353,17 @@ test('what it is called: what serves with its ports, and of the names that an ag
 })
 
 test('in words', () => {
-  expect(inWords([{ name: 'node', ports: [3000, 5173] }])).toBe('node on ports 3000 and 5173')
+  expect(leftWords([{ name: 'node', ports: [3000, 5173] }])).toBe('node on ports 3000 and 5173')
   const browser = { name: 'a browser without a window', ports: [] }
-  expect(inWords([{ name: 'node', ports: [5173] }, browser, browser])).toBe(
-    'node on port 5173 and 2 × a browser without a window',
-  )
+  const all = [{ name: 'node', ports: [5173] }, browser, browser, { name: 'go', ports: [80, 81, 82] }]
+  expect(leftWords(all)).toBe('node on port 5173, 2 × a browser without a window and go on ports 80, 81 and 82')
+  expect(leftWords([])).toBe('')
+  // What the user asks for with one press, and what they can do where there is no button.
+  expect(startAgain(all.slice(0, 1))).toBe('Start node on port 5173 again.')
+  const [gone, there] = [true, false].map((ended) => ({ name: 'node', ports: [], ended }))
+  if (!gone || !there) throw new Error('There are two')
+  expect(leftHint([gone])).toBe('Write here when you need it again, and its agent starts it.')
+  expect(leftHint([gone, there])).toBe('Write here when its agent should stop it.')
 })
 
 test('an agent hears what became of what it had left, of each the last that was said', () => {

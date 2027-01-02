@@ -64,6 +64,7 @@ import {
   type Idea,
   isGoverning,
   isPaused,
+  LEFT_DEFAULTS,
   type Leading,
   type LeadingBy,
   type LetDo,
@@ -980,6 +981,7 @@ export class Store {
       vecdoBot: BOT_DEFAULTS,
       voice: VOICE_DEFAULTS,
       docker: DOCKER_DEFAULTS,
+      leftRunning: LEFT_DEFAULTS,
     }
     const all = Object.fromEntries(changed.map((row) => [row.key, row.value]))
     if (all.vecdoBot) all.vecdoBot = this.#withoutOldBrakes(all.vecdoBot as Partial<BotSettings>)
@@ -992,8 +994,19 @@ export class Store {
     const vecdoBot = { ...BOT_DEFAULTS, ...(stored.vecdoBot as object | undefined), wakesADay: null }
     const voice = { ...VOICE_DEFAULTS, ...(stored.voice as object | undefined) }
     const docker = { ...DOCKER_DEFAULTS, ...(stored.docker as object | undefined) }
+    const leftRunning = { ...LEFT_DEFAULTS, ...(stored.leftRunning as object | undefined) }
     const fullAccess = proven ? this.#provenFullAccess(all.fullAccess) : fullAccessIn(all.fullAccess)
-    return Settings.parse({ ...defaults, ...stored, askBefore, decider, vecdoBot, voice, docker, fullAccess })
+    return Settings.parse({
+      ...defaults,
+      ...stored,
+      askBefore,
+      decider,
+      vecdoBot,
+      voice,
+      docker,
+      leftRunning,
+      fullAccess,
+    })
   }
 
   /** Full access for every project, and what stays the user's own, as `getSettings` has it. */
@@ -1593,8 +1606,9 @@ export class Store {
         if (canonical(each) === canonical(begins) || this.isGranted({ what, value: canonical(each) })) {
           return [[part, each]]
         }
-        // That Vecdo opens Docker is on at first. Off grants nothing here either, also when the app that said it is gone.
-        if (key === 'docker' && each === false) return [[part, each]]
+        // That Vecdo opens Docker, or ends what tasks left running, is on at first. Off grants nothing here either, also
+        // when the app that said it is gone.
+        if ((key === 'docker' || key === 'leftRunning') && each === false) return [[part, each]]
         // The logins and keys of Vecdo Bot that the user ticked: the engine takes one out itself when its account is
         // removed, so fewer of them than a device granted still count, and never one more.
         if (key === 'vecdoBot' && (part === 'logins' || part === 'keys') && Array.isArray(each)) {
@@ -1944,7 +1958,7 @@ export class Store {
   }
 
   changeSettings(changes: Params<'settings.set'>): Settings {
-    const { reviewer, decider, vecdoBot, voice, docker, startsOn, fullAccess, cliPaths = {} } = changes
+    const { reviewer, decider, vecdoBot, voice, docker, leftRunning, startsOn, fullAccess, cliPaths = {} } = changes
     // A key would be charged for every review, every decision and every new task, which the user did not choose to pay
     // for, and for everything that Vecdo Bot does itself. For its tasks the keys have a list of their own.
     const chosen = [startsOn, ...(vecdoBot?.logins ?? [])].flatMap((accountId) => (accountId ? [{ accountId }] : []))
@@ -1983,6 +1997,7 @@ export class Store {
         : {}),
       ...(voice ? { voice: { ...VOICE_DEFAULTS, ...set.voice, ...voice } } : {}),
       ...(docker ? { docker: { ...DOCKER_DEFAULTS, ...set.docker, ...docker } } : {}),
+      ...(leftRunning ? { leftRunning: { ...LEFT_DEFAULTS, ...set.leftRunning, ...leftRunning } } : {}),
       ...(fullAccess ? { fullAccess: { ...FULL_ACCESS_DEFAULTS, ...set.fullAccess, ...fullAccess } } : {}),
       // A client that does not know a question of "When to ask" leaves it as the user set it.
       ...(changes.askBefore ? { askBefore: { ...set.askBefore, ...changes.askBefore } } : {}),

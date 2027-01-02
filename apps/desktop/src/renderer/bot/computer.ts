@@ -7,6 +7,7 @@ import {
   computerSays,
   computerTones,
   diskText,
+  type LeftProgram,
   memoryText,
   percentOf,
   programsText,
@@ -153,11 +154,19 @@ export interface PlainRow {
 }
 
 /** What finished tasks left running, the longest there first. Each opens its task by its key. */
-export const leftRows = ({ at, left }: ComputerLook): PlainRow[] | null =>
+export const leftRows = ({ at, left }: ComputerLook): (PlainRow & { own: LeftProgram[] })[] | null =>
   left?.map((task) => ({
     ...{ key: task.workspaceId, name: task.name, about: aboutOf(task, task.project) },
-    word: ageText(at - task.since),
+    ...{ word: ageText(at - task.since), own: task.own ?? [] },
   })) ?? null
+
+/** What becomes of it, by the setting of Vecdo: an engine from before that does not say it and ends nothing. */
+export const leftSays = (ends: boolean | undefined): string =>
+  ends
+    ? 'They run on although nobody works in these tasks. Vecdo ends what nobody uses after a while, and says so in its task. What may be at work it leaves to you.'
+    : ends === false
+      ? 'They run on although nobody works in these tasks. Vecdo ends none of them by itself, as you set it in Settings › General.'
+      : 'They run on although nobody works in these tasks. Vecdo ends none of them: write to a task to end its own.'
 
 /** The simulators and the containers that run, each with a row that says so where it is not known which do. */
 export function machineRows({ simulators, docker: { containers, memory } }: ComputerLook): PlainRow[] {

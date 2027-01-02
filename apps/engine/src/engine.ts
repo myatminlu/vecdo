@@ -655,6 +655,7 @@ export async function startEngine(
       const reached = await Promise.all((hosts.length > 0 ? hosts : [null]).map((host) => online(host)))
       return reached.includes(true)
     },
+    own: () => leftBehind.list(),
   })
   runner.useLine(goingOn, roomIn(computer, options.checkQueue?.crowded, options.roomMs))
   // The pull requests of all tasks as GitHub says them, by which it is known how a task stands and what of its questions
@@ -1345,6 +1346,7 @@ export async function startEngine(
       enough,
       docs,
       computer,
+      leftBehind,
       pauses,
       ideas,
       preferences,
@@ -1400,7 +1402,10 @@ export async function startEngine(
   store.onEvent((event) => leftSteps.heard(event))
   store.onEvent((event) => leftBehind.heard(event))
   store.onChange((change) => {
-    if (change.kind === 'settings') goingOn.refresh()
+    if (change.kind !== 'settings') return
+    goingOn.refresh()
+    // It may have been turned on just now.
+    leftBehind.begin()
   })
   pauses.onPaused((chatIds) => goingOn.paused(chatIds))
   enough.begin()
