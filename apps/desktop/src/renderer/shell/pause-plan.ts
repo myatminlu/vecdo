@@ -1,5 +1,6 @@
-import { type Chat, type PauseState, RESUME_ALL, stateOf } from '@vecdo/protocol'
-import { timeOfDay } from '../task/transcript.ts'
+import { type Chat, type PauseState, RESUME_ALL } from '@vecdo/protocol'
+import { countMarks, type MarkCount } from '../parts/task-marks.ts'
+import { timeOrDay, timeWithDay } from '../task/transcript.ts'
 import type { Task } from './plan.ts'
 
 // Pause all, Pause selected and Resume all, as the owner decided on 2026-12-18 (design B1): what the row at the bottom
@@ -98,40 +99,31 @@ export function resumeButton(view: PauseView): ResumeButton {
 const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
 
 /**
- * The row of the sidebar while tasks work, like "2 working · 5 soon", with those that go on by themselves in a while,
- * and how many tasks that is. "Working" is what works as on the Board. Those whose agent is there and waits, for the
- * user or for a command, are only said where none works: "Pause all" is about them too, and then says how many it is.
+ * The row of the sidebar while tasks work: how many of those that "Pause all" is about stand in each way, by the marks that
+ * they have everywhere. So one whose agent only waits, for a command or for the user, is never told as one that works, as the
+ * owner asked on 2027-01-01, who saw "7 working" beside "Pause all 15".
  */
-export function workingWords({ working, soon }: PauseView): { words: string; count: number } {
-  const works = working.filter(({ chat }) => stateOf(chat).is === 'works').length
-  const now = works || working.length
-  const words = [
-    now > 0 ? `${now} ${works > 0 ? 'working' : 'waiting'}` : '',
-    soon.length === 0
-      ? ''
-      : now > 0
-        ? `${soon.length} soon`
-        : `${soon.length} ${soon.length === 1 ? 'goes' : 'go'} on soon`,
-  ]
-  return { words: words.filter(Boolean).join(' · '), count: now + soon.length }
-}
+export const pausableCounts = ({ working, soon }: PauseView): MarkCount[] =>
+  countMarks([...working, ...soon].map(({ chat }) => chat))
 
-/** The row of the sidebar while tasks are paused, like "3 paused · 2:02 pm". */
-export function pausedWords({ paused, since }: PauseView): string {
+/** The row of the sidebar while tasks are paused, like "3 paused · 2:02 pm", or "3 paused · Dec 5" on another day. */
+export function pausedWords({ paused, since }: PauseView, now = Date.now()): string {
   const what = paused.length > 0 ? `${paused.length} paused` : 'Paused'
-  return since === null ? what : `${what} · ${timeOfDay(since)}`
+  return since === null ? what : `${what} · ${timeOrDay(since, now)}`
 }
 
 /**
  * The banner: what is paused, in strong words, and what follows from it, like "since 2:02 pm · follow-ups and
  * automations are held too · 1 question is kept".
  */
-export function bannerWords(view: PauseView): { strong: string; rest: string } {
+export function bannerWords(view: PauseView, now = Date.now()): { strong: string; rest: string } {
   const { paused, own, since, held, kept } = view
   const strong = paused.length > 0 ? `${count(paused.length, 'task')} paused` : 'Paused'
   const rest = [
-    since === null ? '' : `since ${timeOfDay(since)}`,
-    held ? 'follow-ups and automations are held too' : 'their follow-ups are held too',
+    since === null ? '' : `since ${timeWithDay(since, now)}`,
+    held
+      ? 'follow-ups and automations are held too'
+      : `${paused.length === 1 ? 'its' : 'their'} follow-ups are held too`,
     kept === 0 ? '' : kept === 1 ? '1 question is kept' : `${kept} questions are kept`,
     // Only while the button beside it leaves them.
     !isForAll(view) || own.length === 0

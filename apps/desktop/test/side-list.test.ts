@@ -294,7 +294,7 @@ test('all that a task asked before it went on stands on its row, with the choice
   const { group, part, head, open, putAway } = await list([login], { left: [leftOf(login, asks)] })
   // Its task goes on, so nobody waits for it and it is not in the number. That it is there is told all the same.
   expect(head('needs').textContent).toBe('Needs you0')
-  expect(group('asked').textContent).toBe('Questions, their tasks go onLogin')
+  expect(group('asked').textContent).toBe('Questions, no task waits for them1Login')
   await press(group('asked').querySelector('button') as HTMLElement)
   const [row] = all('[data-card]', group('asked'))
   expect(row?.textContent).toContain('Release it today?')
@@ -404,7 +404,7 @@ test('without a task it says how to begin, and a part with nothing says so', asy
   const { holder } = await list([])
   expect(holder.textContent).toBe('No tasks yetTell Vecdo Bot what you want, and its tasks stand here.')
   const { part } = await list([over('Icons')])
-  expect(part('needs').textContent).toBe('Needs you0Nothing needs you now.')
+  expect(part('needs').textContent).toBe('Needs you0No task waits for you now.')
   expect(part('works').textContent).toBe('Working0No agent works now.')
 })
 

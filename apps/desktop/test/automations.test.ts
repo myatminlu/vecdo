@@ -15,6 +15,7 @@ import {
   RECIPES,
   runState,
   runsByDay,
+  runsWith,
   runTime,
   serverFor,
   toggleDay,
@@ -51,6 +52,25 @@ describe('the page of automations', () => {
     expect(nextWords(automation, at(11, 10))).toBe('Next: Mon, Dec 14 9:00 am')
     expect(nextWords({ ...automation, on: false }, NOW)).toBe('Off')
     expect(dayWords(at(10, 9), NOW)).toBe('tomorrow')
+  })
+
+  it('says why one starts nothing by itself while it is on, and never when it runs next then', () => {
+    const watching = { ...automation, trigger: GITHUB_FIRST }
+    const paused = (from: number, until: number | null) => ({ held: false, account: { pause: { from, until } } })
+    const pausedNow = paused(at(9, 8), null)
+    for (const one of [automation, watching]) {
+      expect(nextWords(one, NOW, { held: true, account: { pause: null } })).toBe('Held while everything is paused')
+      expect(nextWords(one, NOW, { held: false, account: null })).toBe('Its account is gone')
+      expect(nextWords(one, NOW, pausedNow)).toBe('Its account is paused')
+      expect(nextWords({ ...one, on: false }, NOW, { held: true, account: null })).toBe('Off')
+    }
+    // The pause is over before its next time, or begins before that.
+    expect(nextWords(automation, NOW, paused(at(9, 8), at(10, 8)))).toBe('Next: tomorrow 9:00 am')
+    expect(nextWords(automation, NOW, paused(at(10, 8), null))).toBe('Its account is paused')
+    // Vecdo cannot look, like without the internet.
+    expect(nextWords({ ...watching, blindSince: at(9, 7, 30) }, NOW)).toBe('Could not look since 7:30 am')
+    const others = { pause: { all: null }, allAccounts: [] }
+    expect(runsWith(automation, others)).toEqual({ held: false, account: null })
   })
 
   it('says how a run went, from its task, and why a time started nothing', () => {

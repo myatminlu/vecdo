@@ -155,6 +155,9 @@ test('going on with everything that was cut off leaves out what goes on by itsel
   const more = task('interrupted', waits)
   const last = { ...more, chat: { ...more.chat, enough: { at: 1, left: [] } } }
   expect(cutOffTasks([mine, last])).toEqual({ cutOff: [mine], soon: 1, stopped: [] })
+  // Nor one that was cut off, and whose pull request went in meanwhile: nothing is left to go on with.
+  const wentIn = { ...mine, chat: { ...mine.chat, state: { is: 'done', what: '#12 was merged', detail: null, at: 1 } } }
+  expect(cutOffTasks([wentIn as Task, mine])).toEqual({ cutOff: [mine], soon: 0, stopped: [] })
 })
 
 test('nor does it go on with one that the user stopped or ended, but says how that goes on', () => {
@@ -191,6 +194,11 @@ test('a task stands in words as the app shows it by a mark, with what is left of
   expect(says('a', 'finished', { is: 'problem', what: 'Checks failed on #12' })).toBe(
     'stopped by a problem: Checks failed on #12',
   )
+  // What nobody brings on is not watched: one that the user paused, stopped or never began, and one that waits for what
+  // does not come by itself either.
+  const rests = { is: 'watches', waitsFor: 'tasks', rests: true, what: 'Of its 3 tasks, 1 needs you' } as const
+  expect(says('a', 'finished', rests)).toBe('on hold: Of its 3 tasks, 1 needs you')
+  expect(says('a', 'paused', { is: 'paused' })).toBe('paused')
   // Its turn has ended, and nothing is open: only then it is done.
   expect(says('a', 'finished', { is: 'done', what: '#12 was merged' })).toBe('done')
   expect(says('a', 'running')).toBe('working')
@@ -212,11 +220,18 @@ test('besides the decisions, what an answer asks and what only the user can do n
     stands('watches', 'finished', { is: 'watches', what: 'Checks run on #12' }),
     stands('done', 'finished', { is: 'done', notes: 2 }),
   ]
-  expect(needsOf(tasks).map(({ task, text, about }) => [task.workspace.name, text, about])).toEqual([
+  // A pull request that nobody brings on but them comes last, wherever it stands: no agent waits for it.
+  const merge = { is: 'needs', waitsFor: 'pull', what: 'Merge #12', detail: 'Its checks passed' } as const
+  expect(
+    needsOf([stands('merge', 'finished', merge), ...tasks]).map(({ task, text, about }) => [
+      ...[task.workspace.name, text, about],
+    ]),
+  ).toEqual([
     ['todo', 'Allow the dialog', 'For you to do'],
     ['limit', 'At its limit, and does not go on by itself', ''],
     ['asks', 'Which runner?', 'Asked at the end of its answer, and 2 more'],
     ['one', 'Merge #12?', 'Asked at the end of its answer'],
+    ['merge', 'Merge #12', 'Its checks passed'],
   ])
   // Work that they stopped and that would have to go on: that is asked too, with why.
   const why = 'The checks of #12 failed after you stopped it.'

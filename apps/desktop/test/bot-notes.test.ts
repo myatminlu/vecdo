@@ -50,7 +50,7 @@ interface Parts {
   go: (route: Route) => void
 }
 function Window({ useIt, state, data, go }: Parts) {
-  useIt(state, data, go)
+  useIt(state, data, 0, go)
   return null
 }
 

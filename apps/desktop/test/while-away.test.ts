@@ -72,6 +72,12 @@ test('nothing of it sounds better than it is', () => {
   })
   expect(rowsOf(done(1, 0, 0))['Not asked']).toBe('1 thing done')
   expect(awayWords(done(124, 4, 4))).toEqual(['124 things done without asking'])
+  // Which tasks still work or wait stands above it with the numbers of the Board: only the summary of a day tells it. An
+  // engine from before says nothing of those that wait.
+  const goesOn = { ...NOTHING, working: 1, watched: 2 }
+  expect(rowsOf(goesOn)).toEqual({})
+  expect(awayWords(goesOn)).toEqual(['1 task still works', '2 tasks wait for what comes by itself'])
+  expect(awayWords({ ...NOTHING, working: 1, watched: undefined })).toEqual(['1 task still works'])
   // Only what can still be put back says Undo.
   const allowed = (all: number, kept: number, undo: number) =>
     rowsOf({ ...NOTHING, allowed: { all, kept, undo } }).Allowed

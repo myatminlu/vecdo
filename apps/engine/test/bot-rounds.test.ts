@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
-import type { BotPull, TurnEvent } from '@vecdo/protocol'
+import type { BotPull, Chat, TaskState, TurnEvent } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { BotRounds, type OpenThing, openText, thingId } from '../src/bot-rounds.ts'
+import { PullMoves } from '../src/pull-moves.ts'
 import { type KnownPull, Store } from '../src/store.ts'
+import type { Left } from '../src/work-left.ts'
 import { temporaryFolder } from './helpers.ts'
 
 // What the round of Vecdo Bot finds, straight from the database. What the clock and the bot make of it is in
@@ -36,7 +38,11 @@ function setup() {
   onTestFinished(() => void vi.restoreAllMocks())
   const pulls: KnownPull[] = []
   const goesOn = new Set<string>()
-  const known = { todo: '' }
+  const known = {
+    todo: '',
+    stateOf: (_chat: Chat): TaskState | undefined => undefined,
+    left: (_chat: Chat): Left | null => null,
+  }
   const project = (name: string, computer = false) =>
     store.addProject({ id: randomUUID(), name, path: `/tmp/${name}`, git: true, branch: 'main', computer } as never).id
   const accountId = store.addAccount({ id: randomUUID(), family: 'claude', label: 'Saya', home: '/tmp/s' } as never).id
@@ -74,7 +80,11 @@ function setup() {
     const it = { number: 7, title: 'It', url: 'https://github.com/o/shop/pull/7', sha: 'a' }
     pulls.push({ workspaceId, project: 'shop', ...it, state, since, at: NOW, ...more })
   }
-  const rounds = () => new BotRounds(store, () => ({ pulls, goesOn: (chatId) => goesOn.has(chatId), ...known }))
+  const rounds = () =>
+    new BotRounds(store, () => {
+      const moves = new PullMoves(store, { list: pulls }, now)
+      return { pulls, moves, goesOn: (chatId) => goesOn.has(chatId), ...known }
+    })
   let round = rounds()
   /** What is open at a time, each in a line. */
   const open = (time = NOW) => {
@@ -203,6 +213,55 @@ test('what went wrong, waits or did not pass is in the list, with what the task 
   const text = openText([find('Broke'), find('Asks')])
   expect(text).not.toContain('No such file')
   expect(text).toContain(`[${thingId(find('Asks'))}] asks something that nobody has answered. Since 2026-12-26 11:00.`)
+})
+
+test('what went in since its turn is open no more, and what nobody can prove is', () => {
+  const { did, open, pull, known } = setup()
+  const made = (name: string, number: number, state: BotPull['state'], ...events: TurnEvent[]) => {
+    const task = did(name, NOW - 3 * HOUR, says('Built.'), ...events)
+    pull(task.workspaceId, state, NOW - 2 * HOUR, { number, url: `https://github.com/o/shop/pull/${number}` })
+    return task
+  }
+  made('Let in', 1, 'merged', check(false), FINISHED)
+  const broke = made('Broke', 2, 'merged', failed('invalid', 'No such file'))
+  const closed = made('Closed', 3, 'closed', check(false), FINISHED)
+  expect(open()).toEqual([
+    'ended Broke: failed',
+    'look Closed: finished, but its last checks did not pass. #3 was closed without being merged',
+  ])
+  // git proves it of both: the one as every list shows it, and of the other what of its work is in no branch but its own.
+  known.stateOf = ({ id }) =>
+    id === broke.chatId ? { is: 'done', what: '#2 was merged', detail: null, at: NOW - 2 * HOUR } : undefined
+  known.left = ({ id }) => (id === closed.chatId ? { commits: 0, files: 0, read: true, asked: false } : null)
+  expect(open()).toEqual([])
+  known.left = () => ({ commits: 2, files: 0, read: true, asked: false })
+  expect(open()).toEqual([
+    'look Closed: finished, but its last checks did not pass. #3 was closed without being merged, and 2 commits did not go in',
+  ])
+})
+
+test('a pull request that somebody else brings on is not open, for as long as that usually takes', () => {
+  const { did, open, pull } = setup()
+  const made = (name: string, number: number, state: BotPull['state'], since: number, more: Partial<KnownPull> = {}) =>
+    pull(did(name, NOW - 9 * DAY, says('Built.'), FINISHED).workspaceId, state, since, {
+      ...{ number, url: `https://github.com/o/shop/pull/${number}` },
+      ...more,
+    })
+  made('Merges itself', 1, 'green', NOW - HOUR, { mergesItself: true })
+  made('Reviewed soon', 2, 'green', NOW - HOUR, { review: 'asked' })
+  made('Checks run', 3, 'running', NOW - HOUR)
+  made('Checks begin', 4, 'none', NOW - MINUTE)
+  expect(open()).toEqual([])
+  made('Nobody reviews', 5, 'green', NOW - 8 * DAY, { review: 'asked' })
+  made('Wants changes', 6, 'green', NOW - 7 * DAY, { review: 'changes' })
+  made('Never ends', 7, 'running', NOW - 6 * DAY)
+  made('No runner', 8, 'none', NOW - 5 * DAY, { notRun: true })
+  expect(open()).toEqual([
+    'pull No runner: its pull request #8 is open and GitHub could not run its checks',
+    'pull Never ends: its pull request #7 has checks that do not end',
+    'pull Wants changes: its pull request #6 is green and not merged and has a review that wants changes (the 4th to go)',
+    'pull Nobody reviews: its pull request #5 is green and not merged (the 3rd to go)',
+  ])
 })
 
 test('what the owner or an agent stopped, what is paused and what goes on by itself is never in the list', () => {

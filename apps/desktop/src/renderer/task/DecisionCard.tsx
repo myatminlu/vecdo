@@ -21,7 +21,7 @@ import iconShield from '../assets/icon-shield.svg'
 import { BotMark } from '../bot/BotMark.tsx'
 import { BotSays } from '../bot/BotSays.tsx'
 import { BotSuggestion, BotTag } from '../bot/BotSuggestion.tsx'
-import { BOT_LOOKS, botLooks } from '../bot/plan.ts'
+import { looksFirst } from '../bot/plan.ts'
 import { composing } from '../composer/MessageEditor.tsx'
 import { DeciderAdvice } from '../decider/DeciderAnswer.tsx'
 import { adviceOfRun, type DeciderAdviceInfo } from '../decider/plan.ts'
@@ -646,7 +646,7 @@ function Card({
   onSend?: (() => void) | null
   children: ReactNode
 }) {
-  const waits = botLooks(decision) ? BOT_LOOKS : 'Waiting for your answer'
+  const waits = looksFirst(decision) ?? 'Waiting for your answer'
   const body = useId()
   const card = useRef<HTMLElement>(null)
   // The next decision comes into the place of the one that was answered, with its "Allow" where that one had it. The second

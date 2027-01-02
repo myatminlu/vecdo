@@ -11,7 +11,7 @@ import {
   type TurnEvent,
 } from '@vecdo/protocol'
 import { withoutSecrets } from './masking.ts'
-import type { Store, TurnBy } from './store.ts'
+import type { Store, TurnBy, Wake } from './store.ts'
 import { inLine, UNSEEN } from './vecdo-bot-lines.ts'
 
 // What tasks ask the user at the end of an answer, while they handed over everything and are not asked, as the owner said
@@ -560,13 +560,17 @@ export function staysNote(asks: readonly Pick<Ask, 'text'>[]): string {
 }
 
 /** Whether someone who is told of a turn has not had it yet: it waits to be told, or works on what it was told now. */
-export function isLooked(store: Store, turnId: string): boolean {
-  return store
-    .wakesAbout(turnId)
-    .some(({ status, turnId: told }) =>
-      status === 'waiting' ? true : status === 'sent' && told !== null && store.findTurn(told)?.status === 'running',
-    )
+export const isLooked = (store: Store, turnId: string): boolean =>
+  store.wakesAbout(turnId).some((wake) => isAtIt(store, wake))
+
+/** The same for one thing that someone is told, by its id, like that the checks of a pull request ended. */
+export function isLookedAt(store: Store, wakeId: string): boolean {
+  const wake = store.findWake(wakeId)
+  return wake !== undefined && isAtIt(store, wake)
 }
+
+const isAtIt = (store: Store, { status, turnId: told }: Wake): boolean =>
+  status === 'waiting' || (status === 'sent' && told !== null && store.findTurn(told)?.status === 'running')
 
 /** What a chat asks the user, by which its task needs them (task-states.ts). */
 export interface AsksLeft {

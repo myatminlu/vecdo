@@ -52,7 +52,7 @@ import {
   managesTasksOf,
   sideOf,
   waitingLeft,
-  whileBotLooks,
+  whileLookedFirst,
   withoutBot,
 } from '../bot/plan.ts'
 import { PreparedCards, preparedCards } from '../bot/prepared.ts'
@@ -692,12 +692,12 @@ export function Shell({
     }
   }, [client, keptAnswers, data.chats])
   const seesBot = botChat !== undefined && seeing.includes(botChat.id)
-  const side = sideOf(whileBotLooks(everything), seesBot, waitingLeft(left).length)
+  const side = sideOf(whileLookedFirst(everything), seesBot, waitingLeft(left).length)
   // The sidebar, the Board and "New conversation" are drawn again only for what they show (state/same.ts): their lists stay
   // the same objects until a list would show them differently, and what they call stays the same functions. Before, every
   // change that the engine said, several a second while agents work, drew all of them again under the keys.
   // What Vecdo Bot looks at first waits for nobody yet, so it is not in what needs the user.
-  const calm = useMemo(() => whileBotLooks(data), [data])
+  const calm = useMemo(() => whileLookedFirst(data), [data])
   const lists = useLists(calm, tasks, side)
   /** The Decision Box, as the sidebar has it. */
   const box = useMemo(() => boxOf(lists.sidebar, lists.tasks), [lists.sidebar, lists.tasks])
@@ -1127,7 +1127,7 @@ export function Shell({
     close(workspaceId, false)
   }
 
-  useNotifications(state, everything, show)
+  useNotifications(state, everything, box.length, show)
   // An engine from before it knew this says nothing of when they came back.
   useSaysHere(client, bot?.away?.back !== undefined)
   // With what a new task starts, as "New conversation" shows it first.

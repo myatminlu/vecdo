@@ -1,0 +1,62 @@
+/* What a part beside the chat of Vecdo Bot means (Meaning.tsx): in the card of its name, and in one line once it is open. */
+.card {
+  composes: card from "../parts/HoverCard.module.css";
+}
+
+.name {
+  composes: uiStrong main from "../type.module.css";
+  margin: 0;
+}
+
+.says {
+  composes: ui soft from "../type.module.css";
+  margin: -3px 0 0;
+}
+
+/* The words of all rows begin at the same place, however many digits the numbers have. */
+.alike {
+  composes: ui soft from "../type.module.css";
+  display: grid;
+  grid-template-columns: 12px auto 1fr;
+  gap: 5px 9px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.row {
+  display: contents;
+}
+
+/* As high as the line of text beside it, so that it stays at the first of several. */
+.mark {
+  display: grid;
+  place-items: center;
+  height: 20px;
+}
+
+.of {
+  color: var(--text-main);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+/* It begins where the name of its part does. */
+.line {
+  composes: meta soft from "../type.module.css";
+  margin: 0;
+  padding: 1px 8px 5px 26px;
+}
+
+.markedLine {
+  composes: line;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+}
+
+.markedLine .short {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}

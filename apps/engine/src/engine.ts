@@ -93,6 +93,7 @@ import { LimitWatch } from './limit-watch.ts'
 import { LinesRead } from './lines-read.ts'
 import { type LocalEyes, serviceFiles } from './local-look.ts'
 import { LocalSetup } from './local-setup.ts'
+import { MadeHere } from './made-here.ts'
 import { Many } from './many.ts'
 import { MarkedByUser } from './marked-done.ts'
 import { McpServers } from './mcp-servers.ts'
@@ -152,6 +153,7 @@ import { VoiceTools } from './voice-tools.ts'
 import { type WakeDelays, Wakes } from './wakes.ts'
 import { Widens } from './widens.ts'
 import { sealClosed, sealPrivate } from './windows-helper.ts'
+import { WorkLeft } from './work-left.ts'
 import { isMadeAgain, Workspaces } from './workspaces.ts'
 
 export interface Engine extends EngineInfo {
@@ -660,9 +662,11 @@ export async function startEngine(
   runner.useLine(goingOn, roomIn(computer, options.checkQueue?.crowded, options.roomMs))
   // The pull requests of all tasks as GitHub says them, by which it is known how a task stands and what of its questions
   // is settled. The clock of Vecdo Bot looks at them, also while it is off.
+  const madeHere = new MadeHere()
   const pulls = new BotPulls({
     ...{ store, github, origin: (id, repository) => workspaces.origin(id, repository) },
     isAllIn: (id, commit) => workspaces.isAllIn(id, commit),
+    made: (folder) => madeHere.in(folder),
     ended: (pull, chatId) => {
       vecdoBot.pullEnded(pull, chatId)
       enough.pullEnded(pull, chatId)
@@ -686,12 +690,17 @@ export async function startEngine(
     },
     github,
     goesOn: (chatId) => goingOn.goesOn(chatId) !== 'no' && !goingOn.waitsForUser(chatId),
-    stateBy: (chat, pull) => states.by(chat, pull),
+    ...{ stateBy: (chat, pull) => states.by(chat, pull), left: (chat, pulls) => left.of(chat, pulls) },
     ...{ delays: options.vecdoBot, now: options.vecdoBot?.now },
+  })
+  // What did not go in of the work of a task whose pull requests are all over.
+  const left: WorkLeft = new WorkLeft({
+    ...{ store, read: (id, shas) => pulls.read(() => workspaces.workLeft(id, shas)) },
+    ...{ changed: () => states.lookSoon(), now: options.vecdoBot?.now },
   })
   // How each task stands, for all that shows it (task-states.ts).
   const states: TaskStates = new TaskStates({
-    ...{ store, pulls, ended: endedPulls, stands: (turnId) => vecdoBot.stands(turnId) },
+    ...{ store, pulls, left, ended: endedPulls, stands: (turnId) => vecdoBot.stands(turnId) },
     goesOn: (chatId) => goingOn.goesOn(chatId),
     ...{ late: (chat, log) => lateAsks.stands(chat, log), delays: options.states, now: options.vecdoBot?.now },
   })
@@ -714,13 +723,14 @@ export async function startEngine(
     goesOn: (chatId) => (goingOn.waitsForUser(chatId) ? 'no' : goingOn.goesOn(chatId)),
     held: (chatId) => store.held(chatId) || options.wakes?.held?.(chatId) === true,
     isQuiet: (turnId) => enough.isQuiet(turnId),
-    ...{ delays: options.wakes, now: options.wakes?.now, bot: vecdoBot },
+    ...{ delays: options.wakes, now: options.wakes?.now, bot: vecdoBot, stateOf: (chat) => states.of(chat) },
   })
   vecdoBot.useWakes(wakes)
   // What a project has on this computer for its work, which its tasks use again (local-setup.ts).
   const localSetup = new LocalSetup({
     ...{ store, backups, eyes: options.local ?? null, find: options.keeping?.servers ?? findServer },
     ...{ foldersOf: (projectId) => workspaces.keptFolders(projectId), now: options.keeping?.now },
+    stateOf: (chat) => states.of(chat),
   })
   // Docker for the checks and the tasks of a project, which Vecdo opens itself when it is closed.
   const services = options.services
@@ -813,6 +823,7 @@ export async function startEngine(
     ...{ store, workspaces, runner, decisions, context, attachments, dataDir, taskSecrets },
     ...{ followUps, preferences, wakes },
     ...{ trash: options.trash, network: options.network, bot: vecdoBot, guard, services, enough },
+    stateOf: (chat) => states.of(chat),
   })
   // What the bot prepares for one press of the user, for what only they change.
   const cards = new Cards({
@@ -839,7 +850,7 @@ export async function startEngine(
       ...{ bot: vecdoBot, gate: authority, store, workspaces, runner, tasks: taskTools },
       ...{ computer, attachments, skills, cards, switches },
       place: inTheirPlace,
-      ...{ order, services, enough },
+      ...{ order, services, enough, stateOf: (chat) => states.of(chat) },
       steps: leftSteps,
       app: new BotApp({ store, place: inTheirPlace, pauses, runner, bot: vecdoBot, marked }),
       now: options.vecdoBot?.now,

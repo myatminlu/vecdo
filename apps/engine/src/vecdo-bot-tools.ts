@@ -4,7 +4,6 @@ import {
   type Account,
   type Ask,
   type Chat,
-  type ChatStatus,
   Effort,
   FAMILY_NAMES,
   leftNow,
@@ -45,6 +44,7 @@ import type { Runner } from './runner.ts'
 import { numbersOther, sameWork, type Work } from './same-work.ts'
 import type { Skills } from './skills.ts'
 import type { StandingOrder } from './standing-order.ts'
+import { FOR_BOT, type StatesOf, standsFor, stoodOf } from './stands-words.ts'
 import type { Found, KeyCame, KnownPull, OwnerWords, Store } from './store.ts'
 import type { TaskTools } from './task-tools.ts'
 import { BotRefused, type VecdoBot } from './vecdo-bot.ts'
@@ -120,11 +120,6 @@ interface Plan {
   passes: readonly PassedOn[]
 }
 
-const HOW_IT_IS: Record<ChatStatus, string> = {
-  ...{ new: 'has not begun', running: 'works', waiting: 'waits for an answer', finished: 'finished' },
-  ...{ failed: 'failed', stopped: 'was stopped', interrupted: 'was cut off', paused: 'is paused' },
-}
-
 interface Caller {
   turn: Turn
   projectId: string
@@ -166,6 +161,7 @@ export class BotTools {
   readonly #steps: Pick<LeftSteps, 'open'>
   readonly #services: Pick<ProjectServices, 'bringUp'> | null
   readonly #enough: EnoughTools
+  readonly #stateOf: StatesOf
   readonly #now: () => number
   readonly #making = new Set<Making>()
 
@@ -193,6 +189,8 @@ export class BotTools {
     services?: Pick<ProjectServices, 'bringUp'> | null
     /** What reads whether they ended the work in a task, and want work there again. */
     enough: EnoughTools
+    /** How a task stands now (task-states.ts). */
+    stateOf: StatesOf
     now?: (() => number) | undefined
   }) {
     this.#bot = parts.bot
@@ -212,6 +210,7 @@ export class BotTools {
     this.#steps = parts.steps
     this.#services = parts.services ?? null
     this.#enough = parts.enough
+    this.#stateOf = parts.stateOf
     this.#now = parts.now ?? Date.now
   }
 
@@ -353,8 +352,10 @@ export class BotTools {
     const { content } = await this.#tasks.call(caller, name, args)
     const said = withoutSecrets(content.map((part) => (part.type === 'text' ? part.text : '')).join('\n'))
     // The end of a task is what counts, the beginning of a list or a page.
-    if (said.length <= READ_LETTERS) return said
-    return name === 'read_task' ? `…${said.slice(-READ_LETTERS)}` : `${said.slice(0, READ_LETTERS)}…`
+    const more = said.length - READ_LETTERS
+    if (more <= 0) return said
+    const cut = `(cut here by Vecdo: ${more} more letters, which you are not shown)`
+    return name === 'read_task' ? `${cut}\n…${said.slice(-READ_LETTERS)}` : `${said.slice(0, READ_LETTERS)}…\n${cut}`
   }
 
   /** All automations, or the one that it names with the whole of its instruction. */
@@ -647,10 +648,12 @@ export class BotTools {
       if (!text) return []
       const { id, name, archivedAt } = workspace
       const pull = pulls.find(({ workspaceId }) => workspaceId === id)
-      const isOver = this.#store.stopOf(chat.id) ? 'was stopped by the owner' : HOW_IT_IS[chat.status]
+      const stands = standsFor(stoodOf(chat, this.#stateOf), FOR_BOT)
+      const isOver = this.#store.stopOf(chat.id) ? 'stopped by the owner' : stands
       const is = [
-        archivedAt === null ? isOver : `${isOver} and put away`,
-        pull && `pull request #${pull.number}: ${pull.state}`,
+        archivedAt === null ? isOver : `${isOver}, and put away`,
+        // How it stands names the pull request by which it does.
+        pull && !stands.includes(`#${pull.number} `) && `pull request #${pull.number}: ${pull.state}`,
         `last at ${clock(chat.updatedAt)}`,
       ]
       const line = `- ${shortId(chat.id)} "${inLine(this.#store.quoted(chat.id, name), 80)}": ${is.filter(Boolean).join(', ')}`

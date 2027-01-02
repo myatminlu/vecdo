@@ -15,6 +15,7 @@ import {
   type Chat,
   type Decision,
   doneAnyway,
+  isLookedFirst,
   isPaused,
   lasted,
   ledTasks,
@@ -29,17 +30,19 @@ import {
   type VecdoBot,
   type Woke,
   type Workspace,
+  whoLooksFirst,
   wokeLine,
 } from '@vecdo/protocol'
 import { LOW_BUDGET } from '../composer/limits.ts'
 import { asideWords } from '../decisions/plan.ts'
 import { modelName } from '../new-conversation/plan.ts'
-import { type MarkIs, markOfState, NAME_OF_MARK } from '../parts/task-marks.ts'
+import { countMarks, type MarkCount, type MarkIs, markOf, markOfState, NAME_OF_MARK } from '../parts/task-marks.ts'
 import { canUndo, dayOf } from '../settings/kept.ts'
 import type { BoxEntry } from '../shell/lead.ts'
+import { canPause } from '../shell/pause-plan.ts'
 import type { Route } from '../shell/plan.ts'
 import type { EngineData } from '../state/engine-state.ts'
-import { timeOfDay } from '../task/transcript.ts'
+import { timeOfDay, timeWithDay } from '../task/transcript.ts'
 import { LEARNED_FROM_YOU } from './learned.ts'
 
 // What the app shows of Vecdo Bot, from the data of the engine. The app decides nothing here: whether the bot may do
@@ -63,24 +66,24 @@ export function withoutBot<T extends Pick<EngineData, 'bot' | 'workspaces' | 'ch
   }
 }
 
-/** What stands where a question says for whom it waits, while Vecdo Bot looks at it. */
-export const BOT_LOOKS = `${BOT_NAME} looks first`
-
 /**
- * Whether Vecdo Bot looks at a question first. The user may answer it too, at any time, but nothing calls them to it
- * until it is theirs: then the engine says so, and the app tells them as of every question.
+ * What stands where a question says for whom it waits, while Vecdo Bot or the Decider looks at it first. `null`: for the
+ * user. They may answer it before that too, at any time, but nothing calls them to it until it is theirs: then the engine
+ * says so, and the app tells them as of every question.
  */
-export const botLooks = ({ status, bot }: Pick<Decision, 'status' | 'bot'>) =>
-  status === 'waiting' && bot?.did === 'looks'
+export const looksFirst = (decision: Pick<Decision, 'status' | 'deciding' | 'bot'>): string | null => {
+  const who = whoLooksFirst(decision)
+  return who && `${who} looks first`
+}
 
 /**
- * The data as lists show it: a task whose questions all wait for Vecdo Bot works on, and waits for nobody yet. The same
+ * The data as lists show it: a task whose questions are all looked at first works on, and waits for nobody yet. The same
  * object when there is nothing of that.
  */
-export function whileBotLooks<T extends Pick<EngineData, 'chats' | 'waiting'>>(data: T): T {
-  if (!data.waiting.some(botLooks)) return data
-  const waiting = data.waiting.filter((decision) => !botLooks(decision))
-  const looked = new Set(data.waiting.filter(botLooks).map(({ chatId }) => chatId))
+export function whileLookedFirst<T extends Pick<EngineData, 'chats' | 'waiting'>>(data: T): T {
+  if (!data.waiting.some(isLookedFirst)) return data
+  const waiting = data.waiting.filter((decision) => !isLookedFirst(decision))
+  const looked = new Set(data.waiting.filter(isLookedFirst).map(({ chatId }) => chatId))
   const chats = data.chats.map((chat) => {
     if (chat.status !== 'waiting' || !looked.has(chat.id)) return chat
     const own = waiting.find(({ chatId }) => chatId === chat.id)
@@ -156,7 +159,7 @@ export function botQuestions(
 ): Decision[] {
   const placeOf = new Map(chats.map(({ id, workspaceId }) => [id, workspaceId]))
   return waiting
-    .filter((decision) => led.has(placeOf.get(decision.chatId) ?? '') && !botLooks(decision))
+    .filter((decision) => led.has(placeOf.get(decision.chatId) ?? '') && !isLookedFirst(decision))
     .toSorted((a, b) => a.createdAt - b.createdAt)
 }
 
@@ -208,7 +211,8 @@ export function sideOf(
   const chat = data.chats.find(({ id }) => id === bot.chatId)
   const asks = botQuestions(led, data.waiting, data.chats).length
   const own = chat?.status === 'running'
-  const agents = data.chats.filter(({ status, workspaceId }) => status === 'running' && led.has(workspaceId)).length
+  // Not one whose agent only has a command left, like a server, or that the bot itself looks at.
+  const agents = data.chats.filter((chat) => led.has(chat.workspaceId) && markOf(chat) === 'works').length
   const soon = data.chats.filter(({ lined, workspaceId }) => lined && led.has(workspaceId)).length
   const look = lookOf(bot, asks, own || agents > 0)
   const aside = (listedAside(bot)?.length ?? 0) + left
@@ -250,10 +254,55 @@ export function headWords(bot: VecdoBot, accounts: readonly Account[]): string {
     .join(' · ')
 }
 
+type AgentsUsed = VecdoBot['board']['brakes']['agents']
+
+/**
+ * The agents that have a place, by how the task of each stands, as its mark says it everywhere. One that only waits, like
+ * for a command in the background, keeps its place too, and was told as one that works, as the owner saw on 2027-01-01:
+ * "15 / 8 agents" beside "Working 7". Those that are just about to begin have no chat yet. `null`: an older engine does not
+ * say which they are.
+ */
+export function agentsAt({ used, chatIds }: AgentsUsed, chats: readonly Chat[]): MarkCount[] | null {
+  if (!chatIds) return null
+  const places = new Set(chatIds)
+  const counts = countMarks(chats.filter((chat) => places.has(chat.id) && canPause(chat)))
+  const begin = used - chatIds.length
+  if (begin <= 0) return counts
+  const next = counts.find(({ is }) => is === 'next')
+  return next
+    ? counts.map((one) => (one === next ? { ...one, of: one.of + begin } : one))
+    : [
+        ...counts.filter(({ is }) => is === 'works'),
+        { is: 'next', of: begin },
+        ...counts.filter(({ is }) => is !== 'works'),
+      ]
+}
+
+/** The same in words, like "7 work and 8 only wait". */
+export function agentsWords(counts: readonly MarkCount[] | null, { used }: Pick<AgentsUsed, 'used'>): string {
+  if (!counts) return String(used)
+  const works = counts.find(({ is }) => is === 'works')?.of ?? 0
+  const waits = counts.reduce((sum, { of }) => sum + of, 0) - works
+  const words = [
+    works > 0 && `${works} ${works === 1 ? 'works' : 'work'}`,
+    waits > 0 && `${waits} only ${waits === 1 ? 'waits' : 'wait'}`,
+  ]
+  return words.filter(Boolean).join(' and ') || 'none'
+}
+
+/** Why no more agents begin, or that nothing holds them, for the pointer that rests on how many they are. */
+export function agentsHint(counts: readonly MarkCount[] | null, agents: AgentsUsed): string {
+  const { used, of } = agents
+  const now = `Now ${agentsWords(counts, agents)}. One that only waits, like for a command in the background, keeps its place.`
+  if (of === null) return `${now} Nothing limits how many they are.`
+  return used >= of ? `${now} You allow ${of} at once, so nothing new begins before one ends.` : now
+}
+
 /** The banner over its chat while it is stopped: who stopped it and when, and what follows from it. */
 export function stoppedWords(
   stopped: NonNullable<VecdoBot['stopped']>,
   on = true,
+  now = Date.now(),
 ): { strong: string; rest: string; action: string } {
   const { at, by, tasks, kept, events } = stopped
   const rest = [
@@ -262,7 +311,7 @@ export function stoppedWords(
     events > 0 ? `${count(events, 'event')} kept for it` : 'what happens is still kept for it',
   ]
   return {
-    strong: `${BOT_NAME} ${by === 'user' ? 'stopped by you' : 'is stopped'} · ${timeOfDay(at)}`,
+    strong: `${BOT_NAME} ${by === 'user' ? 'stopped by you' : 'is stopped'} · ${timeWithDay(at, now)}`,
     rest: rest.filter(Boolean).join(' · '),
     action: !on ? '' : tasks > 0 ? 'Resume the bot and its tasks' : 'Resume the bot',
   }
@@ -275,12 +324,13 @@ export function stoppedWords(
 export function haltedWords(
   { at, why }: NonNullable<VecdoBot['halted']>,
   unasked = false,
+  now = Date.now(),
 ): { strong: string; rest: string } {
   const asks = unasked
     ? 'Vecdo itself answers what its tasks ask, or leaves it undone'
     : 'what its tasks ask comes to you'
   return {
-    strong: `${BOT_NAME} answers nothing for you any more · ${timeOfDay(at)}`,
+    strong: `${BOT_NAME} answers nothing for you any more · ${timeWithDay(at, now)}`,
     rest: `${why.charAt(0).toUpperCase()}${why.slice(1)} That may mean that something is wrong, so ${asks}.`,
   }
 }
@@ -344,18 +394,23 @@ export function checkWords(check: BotCheck | null): string | null {
   return `Independent check: ${said}${check.why ? `. ${check.why}` : ''}`
 }
 
+/** What the card of a waiting question says of those who look at it before the user. */
+interface Said {
+  title: string
+  /** It is what Vecdo Bot does or did, which has its mark. */
+  byBot: boolean
+  rows: { name: string; text: string }[]
+}
+
 /**
- * What the card of a waiting question says of Vecdo Bot: that it looks at it first, or what it prepared, and why it is
- * the user's. What it only suggests stands in the card already (`BotSuggestion`).
+ * What the card of a waiting question says of Vecdo Bot and the Decider: that one of them looks at it first, or what the
+ * bot prepared, and why it is the user's. What the bot only suggests stands in the card already (`BotSuggestion`).
  */
-export function botSaid({
-  status,
-  bot,
-  suggestion,
-}: Pick<Decision, 'status' | 'bot' | 'suggestion'>): { title: string; rows: { name: string; text: string }[] } | null {
-  if (status !== 'waiting' || !bot || bot.did === 'answered') return null
-  if (bot.did === 'looks') return { title: `${BOT_NAME} looks at this first. You can answer it too.`, rows: [] }
-  if (suggestion) return null
+export function botSaid(decision: Pick<Decision, 'status' | 'deciding' | 'bot' | 'suggestion'>): Said | null {
+  const { status, bot, suggestion } = decision
+  const who = whoLooksFirst(decision)
+  if (who) return { title: `${who} looks at this first. You can answer it too.`, byBot: who === BOT_NAME, rows: [] }
+  if (status !== 'waiting' || !bot || bot.did === 'answered' || suggestion) return null
   const rows = [
     { name: 'What', text: bot.changes },
     { name: 'Undo', text: bot.back },
@@ -366,6 +421,7 @@ export function botSaid({
   ]
   return {
     title: bot.did === 'prepared' ? `Prepared by ${BOT_NAME} · needs you` : `${BOT_NAME} leaves this to you`,
+    byBot: true,
     rows: rows.flatMap(({ name, text }) => (text ? [{ name, text }] : [])),
   }
 }
@@ -471,23 +527,32 @@ export const mayDo = (allowed: Allowed): readonly MayDo[] => (allowed.full ? inF
 /** The mark of a task of a main chat, the one that it has in every other list, and what that says in words. */
 export function taskWord(task: Pick<BotTask, 'status' | 'state' | 'asksBot' | 'lined'>): { is: MarkIs; text: string } {
   // What only the bot is asked waits for nobody else yet.
-  if (task.asksBot) return { is: 'looks', text: NAME_OF_MARK.looks }
+  if (task.asksBot) return { is: 'looks', text: `${BOT_NAME} looks at what it asks` }
   // Also one that a turn runs in already, whose agent waits until this computer has room for it.
   if (task.lined) return { is: 'next', text: NAME_OF_MARK.next }
   // An older engine says only how its turn is.
   const is = task.state ? markOfState(task.state, { status: task.status }) : taskIs(task)
+  if (is === 'looks') return { is, text: task.state?.what ?? NAME_OF_MARK[is] }
   return { is, text: is === 'problem' && task.status === 'interrupted' ? 'Cut off' : NAME_OF_MARK[is] }
 }
 
 /** Which mark of a main chat and its tasks shows for all of them: what needs someone first. */
 const FIRST: readonly MarkIs[] = [
-  ...(['needs', 'asks', 'later', 'problem', 'works', 'looks', 'next', 'watches', 'paused', 'stopped', 'new'] as const),
+  ...(['needs', 'asks', 'later', 'problem', 'works', 'looks', 'next', 'watches'] as const),
+  ...(['rests', 'paused', 'stopped', 'new'] as const),
 ]
 
-/** How a main chat stands with all of its tasks: like "1 / 3 done", with the mark of what needs someone first. */
-export function familyWord({ main, tasks, done, of }: BotFamily): { is: MarkIs; text: string } {
-  const marks = new Set([main, ...tasks].map((task) => taskWord(task).is))
-  return { is: FIRST.find((is) => marks.has(is)) ?? 'done', text: `${done} / ${of} done` }
+/**
+ * How a main chat stands with all of its tasks: like "1 / 3 done", with the mark of what needs someone first. `says`: whose
+ * mark that is, because every list shows the main chat itself by its own.
+ */
+export function familyWord({ main, tasks, done, of }: BotFamily): { is: MarkIs; says: string; text: string } {
+  const own = taskWord(main).is
+  const marks = new Set([own, ...tasks.map((task) => taskWord(task).is)])
+  const is = FIRST.find((one) => marks.has(one)) ?? 'done'
+  const name = NAME_OF_MARK[is]
+  const says = own === is ? name : `One of its tasks: ${name.charAt(0).toLowerCase()}${name.slice(1)}`
+  return { is, says, text: `${done} / ${of} done` }
 }
 
 /** A main chat with all of its tasks, as the board of the bot has it. One that is quiet for long is not on it. */

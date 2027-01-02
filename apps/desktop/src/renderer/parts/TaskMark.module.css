@@ -31,3 +31,19 @@
   border-radius: 1.5px;
   background: var(--text-quiet);
 }
+
+/* How many stand in each way, one mark with its number beside the other. None is cut off: what has no room goes below. */
+.counts {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  vertical-align: top;
+}
+
+.counted {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
+}

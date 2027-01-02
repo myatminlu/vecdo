@@ -46,8 +46,8 @@ const HOW: { key: Exclude<keyof NotePrefs, 'kinds'>; name: string; detail: strin
   {
     key: 'badge',
     ...(onMac
-      ? { name: 'Number on the Dock icon', detail: 'How many decisions wait for you.' }
-      : { name: 'Mark on the icon of the app', detail: 'While decisions wait for you.' }),
+      ? { name: 'Number on the Dock icon', detail: 'How many tasks need you, as in the Decision Box.' }
+      : { name: 'Mark on the icon of the app', detail: 'While tasks need you, as in the Decision Box.' }),
   },
 ]
 

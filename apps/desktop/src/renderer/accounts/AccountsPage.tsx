@@ -25,6 +25,7 @@ import { bridge } from '../engine.ts'
 import { AccountTile, Button, Icon, logoColour, Toggle, WarnMark } from '../parts/parts.tsx'
 import { usePlacement } from '../parts/placement.ts'
 import { RenameField } from '../parts/RenameField.tsx'
+import { MarkCounts } from '../parts/TaskMark.tsx'
 import { shortPath } from '../settings/plan.ts'
 import { SettingsHeading, SettingsList, SettingsRow } from '../settings/rows.tsx'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
@@ -247,7 +248,7 @@ function GroupRows({
             <span className={styles.narrow}>Week</span>
           </span>
           <span className={styles.workingColumn}>
-            <span className={styles.wide}>Working on</span>
+            <span className={styles.wide}>Tasks now</span>
             <span className={styles.narrow}>Tasks</span>
           </span>
           <span className={styles.moreColumn} />
@@ -283,6 +284,7 @@ function AccountLine({
 }) {
   const { client } = state
   const line = lineOf(account, data.chats, now)
+  const hasTasks = line.tasks.length > 0
   const [menu, setMenu] = useState(false)
   const [pausing, setPausing] = useState(false)
   const moreButton = useRef<HTMLButtonElement>(null)
@@ -430,7 +432,9 @@ function AccountLine({
           )}
         </div>
         <span className={line.unsure ? styles.weekOld : styles.week}>{line.week}</span>
-        <span className={line.working === 'None' ? styles.notWorking : styles.working}>{line.working}</span>
+        <span className={hasTasks ? styles.working : styles.notWorking}>
+          {hasTasks ? <MarkCounts counts={line.tasks} /> : 'None'}
+        </span>
         <span className={styles.moreWrap}>
           <button
             ref={moreButton}
@@ -469,7 +473,7 @@ function AccountLine({
                       {
                         label: 'Give it a folder of its own',
                         title: `Its agents then never reach the settings of your own ${FAMILY_NAMES[account.family]}. You sign in once more, in the browser.`,
-                        disabled: line.working !== 'None' || signIn !== undefined,
+                        disabled: hasTasks || signIn !== undefined,
                         run: () => begin('account.separate'),
                       },
                     ]
@@ -488,10 +492,10 @@ function AccountLine({
                         { label: 'Do not pause it', run: resume },
                       ]),
                 {
-                  label: line.working === 'None' ? 'Remove' : 'Remove (it works on a task)',
+                  label: hasTasks ? 'Remove (it works on a task)' : 'Remove',
                   danger: true,
                   apart: true,
-                  disabled: line.working !== 'None',
+                  disabled: hasTasks,
                   run: () => void run('Removing…', () => client.request('account.remove', { id: account.id })),
                 },
               ]}

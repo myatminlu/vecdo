@@ -1,4 +1,4 @@
-import { type Chat, type Decision, latestOf, stateOf } from '@vecdo/protocol'
+import { type Chat, type Decision, latestOf, needsForPull, stateOf } from '@vecdo/protocol'
 import { holdsUp, leftLine } from '../parts/task-marks.ts'
 import type { SidebarData } from '../state/same.ts'
 import { isAway } from './hiding.ts'
@@ -80,24 +80,32 @@ export interface BoxEntry {
   left?: number
 }
 
+/** How its pull request needs the user: to merge it, or to go on with a draft that nobody goes on with. `null`: it does not. */
+export function pullNeed({ chat }: Task): 'merge' | 'draft' | null {
+  if (!needsForPull(stateOf(chat))) return null
+  return chat.pulls?.[0]?.is === 'draft' ? 'draft' : 'merge'
+}
+
 /**
  * The Decision Box: every task that needs the user, by what the engine says of it (`stateOf`), so that its number is how
  * many there are, also while Vecdo Bot leads them and while everything is handed over to it. What holds an agent up is
- * first, and of each the newest. It only shows: they are answered in the chat of the task, or all of them on the page of
- * the Decision Box (decisions/NeedsYou.tsx). The column "Needs you" of the Board has this same list (board/plan.ts), so
- * that the two never say something else.
+ * first, and then the newest of all else, as on the Board. It only shows: they are answered in the chat of the task, or all
+ * of them on the page of the Decision Box (decisions/NeedsYou.tsx). The column "Needs you" of the Board has this same list
+ * (board/plan.ts), so that the two never say something else.
  *
  * A task of a main chat that waits for an answer is not there by itself: its main chat stands there once for all of them,
  * so that they are answered there, in the order they were asked. What else such a task needs its main chat cannot do for the
- * user, so it stands there by itself, and what its main chat has read and passes on is no need of it any more.
+ * user, so it stands there by itself, and what its main chat has read and passes on is no need of it any more. Nor is one
+ * answered in a main chat that was put away.
  */
 export function decisionBoxOf(tasks: Task[], chats: Chat[], waiting: Decision[]): BoxEntry[] {
   const byLead = new Map<string, Task[]>()
   const alone: Task[] = []
-  for (const task of tasks) {
+  const needing = tasks.filter(({ chat }) => stateOf(chat).is === 'needs')
+  for (const task of needing) {
     if (task.chat.status !== 'waiting') continue
     const lead = leadOf(task, chats)
-    const main = lead ? tasks.find(({ workspace }) => workspace.id === lead) : undefined
+    const main = lead && tasks.find(({ workspace }) => workspace.id === lead && workspace.archivedAt === null)
     if (!main) {
       alone.push(task)
       continue
@@ -129,11 +137,10 @@ export function decisionBoxOf(tasks: Task[], chats: Chat[], waiting: Decision[])
   }
   const there = new Set(entries.map(({ task }) => task.workspace.id))
   const left: BoxEntry[] = []
-  for (const task of tasks) {
+  for (const task of needing) {
     const { workspace, chat } = task
     if (chat.status === 'waiting' || workspace.archivedAt !== null || there.has(workspace.id)) continue
-    const { is, asks } = stateOf(chat)
-    if (is !== 'needs') continue
+    const { asks } = stateOf(chat)
     const updatedAt = latestOf(chat)
     const { text: need = '', more = 0 } = leftLine(chat) ?? {}
     if (holdsUp(chat)) entries.push({ task, need: more > 0 ? `${need} · ${more} more` : need, updatedAt })
@@ -159,7 +166,10 @@ export const boxOf = (
     waiting,
   )
 
-/** So long what holds no agent up stands open in the Decision Box. What is older is folded there, and still counted. */
+/**
+ * So long what holds no agent up stands open in the Decision Box. What is older is folded there, and still counted, but never
+ * what only waits to be merged: that is work which is over and that nobody has yet.
+ */
 const OPEN_MS = 7 * 24 * 60 * 60_000
 /** As many as the Decision Box shows without scrolling: with no more than these there is nothing to fold. */
 const FITS = 3
@@ -167,6 +177,7 @@ const FITS = 3
 /** The Decision Box as it is drawn: what is open, and the older ones, which the user opens. */
 export function foldedBox(box: BoxEntry[], now = Date.now()): { open: BoxEntry[]; older: BoxEntry[] } {
   if (box.length <= FITS) return { open: box, older: [] }
-  const isOlder = ({ left, updatedAt }: BoxEntry) => left !== undefined && now - updatedAt > OPEN_MS
+  const isOlder = ({ task, left, updatedAt }: BoxEntry) =>
+    left !== undefined && now - updatedAt > OPEN_MS && pullNeed(task) !== 'merge'
   return { open: box.filter((entry) => !isOlder(entry)), older: box.filter(isOlder) }
 }

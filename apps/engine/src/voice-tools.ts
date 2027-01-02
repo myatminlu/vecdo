@@ -3,19 +3,22 @@ import {
   type Account,
   buttonsOf,
   type Chat,
-  type ChatStatus,
   type Decision,
   holdingOf,
   isPaused,
   methods,
+  needsForPull,
   type Params,
   type Project,
   RESUME_ALL,
+  stateOf,
+  type TaskIs,
   type TaskState,
   todoOf,
   type VoiceAction,
   type VoiceHere,
   type Workspace,
+  whatIsLeft,
   withoutTaskLinks,
 } from '@vecdo/protocol'
 import type { Authority } from './authority.ts'
@@ -81,19 +84,19 @@ const LISTED = 40
 const LINE = 140
 const READ_LETTERS = 8_000
 
-const NOW: Record<ChatStatus, string> = {
+/** How a task stands, by its state, as all that shows one says it. */
+const NOW: Record<TaskIs, string> = {
   new: 'has not begun',
-  running: 'works now',
-  waiting: 'waits for the user',
-  finished: 'is done',
-  failed: 'failed',
-  stopped: 'was stopped',
-  interrupted: 'was cut off',
+  works: 'works now',
+  needs: 'waits for the user',
+  watches: 'waits for something that nobody has to do',
+  problem: 'was stopped by a problem',
   paused: 'is paused',
+  stopped: 'was stopped',
+  done: 'is done',
 }
-/** Its turn ended, and something in it is still open: nobody has to do anything for it, or a problem stopped it. */
-const WATCHES = 'waits for something that nobody has to do'
-const HAS_PROBLEM = 'was stopped by a problem'
+/** One that waits for what does not come by itself, like a task of it that needs the user. */
+const HOLDS = 'is on hold, because what it waits for does not come by itself'
 
 /** How the model names what is on the screen. */
 const THIS = /^(?:this|here|current|(?:this|the current) (?:one|task|project))$/i
@@ -149,11 +152,12 @@ export class VoiceTools {
 
   #list(which: string, here: VoiceHere): string {
     const project = which ? this.#project(which, here) : null
-    const waits = (chat: Chat) => (wantsOf(chat, this.#stateOf(chat)) ? 1 : 0)
+    const waits = (chat: Chat) => (wantsOf(this.#stood(chat)) ? 1 : 0)
+    const since = (chat: Chat) => sinceOf(this.#stood(chat))
     const all = this.#tasks()
       .filter(({ workspace }) => workspace.archivedAt === null && (!project || workspace.projectId === project.id))
       // Those that wait for the user first, so that the list is never too short for them.
-      .sort((a, b) => waits(b.chat) - waits(a.chat) || sinceOf(b.chat) - sinceOf(a.chat))
+      .sort((a, b) => waits(b.chat) - waits(a.chat) || since(b.chat) - since(a.chat))
     const names = this.#projects().map(({ name }) => `"${name}"`)
     const lines = all.slice(0, LISTED).map((task) => this.#line(task))
     const more = all.length - lines.length
@@ -169,6 +173,11 @@ export class VoiceTools {
       .join('\n')
   }
 
+  /** A chat with how its task stands now. Of one that was put away only its status says it. */
+  #stood(chat: Chat): Chat & { state: TaskState } {
+    return { ...chat, state: stateOf({ ...chat, state: this.#stateOf(chat) }) }
+  }
+
   /**
    * A task in a line. Of one that read text from outside its words are not here, so that asking what tasks do does not
    * bring such text into the talk.
@@ -179,15 +188,19 @@ export class VoiceTools {
     const quiet = this.#store.outsideOf(chat.id, 'said') !== null
     // Before it is cut: half of a key does not look like one any more.
     const own = (text: string) => inLine(withoutSecrets(this.#store.quoted(chat.id, text)), LINE)
-    const state = this.#stateOf(chat)
-    const wants = wantsOf(chat, state)
+    const stood = this.#stood(chat)
+    const { state } = stood
+    const wants = wantsOf(stood)
     const said = lastTurn?.result && status !== 'running' ? ` Said last: ${own(lastTurn.result)}` : ''
     const words = wants ? ` It wants ${wants.what}: ${own(wants.words)}` : said
     const kept = wants ? ` It wants ${wants.what}.` : ''
-    const isOpen = !wants && (state?.is === 'watches' || state?.is === 'problem')
-    const why = isOpen && state.what && !quiet ? ` (${own(state.what)})` : ''
-    const now = wants ? NOW.waiting : chat.lined ? GOES_ON_ITSELF : nowOf(chat, state)
-    const since = agoOf(sinceOf(chat), this.#now())
+    // What is left of it, like the command that it waits for, where that says more: not who looks at it first once more, nor
+    // how many of its tasks need "you", which is the model itself here.
+    const isSaid = firstOf(state) !== null || (state.rests && state.waitsFor === 'tasks')
+    const left = wants || quiet || isSaid ? null : whatIsLeft(stood, this.#now())
+    const why = left ? ` (${own(left.text)})` : ''
+    const now = wants ? NOW.needs : chat.lined ? GOES_ON_ITSELF : nowOf(stood)
+    const since = agoOf(sinceOf(stood), this.#now())
     const hidden = workspace.hiddenAt ? ', hidden from their lists' : ''
     return `- ${name} in "${project.name}" (id ${shortId(chat.id)}): ${now}${why}, ${since}${hidden}.${quiet ? kept : words}`
   }
@@ -292,7 +305,7 @@ export class VoiceTools {
     const name = this.#called(task)
     const working = ({ chat }: Task) => {
       if (chat.lastTurn && (chat.lastTurn.status === 'running' || chat.lined)) return chat.lastTurn
-      throw new VoiceRefused(`${name} does not work now: it ${nowOf(chat, this.#stateOf(chat))}.`)
+      throw new VoiceRefused(`${name} does not work now: it ${nowOf(this.#stood(chat))}.`)
     }
     working(task)
     return {
@@ -319,13 +332,13 @@ export class VoiceTools {
           hint: 'When they want to tell it something, call message_task.',
         })
       }
-      const state = this.#stateOf(task.chat)
-      if (state?.asks) {
+      const stood = this.#stood(task.chat)
+      if (stood.state.asks) {
         throw new VoiceRefused(`${name} asked that at the end of its answer, which a message answers.`, {
           hint: 'Call message_task with what the user said.',
         })
       }
-      throw new VoiceRefused(`${name} asks nothing now: it ${nowOf(task.chat, state)}.`)
+      throw new VoiceRefused(`${name} asks nothing now: it ${nowOf(stood)}.`)
     }
     // An option goes as it is written, so that the agent knows it again.
     const words = question.options.find(({ label }) => same(label, said))?.label ?? said
@@ -515,16 +528,18 @@ function called<T>(things: T[], nameOf: (thing: T) => string, which: string): T[
  * What a task waits for the user for, in words of Vecdo, and in its own. Also what its agent left them to do when it
  * ended its answer: its turn still runs, but it only watches for that.
  */
-function wantsOf(chat: Chat, state?: TaskState): { what: string; words: string } | null {
-  const { waitingFor } = chat
+function wantsOf(chat: Chat & { state: TaskState }): { what: string; words: string } | null {
+  const { waitingFor, state } = chat
+  // While Vecdo Bot or the Decider looks at what it asks first, nobody waits for them yet.
+  if (state.is !== 'needs') return null
   if (waitingFor) {
     return { what: waitingFor.category === 'question' ? 'an answer' : 'a permission', words: waitingFor.title }
   }
   const todo = todoOf(chat)
   if (todo?.count === 1) return { what: 'the user to do something', words: todo.text }
   if (todo) return { what: `the user to do ${todo.count} things`, words: `first, ${todo.text}` }
-  if (state?.is !== 'needs') return null
   const { asks, waitsFor, detail, what } = state
+  if (needsForPull(state)) return { what: 'somebody to bring its pull request on', words: what ?? '' }
   // What its last answer asks, or a step that was set aside. Else it cannot go on without them.
   if (asks && asks.count > 1) return { what: `${asks.count} answers`, words: `first, ${detail ?? ''}` }
   if (asks || waitsFor === 'answer') return { what: 'an answer', words: detail ?? '' }
@@ -532,16 +547,24 @@ function wantsOf(chat: Chat, state?: TaskState): { what: string; words: string }
   return { what: 'the user to look at it', words: what ?? '' }
 }
 
-/** What a task does now, by how it stands where that says more than the status of its chat. */
-function nowOf({ status }: Chat, state?: TaskState): string {
-  if (state?.is === 'watches') return WATCHES
-  // That it failed, was cut off, is paused or still works says more.
-  if (status !== 'finished') return NOW[status]
-  return state?.is === 'needs' ? NOW.waiting : state?.is === 'problem' ? HAS_PROBLEM : NOW.finished
+/** Who looks at what a task asks before the user does. */
+const firstOf = ({ waitsFor }: TaskState): string | null =>
+  waitsFor === 'bot' ? 'Vecdo Bot' : waitsFor === 'decider' ? 'the Decider' : null
+
+/** What a task does now, by how it stands. */
+function nowOf({ status, state }: Chat & { state: TaskState }): string {
+  const { is, rests } = state
+  const first = firstOf(state)
+  if (first) return `asks something, and ${first} looks at it before the user does`
+  if (is === 'watches' && rests) return HOLDS
+  // That it failed or was cut off says more than that a problem stopped it.
+  if (is === 'problem' && status === 'failed') return 'failed'
+  return is === 'problem' && status === 'interrupted' ? 'was cut off' : NOW[is]
 }
 
-/** Since when a task is as it is now. */
-const sinceOf = (chat: Chat): number => todoOf(chat)?.at ?? chat.updatedAt
+/** Since when a task is as it is now, and of one that works when anything happened there last. */
+const sinceOf = ({ updatedAt, state: { is, at } }: Chat & { state: TaskState }): number =>
+  is === 'works' ? updatedAt : at
 
 function agoOf(at: number, now: number): string {
   const minutes = Math.floor((now - at) / 60_000)
