@@ -40,6 +40,7 @@ import {
   LOW_LEFT,
   type LocalCi,
   lackWords,
+  leftHint,
   leftNow,
   letDoLine,
   limitsProblemWords,
@@ -86,6 +87,7 @@ import {
   wentOnText,
   whoLooksFirst,
   wholeCents,
+  withoutTaskLinks,
   wokeLine,
   wokeTasks,
 } from '@vecdo/protocol'
@@ -679,7 +681,7 @@ ${change}`
 
 /** What goes on while the user is away, one line each. */
 export function describeNonstop(
-  { goOnAtReset, goOnAfterRestart, keepAwake, wakeLeads, docker }: Settings,
+  { goOnAtReset, goOnAfterRestart, keepAwake, wakeLeads, docker, leftRunning }: Settings,
   service: { supported: boolean; on: boolean },
 ): string[] {
   return [
@@ -702,6 +704,13 @@ export function describeNonstop(
             : 'Docker that is closed stays closed, and a check that needs it counts as not tested.',
         ]
       : []),
+    ...(leftRunning
+      ? [
+          leftRunning.ends
+            ? 'What tasks leave running, like a server, ends once nobody has used it for a while.'
+            : 'What tasks leave running, like a server, goes on until somebody ends it.',
+        ]
+      : []),
     ...(service.supported
       ? [
           service.on
@@ -709,7 +718,9 @@ export function describeNonstop(
             : 'Vecdo starts when you open it or use vecdo. To start it with the computer: vecdo nonstop login on',
         ]
       : []),
-    dim('Change it: vecdo nonstop reset, restart, tell, awake, docker or login, with on or off, or "docker close"'),
+    dim(
+      'Change it: vecdo nonstop reset, restart, tell, awake, docker, servers or login, with on or off, or "docker close"',
+    ),
   ]
 }
 
@@ -894,6 +905,10 @@ export class Transcript {
           `\n${event.about ? `${dim(describeAbout(event.about))}\n` : ''}${event.quote ? `${dim(replyLine(event.quote))}\n` : ''}${event.byDecider ? `${dim('The Decider, in your place:')}\n` : ''}${event.byVecdo ? `${dim('Vecdo, while you were away:')}\n` : ''}${event.fromPhone ? `${dim(FROM_PHONE)}\n` : ''}${bold(`> ${event.text}`)}\n${dim([this.#name(event.accountId), event.model, event.effort].filter(Boolean).join(', '))}\n`,
         )
         break
+      // One of several answers of Vecdo Bot, each for its own message.
+      case 'answer.begins':
+        if (!event.alone) this.#line(`\n${dim(event.to.map(replyLine).join('\n'))}`)
+        break
       case 'text.delta':
         this.#said += event.text
         this.#showSaid(false)
@@ -982,9 +997,12 @@ export class Transcript {
       case 'followup':
         this.#line(dim(`Looks again ${whenWords(event.dueAt)}: ${event.title}\n`))
         break
-      case 'notice':
-        this.#line(forUser(event) ? forUserWords(event, warn) : (lacksDocker(event) ? warn : dim)(event.text))
+      case 'notice': {
+        // Here is no button for what a task left running, so it says what to do.
+        const text = event.programs ? `${event.text} ${leftHint(event.programs)}` : event.text
+        this.#line(forUser(event) ? forUserWords(event, warn) : (lacksDocker(event) ? warn : dim)(text))
         break
+      }
       case 'secret.saved': {
         const { line, how } = secretWords(event, this.#task)
         this.#line(`  ${line}\n  ${dim(how)}`)
@@ -1171,7 +1189,7 @@ export function printDecision(decision: Decision): void {
   for (const line of botWords(decision)) console.log(dim(line))
   // What the agent says its command does, before the command.
   if (about) console.log(about)
-  if (detail) console.log(dim(detail))
+  if (detail) console.log(dim(withoutTaskLinks(detail)))
   if (decision.tried) console.log(dim(triedLine(decision.tried)))
   for (const [n, { label, description, picture }] of options.entries()) {
     console.log(choiceLine(n, label, description))

@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { type ComputerEyes, canAskDocker } from './computer-look.ts'
 import type { DockerFilter } from './docker-filter.ts'
 import { PROJECT_LABEL } from './docker-rules.ts'
-import { type Found, type Left, NOTHING } from './left-programs.ts'
+import { type Ends, type Found, type Left, NOTHING } from './left-programs.ts'
 import { isInMemory, isTunnel, type Named, type Stays } from './left-rules.ts'
 import { isKnownInside } from './missing-service.ts'
 import { isKept, KEEP_MARK } from './program-marks.ts'
@@ -36,6 +36,8 @@ interface Info {
   isBase: boolean
   /** A command runs in it, like a shell. */
   entered: boolean
+  /** Its data is only in the memory. Some write it down when they are asked to end, like the emulators of Firebase. */
+  inMemory: boolean
   /** What is in it goes as soon as it ends: Docker removes it then with its own volumes, or its data is in the memory. */
   loses: boolean
   /** An agent was told to keep it, by what it got in its environment (`VECDO_KEEP=1`). Nothing else of that is kept here. */
@@ -80,10 +82,11 @@ function infoOf(said: Inspected | null): Info | null {
   const { Id = '', Name = '', State, HostConfig, Config, NetworkSettings } = said ?? {}
   if (!said || !ID.test(Id) || State?.Status !== 'running' || !State.StartedAt) return null
   const published = Object.values(NetworkSettings?.Ports ?? {}).flatMap((to) => to ?? [])
-  const inMemory = (said.Mounts ?? []).flatMap(({ Type, Destination }) => (Type === 'tmpfs' ? [Destination ?? ''] : []))
-  const held = [...inMemory, ...Object.keys(HostConfig?.Tmpfs ?? {})].some((path) => !FOR_A_WHILE.test(path))
+  const mounts = (said.Mounts ?? []).flatMap(({ Type, Destination }) => (Type === 'tmpfs' ? [Destination ?? ''] : []))
+  const held = [...mounts, ...Object.keys(HostConfig?.Tmpfs ?? {})].some((path) => !FOR_A_WHILE.test(path))
   // As "5432/tcp".
   const inside = Object.keys(Config?.ExposedPorts ?? {})
+  const inMemory = held || isInMemory(inside.map((port) => Number.parseInt(port, 10)))
   const isKeep = (one: string) => one.startsWith(`${KEEP_MARK}=`) && isKept(one.slice(KEEP_MARK.length + 1))
   return {
     ...{ id: Id, name: Name.replace(/^\//, ''), image: Config?.Image ?? '', startedAt: State.StartedAt },
@@ -91,7 +94,8 @@ function infoOf(said: Inspected | null): Info | null {
     ports: [...new Set(published.map(({ HostPort }) => Number(HostPort)))].filter((port) => port > 0),
     isBase: isKnownInside(inside),
     entered: (said.ExecIDs ?? []).length > 0,
-    loses: HostConfig?.AutoRemove === true || held || isInMemory(inside.map((port) => Number.parseInt(port, 10))),
+    inMemory,
+    loses: HostConfig?.AutoRemove === true || inMemory,
     kept: (Config?.Env ?? []).some(isKeep),
   }
 }
@@ -227,36 +231,46 @@ export class LeftContainers {
       // One of somebody else is in the same network, or one of a task of another project.
       [all.length < ids.length || all.some(({ project }) => project !== first.project), 'foreign'],
       [all.some(({ kept }) => kept), 'kept'],
-      [all.some(({ loses }) => loses), 'data'],
       [all.some(({ entered }) => entered), 'terminal'],
+      [all.some(({ loses }) => loses), 'data'],
       [busy.includes(null), 'unknown'],
       // By no port of this computer, so nobody sees who reaches it in another way, like by its address.
       [ports.length === 0, 'job'],
     ]
+    const why = (but: readonly Stays[] = []) => against.find(([is, stays]) => is && !but.includes(stays))?.[1] ?? null
     const isUsed = (await this.#used(ports)) !== false
     return {
       ...{ key: `container ${first.id}`, startedAt: Math.max(...all.map((one) => Date.parse(one.startedAt))) },
       ...{ chatId: this.#chatOf(runs.get(first.id)?.task ?? '') ?? '', named: all.map(namedOf), folder: null },
-      ...{ ports, words: [], stays: against.find(([is]) => is)?.[1] ?? null },
+      // The user who ends it by hand knows that it was to be kept, and need not know how busy it is.
+      ...{ ports, words: [], stays: why(), byHand: why(['kept', 'unknown']) },
       ...{ isBase: all.some((one) => one.isBase), asks: all.some((one) => !one.isBase && one.ports.length > 0) },
       mayWork: false,
       ...{ shared: all.some(({ image }) => isTunnel(image.replace(/^.*\/|[:@].*$/g, ''))), ofProject: true },
       cores: busy.reduce<number>((sum, one) => sum + (one ?? 0), 0),
       ...{ ids: new Set<number>(), users: new Set(isUsed ? [0] : []) },
-      end: (may, soon) => this.#end(all, ports, may, soon ? SOON_S : ENDS_S),
+      end: (may, how) => this.#end(all, ports, may, how),
     }
   }
 
   /**
-   * Ends the containers of a group, each once it is still the run that was looked at. A database goes after what asks it,
-   * and not where that did not end, and never by force: Docker waits for it then, however long it writes.
+   * Ends the containers of a group, each once it is still the run that was looked at, and only for the user themselves
+   * also while somebody is connected to it. A database goes after what asks it, and not where that did not end. Neither it
+   * nor what has its data in the memory ends by force: Docker waits for it then, however long it writes. What Docker
+   * removes once it ends, it ends as any other, because that is gone either way.
    */
-  async #end(all: readonly Info[], ports: number[], may: () => boolean, seconds: number): Promise<boolean | null> {
+  async #end(
+    all: readonly Info[],
+    ports: number[],
+    may: () => boolean,
+    { soon = false, byHand = false }: Ends = {},
+  ): Promise<boolean | null> {
     const now = await Promise.all(all.map(({ id }) => this.#inspect(id))).catch(() => null)
     if (!now || now.some((one, n) => one?.startedAt !== all[n]?.startedAt || one?.entered)) return null
-    if ((await this.#used(ports)) !== false || !may()) return null
-    const stop = async ({ id, isBase }: Info) => {
-      const path = `/containers/${id}/stop?t=${isBase ? -1 : seconds}`
+    if ((!byHand && (await this.#used(ports)) !== false) || !may()) return null
+    const seconds = soon ? SOON_S : ENDS_S
+    const stop = async ({ id, isBase, inMemory }: Info) => {
+      const path = `/containers/${id}/stop?t=${isBase || inMemory ? -1 : seconds}`
       // Nobody knows what became of one of which Docker says nothing.
       const said = await this.#docker.ask('POST', path, seconds * 1_000 + SAYS_MS).catch(() => null)
       return said !== null && (said.status < 300 || said.status === 304 || said.status === 404)

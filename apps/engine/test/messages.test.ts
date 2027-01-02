@@ -715,6 +715,23 @@ test('claude: a reviewer or the Decider does not wait for what it left running',
   expect([looks.waits, works.waits]).toEqual([false, true])
 })
 
+test('claude: an agent that it started itself works in the background, and a command there may only wait', () => {
+  const task = (task_type: string, n: number) => ({
+    task_id: `t${n}`,
+    task_type,
+    description: task_type,
+    start_time: n,
+  })
+  const tasks = ['local_bash', 'local_agent', 'monitor'].map(task)
+  const events = new Background(true).read(
+    JSON.stringify({ type: 'system', subtype: 'background_tasks_changed', tasks }),
+  )
+  expect(events).toMatchObject([{ type: 'jobs', jobs: [{ id: 't0' }, { id: 't1', works: true }, { id: 't2' }] }])
+  expect(events.flatMap((event) => (event.type === 'jobs' ? event.jobs.map(({ works }) => works) : []))).toEqual([
+    ...[undefined, true, undefined],
+  ])
+})
+
 test('codex: a message is steered into the turn that runs', async () => {
   const { account, events, send, seen } = await setup()
   const codex = await account('codex')

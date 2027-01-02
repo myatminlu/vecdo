@@ -332,8 +332,9 @@ test('the sidebar has the bot below New conversation and its mark on its tasks, 
   const sidebar = (of: EngineData) =>
     createElement(app.Sidebar, {
       data: listsOf(undefined, withoutBot(of), tasks, sideOf(of, false)).sidebar,
-      ...{ tasks, route: { kind: 'new', projectId: null }, macOS: true, seeingChatId: null },
+      ...{ tasks, route: { kind: 'new', projectId: null }, macOS: true, seeing: [] },
       onRoute: (route: unknown) => routes.push(route),
+      onOpenBeside: () => {},
       ...{ onMarkAllRead: () => {}, onAddProject: () => {}, onSearch: () => {}, onKeepIdea: () => {} },
       ...{ onHide: () => {}, taskActions: () => [], projectActions: () => [], onShowProject: () => {} },
     } as Parameters<typeof app.Sidebar>[0])
@@ -378,8 +379,9 @@ test('a task in the Decision Box has its menu there, where it is handed over, an
   const holder = await draw(
     createElement(app.Sidebar, {
       data: listsOf(undefined, withoutBot(data), [waits], sideOf(data, false)).sidebar,
-      ...{ tasks: [waits], route: { kind: 'new', projectId: null }, macOS: true, seeingChatId: null },
-      onRoute: () => done.push('opened'),
+      ...{ tasks: [waits], route: { kind: 'new', projectId: null }, macOS: true, seeing: [] },
+      onRoute: () => {},
+      onOpenBeside: () => done.push('opened'),
       ...{ onMarkAllRead: () => {}, onAddProject: () => {}, onSearch: () => {}, onKeepIdea: () => {} },
       ...{ onHide: () => {}, projectActions: () => [], onShowProject: () => {} },
       taskActions: ({ workspace }: Task) => [
@@ -515,7 +517,9 @@ test('the agents that have a place are told by what each does, so that one that 
   const places = holder.querySelector('[title^="Now 7 work and 8 only wait."]')
   expect(places?.textContent).toBe('78limit 8')
   expect(marks(places)).toEqual(['Working: 7', 'Watching: 8'])
-  expect(places?.getAttribute('title')).toContain('You allow 8 at once, so nothing new begins before one ends.')
+  expect(places?.getAttribute('title')).toContain(
+    'You allow 8 at once, so nothing new begins before one ends or only waits.',
+  )
   // Nothing there says 15, which looked like as many agents that work.
   expect(holder.textContent).not.toContain('15')
   // An older engine does not say which they are.

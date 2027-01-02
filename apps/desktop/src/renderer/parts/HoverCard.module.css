@@ -1,0 +1,17 @@
+/* The card of a line that says more about it (useHoverCard.ts), where `usePlacement` puts it: over the page, and under nothing. */
+.card {
+  position: fixed;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  box-sizing: border-box;
+  width: 320px;
+  max-width: calc(100vw - 32px);
+  padding: 12px 14px;
+  overflow: hidden;
+  border: 1px solid var(--line-card);
+  border-radius: 12px;
+  background: var(--bg-raised);
+  filter: drop-shadow(0 16px 20px rgb(0 0 0 / calc(0.55 * var(--shadow))));
+}

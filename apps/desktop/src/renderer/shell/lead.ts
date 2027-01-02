@@ -1,4 +1,4 @@
-import { type Chat, type Decision, needsForPull, stateOf } from '@vecdo/protocol'
+import { type Chat, type Decision, latestOf, needsForPull, stateOf } from '@vecdo/protocol'
 import { holdsUp, leftLine } from '../parts/task-marks.ts'
 import type { SidebarData } from '../state/same.ts'
 import { isAway } from './hiding.ts'
@@ -71,7 +71,7 @@ export interface BoxEntry {
   need: string
   /** The one question of a task of a main chat with the name of that task, for the Board, which does not number them. */
   named?: string
-  /** Since when, for the order of the Decision Box. */
+  /** When something last happened in it, as in every list (`latestOf`). The newest is first. */
   updatedAt: number
   /**
    * How many things it asks where no agent waits for them, like at the end of an answer, so that it comes after those that
@@ -89,9 +89,9 @@ export function pullNeed({ chat }: Task): 'merge' | 'draft' | null {
 /**
  * The Decision Box: every task that needs the user, by what the engine says of it (`stateOf`), so that its number is how
  * many there are, also while Vecdo Bot leads them and while everything is handed over to it. What holds an agent up is
- * first, then what is asked, then the pull requests that nothing brings on but the user, and of each the newest. It only
- * shows: they are answered in the chat of the task, or all of them on the page of the Decision Box (decisions/NeedsYou.tsx).
- * The column "Needs you" of the Board has this same list (board/plan.ts), so that the two never say something else.
+ * first, and then the newest of all else, as on the Board. It only shows: they are answered in the chat of the task, or all
+ * of them on the page of the Decision Box (decisions/NeedsYou.tsx). The column "Needs you" of the Board has this same list
+ * (board/plan.ts), so that the two never say something else.
  *
  * A task of a main chat that waits for an answer is not there by itself: its main chat stands there once for all of them,
  * so that they are answered there, in the order they were asked. What else such a task needs its main chat cannot do for the
@@ -114,7 +114,7 @@ export function decisionBoxOf(tasks: Task[], chats: Chat[], waiting: Decision[])
   }
   const entries: BoxEntry[] = alone
     .filter(({ workspace }) => !byLead.has(workspace.id))
-    .map((task) => ({ task, need: task.chat.waitingFor?.title ?? '', updatedAt: task.chat.updatedAt }))
+    .map((task) => ({ task, need: task.chat.waitingFor?.title ?? '', updatedAt: latestOf(task.chat) }))
   for (const [leadId, waits] of byLead) {
     const main = tasks.find(({ workspace }) => workspace.id === leadId)
     if (!main) continue
@@ -132,7 +132,7 @@ export function decisionBoxOf(tasks: Task[], chats: Chat[], waiting: Decision[])
           : `${count} questions`
     const by = count === 1 ? first?.member : null
     const named = by && first ? { named: `${by.task.chat.title}: ${first.decision.title}` } : {}
-    const updatedAt = Math.max(main.chat.updatedAt, ...waits.map(({ chat }) => chat.updatedAt))
+    const updatedAt = Math.max(...[main, ...waits].map(({ chat }) => latestOf(chat)))
     entries.push({ task: main, need, ...named, updatedAt })
   }
   const there = new Set(entries.map(({ task }) => task.workspace.id))
@@ -140,14 +140,14 @@ export function decisionBoxOf(tasks: Task[], chats: Chat[], waiting: Decision[])
   for (const task of needing) {
     const { workspace, chat } = task
     if (chat.status === 'waiting' || workspace.archivedAt !== null || there.has(workspace.id)) continue
-    const { at: updatedAt, asks } = stateOf(chat)
+    const { asks } = stateOf(chat)
+    const updatedAt = latestOf(chat)
     const { text: need = '', more = 0 } = leftLine(chat) ?? {}
     if (holdsUp(chat)) entries.push({ task, need: more > 0 ? `${need} · ${more} more` : need, updatedAt })
     else left.push({ task, need, updatedAt, left: asks?.count ?? 1 })
   }
   const newestFirst = (a: BoxEntry, b: BoxEntry) => b.updatedAt - a.updatedAt
-  const askedFirst = (a: BoxEntry, b: BoxEntry) => Number(pullNeed(a.task) !== null) - Number(pullNeed(b.task) !== null)
-  return [...entries.toSorted(newestFirst), ...left.toSorted((a, b) => askedFirst(a, b) || newestFirst(a, b))]
+  return [...entries.toSorted(newestFirst), ...left.toSorted(newestFirst)]
 }
 
 /**

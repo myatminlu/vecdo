@@ -32,8 +32,8 @@ const ALLOWED: { why: string; in: Record<string, string[]> }[] = [
   {
     why: 'The last word of a command of Vecdo or the name of a parameter, where the rest of it stands elsewhere',
     in: {
-      'apps/cli/src/main.ts': ['"docker off" or "login on"'],
-      'apps/cli/src/print.ts': ['tell, awake, docker or login, with on or off'],
+      'apps/cli/src/main.ts': ['"servers off" or "login on"'],
+      'apps/cli/src/print.ts': ['tell, awake, docker, servers or login, with on or off'],
       'apps/engine/src/vecdo-bot-tools.ts': ['Leave login out, and the task starts'],
       'apps/engine/src/vecdo-bot-words.ts': ['Give new_task its id in login.'],
     },

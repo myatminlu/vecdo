@@ -651,7 +651,7 @@ const botBox = (accounts: Account[]) =>
     picker: botPicker(
       {
         bot: { worksOn: null, next: null, problem: 'No Claude account is ticked.' } as unknown as VecdoBot,
-        accounts,
+        ...{ accounts, chats: [] },
         settings: { ...settings, vecdoBot: { ...BOT_DEFAULTS, on: true } },
       },
       () => {},

@@ -1,0 +1,29 @@
+/* Message / Note, with what the user can do about it between its words and its rule. */
+.line {
+  composes: note from "./Conversation.module.css";
+}
+
+.icon {
+  composes: noteIcon from "./Conversation.module.css";
+}
+
+.words {
+  composes: sentence from "./Conversation.module.css";
+}
+
+.presses {
+  flex: 0 1 auto;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  /* As high as the words beside it. */
+  margin: calc((1lh - 24px) / 2) 0;
+}
+
+.presses:empty {
+  display: none;
+}
+
+.rule {
+  composes: line from "./Conversation.module.css";
+}

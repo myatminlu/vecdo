@@ -52,7 +52,7 @@ export function useManage({
   projects,
   tasks: listed,
   unreadTasks,
-  seeingChatId,
+  seeing,
   onMarkRead,
   onMarkUnread,
   onMarkAllRead,
@@ -62,7 +62,7 @@ export function useManage({
   onDelete,
   onProjectGone,
   onCleanUp,
-  openId = null,
+  openIds = [],
   onOpen,
 }: {
   client: EngineClient
@@ -72,8 +72,8 @@ export function useManage({
   tasks: readonly Task[]
   /** Unread completed tasks across listed sidebar projects. */
   unreadTasks: readonly Task[]
-  /** The chat currently visible in front (exempted from appearing unread). */
-  seeingChatId: string | null
+  /** The chats of which the user sees the newest now, which are not unread. */
+  seeing: readonly string[]
   onMarkRead: (chat: Chat) => void
   onMarkUnread: (chat: Chat) => void
   onMarkAllRead: (tasks: readonly Task[]) => void
@@ -87,9 +87,9 @@ export function useManage({
   onProjectGone: (projectId: string) => void
   /** Shows the finished tasks of a project to clean them up. */
   onCleanUp: (projectId: string) => void
-  /** The task on the screen, which Undo shows again. */
-  openId?: string | null
-  onOpen?: (workspaceId: string) => void
+  /** The tasks on the screen, which Undo shows again, with `again`, where they were. */
+  openIds?: readonly string[]
+  onOpen?: (workspaceId: string, again?: boolean) => void
 }): {
   taskRows: (task: Task) => MenuRow[]
   projectRows: (project: Project, tasks: number) => MenuRow[]
@@ -112,8 +112,8 @@ export function useManage({
   const lasting = useLasting(client)
   const run = (request: Promise<unknown>) => void request.catch((error: unknown) => onProblem(messageOf(error)))
   /** What is on the screen when the engine has answered, which may be a while after the menu was used. */
-  const shown = useRef(openId)
-  shown.current = openId
+  const shown = useRef(openIds)
+  shown.current = openIds
   const hiddenProjects = new Set(projects.filter(({ hiddenAt }) => hiddenAt !== null).map(({ id }) => id))
   const visibleUnread = unreadTasks.filter(({ workspace }) => !hiddenProjects.has(workspace.projectId))
 
@@ -155,11 +155,11 @@ export function useManage({
       hidden,
     )
     if (ids.length === 0) return null
-    const open = ids.find((id) => id === shown.current)
+    const open = shown.current.filter((id) => ids.includes(id))
     if (hidden) onTaskGone(...ids)
     const undo = async () => {
       await giveBack(ids, were, !hidden)
-      if (hidden && open) onOpen?.(open)
+      if (hidden) for (const id of open) onOpen?.(id, true)
     }
     return { ids, words: hidNote(picked, ids.length, hidden), undo }
   }
@@ -183,14 +183,14 @@ export function useManage({
   const archiving = useArchive({
     client,
     onArchived: ({ id, title, hidden }, without) => {
-      const open = shown.current === id
+      const open = shown.current.includes(id)
       const were = byId([id])
       onTaskGone(id)
       const undo = async () => {
         await lasting.request('workspace.restore', { id })
         // Restoring shows it, and before it was hidden.
         if (hidden) await giveBack([id], were, true)
-        if (open) onOpen?.(id)
+        if (open) onOpen?.(id, true)
       }
       const lost = without === null || without.length > 0
       onNote({
@@ -287,7 +287,7 @@ export function useManage({
       return [{ key: 'restore', icon: iconRestore, name: 'Restore', onPick: () => run(restore(task)) }, remove]
     const readRows: MenuRow[] = []
     if (canToggleRead(task.chat)) {
-      if (isUnreadChat(task.chat, task.chat.id === seeingChatId)) {
+      if (isUnreadChat(task.chat, seeing.includes(task.chat.id))) {
         readRows.push({
           key: 'mark-read',
           icon: iconCheck,

@@ -1,6 +1,6 @@
 import { findStatus, MOST_QUOTED, type Quote, type ReplyTo } from '@vecdo/protocol'
 import { shownOf } from '../composer/chips.ts'
-import type { Block } from './transcript.ts'
+import type { Block, LeftRunningNote } from './transcript.ts'
 
 // Replying to a message of a chat, as the owner chose on 2026-12-23 (A1): Reply under each message, the quote over the
 // words in the composer, and over them in the sent message. No React here, so that tests can check it.
@@ -10,6 +10,10 @@ const SHOWN = 1_000
 
 /** Whether Vecdo wrote it itself to begin a turn, so that it shows as a line of Vecdo and is no message. */
 const isLine = ({ woke, letDo, wentOn }: Extract<Block, { type: 'user' }>): boolean => Boolean(woke || letDo || wentOn)
+
+/** What became of something that the task had left running: "Start again" in that line is a reply to it. */
+const leftRunning = (block: Block): LeftRunningNote | null =>
+  block.type === 'note' && block.note.kind === 'leftRunning' ? block.note : null
 
 /** Whether it is a message that the engine does not have yet. */
 const isSending = (block: Block): boolean =>
@@ -28,9 +32,12 @@ export function quoteOfBlock(block: Block, chatId: string): Quote | null {
     const text = shownOf(block.text, block.chips ?? []).trim()
     return { chatId, seq: Number(block.key), who: block.by ?? 'user', at: block.at, text: text.slice(0, SHOWN) }
   }
-  // What Vecdo showed as left out, or the words of it that were selected.
-  if (block.type === 'steps')
-    return { chatId, seq: block.seq, who: 'vecdo', at: block.at, text: block.text.slice(0, SHOWN) }
+  // What Vecdo showed as left out, or said of what the task had left running, or the words of it that were selected.
+  const byVecdo = block.type === 'steps' ? block : leftRunning(block)
+  if (byVecdo) {
+    const { seq, at, text } = byVecdo
+    return { chatId, seq, who: 'vecdo', at, text: text.slice(0, SHOWN) }
+  }
   if (block.type === 'member' && (block.line.kind === 'said' || block.line.kind === 'to')) {
     const { line } = block
     const text = line.kind === 'said' ? wordsOfAnswer(line.text) : line.text
@@ -70,9 +77,8 @@ function wordsOfAnswer(text: string): string {
 export function placeOf(quote: Pick<Quote, 'chatId' | 'seq'>, blocks: Block[], chatId: string): string | null {
   if (quote.chatId === chatId) {
     const said = blocks.filter((block) => (block.type === 'user' && !isLine(block)) || block.type === 'text')
-    const exact = [...said, ...blocks.filter(({ type }) => type === 'steps')].find(
-      ({ key }) => Number(key) === quote.seq,
-    )
+    const byVecdo = blocks.filter((block) => block.type === 'steps' || leftRunning(block))
+    const exact = [...said, ...byVecdo].find(({ key }) => Number(key) === quote.seq)
     return (exact ?? said.findLast(({ key }) => Number(key) < quote.seq))?.key ?? null
   }
   const lines = blocks.flatMap((block) =>
@@ -91,9 +97,17 @@ export type Place = Pick<Quote, 'chatId' | 'seq' | 'at'>
 
 /** The message to show once its chat is there, like one of another task that a quote opens. */
 let next: { quote: Place; until: number } | null = null
+const listening = new Set<() => void>()
 
 export const showLater = (quote: Place | null) => {
   next = quote && { quote, until: Date.now() + COMES_WITHIN_MS }
+  for (const listener of listening) listener()
 }
 
 export const shownLater = () => (next && Date.now() < next.until ? next.quote : null)
+
+/** Tells of each `showLater`, for a chat that is on the screen by then, like the one beside that in which it is quoted. */
+export function onShowLater(listener: () => void): () => void {
+  listening.add(listener)
+  return () => listening.delete(listener)
+}

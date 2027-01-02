@@ -1,4 +1,4 @@
-import type { Allowed, Decision } from '@vecdo/protocol'
+import { type Allowed, type Decision, withoutTaskLinks } from '@vecdo/protocol'
 import { useCallback, useContext, useEffect, useState } from 'react'
 import iconRepository from '../assets/icon-repository.svg'
 import { AsideList } from '../bot/AsideList.tsx'
@@ -190,7 +190,11 @@ export function DecisionsPage({
                     type="button"
                     className={styles.row}
                     disabled={!workspaceId}
-                    title={[decision.about && decision.title, decision.detail].filter(Boolean).join('\n') || undefined}
+                    title={
+                      withoutTaskLinks(
+                        [decision.about && decision.title, decision.detail].filter(Boolean).join('\n'),
+                      ) || undefined
+                    }
                     onClick={() => workspaceId && onOpen(workspaceId)}
                   >
                     {account ? <AccountTile account={account} /> : <span className={styles.noTile} />}

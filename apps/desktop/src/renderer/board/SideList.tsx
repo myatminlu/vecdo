@@ -10,6 +10,8 @@ import { CardList } from './CardList.tsx'
 import { ColumnMark } from './ColumnMark.tsx'
 import { Older } from './Folded.tsx'
 import { onCardKeys } from './keys.ts'
+import { MeaningLine } from './Meaning.tsx'
+import { meaningOf, withMarks } from './meanings.ts'
 import { BESIDES, type BoardCard, type BoardColumn, type BoardGroup, boardOf, NOTHING_IN, numberOf } from './plan.ts'
 import { Arrow, SideHead } from './SideHead.tsx'
 import styles from './SideList.module.css'
@@ -91,9 +93,11 @@ function Part({
   const needs = is === 'needs'
   const stopped = groups.find((group) => group.is === 'problem')
   const problems = (stopped && numberOf(stopped)) ?? 0
+  const means = meaningOf(column)
+  const meaning = means && withMarks(means, (mark) => <TaskMark is={mark} colour="var(--status-done)" says="" />)
   return (
     <section data-part={is} aria-label={name}>
-      <SideHead part={is} mark={<ColumnMark column={column} />} name={name}>
+      <SideHead part={is} mark={<ColumnMark column={column} />} name={name} meaning={meaning}>
         <span className={styles.count} data-needs={needs && count > 0 ? '' : undefined}>
           {count}
         </span>
@@ -108,6 +112,7 @@ function Part({
       {open && (
         <div className={styles.inside}>
           {count === 0 && <p className={styles.none}>{NOTHING_IN[is]}</p>}
+          {count > 0 && meaning && <MeaningLine meaning={meaning} />}
           {needs ? (
             <Needs groups={groups} draw={draw} onPutAway={onPutAway} />
           ) : (

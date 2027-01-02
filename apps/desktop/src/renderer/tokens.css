@@ -61,6 +61,21 @@
   --agent-api-tint: #302a45;
   /* The logos of agents that are drawn in one colour, like those of Codex and Antigravity. Claude's keeps its own. */
   --logo-mono: #ffffff;
+  /* The charts of the tab Computer, as the owner chose on 2027-01-02. In both themes System, User and Memory can be told
+     apart beside each other, also by who sees colours differently. Graphics cannot beside Memory, so it has a chart of
+     its own, with its name over it. */
+  --chart-user: #9887ef;
+  --chart-system: #e76624;
+  --chart-memory: #00a888;
+  --chart-graphics: #e24d8b;
+  /* What is not filled, and the lines behind the largest chart. */
+  --chart-track: rgb(255 255 255 / 0.08);
+  --chart-grid: rgb(255 255 255 / 0.09);
+  /* The card of that one, its edge, its colour at the right, and how much its lines shine. */
+  --chart-ground: radial-gradient(120% 150% at 0% 0%, #35164a 0%, #20123f 46%, #150d33 100%);
+  --chart-edge: rgb(255 255 255 / 0.14);
+  --chart-around: #1a1039;
+  --chart-glow: 0.75;
 
   /* Ember, the colour of the brand (docs/brand): a signal, not a surface. The mark and the one main action of a screen,
      never a status, and not a selected row either, which keeps the grey of the controls, as the owner chose on
@@ -120,6 +135,16 @@
   --agent-api: #7656d6;
   --agent-api-tint: #eee8fc;
   --logo-mono: #18181b;
+  --chart-user: #6a4ce2;
+  --chart-system: #d9541a;
+  --chart-memory: #008f78;
+  --chart-graphics: #cf3b78;
+  --chart-track: rgb(0 0 0 / 0.07);
+  --chart-grid: rgb(60 30 120 / 0.1);
+  --chart-ground: radial-gradient(120% 150% at 0% 0%, #f5e6fb 0%, #ebe6ff 48%, #e4e9ff 100%);
+  --chart-edge: rgb(60 30 120 / 0.14);
+  --chart-around: #e7e8ff;
+  --chart-glow: 0.25;
   --shadow: 0.22;
   --dim: 0.5;
 

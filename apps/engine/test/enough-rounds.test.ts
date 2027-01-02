@@ -25,6 +25,8 @@ interface Does {
   files?: Record<string, string>
   /** Lines for the echo agent, one after the other, like a tool that it uses or something that it asks. */
   uses?: string | string[]
+  /** Then it wants to run this, and takes in nothing before it knows what became of that, as Claude does. */
+  runs?: string
   say?: string
   /** It answers only once this is there, or once it is stopped. */
   until?: Promise<void>
@@ -76,11 +78,15 @@ async function world(
           : role === 'wants'
             ? (wants.shift() ?? says('no', 'They only thank.'))
             : plan[role]
+      let isCut = false
       const it = typeof found === 'function' ? found(input) : typeof found === 'string' ? { say: found } : found
       const { files = {}, uses = [], say = role === 'works' ? 'Done.' : 'VERDICT: OK' } = it ?? {}
       const { until, hears, rests, fails, lingers } = it ?? {}
       return {
-        stop,
+        stop: () => {
+          isCut = true
+          stop()
+        },
         say({ id, text }) {
           if (!hears) return false
           heard.push(text)
@@ -96,6 +102,16 @@ async function world(
           }
           for (const line of [uses].flat())
             for await (const event of does(line)(input, stopped)) if (event.type !== 'turn.finished') yield event
+          if (it?.runs) {
+            const id = randomUUID()
+            yield { type: 'tool.started', id, kind: 'command', title: it.runs }
+            const ok = await input.permit(it.runs, undefined, null, 'sh', id).then(
+              ({ allowed }) => allowed,
+              () => false,
+            )
+            if (isCut) return
+            yield { type: 'tool.finished', id, ok }
+          }
           if (rests) yield { type: 'jobs', jobs: [{ id: 'job-1', title: rests, since: Date.now() }], waiting: true }
           if (until) await Promise.race([until, stopped])
           if (lingers) await lingers
@@ -408,6 +424,30 @@ test('something serious that its review found is told to them once when they end
   await ended(events, 2)
   expect(told[before.length]?.text).toContain(problem)
   expect(await now()).not.toHaveProperty('goOn')
+})
+
+test('an agent whose tests wait for their turn hears at once that the work is over, and ends what is half done', async () => {
+  const crowded = { now: false }
+  const { events, writes, now } = await world(
+    {
+      works: { files: { 'a.txt': 'x' } },
+      reviews: { say: FOUND },
+      fixes: () => {
+        crowded.now = true
+        return { files: { 'a.txt': 'half' }, runs: 'pnpm exec vitest run', hears: true, say: 'It is as it was.' }
+      },
+    },
+    { reads: [STOPS], crowded: () => crowded.now },
+  )
+  await writes('Write it')
+  const held = { what: 'vitest', waitsFor: 'computer' }
+  await vi.waitFor(async () => expect((await now()).held).toMatchObject(held), PATIENTLY)
+  await writes(LIKES)
+  await ended(events)
+  // It was not cut off while it waited, so that nothing stays half done.
+  expect(textOf(events)).toContain('It is as it was.')
+  expect(kinds(events).slice(-3)).toEqual(['read', 'ENDED', 'turn.finished'])
+  expect((await now()).held).toBeUndefined()
 })
 
 test('one more thing that they want with the same words is still done, and nothing after it', async () => {

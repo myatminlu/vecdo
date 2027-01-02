@@ -20,11 +20,12 @@ import { Authority } from './authority.ts'
 import { Automations } from './automations.ts'
 import { Backups, type Keeping } from './backups.ts'
 import { BotApp } from './bot-app.ts'
+import { BotPlaces, type PlaceTimes } from './bot-places.ts'
 import { Browser, BrowserTools } from './browser.ts'
 import type { AnyCardKind } from './cards/kind.ts'
 import { CARD_KINDS } from './cards/kinds.ts'
 import { Cards } from './cards.ts'
-import type { Crowded } from './check-queue.ts'
+import { besideIn, type Crowded } from './check-queue.ts'
 import { Checker } from './checker.ts'
 import { CleanUp } from './clean-up.ts'
 import { closesInTime } from './closing.ts'
@@ -98,7 +99,7 @@ import { MadeHere } from './made-here.ts'
 import { Many } from './many.ts'
 import { MarkedByUser } from './marked-done.ts'
 import { McpServers } from './mcp-servers.ts'
-import { Merging } from './merging.ts'
+import { type Asleep, Merging } from './merging.ts'
 import { Moves } from './moves.ts'
 import type { Network } from './network.ts'
 import { networkProbe, type Online } from './online.ts'
@@ -224,10 +225,13 @@ interface Options {
    */
   finished?: { afterMs?: number; everyMs?: number; fetchMs?: number }
   /**
-   * When the checks of a task wait for their turn: `crowded` says whether the computer is very busy, which tests pretend,
-   * and otherwise it never is. The times are shorter in tests.
+   * When the checks of a task, and the tests and builds of its agent, wait for their turn: `crowded` says whether the
+   * computer is very busy, which tests pretend, and otherwise it never is. `places`: how many run at once at most. The
+   * times are shorter in tests.
    */
-  checkQueue?: { crowded?: Crowded; patienceMs?: number; lookMs?: number }
+  checkQueue?: { crowded?: Crowded; places?: number; patienceMs?: number; lookMs?: number }
+  /** How long an agent of Vecdo Bot only waits before it counts no more as one that works. Shorter in tests. */
+  botPlaces?: PlaceTimes
   /**
    * How long tasks that go on by themselves wait for each other (`start-line.ts`). Whether the computer is very busy
    * they ask as the checks do, with the `crowded` of `checkQueue`. The times are shorter in tests.
@@ -588,6 +592,7 @@ export async function startEngine(
   const attachments = new Attachments(join(dataDir, 'attachments'), guard)
   const online = options.online ?? networkProbe()
   const ownBranches = new OwnBranches(store)
+  const places = new BotPlaces(store, options.botPlaces)
   const runner = new Runner({
     attachments,
     store,
@@ -607,6 +612,8 @@ export async function startEngine(
     dataDir,
     ...options,
     online,
+    checkQueue: { ...options.checkQueue, beside: (begun) => besideIn(computer)(begun) },
+    places,
   })
   const pauses = new Pauses({ store, runner, adapters, online })
   const preferences = new Preferences(store)
@@ -659,8 +666,13 @@ export async function startEngine(
       const reached = await Promise.all((hosts.length > 0 ? hosts : [null]).map((host) => online(host)))
       return reached.includes(true)
     },
+    own: () => leftBehind.list(),
   })
-  runner.useLine(goingOn, roomIn(computer, options.checkQueue?.crowded, options.roomMs))
+  const room = roomIn(computer, {
+    ...{ crowded: options.checkQueue?.crowded, patienceMs: options.roomMs },
+    agents: (withinMs) => runner.agents(withinMs),
+  })
+  runner.useLine(goingOn, room)
   // The pull requests of all tasks as GitHub says them, by which it is known how a task stands and what of its questions
   // is settled. The clock of Vecdo Bot looks at them, also while it is off.
   const madeHere = new MadeHere()
@@ -683,7 +695,7 @@ export async function startEngine(
   // Vecdo Bot, off until the user turns it on (vecdo-bot.ts).
   const vecdoBot: VecdoBot = new VecdoBot({
     ...{ store, workspaces, runner, pauses, computer, released, skills, notes: join(dataDir, 'context') },
-    rules: () => context.rulesForAll(),
+    rules: () => context.rulesForBot(),
     ...{ pulls, stateOf: (chat) => states.of(chat) },
     looked: async (now) => {
       await settledAsks.look(now)
@@ -901,14 +913,15 @@ export async function startEngine(
   const settings = Object.values(adapters).flatMap((adapter) => adapter.projectSettings?.() ?? [])
   const widens = new Widens({ store, workspaces, github, checker, settings })
   const green = widens.after((turn, how) => runner.greenForMerge(turn, how))
+  const asleep: Asleep = (turn, wait) => runner.asleep(turn, wait)
   const merging = new Merging({
-    ...{ store, workspaces, github, ownBranches, green, ...options.merging },
+    ...{ store, workspaces, github, ownBranches, green, asleep, ...options.merging },
     localCi: (turn, how) => runner.localCiForMerge(turn, how),
   })
   decider.useMerging(merging)
   // And what a task asks to merge while the user handed over everything and is not asked.
   const ownMerges = new OwnMerges({
-    ...{ store, github, merging, green, checker, order, ...options.merging },
+    ...{ store, github, merging, green, checker, order, asleep, ...options.merging },
     // A stop of theirs counts more than what lets it merge.
     whyNot: (turn) => {
       const stop = store.stopOf(turn.chatId)
@@ -1363,6 +1376,7 @@ export async function startEngine(
       marked,
       docs,
       computer,
+      leftBehind,
       pauses,
       ideas,
       preferences,
@@ -1418,7 +1432,10 @@ export async function startEngine(
   store.onEvent((event) => leftSteps.heard(event))
   store.onEvent((event) => leftBehind.heard(event))
   store.onChange((change) => {
-    if (change.kind === 'settings') goingOn.refresh()
+    if (change.kind !== 'settings') return
+    goingOn.refresh()
+    // It may have been turned on just now.
+    leftBehind.begin()
   })
   pauses.onPaused((chatIds) => goingOn.paused(chatIds))
   enough.begin()

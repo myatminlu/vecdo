@@ -111,7 +111,7 @@ export function GeneralPage({
   /** Only a Mac lets an app that an agent started take the keyboard this way. */
   const macOS = (bridge?.platform ?? 'darwin') === 'darwin'
   const keepsKeyboard = useKeepKeyboard()
-  const { reviewer, docker } = settings
+  const { reviewer, docker, leftRunning } = settings
   const sections: MenuSection[] = [
     {
       key: 'same',
@@ -243,6 +243,26 @@ export function GeneralPage({
           )}
         </SettingsList>
         {serviceProblem && <p className={page.problem}>{serviceProblem}</p>}
+        {/* As the owner chose on 2027-01-02. An engine from before that does not say it. */}
+        {leftRunning && (
+          <>
+            <SettingsHeading title="What tasks leave running" />
+            <SettingsList>
+              <SettingsRow
+                wrap
+                name="Stop it once nobody uses it"
+                detail="Servers, containers and emulators that a task started, after 30 minutes without use. Nothing is deleted, and the chat says what it was."
+                control={
+                  <Toggle
+                    on={leftRunning.ends}
+                    label="Stop it once nobody uses it"
+                    onChange={(ends) => change({ leftRunning: { ends } })}
+                  />
+                }
+              />
+            </SettingsList>
+          </>
+        )}
         {/* As the owner asked on 2026-12-29. An engine from before that does not say it. */}
         {docker && (
           <>

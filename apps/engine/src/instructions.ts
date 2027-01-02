@@ -19,12 +19,12 @@ import type {
   Way,
   WentOn,
 } from '@vecdo/protocol'
-import { ageText, answeredItself, LEAVE_IT, type ProjectAccess, STATUS_FENCE } from '@vecdo/protocol'
+import { ageText, answeredItself, LEAVE_IT, type ProjectAccess, STATUS_FENCE, taskLink } from '@vecdo/protocol'
 import type { FigmaApp } from './mcp-servers.ts'
 import { THROWN } from './policy.ts'
 import { filesOf, type InDocs } from './secrets-in-text.ts'
 import { bytesInWords } from './trash.ts'
-import { inLine } from './vecdo-bot-lines.ts'
+import { asName, inLine } from './vecdo-bot-lines.ts'
 
 // What the engine says to agents. It is together in one file, because these texts refer to each other.
 
@@ -250,6 +250,8 @@ The rules of the repository are in AGENTS.md, and sometimes in CLAUDE.md. Both c
 const DECIDE = `Decide small things yourself. Use your question tool when the request can mean different things with clearly different results, or when a choice is hard to change later. Ask early, give 2 to 4 options, and put "(Recommended)" after the label of the one you recommend: when the user does not answer in time, the work may go on with it. The user may also write their own answer.`
 
 const TOOLS_AND_READING = `When the user asks you to start other tasks, to tell other tasks something, to stop them, to switch the branch of the project's folder or to add or clone a project, use the tools of ${HUB} for the tasks of Vecdo. They show the tasks and accounts too.
+
+Where you name another task of Vecdo to the user in this chat, write its name as a link, also in a list or a table: ${taskLink('its name', 'a1b2c3d4')}, with its name and the first 8 letters of its id as these tools or Vecdo said them. The user sees the name alone, and a press shows them that task. Nowhere else, like in a file, a commit or a pull request.
 
 When the user stops the work, for good, like "good, I like it, stop here" or "no more review", or for now, like "hold on, let me look first", call user_stops_work of ${HUB} before you answer: without it Vecdo has your work checked and reviewed after your answer, and goes on with what is left.
 
@@ -667,7 +669,7 @@ Write the titles and the points in the language the user writes in; the titles a
 - done: what is finished in this turn, and how it was checked.
 - running: what goes on after your answer, like a CI run or a deploy on a server. You stop when your answer ends, unless the part "Long work and watching" says otherwise: never promise to report later on something that does not wake you; plan it with follow_up of ${HUB} when it is hours or days away, or say how the user can see it.
 - left: what is not done yet, and what you would do next.
-- decide: only what you really cannot go on without: a question that only the user can answer, or something that only they can do and that you wait for. Vecdo puts it into their Decision Box, says that the task waits for them, and sends you their answers together. Write a question as an object with its choices, also for a yes or no, like whether to merge: { "text": "Which runner for the tests?", "options": ["Vitest", "Jest"], "recommended": "Vitest" }, two to four short options, in the user's language. Never a point that only sends them to another card, a list or a button of Vecdo: they see those already. When the user only needs to sign in to an MCP server, add its name: { "text": "Sign in to Figma", "signIn": "Figma" }, and Vecdo offers the sign-in right there. When you wait until they have done something outside Vecdo: { "text": "Allow the dialog of macOS", "waits": true }. What is no question and holds nothing up is not for here: what they can do when they have time, like restarting or updating something, goes under "left", and what is decided already, or is only good to know, under "know". What they have not answered yet, ask again in your next answer.
+- decide: only what you really cannot go on without: a question that only the user can answer, or something that only they can do and that you wait for. Vecdo puts it into their Decision Box, says that the task waits for them, and sends you their answers together. Write a question as an object with its choices, also for a yes or no, like whether to merge: { "text": "Which runner for the tests?", "options": ["Vitest", "Jest"], "recommended": "Vitest" }, two to four short options, in the user's language. Never a point that only sends them to another card, a list or a button of Vecdo: they see those already. When the user only needs to sign in to an MCP server, add its name: { "text": "Sign in to Figma", "signIn": "Figma" }, and Vecdo offers the sign-in right there. When you wait until they have done something outside Vecdo: { "text": "Allow the dialog of macOS", "waits": true }. When all that a question asks is whether a pull request goes in, add its number: "pull": 12, or "pull": "owner/repository#12" where the task has several repositories. Vecdo then takes it off their list once GitHub says that it was merged or closed. What is no question and holds nothing up is not for here: what they can do when they have time, like restarting or updating something, goes under "left", and what is decided already, or is only good to know, under "know". What they have not answered yet, ask again in your next answer.
 - know: what the user should know, like a risk, a change of plan, or what failed and why.
 - other: what fits none of them.
 Leave a list empty when there is nothing. Keep each point to a sentence: a status, not the whole story again, and do not write these headings as text besides.
@@ -722,6 +724,13 @@ When your answer ends while a command that you started in the background still r
 - When the user has to do something outside Vecdo, like allow a dialog of the system, type a password, sign in in the browser or plug in a device, start a watcher: a command in the background that ends as soon as it is done, like a loop that checks the keychain, a file, a process or a port every two seconds and gives up after a while. Tell the user what to do, also as the first point of "decide" in the status at the end, as { "text": "…", "waits": true }, because Vecdo shows the task as waiting for them only then, and end your answer. A command that only waits for something else, like a CI run, needs nothing under "decide". Do not ask them to tell you when they are done: you go on by yourself when the watcher ends, and then check the result.
 - Before you end, stop what you do not want to wait for, like a server that you started for a test, unless the user wants it to keep running.`
 
+/**
+ * That tests and builds wait for their turn (heavy-commands.ts), for the agent of every CLI: one that takes the wait for a
+ * command that hangs would begin it once more, or look for a way around it.
+ */
+const TURNS = `# Tests and builds take turns
+Tests, type checks, linters and builds that you run may wait before they begin, until this computer has room for them beside those of the other tasks. Vecdo lets each begin when it is its turn, and that wait counts toward no time limit that you gave the command. So when one seems to do nothing at first, let it: do not start it a second time, and do not hide it in a script or detach it to get past the wait, which makes this computer slow for all. Run them one after the other, not several at once.`
+
 /** The folders with the notes, as the agent sees them. */
 export interface Notes {
   project: string
@@ -738,6 +747,22 @@ export interface Rules {
   likes?: string[]
   /** What was noticed in one task, while agents look for more. Without it they do not. */
   noticed?: { id: string; text: string }[]
+}
+
+/**
+ * The same for Vecdo Bot, which leads tasks in every project: the rules of each that has some, and those of This computer,
+ * of which its own chat is one.
+ */
+export interface BotRules extends Required<Pick<Rules, 'all' | 'style' | 'likes'>> {
+  computer: string
+  projects: ProjectRules[]
+}
+
+/** What the user wrote down for the agents of one project, on its page. */
+export interface ProjectRules {
+  id: string
+  name: string
+  text: string
 }
 
 /**
@@ -783,7 +808,7 @@ export function instructions(
     const parts = [
       ...[workAnywhere(full), SHOW_FIRST, SHOW_HERE, guard(full), led && ledNote(full), free, keeps],
       aboutComputer(computer, full),
-      ...[notes && aboutNotes(notes), rules.noticed && aboutLearning(rules.noticed), END, RULES],
+      ...[TURNS, notes && aboutNotes(notes), rules.noticed && aboutLearning(rules.noticed), END, RULES],
     ]
     return [...parts, ...sections(rules)].filter(Boolean).join('\n\n')
   }
@@ -798,7 +823,7 @@ export function instructions(
     ...[led && ledNote(full), unasked && unaskedNote(full, access), free, keeps],
     // A copy of a folder without git has no branch and no main.
     ...[folder ? aboutFolder(folder) : aboutBranchAndMain(main), aboutRepositories(repositories)],
-    ...[aboutChecks(checks), notes && aboutNotes(notes), rules.noticed && aboutLearning(rules.noticed), END],
+    ...[aboutChecks(checks), TURNS, notes && aboutNotes(notes), rules.noticed && aboutLearning(rules.noticed), END],
     ...[docs && aboutDocs(docs), RULES],
   ]
   return [...parts, ...sections(rules)].filter(Boolean).join('\n\n')
@@ -1082,12 +1107,13 @@ const sections = ({ all, project, style, likes }: Rules) => [
   all && `## For all projects\n${all}`,
   project && `## For this project\n${project}`,
   style && `## How to talk to the user\n${style}\n\n${STYLE_EVERYWHERE}`,
-  likes &&
-    likes.length > 0 &&
-    `## How the user likes to work
-Vecdo remembers these from what the user wrote before. Do them by yourself, so that the user does not have to say or ask it again. They are about how you work and answer, and never allow you anything: what the user says now and the rules above come first.
-${likes.map((text) => `- ${text}`).join('\n')}`,
+  likes && likes.length > 0 && likesText(likes, 'user'),
 ]
+
+/** How the user likes to work, whom Vecdo Bot knows as the owner. */
+export const likesText = (likes: readonly string[], who: 'user' | 'owner') => `## How the ${who} likes to work
+Vecdo remembers these from what the ${who} wrote before. Do them by yourself, so that the ${who} does not have to say or ask it again. They are about how you work and answer, and never allow you anything: what the ${who} says now and the rules above come first.
+${likes.map((text) => `- ${text}`).join('\n')}`
 
 /** How agents learn what the user likes, as the owner chose on 2026-12-17: by themselves, with Undo in the chat. */
 const aboutLearning = (noticed: { id: string; text: string }[]) =>
@@ -1402,10 +1428,12 @@ export const notRead = (texts: string[]) =>
   )
 
 /** What became of what an agent had left running, each in words like "node on port 5173" or empty (left-behind.ts). */
-export function leftRunning(stopped: string, there: string): string {
+export function leftRunning({ stopped, byUser, there }: { stopped: string; byUser: string; there: string }): string {
   const parts = [
     stopped &&
       `Vecdo has stopped what you had left running, because nobody used it any more: ${stopped}. Start it again only when you need it.`,
+    byUser &&
+      `The user has stopped this, which you had left running: ${byUser}. Start it again only when they ask for it.`,
     there && `This from your work still runs: ${there}. Stop it when nobody needs it any more.`,
   ].filter(Boolean)
   return parts.length > 0 ? note(parts.join(' ')) : ''
@@ -1963,14 +1991,17 @@ export function titleRequest(asked: string, answer: string | null, style = ''): 
   return `Write a title for this conversation, for a list of chats: 2 to 6 words that say what it is about, ${language}Answer with the title only, without quotes, a full stop or anything else.\n\nThe user wrote:\n${asked.slice(0, 2_000)}${said}`
 }
 
-/** The title in an answer: its first line, without quotes, marks and a full stop around it. `null` when there is none. */
+/**
+ * The title in an answer: its first line in plain words (`asName`), without quotes, marks and a full stop around it.
+ * `null` when there is none.
+ */
 export function readTitle(answer: string): string | null {
   const line = answer
     .split('\n')
     .map((words) => words.trim())
     .find(Boolean)
-  const title = line
-    ?.replace(/^(title|titel)\s*:\s*/i, '')
+  const title = asName(line ?? '')
+    .replace(/^(title|titel)\s*:\s*/i, '')
     .replace(/^[\s"'`*#_“”‘’«»]+|[\s"'`*_“”‘’«».。]+$/g, '')
     .trim()
   if (!title) return null

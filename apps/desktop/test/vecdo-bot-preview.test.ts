@@ -259,7 +259,10 @@ test('the tabs lie over the whole window and go back with Esc, and what comes in
   expect(read()).toBe(1)
   expect(find('Over the whole window')).toBeUndefined()
   await click('Preview')
+  const edge = () => holder.querySelector('hr[aria-label="Width of the panel"]')
+  expect(edge()).not.toBeNull()
   await click('Over the whole window')
+  expect(edge()).toBeNull()
   // The chat keeps its place under them, out of reach of the keys and of a screen reader.
   const chat = holder.querySelector('[data-covered] > [aria-hidden="true"]')
   expect(chat?.textContent).toContain('Which character?')

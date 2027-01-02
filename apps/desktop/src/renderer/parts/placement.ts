@@ -13,6 +13,17 @@ export interface Beside {
   within?: Element | null
 }
 
+/**
+ * For a card about a line in a panel (useHoverCard.ts), as the owner chose on 2026-12-11: beside the panel, so that it covers
+ * nothing that stands under the line there. It stays clear of all of the panel, also of its edge, which the pointer drags to
+ * make the panel wider, like to read the line on one line. And it stays over the chat beside the panel, never over the
+ * sidebar nor over the chat of another task beside it, also when the chat is narrower than the card.
+ */
+export const besidePanel = (line: HTMLElement): Beside | null => {
+  const panel = line.closest('aside')
+  return panel && { clear: panel, within: line.closest('[data-view]') ?? line.closest('main') }
+}
+
 const isSamePlace = (one: Placement, other: Placement) =>
   one.above === other.above &&
   one.beside === other.beside &&

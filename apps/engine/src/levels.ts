@@ -177,6 +177,8 @@ const NEED: { [M in Method]: Need | ((params: Params<M>) => Need) } = {
   // Only reads, and says of a program its name and never the words it was started with.
   'computer.now': 'read',
   'computer.look': 'read',
+  // Like stopping a turn: only what a task started ends by it.
+  'leftRunning.stop': 'work',
   // Vecdo Bot decides in the user's place, like the Decider: turning it on, and what it leads, is said from an app, or
   // from a terminal after a yes in an app. Off and taking back too, because a task that it led in a project with Full
   // access then runs without the minimum guard. Its brakes and its logins are in `settings.set`.
@@ -202,6 +204,8 @@ const NEED: { [M in Method]: Need | ((params: Params<M>) => Need) } = {
   'bot.log': 'read',
   'bot.away': 'read',
   'bot.awaySeen': 'work',
+  // It says only that they are there, by which nothing is allowed.
+  'user.here': 'work',
   // Only their no to a question of a task: it takes one off a list, and allows nothing.
   'bot.dropLeft': 'work',
   // The first only holds back what would go on without them, and the second only ends the wait for it: neither allows

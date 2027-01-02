@@ -27,6 +27,7 @@ import {
 } from '@vecdo/protocol'
 import { droppedLast, leftToThem } from './asks.ts'
 import { placeWords } from './bot-pull-line.ts'
+import type { ProjectRules } from './instructions.ts'
 import { asksThen } from './let-do.ts'
 import { ENDED_BY_OWNER, GOES_ON_ITSELF, isOpen, managesOf, RESTS_FOR_OWNER, STOPPED_BY } from './managing.ts'
 import { withoutSecrets } from './masking.ts'
@@ -52,6 +53,8 @@ export const BOT_LIMITS = {
   news: 2_000,
   questions: 6_000,
   untrusted: 2_500,
+  /** The rules of single projects, all together (`fitRules`). Those for every project stand there however long they are. */
+  rules: 16_000,
 }
 /** The longest command that the bot is shown, in letters and in tokens. It allows none that it did not read to its end. */
 const COMMAND = { letters: 8_000, tokens: 4_000 }
@@ -96,6 +99,24 @@ export function fitting(lines: string[], tokens: number): { lines: string[]; lef
     kept.push(line)
   }
   return { lines: kept, left: lines.length - kept.length }
+}
+
+/**
+ * The rules of single projects that the bot reads in every turn, and those for which there is no room beside them. Each is
+ * whole or named, and never cut, because half a rule may say the opposite. As many as fit, so the longest are left out.
+ */
+export function fitRules(
+  all: readonly ProjectRules[],
+  tokens = BOT_LIMITS.rules,
+): { projects: ProjectRules[]; unread: ProjectRules[] } {
+  const byLength = all.map((one) => ({ one, takes: tokensOf(one.text) })).toSorted((a, b) => a.takes - b.takes)
+  const fits = new Set<ProjectRules>()
+  let room = tokens
+  for (const { one, takes } of byLength) {
+    room -= takes
+    if (room >= 0) fits.add(one)
+  }
+  return { projects: all.filter((one) => fits.has(one)), unread: all.filter((one) => !fits.has(one)) }
 }
 
 /** The beginning of a text that fits into a number of tokens, and whether it was cut. */
@@ -669,11 +690,18 @@ export function boardText(board: BotBoard, tokens = BOT_LIMITS.board): string {
 
 const pad = (n: number) => String(n).padStart(2, '0')
 
-/** A time as the user's clock shows it. */
+/**
+ * A time as the user's clock shows it, for agents and for the independent check, who compare times and give them back.
+ * What the user reads themselves has `personTime`.
+ */
 export function clock(at: number): string {
   const day = new Date(at)
   return `${day.getFullYear()}-${pad(day.getMonth() + 1)}-${pad(day.getDate())} ${pad(day.getHours())}:${pad(day.getMinutes())}`
 }
+
+/** A time as a person says it, for what the user reads, like "Dec 28, 8:00 AM". */
+export const personTime = (at: number): string =>
+  new Date(at).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
 
 const keyLine = ({ label, family, left, budget, closed }: BotKey): string =>
   closed === null && left !== null && budget !== null
@@ -690,19 +718,18 @@ const CALLED =
   'People also call one of these accounts a login. You say account yourself. The login of a product that a task works on is none of these, nor is their account on GitHub or in another service.'
 
 /**
- * How many of the agents that have a place work and how many only wait, in words for the bot: nobody reads there that all of
- * them work.
+ * How many of the agents that have a place work and how many wait, in words for the bot: nobody reads there that all of them
+ * work. Who only waits has none (bot-places.ts), but while its tests or its build run.
  */
 export function placesSaid(used: number, waits: number): string {
   const works = used - waits
-  const wait =
-    waits === 1 ? '1 only waits, like for a command of its own' : `${waits} only wait, like for a command of their own`
+  const wait = waits === 1 ? '1 waits, like for tests of its own' : `${waits} wait, like for tests of their own`
   return `${works} ${works === 1 ? 'works' : 'work'} now and ${wait}`
 }
 
 /**
- * The brakes and the logins in words, for the bot. `waits`: how many of the agents that have a place only wait, so that it
- * never tells the owner that all of them work.
+ * The brakes and the logins in words, for the bot. `waits`: how many of the agents that have a place wait, so that it never
+ * tells the owner that all of them work.
  */
 export function authorityText(
   { brakes, logins, keys = [] }: BotBoard,
@@ -718,7 +745,7 @@ export function authorityText(
   return [
     agents.of === null
       ? `- ${waits === 0 ? `Agents that work now: ${agents.used}` : `Agents: ${placesSaid(agents.used, waits)}`}. No number holds you: start as many tasks as the work has parts, and Vecdo starts their agents one after the other, as fast as this computer has room for them.`
-      : `- Agents at once: ${agents.used} of ${agents.of}${waits === 0 ? '' : ` have a place: ${placesSaid(agents.used, waits)}`}${agents.used >= agents.of ? '. Full: new_task is refused until one ends' : ''}.`,
+      : `- Agents at once: ${agents.used} of ${agents.of}${waits === 0 ? '' : ` have a place: ${placesSaid(agents.used, waits)}`}${agents.used >= agents.of ? '. Full: new_task is refused until one ends or only waits' : ''}.`,
     `- Tasks started today: ${tasks.used}${tasks.of === null ? '' : ` of ${tasks.of}`}.`,
     `- Wake-ups today: ${wakes.used}.`,
     `- Accounts for your tasks: ${open.map(named).join(', ') || 'none now'}.`,

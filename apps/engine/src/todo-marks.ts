@@ -1,4 +1,5 @@
-import { inLine } from './vecdo-bot-lines.ts'
+import { taskParts, withoutTaskLinks } from '@vecdo/protocol'
+import { in24Hours, inLine } from './vecdo-bot-lines.ts'
 
 // What Vecdo Bot writes behind a step of its todo list that cannot go on now, as the owner asked on 2026-12-31: that it
 // waits for them, for a pull request, for an account or for a day, or that they put it off. Only the few forms below count.
@@ -38,9 +39,12 @@ const PAGE = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/([1-9]\d{0,8})\/
 /** Whatever begins like this is meant as a mark. */
 const LIKE_ONE = /^(?:waits?|waiting|put off)\b/i
 
-/** A step as the bot wrote it, with the id of its task and its mark at the end, in this order or the other. */
+/**
+ * A step as the bot wrote it, with the id of its task and its mark at the end, in this order or the other. Where it named
+ * one task by a link, as in its answers, and wrote no id, that is the one.
+ */
 export function readStep(words: string): ReadStep {
-  let rest = words.trim()
+  let rest = withoutTaskLinks(words).trim()
   let [ofTask, kept] = ['', '']
   let task: string | null = null
   let mark: Mark | null = null
@@ -63,6 +67,10 @@ export function readStep(words: string): ReadStep {
     // It stays among the words, and the id of its task is looked for before it.
     if (isUnknown) kept = ` (${inside})`
     rest = before
+  }
+  if (task === null) {
+    const [linked, ...others] = new Set(taskParts(words).flatMap(({ task: named }) => named?.slice(0, 8) ?? []))
+    if (linked && others.length === 0 && ID.test(linked)) [task, ofTask] = [linked, ` (${linked})`]
   }
   const plain = `${rest}${kept}`
   return { plain, text: `${plain}${ofTask}`, task, mark, unknown }
@@ -91,9 +99,10 @@ function markIn(inside: string): Mark | null {
   return timeIn(what)
 }
 
-/** A time like 2026-12-28 or 2026-12-28 08:00, where the user is. Of a day alone it is not over before the day is. */
+/** A time like 2026-12-28, 2026-12-28 08:00 or 2026-12-28 8:00 AM, where the user is. A day alone is over at its end. */
 function timeIn(words: string): Mark | null {
-  const [, year, month, date, hour, minute] = /^(\d{4})-(\d\d)-(\d\d)(?:[T ](\d\d):(\d\d))?$/.exec(words) ?? []
+  const [, year, month, date, hour, minute] =
+    /^(\d{4})-(\d\d)-(\d\d)(?:[T ](\d\d):(\d\d))?$/.exec(in24Hours(words)) ?? []
   const day = new Date(Number(year), Number(month) - 1, Number(date))
   // The 31st of a month that has none is a mistake, and not the first of the next one.
   if (!year || day.getMonth() !== Number(month) - 1 || day.getDate() !== Number(date)) return null

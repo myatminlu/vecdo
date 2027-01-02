@@ -27,10 +27,10 @@ export function pretendEyes(more: Partial<ComputerEyes> = {}): ComputerEyes {
   let total = 0
   return {
     system: 'macos',
-    // A quarter of the time between two looks something works.
+    // A quarter of the time between two looks something works, most of it programs themselves.
     worked: () => {
       total += 400
-      return { idle: total * 0.75, total, cores: 8, load: 2 }
+      return { idle: total * 0.75, user: total * 0.2, total, cores: 8, name: 'Apple M5 Pro', load: 2 }
     },
     memory: async () => ({ total: 16 * GB, used: 6 * GB, swapped: 0, short: false }),
     disk: async () => ({ total: 500e9, free: 200e9 }),

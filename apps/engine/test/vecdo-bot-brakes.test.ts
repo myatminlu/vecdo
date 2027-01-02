@@ -72,8 +72,9 @@ test('at most as many agents as the user allows work at once, also when it start
   await client().request('settings.set', { vecdoBot: { agents: 1 } })
 })
 
-test('an agent that only waits keeps its place, and the bot hears that it does not work', async () => {
-  const { tell, plan, project, has, get, botInputs } = await setup({ bot: { agents: 2 } })
+test('an agent that waits and has its place still is not told to the bot as one that works', async () => {
+  const botPlaces = { givesUpMs: HOUR, lookMs: 20 }
+  const { tell, plan, project, has, get, botInputs } = await setup({ bot: { agents: 2 }, botPlaces })
   plan.tasks.set('Long', works)
   const jobs: AgentEvent = { type: 'jobs', jobs: [{ id: 'ci', title: 'The checks', since: 1 }], waiting: true }
   plan.tasks.set('Checks', async function* (_, stopped) {
@@ -85,11 +86,11 @@ test('an agent that only waits keeps its place, and the bot hears that it does n
   await tell('Go', newTask(project, 'Checks 1'))
   await vi.waitFor(async () => expect((await has('Checks 1', 'running')).rests?.jobs).toBe(1), PATIENTLY)
   expect(await tell('Go', newTask(project, 'Long 2'))).toContain(
-    '2 agents have a place: 1 works now and 1 only waits, like for a command of its own, and the owner allows 2 at once.',
+    '2 agents have a place: 1 works now and 1 waits, like for tests of its own, and the owner allows 2 at once.',
   )
   expect((await get()).board.brakes.agents).toMatchObject({ used: 2, of: 2 })
   // What it reads before each turn says the same.
-  expect(botInputs().at(-1)?.text).toContain('Agents at once: 2 of 2 have a place: 1 works now and 1 only waits')
+  expect(botInputs().at(-1)?.text).toContain('Agents at once: 2 of 2 have a place: 1 works now and 1 waits, like')
 })
 
 test('a task that waits for its turn to go on keeps its place, and the bot is told to leave it', async () => {

@@ -352,7 +352,8 @@ test('a task on a new branch from another one, or on one that is there already',
   expect(branches).toMatch(/\n\nA task can go on with one that nobody has: vecdo new "what to do" --branch <name>\n$/)
   const again = await vecdo('new', 'Again', '--branch', 'feature')
   expect(again.code).toBe(1)
-  expect(again.output).toContain('feature is checked out in the folder of the task "Go on"')
+  // By the name that the user sees, which is "Go on" until the agent of that task wrote a title.
+  expect(again.output).toMatch(/feature is checked out in the folder of the task ".+"\. Git lets only one folder/)
 }, 150_000)
 
 test('a folder without git gets git when you say so, and apply can be undone', async () => {

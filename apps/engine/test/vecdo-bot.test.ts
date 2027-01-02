@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { PERMISSION } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { Store } from '../src/store.ts'
+import { VecdoBot } from '../src/vecdo-bot.ts'
 import { BOT_TOOLS, BOT_WRITES, CARD_TOOL } from '../src/vecdo-bot-words.ts'
 import { isEnd, temporaryRepository, textOf } from './helpers.ts'
 import { pretendEyes } from './pretend-computer.ts'
@@ -56,7 +57,7 @@ test('it answers the user in a new session each time, with Opus on a ticked logi
     expect(input?.instructions).toMatch(/^You are Vecdo Bot\. /)
   }
   expect(first?.text).toMatch(/^\(Written by Vecdo at /)
-  expect(first?.text).toMatch(/# OWNER: writes to you now\nBuild me a shop$/)
+  expect(first?.text).toMatch(/# ENGINE: this is message [0-9a-f]{8}\n\n# OWNER: writes to you now\nBuild me a shop$/)
   // What was said before comes along word for word, because the session is new.
   expect(second?.text).toMatch(/OWNER \([^)]*\): Build me a shop\nYOU: I will split it\./)
   // The chat keeps what the user wrote, not what Vecdo put in front of it.
@@ -513,6 +514,21 @@ test('after the computer slept, a standstill that the bot was told of is no new 
   await tell('Thanks')
 })
 
+test('what worked before the computer slept does not stand still for who asks before the clock is looked at again', async () => {
+  const asks = vi.spyOn(VecdoBot.prototype, 'stands')
+  const delays = { tickMs: HOUR, stuckMs: 6 * MINUTE, sleptMs: 90_000 }
+  const { plan, task, has, clock } = await setup({ delays })
+  plan.tasks.set('Wait', works)
+  await task('Wait', 'Wait here')
+  const { lastTurn } = await has('Wait', 'running')
+  // How each task stands is worked out with it (task-states.ts), whenever something changes.
+  await vi.waitFor(() => expect(asks).toHaveBeenCalled(), PATIENTLY)
+  const bot = asks.mock.contexts[0] as VecdoBot
+  asks.mockRestore()
+  clock.ahead += 3 * HOUR
+  expect(bot.stands(lastTurn.id)).toBeNull()
+})
+
 test('turned off and on again, it is told of the questions that wait, but of none twice', async () => {
   const { client, tell, task, start, asked, woken, wakesOf, get, plan, idOf } = await setup()
   const own = await task('Colors')
@@ -769,7 +785,7 @@ test('what the bot of these tests repeats of a message is no message, so a wake-
     ...{ id: randomUUID(), chatId: chat.id, accountId: idOf('Saya'), model: 'sonnet', text: 'And the footer' },
   })
   await woken(1)
-  expect(textOf(chat.events)).toContain('Heard: # OWNER: writes to you now')
+  expect(textOf(chat.events)).toMatch(/Heard: # ENGINE: this is message [0-9a-f]{8}\n\n# OWNER: writes to you now/)
   // The user is about to write, and something else happens just before.
   plan.owner = ['For them.']
   await start(id, 'Once more')

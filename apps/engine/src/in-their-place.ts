@@ -745,11 +745,11 @@ function pullsText(pulls: readonly KnownPull[]): string {
 const lower = (text: string) => `${text.charAt(0).toLowerCase()}${text.slice(1)}`
 
 const targetOf = (
-  workspace: { id: string; name: string },
+  { id: workspaceId, name, formerName = name }: { id: string; name: string; formerName?: string | undefined },
   chats: readonly { id: string; title: string }[],
 ): Target => ({
-  ids: [workspace.id, ...chats.flatMap(({ id }) => [id, id.slice(0, 8)])],
-  names: [...new Set([workspace.name, ...chats.map(({ title }) => title)])],
+  ids: [workspaceId, ...chats.flatMap(({ id }) => [id, id.slice(0, 8)])],
+  names: [...new Set([name, formerName, ...chats.map(({ title }) => title)])],
 })
 
 /** What the check cannot know of "Vecdo Bot, resume all", where the comma is missing. */

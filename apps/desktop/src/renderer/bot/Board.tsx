@@ -242,8 +242,8 @@ const isReached = ({ used, of }: Used): boolean => of !== null && used >= of
 const HOLDS = 'This brake holds it now'
 
 /**
- * How many agents have a place, each way in which their tasks stand by its mark, and how many the user allows: those that
- * only wait keep theirs too, so one number for all of them said that they work.
+ * How many agents have a place, each way in which their tasks stand by its mark, and how many the user allows: one whose
+ * tests run has one too and waits itself, so one number for all of them would say that they work.
  */
 const Agents = ({
   places,

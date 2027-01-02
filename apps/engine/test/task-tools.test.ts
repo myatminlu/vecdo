@@ -141,6 +141,29 @@ test('an agent reads the projects, tasks and accounts without asking', async () 
   expect(await client.request('decision.list', {})).toEqual([])
 })
 
+test('a task is found by the name that the user sees and by the one that it was made with, and none is taken for another', async () => {
+  const { client, project, task } = await setup()
+  const called = async (made: string, title: string) => {
+    const workspace = await client.request('workspace.create', { id: randomUUID(), projectId: project.id, name: made })
+    return (await client.request('chat.create', { id: randomUUID(), workspaceId: workspace.id, title })).id
+  }
+  const board = await called('Three designs', 'Board as columns')
+  const here = await task('Overview')
+  // The list has the name that stands in the sidebar.
+  const tasks = await here.say(tool('list_tasks'))
+  expect(tasks).toContain(`- Board as columns (id ${board})`)
+  expect(tasks).not.toContain('Three designs')
+  const reads = (which: string) => here.say(tool('read_task', { task: which }))
+  for (const name of ['board as COLUMNS', 'Three designs', board])
+    expect(await reads(name)).toContain(`Board as columns (id ${board})`)
+  // Nobody can tell which of the two is meant once another one has the name that this one had.
+  const other = await called('Later', 'Three designs')
+  expect(await reads('Three designs')).toBe(
+    `Failed: Several tasks are or were called "Three designs": ${board} "Board as columns", ${other} "Three designs". Use the id.`,
+  )
+  expect(await reads(other)).toContain(`Three designs (id ${other})`)
+})
+
 test('what an agent splits off takes the model of the settings, unless the agent names one', async () => {
   const { client, task } = await setup()
   await client.request('settings.set', { splitDefaults: { echo: { model: 'echo', effort: 'low' } } })
@@ -980,11 +1003,13 @@ test.skipIf(process.platform === 'win32' && !windowsHelper())(
     const lock = join(git('rev-parse', '--absolute-git-dir'), 'index.lock')
     writeFileSync(join(here.workspace.path, '.gitattributes'), 'slow.txt filter=slow\n')
     writeFileSync(join(here.workspace.path, 'slow.txt'), 'slow\n')
-    // git holds the lock of the index while the filter of the file runs.
-    const command = `git -c filter.slow.clean='sleep 60; cat' add slow.txt`
+    // git holds the lock of the index while the filter of the file runs, which says that its program has begun: see
+    // `slowAdd` in windows-stop.test.ts.
+    const command = `git -c filter.slow.clean='sleep 60 & echo yes > started; wait; cat' add slow.txt`
+    const isHeld = () => existsSync(lock) && existsSync(join(here.workspace.path, 'started'))
     const turn = await here.start(tool('run_outside_guard', { command, why: 'It takes long' }))
     // Windows starts PowerShell and git slowly at times on the runners of GitHub.
-    await vi.waitFor(() => expect(existsSync(lock)).toBe(true), { timeout: 60_000, interval: 50 })
+    await vi.waitFor(() => expect(isHeld()).toBe(true), { timeout: 60_000, interval: 50 })
     await client.request('turn.stop', { id: turn.id })
     await vi.waitFor(() => expect(existsSync(lock)).toBe(false), { timeout: 20_000, interval: 100 })
     // The add was stopped, not finished: a git whose filter is ended goes on without it, adds the file and takes its

@@ -1,4 +1,4 @@
-import { findStatus, type StatusSection } from '@vecdo/protocol'
+import { findStatus, type StatusSection, taskIdOf, withoutTaskLinks } from '@vecdo/protocol'
 import { type Chip, CLIP_TYPE, chipOf, clipOf, type Part, plainOf, wordOf } from '../composer/chips.ts'
 import { decodedUrl, readableUrl } from './markdown.ts'
 
@@ -75,6 +75,12 @@ const FOLLOWING = 4
 
 /** Elements whose words are not what they show, or nothing to copy. */
 const NEVER = new Set(['SCRIPT', 'STYLE', 'TEMPLATE', 'NOSCRIPT', 'SVG', 'CANVAS', 'IFRAME', 'TEXTAREA', 'SELECT'])
+/** Where a link leads. `null` for the name of a task, which opens only in Vecdo: a copy has its words alone. */
+function pageOf(link: Element): string | null {
+  const href = link.getAttribute('href')
+  return href && taskIdOf(href) ? null : href
+}
+
 const MARKS: Record<string, Mark> = {
   STRONG: 'strong',
   B: 'strong',
@@ -430,7 +436,7 @@ class Reader {
   /** An element among words: a mark, a link, a chip, a picture, a tick box, or more words. */
   #inline(element: Element, words: Words): void {
     const tag = element.tagName
-    const href = tag === 'A' ? element.getAttribute('href') : null
+    const href = tag === 'A' ? pageOf(element) : null
     const said = element.getAttribute('data-copy-text')
     if (said !== null) {
       if (!this.#hasSelectedWords(element)) return
@@ -892,9 +898,10 @@ export function statusBlocks(status: StatusSection[]): Block[] {
 
 /**
  * The Markdown of an answer as the agent wrote it, for Copy with ⌥, with where the task stands as points in Markdown
- * instead of the data of its block, which only Vecdo reads.
+ * instead of the data of its block, and tasks by their names alone: their ids only Vecdo reads.
  */
-export function markdownOf(text: string): string {
+export function markdownOf(written: string): string {
+  const text = withoutTaskLinks(written)
   const found = findStatus(text)
   if (!found || found.end === null || !found.status) return text
   const status = found.status

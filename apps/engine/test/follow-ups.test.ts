@@ -323,6 +323,15 @@ test('times are those of this computer, and a day without an hour is nine in the
   expect(timeOf('2026-12-23')).toBe(new Date(2026, 11, 23, 9).getTime())
   expect(timeOf('2026-12-23 14:30')).toBe(new Date(2026, 11, 23, 14, 30).getTime())
   expect(timeOf('2026-12-23T09:00Z')).toBe(Date.UTC(2026, 11, 23, 9))
+  // As people say it, with the hours around noon and midnight, and with the space that a clock in English writes.
+  for (const [said, ...at] of [
+    ['2026-12-23 2:30 PM', 14, 30],
+    ['2026-12-23 12:05 AM', 0, 5],
+    ['2026-12-23 12:05\u202fPM', 12, 5],
+    ['2026-12-23T9 a.m.', 9, 0],
+  ] as const)
+    expect([said, timeOf(said)]).toEqual([said, new Date(2026, 11, 23, ...at).getTime()])
+  for (const said of ['2026-12-23 14:30 PM', '2026-12-23 0:30 AM', '2026-12-23 PM']) expect(timeOf(said)).toBeNull()
   expect(timeOf('next week')).toBeNull()
   expect(timeOf('2026-13-45')).toBeNull()
 })

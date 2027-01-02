@@ -19,6 +19,7 @@ import {
   type VoiceHere,
   type Workspace,
   whatIsLeft,
+  withoutTaskLinks,
 } from '@vecdo/protocol'
 import type { Authority } from './authority.ts'
 import type { Decisions } from './decisions.ts'
@@ -27,7 +28,7 @@ import { withoutSecrets } from './masking.ts'
 import { conversation } from './reports.ts'
 import type { Runner } from './runner.ts'
 import type { Store } from './store.ts'
-import { inLine, shortId, withoutUnseen } from './vecdo-bot-lines.ts'
+import { inLine, newName, shortId, withoutUnseen } from './vecdo-bot-lines.ts'
 import { untrusted } from './vecdo-bot-words.ts'
 import type { Workspaces } from './workspaces.ts'
 
@@ -221,7 +222,7 @@ export class VoiceTools {
       .filter((turn) => turn.chatId === chat.id)
       .slice(-6)
       .map((turn) => ({ turn, who: turn.model, events: this.#store.readTurn(turn.id), commits: [] }))
-    const said = withoutSecrets(conversation(this.#store.quoted(chat.id, done)))
+    const said = withoutTaskLinks(withoutSecrets(conversation(this.#store.quoted(chat.id, done))))
     const question = this.#question(chat.id)
     const options = question?.options.map(({ label }) => `"${label}"`).join(', ')
     const words = [
@@ -238,9 +239,8 @@ export class VoiceTools {
   #newTask(args: Record<string, unknown>, here: VoiceHere): VoicePlan {
     const words = wordsIn(args, 'words')
     const project = this.#project(textIn(args, 'project'), here)
-    const name = clean((textIn(args, 'name') || words).split('\n')[0] ?? '')
-      .slice(0, NAME_LETTERS)
-      .trim()
+    const given = textIn(args, 'name')
+    const name = newName(clean((given || words).split('\n')[0] ?? ''), NAME_LETTERS)
     const begins = () => {
       if (this.#store.held()) {
         throw new VoiceRefused(`Everything is paused. Nothing new starts before a click on "${RESUME_ALL}".`)
@@ -262,7 +262,9 @@ export class VoiceTools {
         try {
           // To make it takes a while, in which the user may have paused everything.
           const { turn } = begins()
-          const chat = this.#store.createChat({ id: randomUUID(), workspaceId: workspace.id, title: name })
+          // The user saw it start with this name, so its agent gives it no other one.
+          const named = { id: randomUUID(), workspaceId: workspace.id, title: name }
+          const chat = this.#store.createChat(named, null, given !== '')
           if (outside) this.#gate.spreads(outside, chat.id)
           this.#runner.start({ ...turn, chatId: chat.id }, 'voice')
         } catch (error) {

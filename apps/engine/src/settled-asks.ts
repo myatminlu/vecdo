@@ -1,4 +1,4 @@
-import { type Ask, atTime } from '@vecdo/protocol'
+import { type Ask, atTime, type DeciderItem, type DeciderRun, isSettled, type PullOver } from '@vecdo/protocol'
 import { type AsksLeft, asksLeft, noteSettled, standing, wordsOf } from './asks.ts'
 import type { GitHub } from './github.ts'
 import type { KnownPull, Store } from './store.ts'
@@ -17,6 +17,9 @@ import { nameOf } from './vecdo-bot-pulls.ts'
 
 /** How many pull requests GitHub is asked for in one look, beside those that the engine knows already. */
 const MOST_ASKED = 10
+/** The newest runs of the Decider that are looked at, and how old one may be. */
+const MOST_CARDS = 300
+const CARDS_MS = 60 * 24 * 60 * 60_000
 
 const listed = (words: string): string[] => words.trim().split(/\s+/)
 
@@ -228,15 +231,44 @@ export interface AskedFor {
   into: ReadonlySet<'main' | 'dev'>
 }
 
+/** A question of a task, with the pull request that its agent names for it. */
+type Asked = Pick<Ask, 'text' | 'options'> & Partial<Pick<Ask, 'signIn' | 'pull'>>
+
+/** What a repository is called on GitHub without its owner. */
+const nameIn = (repository: string): string => repository.slice(repository.indexOf('/') + 1)
+
+/** Into which branches a text says that something goes. */
+const intoOf = (text: string): AskedFor['into'] =>
+  new Set([...text.matchAll(INTO)].map(([, one, other]) => (one || other ? 'main' : 'dev')))
+
+/**
+ * The pull request that a question names in a field of its own as all that it asks about (`pull` of its point). No words
+ * are read for that, so it may say besides what its pull request brings. Its words only ever keep it: with another branch
+ * than the one into which that went, or with what comes after a merge, like a release, it is read as any other.
+ */
+function pullNamed({ text, options, pull }: Asked, repositories: readonly string[]): AskedFor | null {
+  if (!pull) return null
+  const sign = pull.lastIndexOf('#')
+  const number = Number(pull.slice(sign + 1))
+  const where = pull.slice(0, Math.max(sign, 0)).toLowerCase()
+  const repo = repositories.find((one) => [one, nameIn(one)].some((name) => name.toLowerCase() === where)) ?? null
+  if ((where && !repo) || !Number.isSafeInteger(number) || number <= 0) return null
+  const words = [text, ...options].map(oneForm)
+  if (words.some((one) => MORE.test(one))) return null
+  return { pulls: [{ number, repo }], isNamed: true, into: intoOf(words.join('\n')) }
+}
+
 /**
  * The pull requests of the repositories of a task, when all that a question asks is whether they go in. `null`: it asks
  * something else, or it cannot be told.
  */
 export function pullsAskedFor(
-  { text, options, signIn }: Pick<Ask, 'text' | 'options'> & Partial<Pick<Ask, 'signIn'>>,
+  { text, options, signIn, pull }: Asked,
   repositories: readonly string[],
 ): AskedFor | null {
   if (signIn) return null
+  const itself = pullNamed({ text, options, ...(pull ? { pull } : {}) }, repositories)
+  if (itself) return itself
   const places = new Map<number, Set<string>>()
   const elsewhere = { is: false }
   const at = (which: string, number: string) => {
@@ -286,7 +318,7 @@ export function pullsAskedFor(
   return {
     pulls: [...new Set(numbers)].map((number) => ({ number, repo: [...(places.get(number) ?? [])][0] ?? null })),
     isNamed: named.length > 0,
-    into: new Set([...asked.matchAll(INTO)].map(([, one, other]) => (one || other ? 'main' : 'dev'))),
+    into: intoOf(asked),
   }
 }
 
@@ -353,22 +385,58 @@ export class SettledAsks {
   async #round(now: number): Promise<void> {
     const log = standing(this.#store, now)
     const room = { left: MOST_ASKED }
+    const cards = this.#cardsOfDecider(now)
     for (const chat of this.#store.listChats()) {
       const workspace = this.#store.findWorkspace(chat.workspaceId)
-      const left = workspace?.archivedAt === null ? asksLeft(this.#store, chat, log) : null
-      if (!chat.lastTurn || !workspace || !left) continue
+      if (workspace?.archivedAt !== null || !chat.lastTurn) continue
+      const left = asksLeft(this.#store, chat, log)
+      const runs = cards.get(chat.id) ?? []
+      if (!left && runs.length === 0) continue
       const repositories = await this.#repositoriesOf(workspace.id).catch(() => [])
       if (this.#closed) return
       if (repositories.length === 0) continue
-      const since = this.#store.findTurn(left.turnId ?? chat.lastTurn.id)?.createdAt ?? now
-      const asking = { workspaceId: workspace.id, repositories, since, at: left.at }
-      for (const ask of left.asks) {
+      const isOver = async (ask: Asked, turnId: string | null, at: number) => {
+        const since = this.#store.findTurn(turnId ?? chat.lastTurn?.id ?? '')?.createdAt ?? now
         const asked = pullsAskedFor(ask, repositories)
-        const over = asked && (await this.#allOver(asked, asking, room))
+        return asked && (await this.#allOver(asked, { workspaceId: workspace.id, repositories, since, at }, room))
+      }
+      for (const ask of left?.asks ?? []) {
+        const over = await isOver(ask, left?.turnId ?? null, left?.at ?? now)
         if (this.#closed) return
-        if (over) this.#settle(chat.id, left, ask, over, now)
+        if (over && left) this.#settle(chat.id, left, ask, over, now)
+      }
+      for (const run of runs) {
+        for (const [n, item] of (run.items ?? []).entries()) {
+          if (!waitsFor(item)) continue
+          const { pull } = item
+          const options = (item.options ?? []).map(({ label }) => label)
+          const ask = { text: item.point ?? item.ask, options, ...(pull ? { pull } : {}) }
+          const over = await isOver(ask, run.turnId, run.decidedAt ?? run.createdAt)
+          if (this.#closed) return
+          if (over) this.#settleCard(chat.id, run.id, n, ask, over, now)
+        }
       }
     }
+  }
+
+  /**
+   * What the Decider left to the user at the end of turns and nobody answered, by the chats: its cards stay open in the
+   * chat also when the last answer there asks something else by now, or nothing.
+   */
+  #cardsOfDecider(now: number): Map<string, DeciderRun[]> {
+    const cards = new Map<string, DeciderRun[]>()
+    for (const run of this.#store.listDeciderRuns({ limit: MOST_CARDS })) {
+      const at = run.decidedAt ?? run.createdAt
+      if (run.kind !== 'next' || now - at > CARDS_MS || !run.items?.some(waitsFor)) continue
+      if (this.#isAnswered(run.chatId, at)) continue
+      cards.set(run.chatId, [...(cards.get(run.chatId) ?? []), run])
+    }
+    return cards
+  }
+
+  /** Whether the user wrote in a chat since then, themselves or to Vecdo Bot, which passed it on: that closes its cards. */
+  #isAnswered(chatId: string, since: number): boolean {
+    return this.#store.userWroteSince(chatId, since) || this.#store.passedOn(chatId, since).length > 0
   }
 
   /** These pull requests, when all of them are over. `null`: one is open, or GitHub does not say it. */
@@ -432,13 +500,44 @@ export class SettledAsks {
     if (!chat?.lastTurn || !still || still.turnId !== turnId) return
     const words = wordsOf(ask)
     if (!still.asks.some((one) => wordsOf(one) === words)) return
-    const each = over.map(({ name, state, at }) => {
-      return `${name} was ${state === 'merged' ? 'merged' : 'closed without being merged'} ${atTime(at, now)}`
-    })
-    const why = `${each.join(', and ')}, so this does not wait for you any more:`
+    const why = whyOver(over, now)
     noteSettled(this.#store, chat.id, [ask], why, now)
-    this.#store.settles(chat.lastTurn, why, [words])
+    this.#store.settles(chat.lastTurn, why, [words], over.map(asOver))
   }
+
+  /** The same of one thing in a card of the Decider. The history says it once, also where the last answer asked it too. */
+  #settleCard(
+    chatId: string,
+    runId: string,
+    n: number,
+    ask: Pick<Ask, 'text' | 'options'>,
+    over: readonly Over[],
+    now: number,
+  ): void {
+    const { lastTurn } = this.#store.findChat(chatId) ?? {}
+    const { items, decidedAt, createdAt, turnId } = this.#store.getDeciderRun(runId)
+    const item = items?.[n]
+    if (!lastTurn || !item || !waitsFor(item) || this.#isAnswered(chatId, decidedAt ?? createdAt)) return
+    this.#store.changeDeciderRun(runId, {
+      items: (items ?? []).map((one, at) => (at === n ? { ...one, over: true as const } : one)),
+    })
+    const isSaid = [lastTurn.id, turnId]
+      .flatMap((id) => this.#store.settledIn(id))
+      .some(({ text }) => isSettled([text], { what: ask.text, options: ask.options.map((label) => ({ label })) }))
+    if (!isSaid) this.#store.settles(lastTurn, whyOver(over, now), [wordsOf(ask)], over.map(asOver))
+  }
+}
+
+/** Whether a thing that the Decider left to the user still waits for them. */
+const waitsFor = ({ leftToUser, user, over }: DeciderItem): boolean => leftToUser !== null && user === null && !over
+
+const asOver = ({ name, state, at }: Over): PullOver => ({ name, state, at })
+
+const whyOver = (over: readonly Over[], now: number): string => {
+  const each = over.map(({ name, state, at }) => {
+    return `${name} was ${state === 'merged' ? 'merged' : 'closed without being merged'} ${atTime(at, now)}`
+  })
+  return `${each.join(', and ')}, so this does not wait for you any more:`
 }
 
 /** When GitHub says that it ended, or else when Vecdo saw that first. `null`: it is open. */

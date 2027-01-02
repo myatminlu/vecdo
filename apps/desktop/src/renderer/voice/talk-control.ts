@@ -1,6 +1,7 @@
 import type { EngineClient } from '@vecdo/client'
 import type { Params, VoiceAction, VoiceEvent, VoiceHere } from '@vecdo/protocol'
 import type { VoiceBridge } from '../../shared/voice.ts'
+import { isInFront } from '../parts/pane.ts'
 import type { OpenMicrophone } from './microphone.ts'
 import { type Problem, type Trouble, talkProblemOf } from './plan.ts'
 import type { OpenPlayer, Player } from './player.ts'
@@ -143,7 +144,8 @@ export class TalkControl {
   /** Looks again where it can show, like after a panel went over the chat. */
   look(): void {
     const seen = this.#places.filter(onScreen)
-    const place = seen.find((one) => one === this.#chosen) ?? seen.at(-1) ?? null
+    const inFront = seen.findLast((one) => isInFront(one.element()))
+    const place = seen.find((one) => one === this.#chosen) ?? inFront ?? seen.at(-1) ?? null
     if (place !== this.#state.place) this.#set({ place })
   }
 

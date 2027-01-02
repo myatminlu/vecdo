@@ -253,7 +253,8 @@ function login(label: string, full: [string | null, number | null][] = [], famil
 const used = (account: Account, model: string, at = 1) => ({ accountId: account.id, model, effort: null, at })
 
 test('for now a new task starts as the card says, also on the same login, and until the last of its limits', () => {
-  const day = (days: number) => new Date(Date.now() + days * DAY).toLocaleDateString('sv')
+  const day = (days: number) =>
+    new Date(Date.now() + days * DAY).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
   const saya = login('Saya', [
     ['opus', 2],
     ['opus', 5],
@@ -266,7 +267,7 @@ test('for now a new task starts as the card says, also on the same login, and un
   expect(row?.label).toBe('For now')
   expect(row?.will).toMatch(
     new RegExp(
-      `^With this, new tasks start with Sonnet 5\\.5 at first, because Saya \\(Claude\\) has nothing left for Opus 5\\.5 until ${day(5)} `,
+      `^With this, new tasks start with Sonnet 5\\.5 at first, because Saya \\(Claude\\) has nothing left for Opus 5\\.5 until ${day(5)}, \\d+:\\d\\d\\s[AP]M$`,
     ),
   )
   // A limit that does not say when it resets is told without a time.

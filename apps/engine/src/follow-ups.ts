@@ -17,6 +17,7 @@ import { isDue, WAITS_FOR_THEM } from './enough-words.ts'
 import { dueFollowUp } from './instructions.ts'
 import type { Runner } from './runner.ts'
 import type { Store } from './store.ts'
+import { in24Hours } from './vecdo-bot-lines.ts'
 import { closedKeyIn, goesOnWith, isFull, keptFrom, ofBot } from './vecdo-bot-rules.ts'
 import type { Workspaces } from './workspaces.ts'
 
@@ -274,9 +275,9 @@ export class FollowUps {
   }
 }
 
-/** A time of this computer as agents write it, like "2026-12-23", "2026-12-23 09:00" or with its zone. */
+/** A time of this computer as agents write it, like "2026-12-23", "2026-12-23 09:00", "2026-12-23 9:00 AM" or with its zone. */
 export function timeOf(when: string): number | null {
-  const given = when.trim().replace(/^(\d{4}-\d{2}-\d{2}) (?=\d)/, '$1T')
+  const given = in24Hours(when.trim()).replace(/^(\d{4}-\d{2}-\d{2}) (?=\d)/, '$1T')
   if (!/^\d{4}-\d{2}-\d{2}(T.+)?$/.test(given)) return null
   const at = new Date(given.includes('T') ? given : `${given}T09:00`).getTime()
   return Number.isNaN(at) ? null : at

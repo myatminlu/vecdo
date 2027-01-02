@@ -5,7 +5,7 @@ import { AccessibilityInfo, View } from 'react-native'
 import { useStopAll } from '@/data/act'
 import { BOT, moveUnsent } from '@/data/drafts'
 import { useSource, useWorld } from '@/data/source'
-import { countsOf, isAllStopped } from '@/data/views'
+import { countsOf, isAllStopped, saidLast } from '@/data/views'
 import type { World } from '@/data/world'
 import { BAR } from '@/look/bar-icons'
 import { inBar, useLook } from '@/look/look'
@@ -69,7 +69,7 @@ export function BotPage({ about }: { about?: string }) {
   const task = tasks.find(({ id }) => id === asksAbout)
   const place = task ? `about-${task.id}` : BOT
   const here = computer.is === 'here'
-  const { moves, below, toEnd, stayAtEnd } = useStaysAtEnd()
+  const { moves, below, toEnd, stayAtEnd } = useStaysAtEnd(saidLast(items))
   useGoesWithTab()
   const now = Date.now()
   const [mood, stands, why] = standing(world, t, now)

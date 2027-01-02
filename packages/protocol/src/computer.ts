@@ -2,8 +2,20 @@ import { z } from 'zod'
 
 // How the computer is that the engine runs on, as the owner asked on 2026-12-23: for the board of Vecdo Bot with its tab
 // Computer, and for Vecdo Bot itself. The engine measures it (`computer.ts` there), only by reading, and only while
-// somebody looks. Of a program it says the name, never the words it was started with, which may have a password in them.
-// What a system does not say is `null`, which is never the same as nothing.
+// somebody looks or something waits until there is room for it. Of a program it says the name, never the words it was
+// started with, which may have a password in them. What a system does not say is `null`, which is never the same as
+// nothing.
+
+/** What was measured at one moment, for the charts of the tab Computer. */
+export const ComputerMoment = z.object({
+  at: z.int(),
+  /** Percent of all processors together: what programs did themselves, and what the system did for them. */
+  user: z.number().min(0).max(100),
+  system: z.number().min(0).max(100),
+  memory: z.number().min(0).nullable(),
+  graphics: z.number().min(0).max(100).nullable(),
+})
+export type ComputerMoment = z.infer<typeof ComputerMoment>
 
 /** How it is now, which takes about a second to measure. All sizes are bytes. */
 export const ComputerNow = z.object({
@@ -13,6 +25,10 @@ export const ComputerNow = z.object({
     cores: z.int().min(1),
     /** Percent of all processors together. */
     busy: z.number().min(0).max(100),
+    /** What of it programs did themselves. The rest the system did for them. Older engines do not say it. */
+    user: z.number().min(0).max(100).optional(),
+    /** What their maker calls them, like "Apple M5 Pro", where the system says it. */
+    name: z.string().optional(),
     /** How many programs ran or waited for a processor in the last minute. Windows does not count them. */
     load: z.number().min(0).nullable(),
   }),
@@ -29,6 +45,13 @@ export const ComputerNow = z.object({
   disk: z.object({ total: z.number().min(0), free: z.number().min(0) }).nullable(),
   /** `high` and `critical`: the system slows the processors down because of it. `celsius`: where the system says it. */
   heat: z.object({ level: z.enum(['normal', 'warm', 'high', 'critical']), celsius: z.number().nullable() }).nullable(),
+  /** Percent of the graphics processor. Older engines say it only with all of it (`ComputerLook`). */
+  graphics: z.number().min(0).max(100).nullable().optional(),
+  /**
+   * What was measured in the last ten minutes, also just now, the oldest first. It has gaps, because nothing is measured
+   * while nobody asks. Older engines do not say it.
+   */
+  history: z.array(ComputerMoment).optional(),
 })
 export type ComputerNow = z.infer<typeof ComputerNow>
 
@@ -54,19 +77,38 @@ export type ComputerTask = z.infer<typeof ComputerTask>
 export const ComputerApp = ComputerUse.extend({ name: z.string() })
 export type ComputerApp = z.infer<typeof ComputerApp>
 
-/** Programs that still run in the folders of a task although no agent works there and nothing that runs started them. */
-export const ComputerLeft = ComputerTask.extend({
-  /** When the oldest of them started. */
-  since: z.int(),
+/**
+ * Something that the work of a task left running, like a server: what it is called, its ports, and whether it was stopped.
+ * `ended: false`: it still runs, because it did not end, or because Vecdo left it.
+ */
+export const LeftProgram = z.object({
+  name: z.string(),
+  ports: z.array(z.int()),
+  ended: z.boolean(),
+  /**
+   * By this the engine knows it for as long as it runs (`leftRunning.stop`): `program`, `container` or `simulator`, what
+   * the system calls it, and when it began, which another look may say a little differently (`isSameLeft`). What belongs
+   * together has the same.
+   */
+  id: z.string().optional(),
+  /** Its data may be gone once it stops. */
+  loses: z.boolean().optional(),
+  /** The user stopped it, and not Vecdo by itself. */
+  byUser: z.boolean().optional(),
 })
-export type ComputerLeft = z.infer<typeof ComputerLeft>
+export type LeftProgram = z.infer<typeof LeftProgram>
 
 /**
- * Something that the work of a task left running, like a server: what it is called, its ports, and whether Vecdo stopped
- * it. `ended: false`: it still runs, because it did not end, or because Vecdo left it.
+ * What still runs of a task although no agent works there and nothing that runs started it: programs in its folders, and
+ * what it surely started, wherever that works. Of one that left only containers or simulators no program is counted.
  */
-export const LeftProgram = z.object({ name: z.string(), ports: z.array(z.int()), ended: z.boolean() })
-export type LeftProgram = z.infer<typeof LeftProgram>
+export const ComputerLeft = ComputerTask.extend({
+  /** When the oldest of it started. */
+  since: z.int(),
+  /** What of it that task surely started, which the user can stop here. Older engines do not say it. */
+  own: z.array(LeftProgram).optional(),
+})
+export type ComputerLeft = z.infer<typeof ComputerLeft>
 
 /** The task that started something, `null` where nobody says it. */
 const StartedBy = z.object({ workspaceId: z.uuid(), name: z.string() }).nullable()
@@ -93,10 +135,17 @@ export const ComputerLook = ComputerNow.extend({
   battery: z.object({ percent: z.number().min(0).max(100), plugged: z.boolean() }).nullable(),
   /** Whether the internet is there. */
   online: z.boolean().nullable(),
-  /** Percent of the graphics processor. */
   graphics: z.number().min(0).max(100).nullable(),
   tasks: z.array(ComputerTask).nullable(),
   apps: z.array(ComputerApp).nullable(),
+  /**
+   * What all programs of tasks hold of the memory, and what all others do, those of Docker too. Together that may be more
+   * than what is used, because programs share some of it. Older engines do not say it.
+   */
+  holds: z
+    .object({ tasks: z.number().min(0).nullable(), others: z.number().min(0) })
+    .nullable()
+    .optional(),
   left: z.array(ComputerLeft).nullable(),
   simulators: z.array(ComputerSimulator).nullable(),
   /** The Docker of this computer: the containers that run in it, and what it takes for them. */

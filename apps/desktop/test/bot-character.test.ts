@@ -287,9 +287,9 @@ function sitting() {
   const root = createRoot(holder)
   const unmount = () => act(() => root.unmount())
   unmounts.push(unmount, () => holder.remove())
-  const show = (hides: boolean) => {
+  const show = (hides: boolean, middle = false) => {
     const children = createElement(Character, { mood: 'quiet', size: 52, playful: true })
-    act(() => root.render(createElement(Perch, { hides, children })))
+    act(() => root.render(createElement(Perch, { hides, middle, children })))
   }
   show(false)
   const button = holder.querySelector('button') as HTMLButtonElement
@@ -341,6 +341,20 @@ test('on the message box it is dragged to either side and stays there, and a dra
   localStorage.setItem('vecdo.botPlace', 'x')
   again.unmount()
   expect(sitting().place()).toBe('1')
+})
+
+test('on the message box it gives way to a button in the middle, and only where it would sit under that', () => {
+  const { seat, show, drag, place } = sitting()
+  show(false, true)
+  expect([place(), seat.dataset.hides]).toEqual(['1', undefined])
+  // While the user drags it they see it all the same.
+  expect(drag(-100)).toBe('true')
+  expect([place(), seat.dataset.hides]).toEqual(['0.5', 'true'])
+  show(false)
+  expect(seat.dataset.hides).toBeUndefined()
+  show(false, true)
+  drag(-60)
+  expect([place(), seat.dataset.hides]).toEqual(['0.2', undefined])
 })
 
 test('a task that starts sends a light off, once', () => {

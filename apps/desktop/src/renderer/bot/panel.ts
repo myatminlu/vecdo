@@ -1,4 +1,5 @@
 import type { AttachmentTab, Pages, PageTab } from '../panel/pages.ts'
+import { PANEL_LEAST } from '../panel/tools.ts'
 import { shownAfter } from '../parts/closing.ts'
 import type { ShownPage } from '../task/shown.ts'
 
@@ -45,5 +46,8 @@ export function closeTabs(pages: BotPages, gone: readonly string[], at: string |
   return { list: pages.list.filter(({ name }) => !closed.has(name)), shown: next === TASKS ? null : next, arriving }
 }
 
-/** As wide as all tasks beside the chat are, by the width of the page: enough for a title, and never more than the chat. */
-export const listWidth = (page: number): number => Math.round(Math.min(380, Math.max(264, page * 0.34)))
+/**
+ * As wide as all tasks beside the chat are at first, by the width of the page: enough for a title, and never more than the
+ * chat. The computer is as wide.
+ */
+export const listWidth = (page: number): number => Math.round(Math.min(380, Math.max(PANEL_LEAST, page * 0.34)))

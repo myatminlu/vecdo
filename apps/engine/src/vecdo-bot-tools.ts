@@ -48,10 +48,10 @@ import { FOR_BOT, type StatesOf, standsFor, stoodOf } from './stands-words.ts'
 import type { Found, KeyCame, KnownPull, OwnerWords, Store } from './store.ts'
 import type { TaskTools } from './task-tools.ts'
 import { BotRefused, type VecdoBot } from './vecdo-bot.ts'
-import { clock } from './vecdo-bot-board.ts'
+import { clock, personTime } from './vecdo-bot-board.ts'
 import { computerText } from './vecdo-bot-computer.ts'
 import { handedOn } from './vecdo-bot-files.ts'
-import { count, inLine, shortId, upperFirst } from './vecdo-bot-lines.ts'
+import { asName, count, inLine, newName, shortId, upperFirst } from './vecdo-bot-lines.ts'
 import { alike, automationNamed, loginNamed, projectNamed } from './vecdo-bot-named.ts'
 import { afterOwner, ownersWords } from './vecdo-bot-owner.ts'
 import {
@@ -118,6 +118,8 @@ interface Plan {
   model: string
   effort: Effort | null
   name: string
+  /** The bot gave it this name and tells the owner of it by that, so its own agent gives it no other one. */
+  isNamed: boolean
   task: string
   given: ReturnType<typeof handedOn>
   main: Main | null
@@ -261,7 +263,10 @@ export class BotTools {
       case 'what_vecdo_can':
         return this.#app.list(text('find'))
       case 'look_in_vecdo': {
-        const asked = { request: text('request'), params: args.params, fields: listed(args.fields), find: text('find') }
+        const asked = {
+          ...{ request: text('request'), params: args.params, fields: listed(args.fields), find: text('find') },
+          from: Math.max(0, Math.trunc(Number(args.from)) || 0),
+        }
         return asContent(await this.#app.look(caller.turn, asked, (which) => this.#task(which)))
       }
       case 'do_in_vecdo':
@@ -462,8 +467,9 @@ export class BotTools {
       await this.#bot.freshen()
       const { account, model, named, byItself } = this.#loginFor(asked.login, asked.model)
       const effort = this.#effortFor(asked.effort, account, model, asked.model !== '')
-      const name = (asked.name || asked.task.split('\n')[0] || '').slice(0, 60).trim()
-      const parts = { project, account, model, effort, name, task, given, main, goesOn, passes }
+      const name = newName(asked.name || asked.task)
+      const isNamed = asked.name.trim() !== ''
+      const parts = { project, account, model, effort, name, isNamed, task, given, main, goesOn, passes }
       let begun = false
       const begin = (came: KeyCame) => {
         begun = true
@@ -489,7 +495,7 @@ export class BotTools {
   }
 
   async #beginTask(turn: Turn, plan: Plan, from: string): Promise<string> {
-    const { project, account, came, model, effort, name, task, given, main, goesOn, passes } = plan
+    const { project, account, came, model, effort, name, isNamed, task, given, main, goesOn, passes } = plan
     const { chatId: botId } = this.#store.getBot()
     const create = methods['workspace.create'].params.safeParse({
       ...{ id: randomUUID(), projectId: project.id, name, from: from || null },
@@ -497,7 +503,7 @@ export class BotTools {
     })
     if (!create.success) throw new BotRefused(`This does not work as a task: ${create.error.issues[0]?.message}`)
     const workspace = await this.#workspaces.create(create.data)
-    const chat = this.#store.createChat({ id: randomUUID(), workspaceId: workspace.id, title: name })
+    const chat = this.#store.createChat({ id: randomUUID(), workspaceId: workspace.id, title: name }, null, isNamed)
     try {
       // The owner may have pressed Stop while the folder was made, or taken the main chat back: then it would be a task
       // of theirs, which the bot never starts.
@@ -573,7 +579,7 @@ export class BotTools {
     if (step) return { with: `the step "${inLine(step, 100)}"` }
     const said = messageWith(this.#store, turn.chatId, which, this.#now(), (one) => this.#isTheirsStill(turn, one))
     if (said) {
-      const at = `${said.onPhone ? 'your phone on ' : ''}${clock(said.at)}`
+      const at = `${said.onPhone ? 'your phone on ' : ''}${personTime(said.at)}`
       return { with: `what you wrote on ${at}: "${inLine(which, 100)}"`, words: said.passes ?? undefined }
     }
     const all = this.#everyTask()
@@ -723,7 +729,7 @@ export class BotTools {
     if (drop) {
       const gone = waits.drop(drop)
       if (!gone) throw new BotRefused(`You wait for nothing with the id ${inLine(drop, 40)}.`)
-      this.#bot.noteAction('wait', `Does not wait any more for this: ${waitWords(gone.for)}.`)
+      this.#bot.noteAction('wait', `Does not wait any more for this: ${waitWords(gone.for, personTime)}.`)
       this.#bot.changed()
       return 'You do not wait for that any more.'
     }
@@ -748,7 +754,7 @@ export class BotTools {
     })
     if ('already' in added) return `${added.already}, so there is nothing to wait for. Go on with it now.`
     const { id, for: what } = added.wait
-    this.#bot.noteAction('wait', `Waits for this: ${waitWords(what)}. Then: ${why}`)
+    this.#bot.noteAction('wait', `Waits for this: ${waitWords(what, personTime)}. Then: ${why}`)
     this.#bot.changed()
     const seen = step ? ` The owner sees at "${inLine(step.text, 80)}" that it waits for this.` : ''
     return `Kept as [${id}]. Vecdo wakes you once when it happens: ${waitWords(what)}. So take it out of what you look at until then.${seen}`
@@ -882,7 +888,7 @@ export class BotTools {
       ...projects.map(({ name }) => `the whole project "${inLine(name, 80)}"`),
       ...tasks.map(({ name }) => `"${inLine(name, 80)}"`),
     ].join(', ')
-    const ends = long ? 'for at most seven days' : `until ${until === null ? 'you take it back' : clock(until)}`
+    const ends = long ? 'for at most seven days' : `until ${until === null ? 'you take it back' : personTime(until)}`
     this.#store.append(turn, {
       type: 'lead.asked',
       ...{ workspaceIds: tasks.map(({ id }) => id), projectIds: projects.map(({ id }) => id), until },
@@ -892,7 +898,7 @@ export class BotTools {
       ? 'It asks them how long, because seven days are the most, or until they take it back.'
       : until === null
         ? 'It says until they take it back, because you gave no time, and they can choose another one there.'
-        : `It says until ${clock(until)}, and they can choose another time there.`
+        : `It says until ${personTime(until)}, and they can choose another time there.`
     return [
       `The owner sees a card for ${what}. ${says} You do not lead them yet: you are woken when they hand them over.`,
       ...led,
@@ -923,7 +929,7 @@ export class BotTools {
     if (handed !== null)
       return `The owner handed you everything until ${clock(till)}, and is not asked meanwhile.${until === null ? ' They said no time, so it is a day.' : ''} Say so in a sentence, and that "Take everything back" ends it, beside this chat under "Vecdo Bot" or in Settings › Vecdo Bot.`
     this.#afterOwner(turn, 'lead.asked')
-    const ends = until === null ? '' : long ? ', for at most seven days' : ` until ${clock(until)}`
+    const ends = until === null ? '' : long ? ', for at most seven days' : ` until ${personTime(until)}`
     this.#store.append(turn, {
       type: 'lead.asked',
       ...{ workspaceIds: [], projectIds: [], until, everything: true },
@@ -933,7 +939,7 @@ export class BotTools {
       ? 'It asks them how long, because seven days are the most, or until they take it back.'
       : until === null
         ? 'It says 24 hours, because you gave no time, and only they can choose another one there, like until they take it back.'
-        : `It says until ${clock(until)}, and they can choose another time there.`
+        : `It says until ${personTime(until)}, and they can choose another time there.`
     return `The owner sees a card to hand you everything and not to be asked meanwhile. ${says} Nothing has changed yet: they are asked as before, and you are woken when they hand it over. Say in a sentence that the card is there, and until when it says.`
   }
 
@@ -1005,7 +1011,7 @@ export class BotTools {
     this.#store.append(turn, {
       type: 'lend.asked',
       accountId: account.id,
-      text: `Let Vecdo Bot use what is kept for you on ${name} until ${clock(offer.until)}? Nothing is lent until you press the button in the app.`,
+      text: `Let Vecdo Bot use what is kept for you on ${name} until ${personTime(offer.until)}? Nothing is lent until you press the button in the app.`,
     })
     return `The owner sees a card for ${name}. You may not use it yet: you are woken when they lend it. Say in a sentence that the card is there.`
   }
@@ -1523,18 +1529,20 @@ export class BotTools {
     return 'The owner sees it on the card of the question, and answers it themselves.'
   }
 
-  /** By the start of its id, as on the board, or its name. Never the chat of the bot itself. */
+  /**
+   * By the start of its id, as on the board, or its name, also by the one that it was made with. Of two with the same one
+   * none is taken for the other. Never the chat of the bot itself.
+   */
   #task(which: string, all = this.#everyTask()): Task {
     const wanted = alike(which)
     if (!wanted) throw new BotRefused('Say which task: its id as on the board, or its name.')
     const byId = /^[0-9a-f-]{8,}$/.test(wanted) ? all.filter(({ chat }) => chat.id.startsWith(wanted)) : []
-    const named = all.filter(({ workspace }) => alike(workspace.name) === wanted)
+    const named = all.filter((task) => isCalled(task, which))
     const found = byId.length > 0 ? byId : named
     if (found.length === 1 && found[0]) return found[0]
     if (found.length === 0) throw new BotRefused(`There is no task "${which}". The board and list_tasks show them.`)
-    throw new BotRefused(
-      `Several tasks are called "${which}": ${found.map(({ chat }) => shortId(chat.id)).join(', ')}. Use the id.`,
-    )
+    const each = found.map(({ chat, workspace }) => `${shortId(chat.id)} "${inLine(workspace.name, 80)}"`)
+    throw new BotRefused(`Several tasks are or were called "${which}": ${each.join(', ')}. Use the id.`)
   }
 
   /** All of them, read once for several names. */
@@ -1563,9 +1571,13 @@ export class BotTools {
   }
 }
 
+/** Whether a task has this name, or had it when it was made. */
+const isCalled = ({ workspace: { name, formerName = name } }: Task, which: string): boolean =>
+  [name, formerName].some((one) => alike(one) === alike(asName(which)))
+
 /** Whether a task is the one with this id, or the beginning of it, or with this name. */
-const isIt = ({ chat, workspace }: Task, which: string): boolean =>
-  (/^[0-9a-f-]{8,}$/i.test(which) && chat.id.startsWith(which.toLowerCase())) || alike(workspace.name) === alike(which)
+const isIt = (task: Task, which: string): boolean =>
+  (/^[0-9a-f-]{8,}$/i.test(which) && task.chat.id.startsWith(which.toLowerCase())) || isCalled(task, which)
 
 const notLed = (name: string) =>
   new BotRefused(

@@ -285,7 +285,7 @@ test('the filters work with the projects and with Unread only, in every grouping
         ...titles(tasks),
       ]),
       flat: taskGroups(left, { ...view, group: 'none' }).flatMap(({ tasks }) => titles(tasks)),
-      unread: titles(unreadTasksOf(left, null, view.projects, view)),
+      unread: titles(unreadTasksOf(left, [], view.projects, view)),
     }
   }
   // By account: a project that has none of its tasks is left out.
@@ -441,6 +441,7 @@ async function drawn(projects: Project[], accounts: Account[], tasks: Task[], pa
         pause,
         onMarkAllRead: (tasks: readonly Task[]) => void read.push(tasks),
         onRoute: (to: Route) => void went.push(to),
+        onOpenBeside: () => {},
         onSelect: select,
         onAddProject: () => {},
         onSearch: () => {},

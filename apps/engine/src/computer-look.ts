@@ -63,8 +63,11 @@ export interface Container {
 /** How the engine sees this computer, which the tests replace. */
 export interface ComputerEyes {
   system: ComputerNow['system']
-  /** What all processors have done since the computer started, in any unit: two of them say how busy it was between. */
-  worked(): { idle: number; total: number; cores: number; load: number | null }
+  /**
+   * What all processors have done since the computer started, in any unit: two of them say how busy it was between, and
+   * what of that programs did themselves. `name`: what their maker calls them, empty where nothing says it.
+   */
+  worked(): { idle: number; user: number; total: number; cores: number; name: string; load: number | null }
   memory(): Promise<ComputerNow['memory']>
   /** The disk that a folder is on. */
   disk(folder: string): Promise<ComputerNow['disk']>
@@ -149,12 +152,27 @@ const inTime = <T>(ask: Promise<T | null>): Promise<T | null> =>
 
 const worked: ComputerEyes['worked'] = () => {
   const all = cpus()
-  const sum = { idle: 0, total: 0 }
+  const sum = { idle: 0, user: 0, total: 0 }
   for (const { times } of all) {
     sum.idle += times.idle
+    sum.user += times.user + times.nice
     sum.total += times.user + times.nice + times.sys + times.idle + times.irq
   }
-  return { ...sum, cores: Math.max(1, all.length), load: isWindows ? null : (loadavg()[0] ?? null) }
+  return {
+    ...{ ...sum, cores: Math.max(1, all.length), name: processorIn(all[0]?.model ?? '') },
+    load: isWindows ? null : (loadavg()[0] ?? null),
+  }
+}
+
+/** What people call a processor, of all that its system says: "Intel Core i7-9750H". Some say only that it is unknown. */
+export function processorIn(model: string): string {
+  const name = model
+    .replace(/\((?:r|tm|c)\)/gi, '')
+    .replace(/(?: CPU| processor)? *@.*$/i, '')
+    .replace(/ \d+-core processor.*$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return /^unknown$/i.test(name) ? '' : name
 }
 
 const disk: ComputerEyes['disk'] = (folder) =>
@@ -603,6 +621,9 @@ $all | ForEach-Object {
  * What WINDOWS_PROGRAMS prints: when it looked, because PowerShell takes a while to start, and then the programs, with
  * their times in units of 100 nanoseconds. The names are those of files, which can have spaces, but Windows says the
  * folder only of some.
+ *
+ * Of a program whose starter has ended Windows still says the number of that, which another program may have by now. So one
+ * that began later is never taken for the starter: the programs of Windows itself were once told as those of a task.
  */
 export function windowsProgramsIn(out: string): Programs | null {
   const [first = '', ...lines] = out.trim().split(/\r?\n/)
@@ -622,7 +643,10 @@ export function windowsProgramsIn(out: string): Programs | null {
       },
     ]
   })
-  return { at, all, placed: true }
+  // Of one that began at this very moment Windows did not say when.
+  const began = new Map(all.filter(({ started }) => started < at).map(({ id, started }) => [id, started]))
+  const isLater = ({ parent, started }: Running) => (began.get(parent) ?? 0) > started
+  return { at, all: all.map((one) => (isLater(one) ? { ...one, parent: 0 } : one)), placed: true }
 }
 
 /** `netstat -ano`: its state is in the language of Windows, but only what listens has no other side, 0.0.0.0:0. */

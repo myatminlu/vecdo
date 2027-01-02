@@ -10,7 +10,7 @@ import type { CardAt } from '../src/cards/kind.ts'
 import { linkFolder } from '../src/platform.ts'
 import type { Places } from '../src/project-folder.ts'
 import { Store } from '../src/store.ts'
-import { clock } from '../src/vecdo-bot-board.ts'
+import { personTime } from '../src/vecdo-bot-board.ts'
 import { Workspaces } from '../src/workspaces.ts'
 import { temporaryFolder, temporaryRepository } from './helpers.ts'
 import { HOUR, hands, PATIENTLY, setup, tool } from './vecdo-bot-setup.ts'
@@ -326,7 +326,7 @@ test('while everything is handed over the card says that Vecdo Bot leads the pro
   expect(await press(plain)).toMatchObject(otherwise)
   // Until another time, and no longer.
   const first = await card()
-  expect(first.words.notes[0]).toBe(LEADS(`until ${clock(until)}`))
+  expect(first.words.notes[0]).toBe(LEADS(`until ${personTime(until)}`))
   await handEverything(true, null)
   expect(await press(first)).toMatchObject(otherwise)
   const second = await card()

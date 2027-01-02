@@ -4,7 +4,7 @@ import { act } from 'react'
 import { afterEach, beforeAll, expect, onTestFinished, test, vi } from 'vitest'
 import { longChat } from '../../engine/test/long-chat.ts'
 import { MESSAGES } from '../src/renderer/state/feed.ts'
-import { account, botTask, engineOf, fillPage, openWindow, settle, taskOf } from './chat-window.ts'
+import { account, botTask, engineOf, fillPage, frameIs, openWindow, settle, taskOf } from './chat-window.ts'
 
 // A long chat costs no more than a short one, counted and not timed, so that a slow computer says the same: how much of
 // it the engine sends, how much of it is drawn, and how often. Before, opening one of 20,000 events got and drew all of
@@ -102,6 +102,41 @@ test('a letter in the composer draws nothing of the chat, in a task and in the c
     await settle()
     expect(drawings).toEqual([])
   }
+})
+
+test('of two chats beside each other a letter draws neither, and what comes in one draws only that one', async () => {
+  frameIs(1100)
+  const events = { long: longChat('long', 5), bot: longChat('bot', 60) }
+  const engine = engineOf({ tasks: [taskOf('long', 'long'), botTask()], events })
+  const window = await openWindow(engine)
+  onTestFinished(window.close)
+  await window.open('Vecdo Bot')
+  const ofBot = drawings.at(-1)
+  // Found with the keyboard, it comes in from the right.
+  const keys = { key: 'k', code: 'KeyK', metaKey: true, bubbles: true }
+  act(() => void document.body.dispatchEvent(new KeyboardEvent('keydown', keys)))
+  await settle()
+  const found = [...document.querySelectorAll<HTMLElement>('[role="dialog"] button')]
+  act(() => found.find(({ textContent }) => textContent?.includes('long'))?.click())
+  await settle()
+  expect(window.beside()).toContain('long')
+
+  const fields = [...window.holder.querySelectorAll<HTMLElement>('[contenteditable="true"]')]
+  expect(fields).toHaveLength(2)
+  drawings.length = 0
+  for (const field of fields)
+    for (const words of ['ဒ', 'ဒါ', 'ဒါကို'])
+      act(() => {
+        field.textContent = words
+        field.dispatchEvent(new InputEvent('input', { bubbles: true }))
+      })
+  await settle()
+  expect(drawings).toEqual([])
+
+  for (let n = 1; n <= 20; n++) engine.comes('long', 'now', { type: 'text.delta', text: `${n} ` })
+  await settle()
+  expect(drawings.length).toBeGreaterThan(0)
+  expect(drawings).not.toContain(ofBot)
 })
 
 test('what other tasks do, and how full a context or a login is, draws nothing of the chat', async () => {

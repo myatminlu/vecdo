@@ -7,6 +7,9 @@ import {
   computerSays,
   computerTones,
   diskText,
+  isMachine,
+  type LeftProgram,
+  leftWords,
   memoryText,
   percentOf,
   programsText,
@@ -18,7 +21,7 @@ import {
 
 /**
  * A part of the computer: `short` is how full or how hot it is, for beside its icon, `word` all of it in one line, and
- * `value` and `note` stand under each other.
+ * `value` and `note` stand under each other on its card.
  */
 export interface PartOfComputer {
   key: 'cpu' | 'memory' | 'disk' | 'heat'
@@ -39,6 +42,10 @@ export const UNKNOWN = 'Not known: this system did not say it.'
 const HEAT = { normal: 'Normal', warm: 'Warm', high: 'High', critical: 'Critical' } as const
 const joined = (parts: (string | null | false)[], by: string) => parts.filter(Boolean).join(by)
 
+/** What had to go to the disk, where that is more than a little. */
+export const swapText = ({ swapped, total }: ComputerNow['memory']): string | null =>
+  swapped !== null && swapped >= total / 100 ? `swap ${memoryText(swapped)}` : null
+
 /** The parts that this system says something about. */
 export function partsOf(now: ComputerNow): PartOfComputer[] {
   const { system, cpu, memory, disk, heat } = now
@@ -49,15 +56,14 @@ export function partsOf(now: ComputerNow): PartOfComputer[] {
   const filled = memory.used === null ? null : percentOf(memory.used, memory.total)
   // The same unit is said once: "42 of 48 GB".
   const one = (text: string) => text.replace(/ GB$/, '')
-  const swapped = memory.swapped !== null && memory.swapped >= memory.total / 100 ? memoryText(memory.swapped) : null
   const parts: PartOfComputer[] = [
     {
       ...{ key: 'cpu', name: 'CPU', short: busy, word: joined([busy, load], ' · '), value: busy },
-      ...{ note: joined([load, `${cpu.cores} cores`], ' on '), percent: cpu.busy, tone: tones.cpu },
+      ...{ note: joined([`${cpu.cores} cores`, load], ' · '), percent: cpu.busy, tone: tones.cpu },
     },
     {
       ...{ key: 'memory', name: 'Memory', word: used ? `${one(used)} of ${total}` : 'not known', value: used ?? '–' },
-      note: `${used ? '' : 'not known, '}${swapped ? `of ${one(total)} · swap ${swapped}` : `of ${total}`}`,
+      note: `${used ? '' : 'not known, '}of ${total}`,
       ...{ short: filled === null ? '–' : `${Math.round(filled)}%`, percent: filled, tone: tones.memory },
     },
   ]
@@ -66,8 +72,8 @@ export function partsOf(now: ComputerNow): PartOfComputer[] {
     // Rounded up it would be full while something fits on it still.
     const percent = Math.min(disk.free > 0 ? 99 : 100, Math.round(full))
     parts.push({
-      ...{ key: 'disk', name: 'Disk', short: `${percent}%`, word: `${free} free`, value: free },
-      ...{ note: `free · ${percent}% full`, percent: full, tone: tones.disk },
+      ...{ key: 'disk', name: 'Disk', short: `${percent}%`, word: `${free} free`, value: `${free} free` },
+      ...{ note: `${percent}% full`, percent: full, tone: tones.disk },
     })
   }
   if (heat) {
@@ -87,20 +93,9 @@ export function computerWords(now: ComputerNow): string[] {
   return level === 'free' ? parts : [`${title} ${text}`, ...parts]
 }
 
-/** What else there is to know of it, in one quiet line. */
-export function factsText({ battery, upMs, online, graphics }: ComputerLook): string {
-  const left = battery && `${Math.round(battery.percent)}%`
-  const line = joined(
-    [
-      battery && (battery.plugged ? `plugged in, battery ${left}` : `on battery, ${left} left`),
-      `up ${ageText(upMs)}`,
-      online === null ? null : online ? 'internet works' : 'no internet',
-      graphics === null ? null : `graphics ${Math.round(graphics)}%`,
-    ],
-    ' · ',
-  )
-  return line.charAt(0).toUpperCase() + line.slice(1)
-}
+/** What has no card of its own, in one quiet line. */
+export const factsText = ({ upMs, online }: ComputerLook): string =>
+  joined([`Up ${ageText(upMs)}`, online === null ? null : online ? 'internet works' : 'no internet'], ' · ')
 
 export type UseBy = 'cores' | 'memory'
 
@@ -140,6 +135,19 @@ export const appRows = ({ apps }: ComputerLook): UseRow[] | null =>
 export const sortedBy = (rows: readonly UseRow[], by: UseBy): UseRow[] =>
   rows.toSorted((a, b) => (b[by] ?? 0) - (a[by] ?? 0) || b.memory - a.memory)
 
+/** How much of this computer one takes, in percent of its processors or of its memory. `null`: not known. */
+export function shareOf({ cores, memory }: UseRow, by: UseBy, now: ComputerNow): number | null {
+  if (by === 'memory') return percentOf(memory, now.memory.total)
+  return cores === null ? null : percentOf(cores, now.cpu.cores)
+}
+
+/** All of one, for the pointer that rests on it, with what its bar says. */
+export function shareText(row: UseRow, by: UseBy, now: ComputerNow): string {
+  const share = shareOf(row, by, now)
+  const words = share !== null && `${Math.round(share)}% of ${by === 'cores' ? 'all processors' : 'the memory'}`
+  return joined([row.name, row.about, words], '\n')
+}
+
 export const coresText = (cores: number | null): string => (cores === null ? 'not known' : `${cores.toFixed(1)} cores`)
 
 /** What is told of something without columns: what it is, and one word at the right. */
@@ -152,12 +160,24 @@ export interface PlainRow {
   title?: string
 }
 
-/** What finished tasks left running, the longest there first. Each opens its task by its key. */
-export const leftRows = ({ at, left }: ComputerLook): PlainRow[] | null =>
-  left?.map((task) => ({
-    ...{ key: task.workspaceId, name: task.name, about: aboutOf(task, task.project) },
-    word: ageText(at - task.since),
-  })) ?? null
+/**
+ * What finished tasks left running, the longest there first. Each opens its task by its key. With its programs also the
+ * containers and simulators that its "Stop" ends, so that nothing ends of which the row has no word.
+ */
+export const leftRows = ({ at, left }: ComputerLook): (PlainRow & { own: LeftProgram[] })[] | null =>
+  left?.map((task) => {
+    const { own = [] } = task
+    const about = joined([aboutOf(task, task.project), leftWords(own.filter(isMachine))], ' · ')
+    return { key: task.workspaceId, name: task.name, about, word: ageText(at - task.since), own }
+  }) ?? null
+
+/** What becomes of it, by the setting of Vecdo: an engine from before that does not say it and ends nothing. */
+export const leftSays = (ends: boolean | undefined): string =>
+  ends
+    ? 'They run on although nobody works in these tasks. Vecdo ends what nobody uses after a while, and says so in its task. What may be at work it leaves to you.'
+    : ends === false
+      ? 'They run on although nobody works in these tasks. Vecdo ends none of them by itself, as you set it in Settings › General.'
+      : 'They run on although nobody works in these tasks. Vecdo ends none of them: write to a task to end its own.'
 
 /** The simulators and the containers that run, each with a row that says so where it is not known which do. */
 export function machineRows({ simulators, docker: { containers, memory } }: ComputerLook): PlainRow[] {

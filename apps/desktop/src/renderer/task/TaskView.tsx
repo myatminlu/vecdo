@@ -13,6 +13,7 @@ import {
   type CSSProperties,
   type ReactNode,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -59,8 +60,10 @@ import {
 } from '../panel/tools.ts'
 import { useWidthOf, useWindowWidth } from '../panel/width.ts'
 import { Menu, type MenuRow } from '../parts/Menu.tsx'
+import { isInFront, type Pane } from '../parts/pane.ts'
 import { accountColour, Button } from '../parts/parts.tsx'
 import { Slide } from '../parts/Slide.tsx'
+import { type StopsLeft, stopsLeft } from '../parts/StopLeft.tsx'
 import { useSteady } from '../parts/steady.ts'
 import { markOf, NAME_OF_MARK } from '../parts/task-marks.ts'
 import { ViewTab } from '../parts/ViewTab.tsx'
@@ -69,6 +72,7 @@ import { PermissionChip } from '../permission/FullPermission.tsx'
 import { familyQuestions, leadOf, type Member, membersOf } from '../shell/lead.ts'
 import { type Task, tasksOf } from '../shell/plan.ts'
 import { shortcutOf, taskKeyOf } from '../shell/shortcuts.ts'
+import { TwoChats } from '../shell/two-chats.ts'
 import { useAnswered } from '../state/answered.ts'
 import { type EngineData, type EngineState, useChat, useLines } from '../state/engine-state.ts'
 import { MESSAGES, NOT_READ, type Shows } from '../state/feed.ts'
@@ -88,12 +92,12 @@ import { canEnd, goesOnHow, inRounds, markedNow } from './enough.ts'
 import { familyLines, readSince, splitsOf, withFamily } from './family.ts'
 import { type ChatPreview, OpenPreview } from './file-preview.ts'
 import { foldsNow, isFolded, setFolds, settled, useFolds, withFold } from './fold.ts'
-import { LatestTab } from './LatestTab.tsx'
 import type { HoldsAsks } from './LeftCard.tsx'
 import { LimitCard } from './LimitCard.tsx'
 import { Moving } from './MovedLine.tsx'
 import { differs, limitMove, saysOfKey } from './moving.ts'
 import { useNames } from './names.ts'
+import { timeOf } from './new-part.ts'
 import { sendingBlocks } from './on-its-way.ts'
 import { PutInFolder } from './PutInFolder.tsx'
 import { Locator } from './paths.ts'
@@ -116,6 +120,8 @@ import {
   lastChecks,
   transcript,
 } from './transcript.ts'
+import { useNewPart } from './useNewPart.ts'
+import { type Way, WayButton } from './WayButton.tsx'
 
 const NO_BLOCKS: Block[] = []
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -165,6 +171,13 @@ export function taskChoice(task: Task, data: EngineData, picked: Picked | null):
   return activeChoice(picked, data.accounts, fallback) ?? (running ? fallback() : null)
 }
 
+/** Where the chat shows when it is opened once more: what the task asks, or a message that another chat quoted. */
+export interface Nudge {
+  /** Another number for each time. */
+  n: number
+  to: 'question' | 'message'
+}
+
 /** Screen 1: the open tasks as tabs, the chat of one, and its decision and composer at the bottom. */
 export function TaskView({
   state,
@@ -176,8 +189,9 @@ export function TaskView({
   panel,
   onPanel,
   whole = false,
-  onWhole = () => {},
+  onWhole,
   wholeNews = null,
+  tucked = false,
   pages,
   onPages,
   mac,
@@ -189,6 +203,8 @@ export function TaskView({
   tasksOfBot = false,
   handOver,
   onNote,
+  pane = 'page',
+  nudge = null,
 }: {
   state: EngineState
   data: EngineData
@@ -201,17 +217,26 @@ export function TaskView({
   /** The tool panel on the right, with the same tools for every task. */
   panel: PanelState
   onPanel: (panel: PanelState) => void
-  /** The panel lies over the whole window, the chat under it where it was, as the owner chose on 2026-12-10 (1A). */
-  whole?: boolean
-  onWhole?: (whole: boolean) => void
+  /**
+   * The panel lies over the whole window, the chat under it where it was, as the owner chose on 2026-12-10 (1A), or only
+   * over this `chat`, where there is no room for it beside that.
+   */
+  whole?: boolean | 'chat'
+  /** None where the panel stands beside its chat and another chat beside that. */
+  onWhole?: ((whole: boolean) => void) | undefined
   /** What the chat has that the user has not seen while the panel is over it, for Back to the chat, and its words. */
   wholeNews?: { icon: ReactNode; label: string } | null
+  /** The user left the panel open, and it only waits until another chat makes room for it again. */
+  tucked?: boolean
   /** The pages of this task opened beside the chat, as tabs of the panel. */
   pages: TaskPages
   onPages: (change: (pages: TaskPages) => TaskPages) => void
   mac: boolean
-  /** Shows another task, like one of the tasks of this main chat, or the main chat of this task. */
-  onOpenTask: (workspaceId: string) => void
+  /**
+   * Shows another task, like one of the tasks of this main chat, or the main chat of this task. `quoted`: for a message of
+   * it that is quoted here (`showLater`).
+   */
+  onOpenTask: (workspaceId: string, quoted?: boolean) => void
   /** Opens a skill that the agent used in Settings › MCP and skills. */
   onOpenSkill: (name: string) => void
   /** Goes on with this task after the user paused it, with what it waited for. */
@@ -226,9 +251,14 @@ export function TaskView({
   handOver?: ((task: Task) => MenuRow | undefined) | undefined
   /** Says something over all pages, like what became of an answer here once the user is elsewhere. */
   onNote?: (note: string) => void
+  /** Whether it is the page, or the chat that came in beside one. */
+  pane?: Pane
+  nudge?: Nudge | null
 }) {
   const { client } = state
   const { chat } = task
+  /** The chat of another task is on the screen too. */
+  const twoChats = useContext(TwoChats)
   const mentioned = useMentions(client, task.workspace.projectId, task.workspace.id, data.settings?.skillsOff)
   // Its newest part, and what is before that once the user scrolls up.
   const read = useChat(state, chat.id)
@@ -257,6 +287,17 @@ export function TaskView({
   /** The chat, under the panel while that lies over the whole window. */
   const chatView = useRef<HTMLDivElement>(null)
   const room = useWidthOf(row)
+  /**
+   * The message box of this chat gets the keys, or the field of the answer in its place: never that of the chat beside it,
+   * and not once the user went there meanwhile.
+   */
+  const toBox = (end = true) => {
+    if (isInFront(row.current)) focusComposer(end, row.current)
+  }
+  /** The same after a press on something of this chat that is gone with it: they write on where they were. */
+  const backToBox = () => {
+    if (isInFront(row.current)) backToComposer(row.current)
+  }
   /** How wide the user made the panel by dragging its edge, the same for every task on this computer. */
   const [chosenWidth, setChosenWidth] = useState(keptPanelWidth)
   const [resizing, setResizing] = useState(false)
@@ -310,8 +351,6 @@ export function TaskView({
     [shownBlocks, sending, members],
   )
   const { end, up } = useAtEnd(shownBlocks.at(-1)?.key)
-  /** What came since the user reads further up. */
-  const fresh = up ? countSince(shownBlocks, up.since) : 0
   // What is before that comes when the user scrolls up, or goes to a message there. Of a main chat it waits for those of
   // it and its tasks of which the least is read (`readSince`).
   const family = [chat.id, ...memberReads.keys()]
@@ -343,6 +382,35 @@ export function TaskView({
       if (later.every(({ id, from }) => state.read(id, showsOf(id)).start === from)) return
     }
   }
+  const isRunning = chat.status === 'running'
+  const isLead = members.length > 0
+  const readNow = useMemo(
+    () => ({
+      // A main chat is there once its tasks are.
+      ...(isThere ? { events, start } : { events: [], start: 0 }),
+      ...{ blocks: withSending, running: isRunning, since: isLead ? since : null },
+    }),
+    [isThere, events, start, withSending, isRunning, isLead, since],
+  )
+  /** What is new to the user here, with the line above it. */
+  const news = useNewPart({
+    ...{ chat, shown: readNow, hidden: shownFile !== null, sends: sending.length > 0, up, end },
+    readBack: async (to) => {
+      if (!isLead) return state.earlier(chat.id, 'all', { seq: to.seq + 1 })
+      // What its tasks did since then belongs to it, and only the event itself says when that was.
+      const seq = Math.max(1, to.seq)
+      await state.earlier(chat.id, 'all', { seq })
+      const own = state.read(chat.id)
+      if (own.start < seq) await readBackTo({ chatId: chat.id, seq, at: timeOf(own, to) })
+    },
+  })
+  /** How much came below what they read, also where the last that they saw there is gone, like a question once it is answered. */
+  const cameBelow = Math.max(news.fresh, up ? countSince(shownBlocks, up.since) : 0)
+  const way: Way | null = news.way
+    ? { to: 'new', ...news.way }
+    : wayBackShows(up, cameBelow, chat.lastTurn?.status === 'running')
+      ? { to: 'end', count: news.fresh }
+      : null
   // A task of a main chat: the main chat, and its number there.
   const leadId = leadOf(task, data.chats)
   const lead = leadId ? (all.find(({ workspace }) => workspace.id === leadId) ?? null) : null
@@ -398,7 +466,7 @@ export function TaskView({
   const folded = decision !== null && (boxStays || isFolded(folds, chat.id, waitingIds))
   const fold = (next: boolean) => {
     setFolds(withFold(foldsNow(), chat.id, waitingIds, next))
-    if (next && keepsBox(chat.id)) requestAnimationFrame(() => focusComposer(false))
+    if (next && keepsBox(chat.id)) requestAnimationFrame(() => toBox(false))
   }
   // biome-ignore lint/correctness/useExhaustiveDependencies: the decisions that wait are in their key
   useEffect(() => setFolds(settled(foldsNow(), chat.id, waitingIds)), [chat.id, waitingKey])
@@ -478,11 +546,22 @@ export function TaskView({
     const later = shownLater()
     if (read.opened && later?.chatId === chat.id && later.seq <= start) void readBackTo(later)
   }, [chat.id, read.opened])
+  // Opened for what it asks, or once more while it is on the screen: there the user sees at once what they came for.
+  const nudged = useRef<Nudge | null>(null)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once for each time, when the chat is there
+  useEffect(() => {
+    if (!nudge || !read.opened || nudged.current === nudge) return
+    nudged.current = nudge
+    const later = shownLater()
+    if (nudge.to === 'question') showQuestion()
+    else if (later?.chatId === chat.id && later.seq <= start) void readBackTo(later)
+  }, [nudge, chat.id, read.opened])
 
-  // A main chat shows its tasks in the panel, once by itself; after that the user decides.
+  // A main chat shows its tasks in the panel, once by itself; after that the user decides. Not in one that came in beside
+  // the page: there is the chat that they opened first.
   // biome-ignore lint/correctness/useExhaustiveDependencies: when it becomes a main chat, or another one is shown
   useEffect(() => {
-    if (members.length === 0) return
+    if (members.length === 0 || pane !== 'page') return
     const shownKey = 'vecdo.tasksShown'
     const shown: unknown = JSON.parse(localStorage.getItem(shownKey) ?? '[]')
     const ids = Array.isArray(shown) ? shown.filter((id): id is string => typeof id === 'string') : []
@@ -609,18 +688,30 @@ export function TaskView({
   // ⌘L writes a message, also the answer of a folded card, ⌘. stops the agent, ⌘↓ goes to the latest message.
   const keys = useRef({
     ...{ running, stop: () => {}, latest: () => {}, folded, open: () => {} },
-    ...{ whole, leaveWhole: () => {} },
+    ...{ whole, leaveWhole: () => {}, write: (_: boolean) => {} },
   })
+  /** Brings the chat back from under the panel. */
+  const leaveWhole = () => onWhole?.(false)
   useEffect(() => {
     const mac = (bridge?.platform ?? 'darwin') === 'darwin'
     const press = (event: KeyboardEvent) => {
-      const { running, folded: cardFolded, latest, stop: stopIt, open, whole: overChat, leaveWhole } = keys.current
+      const {
+        running,
+        folded: cardFolded,
+        latest,
+        stop: stopIt,
+        open,
+        write,
+        whole: overChat,
+        leaveWhole,
+      } = keys.current
       const key = taskKeyOf(shortcutOf(event, mac), {
         running,
         folded: cardFolded,
         inWords: hasWords(document.activeElement),
       })
-      if (!key || isOfShell(event, mac)) return
+      // Another chat can be on the screen beside this one, and a key is only for the one in front.
+      if (!key || isOfShell(event, mac) || !isInFront(row.current)) return
       event.preventDefault()
       if (key === 'stop') return stopIt()
       /** The chat is under the panel while that lies over the whole window: it comes back first, then this happens. */
@@ -630,12 +721,12 @@ export function TaskView({
         requestAnimationFrame(then)
       }
       if (key === 'latest') inChat(latest)
-      else if (key === 'write') inChat(() => focusComposer(false))
+      else if (key === 'write') inChat(() => write(false))
       else
         inChat(() => {
           // A folded card opens first, so that its field can take the cursor once it shows, after what was kept in it.
           open()
-          requestAnimationFrame(() => focusComposer())
+          requestAnimationFrame(() => write(true))
         })
     }
     window.addEventListener('keydown', press, true)
@@ -754,14 +845,14 @@ export function TaskView({
   /** Starts an answer to a point that the agent left to the user, after what is typed already. */
   const replyTo = useSteady((point: string) => {
     setText(`${text.trim() ? `${text.trimEnd()}\n` : ''}${point} — `)
-    requestAnimationFrame(() => focusComposer())
+    requestAnimationFrame(() => toBox())
   })
 
   /** Begins a reply to a message of the chat. The words that are typed already stay. */
   const beginReply = useSteady((quote: Quote) => {
     setReply(quote)
     setReplyGoes(null)
-    requestAnimationFrame(() => focusComposer(false))
+    requestAnimationFrame(() => toBox(false))
   })
   /**
    * Shows a quoted message that is not here: from before what is read of the chat, or of another task, like of the main
@@ -778,7 +869,7 @@ export function TaskView({
       if (shownLater()?.seq !== quote.seq) return
     }
     if (from.id === chat.id) return showLater(null)
-    onOpenTask(from.workspaceId)
+    onOpenTask(from.workspaceId, true)
   })
 
   /** Shows what the user wrote in the chat of Vecdo Bot, which that passed on to this task. */
@@ -796,6 +887,9 @@ export function TaskView({
 
   /** Sends the yes of the user to what Vecdo showed as left out, as a reply to exactly that. */
   const sayYes: SendsYes = useSteady(({ words, to }: SaysYes, id: string) => answerLeft(words, id, to))
+
+  /** Ends what this task had left running, like a server. */
+  const stopLeft: StopsLeft = useSteady((ids, data) => stopsLeft(client)(ids, data))
 
   /** What the last answer asks waits for the user, or goes on now with what its agent recommends. */
   const holdAsks: HoldsAsks = useSteady((what, turnId) => holdsAsks(client, chat.id)(what, turnId))
@@ -829,12 +923,12 @@ export function TaskView({
   const toLatest = () => end.toEnd(lessMotion() ? 'auto' : 'smooth')
   keys.current = {
     ...{ running, stop, latest: toLatest, folded, open: () => fold(false) },
-    ...{ whole, leaveWhole: () => onWhole(false) },
+    ...{ whole, leaveWhole, write: toBox },
   }
 
   const openDiff = useSteady((file: TaskFile) => {
     // A file opened from the panel over the whole window shows beside the chat, so the panel goes back there first.
-    if (whole) onWhole(false)
+    if (whole) leaveWhole()
     setFiles((open) => (open.some((other) => isSameFile(other, file)) ? open : [...open, file]))
     setShownFile(file)
   })
@@ -914,7 +1008,7 @@ export function TaskView({
   // The user takes back that the work here is over, or marks it as done: that goes, and the keys stay where they write.
   const undoEnough = useSteady(async () => {
     await client.request('chat.enough', { id: chat.id, on: false })
-    backToComposer()
+    backToBox()
   })
   const rounds = useMemo(() => running && inRounds(blocks), [running, blocks])
   const markable = task.workspace.archivedAt === null && canEnd(chat, { rounds, led: onOpenBot !== undefined })
@@ -923,7 +1017,7 @@ export function TaskView({
     const shows = end.sending()
     return () => {
       shows()
-      backToComposer()
+      backToBox()
     }
   })
   const marks = { chatId: chat.id, title: chat.title, onPress: onMark }
@@ -932,7 +1026,7 @@ export function TaskView({
   const saysOfDocs = useSteady<Parameters<SaysOfDocs>, Promise<void>>(async (answer, asked) => {
     await client.request('chat.docs', { id: chat.id, answer, asked })
     // The line goes, and the keys stay where the user writes.
-    backToComposer()
+    backToBox()
   })
   /** It goes on although they had stopped it, because they say so to the question about it. */
   const goOnNow = async () => {
@@ -944,7 +1038,7 @@ export function TaskView({
     else await say(CONTINUE)
   }
   // What the chat is given stays the same, so that a letter in the composer draws nothing of it.
-  const openTask = useSteady(onOpenTask)
+  const openTask = useSteady((workspaceId: string) => onOpenTask(workspaceId))
   const openSkill = useSteady(onOpenSkill)
   /** The user goes to answer the question of a line: a folded card opens. */
   const goToQuestion = useSteady((order: number) => {
@@ -952,28 +1046,43 @@ export function TaskView({
     fold(false)
   })
   const followNoMore = useCallback(() => end.leave(), [end])
+  /** Shows what waits for the user here: the card of a question, else what the last answer asks, from its beginning. */
+  function showQuestion() {
+    setShownFile(null)
+    if (decision) return goToQuestion(0)
+    requestAnimationFrame(() => {
+      const card = [...(end.scroller.current?.querySelectorAll<HTMLElement>('[data-left]') ?? [])].at(-1)
+      // One that asks nothing is where they write next.
+      if (!card) return toBox(false)
+      followNoMore()
+      card.scrollIntoView?.({ block: 'start' })
+    })
+  }
 
   // An archived task has no folder to look into until it is restored.
   const panelOpen = panel.open && task.workspace.archivedAt === null
-  useKeysBack({ on: panelOpen && (panel.shown === 'terminal' || panel.shown === 'browser'), beside: true })
+  useKeysBack({
+    on: (panelOpen || tucked) && (panel.shown === 'terminal' || panel.shown === 'browser'),
+    beside: true,
+  })
   /** The task of this page, and whether the panel was open already when it came: then nobody opened it here. */
   const came = useRef({ task: task.workspace.id, withPanel: panel.open })
   if (came.current.task !== task.workspace.id) came.current = { task: task.workspace.id, withPanel: panel.open }
-  else if (!panel.open) came.current.withPanel = false
+  else if (!panel.open && !tucked) came.current.withPanel = false
   const width = panelWidth(chosenWidth, pageBeside !== null || panel.shown === 'browser', room, windowWidth)
   const chooseWidth = (chosen: number | null) => {
     setChosenWidth(chosen)
     keepPanelWidth(chosen)
   }
 
-  const wholeNow = whole && panelOpen
+  const wholeNow = Boolean(whole) && panelOpen
   /**
    * What the panel does in the chat, like Message and Answer of the tasks of a main chat: over the whole window the panel
    * goes back beside the chat first, so that it is seen, and the composer can take the keys once it shows.
    */
   const inSight = (then: () => void) => {
     if (!wholeNow) return then()
-    onWhole(false)
+    leaveWhole()
     requestAnimationFrame(then)
   }
   // The keys stay in reach: from the chat, which goes under the panel, they go to the button that brings it back.
@@ -1100,6 +1209,7 @@ export function TaskView({
                     onQuote={openQuote}
                     onPassed={onOpenBot ? openPassed : undefined}
                     onYes={task.workspace.archivedAt === null ? sayYes : undefined}
+                    onStopLeft={stopLeft}
                     onUndoEnough={chat.enough && task.workspace.archivedAt === null ? undoEnough : null}
                     markDone={markDone}
                     docs={task.workspace.archivedAt === null ? (chat.docs ?? null) : null}
@@ -1108,19 +1218,22 @@ export function TaskView({
                     goesOn={stateOf(chat).goesOn ?? null}
                     stays={stateOf(chat).stays ?? null}
                     onHold={task.workspace.archivedAt === null ? holdAsks : undefined}
+                    newLine={news.inChat}
+                    pulls={chat.pulls}
                   />
                 </KeepsPlace>
                 {readProblem && <p className={styles.problem}>{readProblem}</p>}
               </div>
 
               <div className={shownFile === null ? styles.dockUnderChat : styles.dock}>
-                {wayBackShows(up, fresh, chat.lastTurn?.status === 'running') && shownFile === null && (
-                  <LatestTab
-                    fresh={fresh}
+                {way && shownFile === null && (
+                  <WayButton
+                    way={way}
                     working={['works', 'needs'].includes(markOf(chat))}
                     waiting={stateOf(chat).is === 'needs'}
                     colour={workingColour}
-                    onClick={toLatest}
+                    onNew={news.go}
+                    onEnd={news.toEnd}
                   />
                 )}
                 {decision && (
@@ -1231,6 +1344,7 @@ export function TaskView({
                       text={text}
                       onText={setText}
                       draftKey={draftKey}
+                      whose={chat.title}
                       placeholder={
                         toMember
                           ? `Tell task ${toMember.number} what to do`
@@ -1256,7 +1370,7 @@ export function TaskView({
                       to={
                         members.length > 0
                           ? {
-                              label: toMember ? toMember.task.chat.title : 'Main chat',
+                              label: toMember?.task.chat.title ?? (twoChats ? chat.title : 'Main chat'),
                               number: toMember?.number ?? null,
                               onChoose: (anchor) => {
                                 toAnchor.current = anchor
@@ -1363,9 +1477,16 @@ export function TaskView({
             onReset={() => chooseWidth(null)}
           />
         )}
-        <Slide open={panelOpen} side="right" width="var(--panel-width)" still={resizing} whole={wholeNow}>
+        <Slide
+          open={panelOpen}
+          side="right"
+          width="var(--panel-width)"
+          still={resizing}
+          whole={wholeNow}
+          keeps={tucked}
+        >
           <ToolPanel
-            whole={wholeNow}
+            whole={wholeNow && whole}
             onWhole={onWhole}
             news={wholeNews}
             state={state}
@@ -1398,10 +1519,10 @@ export function TaskView({
                           }),
                         ]}
                         doing={doingOf(members, lines)}
-                        onOpen={onOpenTask}
+                        onOpen={openTask}
                         onMessage={(member) => {
                           chooseTo(member.task.workspace.id)
-                          inSight(() => focusComposer(false))
+                          inSight(() => toBox(false))
                         }}
                         onStop={(member) => {
                           const turn = member.task.chat.lastTurn

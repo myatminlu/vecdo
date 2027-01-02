@@ -222,10 +222,10 @@ byClock(
       expect(all).toHaveLength(1)
       return all
     }, GONE)
-    expect(notice?.text).toMatch(
-      /^Vecdo stopped what this task had left running, because nobody had used it for 1 minute: node on port \d+\. Write here when you need it again, and its agent starts it\.$/,
-    )
-    expect(notice?.programs).toEqual([{ name: 'node', ports: [port], ended: true }])
+    expect(notice?.text).toMatch(/^Vecdo stopped node on port \d+, because nobody had used it for 1 minute\.$/)
+    expect(notice?.programs).toEqual([
+      { name: 'node', ports: [port], ended: true, id: expect.stringMatching(new RegExp(`^program ${id} \\d+$`)) },
+    ])
     const { passed } = await client.request('passed.list', {})
     expect(passed).toMatchObject([{ by: 'left', title: `Stop node on port ${port}?` }])
     // Theirs answers as before, and this Vecdo never thought of ending it.

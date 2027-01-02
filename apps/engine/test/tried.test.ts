@@ -3,7 +3,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
 import { antigravityResult } from '../src/adapters/antigravity.ts'
-import { claudeResults, ShellFolder } from '../src/adapters/claude.ts'
+import { claudeJobs, claudeResults, ShellFolder } from '../src/adapters/claude.ts'
 import { codexResult } from '../src/adapters/codex.ts'
 import { doesAllOf, endsAsOne, stepsOf } from '../src/steps.ts'
 import { MOST_TOLD, skipsTrial, Tried } from '../src/tried.ts'
@@ -298,8 +298,6 @@ test('each CLI says how a command ended, with what it printed', () => {
       claude([
         { type: 'tool_result', tool_use_id: 'a', is_error: true, content: 'Exit code 1\nEPERM' },
         { type: 'tool_result', tool_use_id: 'b', content: [{ type: 'text', text: 'Done' }, { type: 'image' }] },
-        // It goes on, so that is no end.
-        { type: 'tool_result', tool_use_id: 'c', content: 'Command running in background with ID: b1' },
         { type: 'text', text: 'tool_result' },
       ]),
     ),
@@ -335,4 +333,40 @@ test('each CLI says how a command ended, with what it printed', () => {
   expect(antigravity({ status: 'completed', rawOutput: { out: 'x' } })?.printed).toBe('{"out":"x"}')
   expect(antigravity({ status: 'in_progress', content })).toBeNull()
   expect(antigravity({ sessionUpdate: 'agent_message_chunk', status: 'completed' })).toBeNull()
+})
+
+test('claude: which command goes on in the background, and as which job', () => {
+  const line = (said: object) => JSON.stringify(said)
+  // As 2.1.358 says it, of each kind: what the agent left there or only watches, what took longer than its time, and what
+  // an agent did that it started itself.
+  const begun = {
+    type: 'system',
+    subtype: 'task_started',
+    task_id: 'b83wb9nxv',
+    tool_use_id: 'a',
+    is_backgrounded: true,
+  }
+  const job = [{ tool: 'a', job: 'b83wb9nxv' }]
+  expect(claudeJobs(line({ ...begun, task_type: 'local_bash' }))).toEqual(job)
+  expect(claudeJobs(line({ ...begun, owned_by_subagent: true, parent_task_id: 'ac5' }))).toEqual(job)
+  // A command of such an agent that it waits for is no job, and one without its step cannot be told.
+  expect(claudeJobs(line({ ...begun, is_backgrounded: false }))).toEqual([])
+  expect(claudeJobs(line({ ...begun, tool_use_id: undefined }))).toEqual([])
+  // The result of its step says it too, also behind what it had printed until then.
+  const result = (content: unknown, more = {}) =>
+    line({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'a', content }] }, ...more })
+  const moved = 'hello\nCommand did not complete within its 2s timeout and was moved to the background (ID: b83wb9nxv).'
+  expect(claudeJobs(result(moved, { tool_use_result: { stdout: 'hello', backgroundTaskId: 'b83wb9nxv' } }))).toEqual(
+    job,
+  )
+  // An older one only in its words.
+  const words = 'Command running in background with ID: b83wb9nxv. Output is being written to: /tmp/b83wb9nxv.output'
+  expect(claudeJobs(result(words))).toEqual(job)
+  expect(claudeJobs(result([{ type: 'text', text: words }]))).toEqual(job)
+  // What a command prints is none of these words, nor is what an agent writes, or a line that is none of the protocol.
+  expect(claudeJobs(result(`$ cat log\n${words}`))).toEqual([])
+  expect(claudeJobs(result('Done', { tool_use_result: 'Error: Exit code 1' }))).toEqual([])
+  expect(claudeJobs(line({ type: 'assistant', message: { content: [{ type: 'text', text: words }] } }))).toEqual([])
+  for (const broken of ['{"subtype":"task_started"', '{"tool_result"', '"tool_result"', 'null'])
+    expect(claudeJobs(broken), broken).toEqual([])
 })

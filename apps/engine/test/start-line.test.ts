@@ -1,6 +1,7 @@
 import type { ComputerNow, Lined } from '@vecdo/protocol'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { type LineTimes, roomIn, StartLine } from '../src/start-line.ts'
+import { GB } from './pretend-computer.ts'
 
 // Tasks that go on by themselves start one after the other. The computer and the clock are pretended: no test makes this
 // one busy. What the engine does with the line is in going-on.test.ts.
@@ -170,7 +171,10 @@ function measured({ takesMs = 1 * SECOND, fails = false } = {}) {
     cpu: { cores: 10, busy: 30, load: 4 },
     memory: { total: 32e9, used: 16e9, swapped: 0, short: false },
   }
-  const is = { now: calm, seen: null as (ComputerNow & { until: number }) | null, crowded: false, looks: true }
+  const is = {
+    ...{ now: calm, seen: null as (ComputerNow & { until: number }) | null, crowded: false, looks: true },
+    agents: { working: 0, begun: 0 },
+  }
   const computer = {
     get looks() {
       return is.looks
@@ -183,7 +187,7 @@ function measured({ takesMs = 1 * SECOND, fails = false } = {}) {
       return is.seen
     },
   }
-  return { is, calm, room: roomIn(computer, () => is.crowded) }
+  return { is, calm, room: roomIn(computer, { crowded: () => is.crowded, agents: () => is.agents }) }
 }
 
 test('nothing new begins before the computer was measured, and a hot one holds the first too', async () => {
@@ -210,9 +214,31 @@ test('nothing new begins before the computer was measured, and a hot one holds t
   await vi.advanceTimersByTimeAsync(60 * SECOND)
   expect(began).toHaveLength(1)
   expect(places.get('second')).toEqual({ before: 0, waitsFor: 'computer' })
+  // It has to stay so for a while: what is measured is only a second.
   is.now = calm
-  await vi.advanceTimersByTimeAsync(10 * SECOND)
+  await vi.advanceTimersByTimeAsync(20 * SECOND)
+  expect(began).toHaveLength(1)
+  await vi.advanceTimersByTimeAsync(20 * SECOND)
   expect(began.map(([name]) => name)).toEqual(['first', 'second'])
+})
+
+test('a busy computer that rests for a moment now and then starts nothing in these moments', async () => {
+  const { is, calm, room } = measured()
+  const { line } = setup()
+  const busy: ComputerNow = { ...calm, cpu: { cores: 10, busy: 100, load: 22 } }
+  let began = 0
+  is.now = busy
+  line.enter('new', { wanted: () => true, start: () => ++began > 0, room })
+  // Of each half a minute it rests ten seconds, like tests between two files.
+  for (let n = 0; n < 10; n++) {
+    is.now = busy
+    await vi.advanceTimersByTimeAsync(20 * SECOND)
+    is.now = calm
+    await vi.advanceTimersByTimeAsync(10 * SECOND)
+  }
+  expect(began).toBe(0)
+  await vi.advanceTimersByTimeAsync(30 * SECOND)
+  expect(began).toBe(1)
 })
 
 test('a computer that cannot be measured holds nothing back for long', async () => {
@@ -233,6 +259,7 @@ test('there is room by all that Vecdo measures of the computer', async () => {
   const cpu = (busy: number, load: number): ComputerNow => ({ ...calm, cpu: { cores: 10, busy, load } })
   const look = async (now: ComputerNow) => {
     is.now = now
+    await vi.advanceTimersByTimeAsync(31 * SECOND) // long after what was seen before
     room.look() // it is measured for the next time
     await vi.advanceTimersByTimeAsync(1)
     return room.look()
@@ -242,7 +269,11 @@ test('there is room by all that Vecdo measures of the computer', async () => {
   expect(await look(cpu(97, 40))).toBe('full')
   expect(await look(cpu(97, 13))).toBe('free') // busy, and nobody waits for a processor
   expect(await look({ ...calm, heat: { level: 'high', celsius: null } })).toBe('full')
-  expect(await look({ ...calm, memory: { ...calm.memory, short: true } })).toBe('full')
+  // What the apps of the user hold of the memory may stay for hours, so it holds nobody who would work alone.
+  const short = { ...calm, memory: { ...calm.memory, short: true } }
+  expect(await look(short)).toBe('free')
+  is.agents.working = 1
+  expect(await look(short)).toBe('full')
   expect(await look(calm)).toBe('free')
   is.crowded = true
   expect(room.look()).toBe('full')
@@ -251,4 +282,58 @@ test('there is room by all that Vecdo measures of the computer', async () => {
   expect(room.look()).toBe('full')
   is.crowded = false
   expect(room.look()).toBe('free')
+})
+
+/** A computer with so much memory, of which so much is used and so much lies on the disk instead, all in GB. */
+type Size = [total: number, used: number, swapped: number | null]
+
+test.each<[string, ComputerNow['system'], Size, begun: number, 'free' | 'full']>([
+  // 8 GB, as they are with a browser and an editor open: one more at a time, and the next once that one was measured.
+  ['8 GB', 'macos', [8, 6.5, 1.5], 0, 'free'],
+  ['8 GB, one began just now', 'macos', [8, 6.5, 1.5], 1, 'full'],
+  ['8 GB, much on the disk', 'macos', [8, 6.5, 4], 0, 'full'],
+  ['8 GB, nearly all in use', 'macos', [8, 7.3, 0], 0, 'full'],
+  ['16 GB', 'macos', [16, 11, 2], 3, 'free'],
+  ['16 GB, many began just now', 'macos', [16, 11, 2], 5, 'full'],
+  ['16 GB with Linux', 'linux', [16, 14.5, 0], 0, 'free'],
+  ['16 GB with Linux, full', 'linux', [16, 14.5, 4], 0, 'full'],
+  ['16 GB with Windows, which says nothing of the disk', 'windows', [16, 14.5, null], 0, 'free'],
+  ['16 GB with Windows, full', 'windows', [16, 15.1, null], 0, 'full'],
+  // The computer of the owner, on a usual night and when too much worked there.
+  ['48 GB', 'macos', [48, 29.5, 2.2], 8, 'free'],
+  ['48 GB, more in use than there is', 'macos', [48, 42, 8.5], 0, 'full'],
+])('room for one more beside others: %s', async (_, system, [total, used, swapped], begun, expected) => {
+  const memory = { total: total * GB, used: used * GB, swapped: swapped === null ? null : swapped * GB, short: false }
+  const seen = async (working: number) => {
+    const { is, calm, room } = measured({ takesMs: 0 })
+    is.now = { ...calm, system, memory }
+    is.agents = { working, begun }
+    room.look()
+    await vi.advanceTimersByTimeAsync(1)
+    return room.look()
+  }
+  expect(await seen(2)).toBe(expected)
+  // Nobody else works, so nothing that Vecdo waits for would free any of it.
+  expect(await seen(0)).toBe('free')
+})
+
+test('a disk that is nearly full holds back what comes beside others, and what nobody knows holds back nothing', async () => {
+  const look = async (now: Partial<ComputerNow>, working = 2) => {
+    const { is, calm, room } = measured({ takesMs: 0 })
+    is.now = { ...calm, ...now }
+    is.agents = { working, begun: 0 }
+    room.look()
+    await vi.advanceTimersByTimeAsync(1)
+    return room.look()
+  }
+  // By what is free and not by percent: 49 GB of 926 were free where this was measured, which is 95 % full.
+  expect(await look({ disk: { total: 926e9, free: 49e9 } })).toBe('free')
+  expect(await look({ disk: { total: 256e9, free: 3e9 } })).toBe('full')
+  expect(await look({ disk: { total: 256e9, free: 3e9 } }, 0)).toBe('free')
+  const unknown = { total: 8 * GB, used: null, swapped: null, short: null }
+  expect(await look({ system: 'linux', memory: unknown, disk: null, heat: null })).toBe('free')
+  // Windows says neither the heat nor how many programs wait for a processor.
+  const windows = { system: 'windows', heat: null } as const
+  expect(await look({ ...windows, cpu: { cores: 4, busy: 96, load: null } }, 0)).toBe('full')
+  expect(await look({ ...windows, cpu: { cores: 4, busy: 60, load: null } }, 0)).toBe('free')
 })

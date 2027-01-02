@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
-import { ComputerLook } from '@vecdo/protocol'
+import { ComputerLook, type LeftProgram } from '@vecdo/protocol'
 import { expect, onTestFinished, type TestContext, test, vi } from 'vitest'
 import { agentFolders } from '../src/agent-process.ts'
 import { busyBetween, Computer, nameOf, type Seen, type TaskHere, whoUses } from '../src/computer.ts'
@@ -22,6 +22,7 @@ import {
   ownIn,
   type Programs,
   pressureIn,
+  processorIn,
   type Running,
   runningIn,
   simulatorsIn,
@@ -241,6 +242,22 @@ test('Windows: programs, ports in any language, and the battery', () => {
   expect(windowsBatteryIn('87 2\r\n')).toEqual({ percent: 87, plugged: true })
   expect(windowsBatteryIn('12 4\r\n')).toEqual({ percent: 12, plugged: false })
   expect(windowsBatteryIn('')).toBeNull()
+})
+
+test('Windows: who began after a program did not start it, also with the number of the one that did', () => {
+  const lines = [
+    ...[`${AT}`, '4 0 0 0 0 System', '300 4 0 0 86000000 smss.exe'],
+    // What started these two ended a day ago, and its number went to a server of a task a minute ago.
+    ...['500 900 0 0 85999000 csrss.exe', '510 900 0 0 85999000 winlogon.exe', '900 77 0 0 60000 node.exe'],
+    // What that server starts is its own, also in the same moment, and so is one of which Windows does not say when.
+    ...['901 900 0 0 59000 cmd.exe', '902 900 0 0 60000 conhost.exe', '903 900 0 0 0 git.exe'],
+  ]
+  const seen = windowsProgramsIn(lines.join('\r\n'))
+  expect(seen?.all.map(({ id, parent }) => [id, parent])).toEqual([
+    ...[[4, 0] as const, [300, 4] as const],
+    ...[[500, 0] as const, [510, 0] as const, [900, 77] as const],
+    ...[[901, 900] as const, [902, 900] as const, [903, 900] as const],
+  ])
 })
 
 test('Docker: its containers with whose they are, also when it does not say in time what they take', () => {
@@ -498,14 +515,106 @@ test.skipIf(isWindows)(
   },
 )
 
+/** What the engine has proven of something that a task left, which began so many seconds before the second look. */
+const proven = (key: string, seconds: number, name = 'node'): LeftProgram => ({
+  ...{ name, ports: [5173], ended: false, id: `${key} ${10_000 - seconds * 1000}` },
+})
+
+test.skipIf(isWindows)('a task that left only a container or a simulator stands there too, with what ends it', () => {
+  const [shop, app, server] = ['Shop', 'App', 'Server'].map((name) => taskAt(name, inside(name), { works: false })) as [
+    TaskHere,
+    TaskHere,
+    TaskHere,
+  ]
+  const [database, phone] = [
+    proven('container a1', 300, 'the container shop-db'),
+    proven('simulator B-2', 7200, 'a simulator of Apple'),
+  ]
+  const node = program(10, 1, '/bin/node', { folder: inside('Server'), memory: GB, ...since(600) })
+  const own = new Map([
+    [shop.workspace.id, [database]],
+    [app.workspace.id, [phone]],
+    // One that stands there with its program, and whose container is older than that.
+    [server.workspace.id, [proven('program 10', 600), proven('container c3', 4000, 'the container cache')]],
+    // Of a task that is gone there is no row that somebody could open.
+    [randomUUID(), [database]],
+  ])
+  const tasks = [shop, app, server]
+  const { left, tasks: using } = uses([node], { tasks, own })
+  const none = { programs: [], count: 0, cores: 0, memory: 0, ports: [] }
+  const rowOf = ({ workspace }: TaskHere) => ({ workspaceId: workspace.id, name: workspace.name, project: 'shop' })
+  expect(left).toEqual([
+    { ...rowOf(app), ...none, since: 10_000 - 7_200_000, own: [phone] },
+    {
+      ...{ ...rowOf(server), programs: [{ name: 'node', count: 1 }], count: 1, cores: 0, memory: GB, ports: [] },
+      ...{ since: 10_000 - 4_000_000, own: own.get(server.workspace.id) },
+    },
+    { ...rowOf(shop), ...none, since: 10_000 - 300_000, own: [database] },
+  ])
+  // That one of a task runs says nothing of its programs, which use this computer.
+  expect(using?.map(({ name }) => name)).toEqual(['Server'])
+
+  // Not while an agent works there, which may need it, nor what it began a moment ago.
+  const rows = (more: Partial<Seen>) => uses([], { tasks, own, ...more }).left?.map(({ name }) => name)
+  expect(rows({})).toEqual(['App', 'Server', 'Shop'])
+  expect(rows({ tasks: [{ ...shop, works: true }, app, server] })).toEqual(['App', 'Server'])
+  expect(rows({ own: new Map([[shop.workspace.id, [proven('container a1', 30)]]]) })).toEqual([])
+  // A program that has ended since then is none, and without an answer there is only what works in the folders.
+  expect(rows({ own: new Map([[shop.workspace.id, [proven('program 77', 300)]]]) })).toEqual([])
+  for (const nobody of [null, undefined]) {
+    const { left: known } = uses([node], { tasks, own: nobody })
+    expect(known?.map((one) => [one.name, 'own' in one])).toEqual([['Server', false]])
+  }
+})
+
+test.skipIf(isWindows)('what a task surely left is of that task, wherever it works', () => {
+  const [mine, other] = [taskAt('Mine', inside('mine'), { works: false }), taskAt('Other', inside('other'))]
+  const began = since(600)
+  const all = [
+    // In a temporary folder, with what it started, and in the folder of a task that did not start it.
+    program(10, 1, '/bin/python3', { folder: '/tmp/site', memory: GB, ...began }),
+    program(11, 10, '/bin/sh', { ...began }),
+    program(12, 1, '/bin/node', { folder: inside('other', 'web'), memory: 2 * GB, ...began }),
+    // One of the user's own there, and one that got the number of a program that had ended.
+    program(13, 1, '/bin/vite', { folder: '/tmp/site', ...began }),
+    program(14, 1, '/bin/ruby', { folder: '/tmp/site', ...since(200) }),
+  ]
+  const ids = ['program 10', 'program 12', 'program 14'].map((key) => proven(key, 600))
+  const own = new Map([[mine.workspace.id, ids]])
+  const { tasks, apps, left, holds } = uses(all, { tasks: [mine, other], own })
+  expect(tasks?.map(({ name, count, memory }) => [name, count, memory])).toEqual([['Mine', 3, 3 * GB]])
+  expect(left?.map(({ name, count }) => [name, count])).toEqual([['Mine', 3]])
+  expect(apps.map(({ name }) => name).sort()).toEqual(['ruby', 'vite'])
+  expect(holds).toEqual({ tasks: 3 * GB, others: 0 })
+  // By the folders alone the one in the folder of the other task would be of that, and the first of none.
+  const { tasks: byFolder } = uses(all, { tasks: [mine, other] })
+  expect(byFolder?.map(({ name, count }) => [name, count])).toEqual([['Other', 1]])
+})
+
 test('many are cut, and those that take the most memory stay beside the busiest', () => {
   const all = Array.from({ length: 60 }, (_, n) =>
     program(100 + n, 1, `/bin/tool-${n}`, { used: 60 - n, memory: n * MB }),
   )
-  const { apps } = uses(all)
+  const { apps, holds } = uses(all)
   expect(apps).toHaveLength(28)
   expect(apps[0]?.name).toBe('tool-0')
   expect(apps.at(-1)?.name).toBe('tool-59')
+  // What all of them hold counts those too that are not named.
+  expect(holds).toEqual({ tasks: 0, others: 1770 * MB })
+})
+
+test('what the programs of tasks hold is told apart from all others, where the system says in which folder each works', () => {
+  const api = taskAt('The API', inside('api'))
+  const all = [
+    program(100, 1, '/bin/node', { folder: inside('api'), memory: 3 * MB }),
+    program(101, 100, '/bin/esbuild', { memory: 2 * MB }),
+    program(102, 1, '/bin/vim', { memory: MB }),
+  ]
+  expect(uses(all, { tasks: [api] }).holds).toEqual({ tasks: 5 * MB, others: MB })
+  const now = { at: AT + 1000, all: all.map((one) => ({ ...one, folder: null })), placed: false }
+  expect(whoUses({ before: null, now, cores: 8, ports: null, tasks: [api], engine: 1 }).holds).toEqual({
+    ...{ tasks: null, others: 6 * MB },
+  })
 })
 
 test('a name is short and in one line, whatever a program calls itself', () => {
@@ -536,7 +645,7 @@ test('several who ask at once get one look, and what was seen a moment ago is sa
   expect(computer.recent(60_000)).toBeNull()
   const [first, second, now] = await Promise.all([computer.look(), computer.look(), computer.now()])
   expect(second).toBe(first)
-  expect(now.cpu).toEqual({ cores: 8, busy: 25, load: 2 })
+  expect(now.cpu).toEqual({ cores: 8, busy: 25, user: 20, name: 'Apple M5 Pro', load: 2 })
   expect(() => ComputerLook.parse(first)).not.toThrow()
   // The first look at the programs needs two, the later ones only one more.
   expect([programs.mock.calls.length, memory.mock.calls.length]).toEqual([2, 1])
@@ -552,6 +661,96 @@ test('several who ask at once get one look, and what was seen a moment ago is sa
   // A clock that was set back makes nothing newer than it is.
   time -= 600_000
   expect(computer.recent(60_000)).toBeNull()
+})
+
+test.skipIf(isWindows)(
+  'what finished tasks left is asked at each look, which no answer holds up for long',
+  async () => {
+    const workspace = { id: randomUUID(), projectId: 'p', name: 'Shop', path: inside('shop'), repositories: [] }
+    const store = { ...emptyStore, listProjects: () => [{ id: 'p', name: 'shop' }], listWorkspaces: () => [workspace] }
+    const database = {
+      name: 'the container shop-db',
+      ports: [5433],
+      ended: false,
+      id: `container a1 ${Date.now() - 300_000}`,
+    }
+    const node = program(10, 1, '/bin/node', { folder: workspace.path })
+    /** The rows of a look at these programs, with this answer of who knows what is left. */
+    const rows = async (all: Running[], own: () => Promise<Map<string, LeftProgram[]>>) => {
+      const more = { folder: '/', online: async () => true, gapMs: 1, ownMs: 50, own }
+      const computer = new Computer({ eyes: pretendEyes({ programs: running(all) }), store: store as never, ...more })
+      const { left } = ComputerLook.parse(await computer.look())
+      return left?.map(({ name, count, own }) => [name, count, own])
+    }
+    // Also where no program of a task is there that would have it asked.
+    const its = async () => new Map([[workspace.id, [database]]])
+    expect(await rows([], its)).toEqual([['Shop', 0, [database]]])
+    expect(await rows([node], its)).toEqual([['Shop', 1, [database]]])
+    expect(await rows([node], async () => new Map())).toEqual([['Shop', 1, []]])
+    // Like while Docker does not answer: what works in the folder of a task is there, and nothing that could be stopped.
+    for (const own of [() => Promise.reject(new Error('It broke')), () => new Promise<never>(() => {})])
+      expect(await rows([node], own)).toEqual([['Shop', 1, undefined]])
+  },
+)
+
+test('what was measured in the last ten minutes is there for the charts, and nothing is measured for them alone', async () => {
+  const MINUTE = 60_000
+  let time = 1_000_000
+  let used = 6 * GB
+  let graphics: number | null = 30
+  const memory = vi.fn(async () => ({ total: 16 * GB, used, swapped: 0, short: false }))
+  const computer = looking(pretendEyes({ memory, graphics: async () => graphics }), () => time)
+  const look = await computer.look()
+  const first = { at: time, user: 20, system: 5, memory: 6 * GB, graphics: 30 }
+  expect([look.graphics, look.history]).toEqual([30, [first]])
+  time += 15_000
+  used = 7 * GB
+  graphics = null
+  const now = await computer.now()
+  const second = { ...first, at: time, memory: 7 * GB, graphics: null }
+  expect([now.graphics, now.history]).toEqual([null, [first, second]])
+  // What was handed out stays as it was.
+  time += 10_000
+  expect((await computer.look()).history).toHaveLength(3)
+  expect([look.history, now.history].map((one) => one?.length)).toEqual([1, 2])
+  expect(memory).toHaveBeenCalledTimes(3)
+
+  // Nothing older than ten minutes, and nothing was measured while nobody asked.
+  time = 1_000_000 + 10 * MINUTE + 15_000
+  const later = (await computer.now()).history ?? []
+  expect(later.map(({ at }) => at - 1_000_000)).toEqual([15_000, 25_000, 10 * MINUTE + 15_000])
+  expect(memory).toHaveBeenCalledTimes(4)
+  // Once the clock was set back, what was measured before that stands in the time to come.
+  time = 1_000_000 + 20_000
+  expect((await computer.now()).history?.map(({ at }) => at - 1_000_000)).toEqual([15_000, 20_000])
+})
+
+test('a processor is called as people call it, and what says nothing of it is no name', () => {
+  for (const [model, name] of [
+    ['Apple M5 Pro', 'Apple M5 Pro'],
+    ['Intel(R) Core(TM) i7-9750H CPU @ 2.60GHz', 'Intel Core i7-9750H'],
+    ['13th Gen Intel(R) Core(TM) i7-13700K', '13th Gen Intel Core i7-13700K'],
+    ['AMD Ryzen 9 5950X 16-Core Processor            ', 'AMD Ryzen 9 5950X'],
+    ['Intel(R) Xeon(R) Processor @ 2.20GHz', 'Intel Xeon'],
+    ['unknown', ''],
+    ['', ''],
+  ])
+    expect(processorIn(model as string)).toBe(name)
+})
+
+test('what programs did themselves is never more than all that was done, and a name is one short line', async () => {
+  let total = 0
+  const worked = (more: object) => () => {
+    total += 1_000
+    // A system whose two counts do not fit each other.
+    return { idle: total * 0.9, user: total * 0.3, total, cores: 4, name: '', load: null, ...more }
+  }
+  const { cpu, history } = await looking(pretendEyes({ worked: worked({}) })).now()
+  expect(cpu).toEqual({ cores: 4, busy: expect.closeTo(10), user: expect.closeTo(10), load: null })
+  expect(history).toMatchObject([{ user: expect.closeTo(10), system: 0 }])
+  const named = await looking(pretendEyes({ worked: worked({ name: `Chip\n\u202e${'x'.repeat(200)}` }) })).now()
+  expect(named.cpu.name).toMatch(/^Chip x{20,60}…?$/)
+  expect(named.cpu.name?.length).toBeLessThanOrEqual(61)
 })
 
 test('it wakes neither the service of the simulators nor Docker, and asks them while they run', async () => {

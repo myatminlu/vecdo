@@ -18,6 +18,7 @@ import { expect, onTestFinished, test, vi } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { makeKey, signText, TERMINAL_KEY, terminalSigner } from '../src/device-key.ts'
 import { type Engine, startEngine } from '../src/engine.ts'
+import { personTime } from '../src/vecdo-bot-board.ts'
 import {
   addAccount,
   appOf,
@@ -478,6 +479,17 @@ test('a second app waits until an accepted app says it is the user own, and what
   expect((await app.request('project.list', {}))[0]?.access).toBe('full')
 })
 
+test('that Vecdo ends what tasks left running stays off in the same way, and only an app turns it on again', async () => {
+  const { engine } = await start()
+  const terminal = await asTerminal(engine)
+  expect((await terminal.request('settings.get', {})).leftRunning).toEqual({ ends: true })
+  await terminal.request('settings.set', { leftRunning: { ends: false } })
+  const app = await connect(engine)
+  expect((await app.request('settings.get', {})).leftRunning).toEqual({ ends: false })
+  await app.request('settings.set', { leftRunning: { ends: true } })
+  expect((await app.request('settings.get', {})).leftRunning).toEqual({ ends: true })
+})
+
 test('that Vecdo opens Docker stays off, also when who turned it off counts no more, because off grants nothing', async () => {
   // An app that is removed, like one of an old computer.
   const { engine, dataDir } = await start()
@@ -700,12 +712,12 @@ test('Vecdo Bot is turned on, let go on and given tasks only from an app, its st
     .then((all) => all.find(({ id }) => id === projectId) as Project)
   await saysNo(
     terminal.request('bot.hand', { workspaceId: workspace.id, to: true, until }),
-    'hand a task to Vecdo Bot until 2026-12-24 08:00',
+    `hand a task to Vecdo Bot until ${personTime(until)}`,
     true,
   )
   await saysNo(
     terminal.request('bot.handProject', { projectId, to: true, until }),
-    `hand ${name} to Vecdo Bot, with all tasks that begin there later until 2026-12-24 08:00`,
+    `hand ${name} to Vecdo Bot, with all tasks that begin there later until ${personTime(until)}`,
     true,
   )
   await saysNo(
@@ -715,7 +727,7 @@ test('Vecdo Bot is turned on, let go on and given tasks only from an app, its st
   )
   await saysNo(
     terminal.request('bot.handEverything', { to: true, until }),
-    'hand everything to Vecdo Bot, in every project and with what begins there later, which answers for you meanwhile, so that you are not asked until 2026-12-24 08:00',
+    `hand everything to Vecdo Bot, in every project and with what begins there later, which answers for you meanwhile, so that you are not asked until ${personTime(until)}`,
     true,
   )
   await saysNo(

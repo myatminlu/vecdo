@@ -1,6 +1,8 @@
 import { type BotGoal, type StandsOpens, standsInOrder } from '@vecdo/protocol'
 import { type ReactNode, useState } from 'react'
 import { Folded } from '../board/Folded.tsx'
+import { MeaningLine } from '../board/Meaning.tsx'
+import { meaningOfGoals, withMarks } from '../board/meanings.ts'
 import { SideHead } from '../board/SideHead.tsx'
 import { useSideView } from '../board/side-view.ts'
 import { PullChip } from '../parts/Pull.tsx'
@@ -84,12 +86,15 @@ export function GoalCards({
     </GoalLine>
   )
   const untested = over.some(({ goal }) => overAs(goal) === 'untested')
+  const means = meaningOfGoals(open.map(({ stands }) => stands))
+  const meaning = withMarks(means, (is) => <StandsMark is={is} says="" />)
   return (
     <section data-part="goals" aria-label="Goals">
       <SideHead
         part="goals"
         mark={<GoalSign is={open.length > 0 ? null : untested ? 'untested' : 'done'} />}
         name="Goals"
+        meaning={meaning}
       >
         {open.length > 0 && <span className={styles.number}>{open.length}</span>}
         {/* Each with its mark, so that the one in front is only that of the goals. */}
@@ -97,6 +102,7 @@ export function GoalCards({
           <StandsChips goals={open.map(({ stands }) => stands)} />
         </span>
       </SideHead>
+      {shows && <MeaningLine meaning={meaning} marked />}
       {shows && (
         <div className={styles.goals}>
           {going.map(line)}

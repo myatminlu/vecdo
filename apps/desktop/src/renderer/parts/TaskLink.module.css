@@ -1,0 +1,66 @@
+/*
+ * The name of a task among words: in the colour of these, with the mark of how it stands before it and a quiet line under
+ * it, so that a table full of names stays one to read. It goes on in the next line like any other words.
+ */
+.task {
+  color: inherit;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.words {
+  text-decoration: underline;
+  text-decoration-color: var(--line-focus);
+  text-decoration-thickness: 1px;
+  /* Below the letters of Burmese that reach under the line. */
+  text-underline-offset: 5px;
+  transition: text-decoration-color 120ms ease;
+}
+
+/* With the letter after it, a word joiner, the end of a line never parts it from the first word. */
+.mark {
+  white-space: nowrap;
+  user-select: none;
+}
+
+.box {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  margin-right: 5px;
+  vertical-align: -1px;
+}
+
+/* How the task is called now, where the words call it otherwise: quiet beside them, and no part of a copy or a reply. */
+.name {
+  composes: meta quiet from "../type.module.css";
+  display: inline-block;
+  max-width: 22em;
+  /* Only its end is cut: with `hidden` it would not stand on the line of the words, and Burmese letters would lose theirs. */
+  overflow-x: clip;
+  overflow-y: visible;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: baseline;
+  user-select: none;
+}
+
+.name::before {
+  content: "\00a0· ";
+}
+
+.task:hover {
+  background: color-mix(in srgb, var(--text-main) 7%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--text-main) 7%, transparent);
+}
+
+.task:hover .words {
+  text-decoration-color: currentColor;
+}
+
+.task:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}

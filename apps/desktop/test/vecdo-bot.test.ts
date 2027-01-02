@@ -453,7 +453,7 @@ test('how many agents have a place is told by how their tasks stand, with those 
   expect(at(4, ['a', 'b', 'c', 'd'])).toMatchObject({
     counts: ['works 1', 'watches 1', 'needs 1'],
     words: '1 works and 2 only wait',
-    hint: 'Now 1 works and 2 only wait. One that only waits, like for a command in the background, keeps its place. You allow 4 at once, so nothing new begins before one ends.',
+    hint: 'Now 1 works and 2 only wait. One that only waits, like for you, does not count, unless its tests or its build run. You allow 4 at once, so nothing new begins before one ends or only waits.',
   })
   // One that was started a moment ago has no chat yet.
   expect(at(2, ['a'])).toMatchObject({ counts: ['works 1', 'next 1'], words: '1 works and 1 only waits' })

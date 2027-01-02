@@ -66,7 +66,14 @@ test('all questions are in the part that scrolls, the newest first, and the head
       createElement(Sidebar, {
         data: { ...NO_DATA, chats: tasks.map(({ chat }) => chat), bot: null },
         ...{ tasks, route: { kind: 'new', projectId: null }, macOS: true },
-        ...{ onRoute: nothing, onAddProject: nothing, onSearch: nothing, onKeepIdea: nothing, onHide: nothing },
+        ...{
+          onRoute: nothing,
+          onOpenBeside: nothing,
+          onAddProject: nothing,
+          onSearch: nothing,
+          onKeepIdea: nothing,
+          onHide: nothing,
+        },
         ...{ taskActions: () => [], projectActions: () => [], onShowProject: nothing },
       }),
     ),

@@ -1,7 +1,7 @@
-import { ago, type FoundMessage, type Project, searchWords } from '@vecdo/protocol'
+import { ago, type FoundMessage, latestOf, type Project, searchWords } from '@vecdo/protocol'
 import { putAwayOf, putAwayWords } from '../archive/plan.ts'
 import { hiddenWords, isAway } from '../shell/hiding.ts'
-import type { Task } from '../shell/plan.ts'
+import { byLatest, type Task } from '../shell/plan.ts'
 
 // What Search finds, without React, so that tests can check it.
 
@@ -60,7 +60,7 @@ const taskRow = (task: Task, projects: Project[]): SearchRow => {
     workspaceId: workspace.id,
     projectId: workspace.projectId,
     name: chat.title,
-    detail: [projects.find((project) => project.id === workspace.projectId)?.name, ago(chat.updatedAt)]
+    detail: [projects.find((project) => project.id === workspace.projectId)?.name, ago(latestOf(chat))]
       .filter(Boolean)
       .join(' · '),
     line: null,
@@ -70,6 +70,20 @@ const taskRow = (task: Task, projects: Project[]): SearchRow => {
 }
 
 const WHAT: Record<FoundMessage['what'], string> = { asked: 'You asked', answered: 'Answered', decided: 'Decided' }
+
+/**
+ * The tasks with all of these words in their names, and after them those that were called so when they were made, which
+ * say that: who read the name of then somewhere looks for that one.
+ */
+function namedTasks(tasks: Task[], projects: Project[], words: string[]): SearchRow[] {
+  const now = tasks.filter(({ chat }) => hasAll(chat.title, words))
+  const then = tasks.filter((task) => hasAll(task.workspace.formerName ?? '', words) && !now.includes(task))
+  const was = ({ workspace }: Task) => `It was called “${workspace.formerName}”`
+  return [
+    ...now.map((task) => taskRow(task, projects)),
+    ...then.map((task) => ({ ...taskRow(task, projects), line: was(task) })),
+  ]
+}
 
 /**
  * The sections of Search. Without words the recent tasks, but for those that the user hid; with words the tasks and
@@ -83,7 +97,7 @@ export function searchSections(
   found: FoundMessage[] | null,
 ): SearchSection[] {
   const words = searchWords(query)
-  const newest = tasks.toSorted((a, b) => b.chat.updatedAt - a.chat.updatedAt)
+  const newest = tasks.toSorted(byLatest)
   if (words.length === 0) {
     const recent = newest.filter((task) => !isAway(task)).slice(0, RECENT)
     return [{ key: 'recent', heading: 'Recent', rows: recent.map((task) => taskRow(task, projects)) }]
@@ -92,10 +106,7 @@ export function searchSections(
     {
       key: 'tasks',
       heading: 'Tasks',
-      rows: newest
-        .filter(({ chat }) => hasAll(chat.title, words))
-        .slice(0, MOST)
-        .map((task) => taskRow(task, projects)),
+      rows: namedTasks(newest, projects, words).slice(0, MOST),
     },
     {
       key: 'projects',
