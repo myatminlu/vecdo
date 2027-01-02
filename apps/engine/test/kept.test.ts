@@ -318,7 +318,7 @@ notOnWindowsYet('a name that somebody gave a commit is kept first like a branch,
   expect(git(path, 'for-each-ref', 'refs/tmp/')).toBe('')
   const [backup] = await backups()
   expect(backup).toMatchObject({
-    ...{ kind: 'branches', what: 'Git ref refs/tmp/look', detail: '2 commits that are on no other branch' },
+    ...{ kind: 'branches', what: 'Branch refs/tmp/look', detail: '2 commits that are on no other branch' },
     ...{ status: 'kept', command: 'git update-ref -d refs/tmp/look' },
   })
   forgetLost(path)
@@ -332,7 +332,7 @@ notOnWindowsYet('a name that somebody gave a commit is kept first like a branch,
   await client.request('backup.undo', { id: backup?.id ?? '' })
   expect(git(path, 'rev-parse', 'refs/tmp/look')).toBe(tip)
   const [second] = await backups()
-  expect(second).toMatchObject({ command: 'Undo', undoOf: backup?.id, what: 'Git ref refs/tmp/look', status: 'kept' })
+  expect(second).toMatchObject({ command: 'Undo', undoOf: backup?.id, what: 'Branch refs/tmp/look', status: 'kept' })
   await client.request('backup.undo', { id: second?.id ?? '' })
   expect(git(path, 'rev-parse', 'refs/tmp/look')).toBe(main)
 

@@ -1796,7 +1796,7 @@ export class Backups {
       repository,
       what:
         branches.length === 1 && one
-          ? `${one.full ? 'Git ref' : 'Branch'} ${one.name}`
+          ? `Branch ${one.name}`
           : branches.length === 0 && renamed
             ? `Branch ${renamed.name}`
             : `${branches.length} branches`,
